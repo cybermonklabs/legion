@@ -67,7 +67,7 @@ const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_
 const mergedNames = `"Repo", "Number", "BaseRef", "HeadSHA", "MergeCommitSHA", "MergedAt", "AttributionRule",
 	"MergedThrough", "JoinerRepo", "JoinerNumber", "JoinerHead", "JoinerCommit", "JoinerMergedAt", "JoinerAttributionRule"`
 
-// UnmarshalJSON reads a merged row as ReadCloseFacts folds it under mergedNames, with the joiner
+// UnmarshalJSON reads a merged row as CloseFactsStatement folds it under mergedNames, with the joiner
 // LandedMerge answers.
 func (pull *MergedPullRequest) UnmarshalJSON(data []byte) error {
 	var row struct {
@@ -366,6 +366,7 @@ func (a HoldAnswer) String() string {
 // HoldUnknown, so the next read asks GitHub again: a 403 or any other 404 (the
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
+// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
 // the lowercased one an issue's repository is stored under. It also returns whether it stored the
 // answer and the answer the original database lookup held, or HoldUnknown when it held none.
 func (c *Branches) CommitHolds(

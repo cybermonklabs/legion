@@ -181,6 +181,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			core.ForgetFailedCloseLookups(ctx)
 			preparation.checks, preparation.reading = make(map[string]issueStateCheck), true
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -192,10 +193,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		}
 		checkAttempts++
 		if checkAttempts > core.CloseCheckAttempts {
-			return core.StatusChangeAnswer{}, core.CloseCheckInputsChanged(run.key)
+			return core.StatusChangeAnswer{}, core.CloseChecksChanged(run.key, err)
 		}
 		if !run.change.DryRun {
-			ctx = core.WithCloseRequest(ctx, discovery.keys...)
+			ctx = core.WithCloseRequest(ctx)
 		}
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
@@ -399,7 +400,7 @@ func (run *issueStateRun) plan(
 	if change.DryRun {
 		for _, step := range steps {
 			if checked, held := preparation.checks[step.Key]; held {
-				if _, err := s.ConfirmCloseCheckRead(ctx, tx, step.Key, checked.read); err != nil {
+				if err := s.ConfirmDryRunClose(ctx, tx, step.Key, checked.read); err != nil {
 					return nil, nil, err
 				}
 			}

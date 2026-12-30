@@ -436,7 +436,7 @@ func (f *liveFacts) Landings(ctx context.Context, repo, branch string) ([]delive
 
 func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (refreshedMerge, bool) {
 	s := f.server
-	if refresh := f.refreshMerge(ctx, repo, number, false); refresh.outcome != mergeStored {
+	if refresh := f.refreshMerge(ctx, repo, number, false); f.readOnly && refresh.outcome != mergeStored {
 		f.answers.Add(refresh.pulls)
 	}
 	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, f.answers)
@@ -701,22 +701,7 @@ func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *deliv
 	if f.readOnly {
 		return s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
 	}
-	request := f.requestOf(ctx)
-	key := strings.ToLower(repo)
-	if answer, held := request.defaults[key]; held {
-		if answer.read == delivery.RepositoryReadable {
-			return answer.branch, answer.read
-		}
-		branch, read := s.Branches.CachedDefaultBranch(repo)
-		if read == delivery.RepositoryReadFailed {
-			return answer.branch, answer.read
-		}
-		keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
-		return branch, read
-	}
-	branch, read := s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
-	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
-	return branch, read
+	return s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
 }
 
 func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) ciSource {
@@ -828,9 +813,6 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 		}
 		compared := c.comparedWith(ctx, check)
 		for _, result := range check.Results {
-			if c.outsideEveryScope(ctx, checks, check, result) {
-				continue
-			}
 			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
 				continue
 			}

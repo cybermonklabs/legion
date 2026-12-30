@@ -615,6 +615,69 @@ func TestTheStoredRunAnswersTheCIOfEveryCheckOfAHeadTogether(t *testing.T) {
 	}
 }
 
+func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	const (
+		head   = "7d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+		merge  = "7d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+		passed = "7d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
+	)
+	for _, lookup := range []string{"comparison", "pull requests of a commit"} {
+		for _, path := range closeRequestPaths {
+			t.Run(lookup+"/"+path.name, func(t *testing.T) {
+				t.Parallel()
+				var stale atomic.Pointer[func()]
+				var asked atomic.Int64
+				fails := func(name string) bool {
+					if name != lookup {
+						return false
+					}
+					moves := stale.Swap(nil)
+					if moves != nil {
+						(*moves)()
+					}
+					asked.Add(1)
+					return moves != nil
+				}
+				options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", func(base, sha string) (int, string) {
+					switch {
+					case base == "main" && sha == passed && fails("comparison"):
+						return http.StatusBadGateway, "Bad Gateway"
+					case base == "main" && (sha == merge || sha == passed), base == passed && sha == merge:
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+					if r.PathValue("sha") == passed && fails("pull requests of a commit") {
+						w.WriteHeader(http.StatusBadGateway)
+						fmt.Fprint(w, `{"message":"bad gateway"}`)
+						return
+					}
+					fmt.Fprint(w, `[]`)
+				}})
+				handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+				issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A lookup fails while another write makes the attempt stale").Key
+				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
+				apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 12, head, issue, "main", merge)
+				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
+				testserver.CloseCheckResult(t, handler, issue, "k9", "pass", passed)
+				apitest.SeedExec(t, database, "no branch answer of the pass's commit is stored", `delete from branch_commits where sha = $1`, passed)
+				testserver.ForgetCommitPullReads(t, served)
+				asked.Store(0)
+				moves := func() {
+					apitest.RequireTaken(t, "another caller records a result", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k1", "pass", head, nil)), http.StatusCreated)
+				}
+				stale.Store(&moves)
+				apitest.RequireTaken(t, "the close whose first attempt was stale", closeRequestClose(t, handler, issue, path), http.StatusOK)
+				if got := asked.Load(); got != 2 {
+					t.Errorf("the close asked GitHub for the %s %d times, want the failed lookup and the one after it", lookup, got)
+				}
+				apitest.CloseCheckStatus(t, database, issue, "done", true)
+			})
+		}
+	}
+}
+
 func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {

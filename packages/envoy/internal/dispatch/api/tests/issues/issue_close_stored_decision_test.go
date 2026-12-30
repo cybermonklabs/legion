@@ -89,6 +89,55 @@ func TestAVerifiedCloseDoesNotCommitOnABranchAnswerStorageLacks(t *testing.T) {
 	}
 }
 
+func TestAVerifiedCloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	for project, lookup := range map[string]string{"VCFA": "repository", "VCFB": "comparison"} {
+		t.Run(lookup, func(t *testing.T) {
+			t.Parallel()
+			var stale atomic.Pointer[func()]
+			fails := func(name string, w http.ResponseWriter, status int) bool {
+				if name != lookup {
+					return false
+				}
+				moves := stale.Swap(nil)
+				if moves == nil {
+					return false
+				}
+				(*moves)()
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+				return true
+			}
+			rig := newDocumentCloseRig(t, project,
+				apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+					if !fails("repository", w, http.StatusNotFound) {
+						fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, apitest.TestRepositoryIDOf(apitest.CloseRepo), apitest.CloseRepo)
+					}
+				}},
+				apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo + "/compare/{basehead}", Handler: func(w http.ResponseWriter, _ *http.Request) {
+					if !fails("comparison", w, http.StatusBadGateway) {
+						fmt.Fprint(w, `{"status":"behind"}`)
+					}
+				}})
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			rig.Record(t, "d1", "pass", apitest.MergeCommit)
+			(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+			moves := func() {
+				apitest.SeedExec(t, rig.Database, "another request retracts the older pass", `
+					insert into check_result_retractions (result_id, reason, actor)
+					select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+					from check_results where issue_key = $1 order by created_at, id limit 1
+				`, rig.Issue)
+			}
+			stale.Store(&moves)
+			testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+			if stale.Load() != nil {
+				t.Fatalf("premise: the close asked GitHub for no %s", lookup)
+			}
+		})
+	}
+}
+
 func newUnreadMergeCloseRig(t *testing.T, project, mode string) (testserver.VerifiedCloseRig, *apitest.AfterMergeGitHub) {
 	t.Helper()
 	github := &apitest.AfterMergeGitHub{Pulls: map[int]map[string]any{}, PullStatus: map[int]int{}, PullReads: map[int]int{}}
@@ -546,12 +595,9 @@ func (c containedClose) lands(t *testing.T, write func(context.Context) error) (
 	t.Helper()
 	landed = &atomic.Bool{}
 	return func() {
-		written, waited := writeBesideAClose(t, c.VerifiedCloseRig, write, "%")
-		if waited {
-			t.Error("the write waits for the close")
-			return
-		}
-		if err := testwait.Receive(t, "the write beside the close", written); err != nil {
+		written := make(chan error, 1)
+		go func() { written <- write(context.WithoutCancel(t.Context())) }()
+		if err := testwait.Receive(t, "the write beside the close, which waits for no lock the close holds", written); err != nil {
 			t.Errorf("the write beside the close: %v", err)
 			return
 		}
@@ -627,12 +673,25 @@ func TestAChildsFirstContainingMergeChangesItsEmptyAnswer(t *testing.T) {
 	t.Parallel()
 	child := newPassingContainedClose(t, "")
 	empty := map[[2]string][]workflowstore.ContainingMerge{{child.Issue, apitest.CloseRepo}: nil}
+	confirmDryRun := func() error {
+		inputs, _, err := child.Served.ReadCloseCheckInputs(t.Context(), child.Database.Pool, child.Issue, false)
+		if err != nil {
+			t.Fatalf("read the inputs of the child's checks: %v", err)
+		}
+		return child.Served.ConfirmDryRunClose(t.Context(), child.Database.Pool, child.Issue, &core.CloseCheckRead{Inputs: inputs, Containing: empty})
+	}
 	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); err != nil {
 		t.Fatalf("the empty answer before the parent's joined work merges: %v", err)
+	}
+	if err := confirmDryRun(); err != nil {
+		t.Fatalf("a dry run of the empty answer before the parent's joined work merges: %v", err)
 	}
 	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
 	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); !errors.Is(err, core.ErrStaleCloseChecks) {
 		t.Errorf("the empty answer after the parent's joined work merged: %v, want %v", err, core.ErrStaleCloseChecks)
+	}
+	if err := confirmDryRun(); !errors.Is(err, core.ErrStaleCloseChecks) {
+		t.Errorf("a dry run of the empty answer after the parent's joined work merged: %v, want %v", err, core.ErrStaleCloseChecks)
 	}
 }
 

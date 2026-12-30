@@ -562,8 +562,13 @@ func closeSameLinksRig(newUnread bool) func(t *testing.T, path closePath) closeR
 			if github.PullReadsOf(70) == before {
 				t.Errorf("the request read %s#70 from GitHub no time; the fixture does not reach the unread merge", closeTools)
 			}
-			if got := github.PullReadsOf(71) - beforeNewer; got != 0 {
-				t.Errorf("the request read %s#71 from GitHub %d times, want none: the proposed run reads storage", closeTools, got)
+			wantNewer := 0
+			if newUnread && path == closeByPatch {
+				wantNewer = 1
+				apitest.CloseCheckRefusal(t, rig.close(t, path), closeMoved.status, closeMoved.code, closeMoved.names...)
+			}
+			if got := github.PullReadsOf(71) - beforeNewer; got != wantNewer {
+				t.Errorf("the request read %s#71 from GitHub %d times, want %d", closeTools, got, wantNewer)
 			}
 			held := apitest.CountRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 70 and merge_commit_sha = $2`, closeTools, oldMerge)
 			if path == closeByDryRun && held != 0 {
@@ -577,35 +582,81 @@ func closeSameLinksRig(newUnread bool) func(t *testing.T, path closePath) closeR
 	}
 }
 
-func closeHeldOutsideScopeRig(t *testing.T, _ closePath) closeRig {
-	rig, fake := closeDiscoveryRig(t, apitest.CloseCheckRepo, closeTools)
-	rig.open(t, "An unused repository's discovery changes no check", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` ci_repo="`+apitest.CloseCheckRepo+`"`))
-	other := testserver.IssueInRepository(t, rig.handler, "TOOLS", closeTools, "Another issue owns the unrelated pull request").Key
-	merged := apitest.CloseCheckStoredMerge(t, rig.database, rig.issue)
-	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", merged)
-	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", apitest.HeadCommit)
-	apitest.SeedExec(t, rig.database, "the old result belongs to the other repository", `
-		update check_results set commit_repo = $1 where commit_sha = $2
-	`, closeTools, apitest.HeadCommit)
-	apitest.CloseCheckDocument(t, rig.handler, other, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-	testserver.CloseCheckResult(t, rig.handler, other, "k1", "pass", apitest.HeadCommit)
-	fake.Answers(func(repo, sha string) string {
-		if repo == closeTools && sha == apitest.HeadCommit {
-			return apitest.OpenPullAt(91, other)(repo, sha)
+func closeNewLinkLookupFailsRig(t *testing.T, _ closePath) closeRig {
+	const (
+		oldMerge = "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6"
+		newMerge = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
+		newURL   = "https://github.com/acme/tools/pull/71"
+	)
+	github := &apitest.AfterMergeGitHub{Pulls: map[int]map[string]any{}, PullStatus: map[int]int{}, PullReads: map[int]int{}}
+	rig := closeLinkedNewerMerge(t, oldMerge, newMerge,
+		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: github.Pull}, closeCommitList)
+	closeHolds(t, rig.database, closeTools, newMerge, oldMerge, true)
+	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", newMerge)
+	rig.expect(t, map[string]string{"k9": model.PassStandsYes})
+	pull := apitest.AfterMergePull("", 71, newMerge, "legion/next", "main", newMerge, "2026-11-20T13:00:00Z")
+	pull["html_url"] = newURL
+	pull["head"] = map[string]any{"ref": "legion/next", "sha": newMerge, "repo": map[string]any{"full_name": closeTools}}
+	pull["base"] = map[string]any{"ref": "main", "repo": map[string]any{"full_name": closeTools}}
+	github.SetPull(71, pull, http.StatusBadGateway)
+	apitest.SeedExec(t, rig.database, "the newly linked pull request's merge commit is unread in storage", `
+		update pull_request_heads set merge_commit_sha = default where repo = $1 and number = 71
+	`, closeTools)
+	noLink := closeNoNewLink(rig, newURL)
+	rig.check = func(t *testing.T, path closePath, answer *httptest.ResponseRecorder) {
+		if path != closeByPatch {
+			return
 		}
-		return "[]"
-	})
-	testserver.ForgetCommitPullReads(t, rig.served)
-	rig.finish = closeCheckHoldDiscovery(t, rig.served, other, closeTools, apitest.HeadCommit)
-	closeUnstoredPredicate(t, rig.database, closeTools, apitest.HeadCommit, rig.issue)
-	if check := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, rig.issue), "k1"); check.PassStands.Answer != model.PassStandsYes ||
-		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
-		t.Fatalf("the scoped check consumed the unrelated head: %+v", check)
-	}
-	if got := apitest.CountRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, closeTools); got != 0 {
-		t.Fatalf("held discovery stored %d unrelated heads, want none", got)
+		noLink(t, path, answer)
+		if github.PullReadsOf(71) == 0 {
+			t.Errorf("the request read %s#71 from GitHub no time; the fixture does not reach the failed lookup", closeTools)
+		}
+		github.Mu.Lock()
+		delete(github.PullStatus, 71)
+		github.Mu.Unlock()
+		apitest.RequireTaken(t, "the retry once GitHub answers", rig.close(t, path), http.StatusOK)
 	}
 	return rig
+}
+
+func closeHeldOtherIssueRig(scoped bool, verdict string) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		rig, fake := closeDiscoveryRig(t, apitest.CloseCheckRepo, closeTools)
+		attributes, answer := apitest.CiCheckOrdinary, model.PassStandsNo
+		if scoped {
+			attributes += ` ci_repo="` + apitest.CloseCheckRepo + `"`
+		}
+		if verdict == "pass" {
+			answer = model.PassStandsYes
+		}
+		rig.open(t, "An unused repository's discovery changes no check", apitest.CiCheckBlock("k1", attributes))
+		other := testserver.IssueInRepository(t, rig.handler, "TOOLS", closeTools, "Another issue owns the unrelated pull request").Key
+		merged := apitest.CloseCheckStoredMerge(t, rig.database, rig.issue)
+		testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", verdict, merged)
+		testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", apitest.HeadCommit)
+		apitest.SeedExec(t, rig.database, "the old result belongs to the other repository", `
+			update check_results set commit_repo = $1 where commit_sha = $2
+		`, closeTools, apitest.HeadCommit)
+		apitest.CloseCheckDocument(t, rig.handler, other, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+		testserver.CloseCheckResult(t, rig.handler, other, "k1", "pass", apitest.HeadCommit)
+		fake.Answers(func(repo, sha string) string {
+			if repo == closeTools && sha == apitest.HeadCommit {
+				return apitest.OpenPullAt(91, other)(repo, sha)
+			}
+			return "[]"
+		})
+		testserver.ForgetCommitPullReads(t, rig.served)
+		rig.finish = closeCheckHoldDiscovery(t, rig.served, other, closeTools, apitest.HeadCommit)
+		closeUnstoredPredicate(t, rig.database, closeTools, apitest.HeadCommit, rig.issue)
+		if check := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, rig.issue), "k1"); check.PassStands.Answer != answer ||
+			len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
+			t.Fatalf("the check consumed the unrelated head: %+v", check)
+		}
+		if got := apitest.CountRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, closeTools); got != 0 {
+			t.Fatalf("held discovery stored %d unrelated heads, want none", got)
+		}
+		return rig
+	}
 }
 
 func closeSpelledLandingRig(t *testing.T, _ closePath) closeRig {

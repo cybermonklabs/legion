@@ -226,8 +226,6 @@ var CloseRequestPendingWholeReadsForTest = (*closeRequest).pendingWholeReads
 
 var CloseRequestPullsAtForTest = (*closeRequest).pullsAt
 
-var CloseRequestWantWholeReadForTest = (*closeRequest).wantWholeRead
-
 func CloseRunAnswersForTest(v *closeRun) map[string]string { return v.answers }
 
 type CloseRunFieldsForTest struct {

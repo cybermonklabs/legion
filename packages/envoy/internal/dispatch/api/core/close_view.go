@@ -171,11 +171,6 @@ type closeCI struct {
 	marks    map[ciFallbackAsk][]ciFallbackMark
 }
 
-type containingRead struct {
-	merges []workflowstore.ContainingMerge
-	err    error
-}
-
 type closeRequestedHead struct {
 	row        mergeRow
 	sha, state string
@@ -195,7 +190,7 @@ type closeView struct {
 	stored          *closeCI
 	proposed        *closeCI
 	requestedStored map[closeRequestedHead]bool
-	containing      map[[2]string]containingRead
+	containing      map[[2]string][]workflowstore.ContainingMerge
 	deploys         map[string]currentDeploysAnswer
 }
 
@@ -448,13 +443,13 @@ func (s *Server) readContainingMerges(ctx context.Context, q Queryer, read *Clos
 	for at := range read.copies.containing {
 		addKey(&containing, at)
 	}
-	view.containing = make(map[[2]string]containingRead, len(containing))
+	view.containing = make(map[[2]string][]workflowstore.ContainingMerge, len(containing))
 	for at := range containing {
 		merges, err := childContainingMerges(ctx, q, at[0], at[1])
 		if err != nil {
 			return err
 		}
-		view.containing[at] = containingRead{merges: merges}
+		view.containing[at] = merges
 	}
 	return nil
 }
@@ -468,7 +463,7 @@ type viewFacts struct {
 	asked      closeKeySet
 	ci         *closeCI
 	words      CheckWordsMemo
-	containing map[[2]string]containingRead
+	containing map[[2]string][]workflowstore.ContainingMerge
 	deploys    map[string]currentDeploysAnswer
 	remote     *closeRemote
 	requested  *closeRequested
@@ -531,7 +526,7 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *clos
 		f.contained[key] = append(f.contained[key], fact.Index())
 	}
 	if requested != nil {
-		active := &closeRequested{predicates: map[[2]string]predicateAnswer{}}
+		active := &closeRequested{predicates: map[[2]string]predicateAnswer{}, branches: requested.branches}
 		f.facts.Heads = slices.Clone(f.facts.Heads)
 		pairs := slices.SortedFunc(maps.Keys(requested.heads), func(a, b [2]string) int {
 			if order := strings.Compare(a[0], b[0]); order != 0 {
@@ -549,6 +544,11 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *clos
 					return stored.Number == head.Number && strings.EqualFold(stored.RowRepo(), head.RowRepo())
 				})
 				f.facts.Heads = append(f.facts.Heads, head)
+			}
+		}
+		for pair, answer := range requested.predicates {
+			if len(requested.heads[pair]) == 0 {
+				active.predicates[pair] = answer
 			}
 		}
 		f.requested = active
@@ -642,10 +642,15 @@ func (f *viewFacts) OnBranch(_ context.Context, repo, branch, sha string) delive
 	if answer := fact.Answer(f.now); answer != delivery.BranchUnknown {
 		return answer
 	}
+	if f.requested != nil {
+		if answer, held := f.requested.branches[key]; held {
+			return answer
+		}
+	}
 	if failed, held := f.remote.failedBranches[[3]string{key.Repo, branch, sha}]; held {
 		return failed
 	}
-	if _, observed := f.remote.observed[key]; observed && !f.remote.branchRows[key] && fact.OnBranch == nil {
+	if _, observed := f.remote.observed[key]; observed && (f.remote.branchRows[key] || fact.OnBranch == nil) {
 		f.unstored.branches = append(f.unstored.branches, key)
 	} else {
 		f.misses.branches = append(f.misses.branches, key)
@@ -732,12 +737,12 @@ func (f *viewFacts) ContainingMerges(_ context.Context, issue, repo string) ([]w
 	if !f.closingIssue(issue) {
 		return nil, errCloseFactMissing
 	}
-	read, held := f.containing[[2]string{issue, repo}]
+	merges, held := f.containing[[2]string{issue, repo}]
 	if !held {
 		f.misses.keys.containingIn(issue, repo)
 		return nil, errCloseFactMissing
 	}
-	return slices.Clone(read.merges), read.err
+	return slices.Clone(merges), nil
 }
 
 func (f *viewFacts) Uncontained(_ context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {

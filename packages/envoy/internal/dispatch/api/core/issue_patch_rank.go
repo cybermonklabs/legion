@@ -49,7 +49,7 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 					return err
 				}
 				if retry.ctx != nil && retry.ctx.Err() != nil {
-					return CloseCheckInputsChanged(call.Key)
+					return CloseChecksChanged(call.Key, errCloseChecksUnconfirmed)
 				}
 				var err error
 				call.CloseRead = read

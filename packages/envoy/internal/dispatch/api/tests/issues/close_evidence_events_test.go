@@ -1307,45 +1307,78 @@ func TestANeededHeldAncestryAnswerIsStoredWithoutAnotherComparison(t *testing.T)
 	}
 }
 
-func TestAFailedRefusalWholeReadDoesNotReplaceTheNamedRefusal(t *testing.T) {
+func TestAVerifiedCloseAtAnotherRevisionWritesNoEvidence(t *testing.T) {
 	t.Parallel()
-	rig := newCloseEvidenceRig(t, "VCEX", "open", "closed", false, true, false)
-	apitest.SeedExec(t, rig.Database, "refuse only the pending CI repair", `
-		create function refuse_close_ci_repair() returns trigger language plpgsql as $$
-		begin
-			if new.ci_read_whole_sha is distinct from old.ci_read_whole_sha then
-				raise exception 'this test refuses the CI repair';
-			end if;
-			return new;
-		end $$`)
-	apitest.SeedExec(t, rig.Database, "install the CI-repair failure", `
-		create trigger refuse_close_ci_repair before update on pull_request_heads
-		for each row execute function refuse_close_ci_repair()`)
+	for _, tc := range []struct {
+		name, project, stored, fetched string
+		needed                         bool
+		ahead                          int
+	}{
+		{name: "behind the issue with a needed closed row", project: "VCUB", stored: "closed", fetched: "merged", needed: true, ahead: -1},
+		{name: "at the revision its own fill would reach", project: "VCUC", stored: "closed", fetched: "merged", needed: true, ahead: 2},
+		{name: "behind the issue with an open row to mark", project: "VCUD", stored: "open", fetched: "closed", ahead: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseEvidenceRig(t, tc.project, tc.stored, tc.fetched, false, true, tc.needed)
+			before := closeEvidenceRow(t, rig)
+			revision, otherRevision := rig.Revision(t), apitest.ReadMarkedIssueState(t, rig.Database, rig.other).LastSeq
+			expected := revision + tc.ahead
+			refused := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), apicode.CloseRevisionStale)
+			if refused.ExpectedRevision != int64(expected) || refused.Revision != int64(revision) {
+				t.Errorf("the refusal names %+v, want expected revision %d and current %d", refused, expected, revision)
+			}
+			if after := closeEvidenceRow(t, rig); after != before {
+				t.Errorf("the close changed the stored pull request:\nbefore %s\nafter  %s", before, after)
+			}
+			for issue, want := range map[string]int{rig.Issue: revision, rig.other: otherRevision} {
+				if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != want {
+					t.Errorf("the close moved %s from revision %d to %d", issue, want, got)
+				}
+				if got := rig.EventCount(t, issue, delivery.AttributionEventType); got != 0 {
+					t.Errorf("the close appended %d attribution events to %s, want none", got, issue)
+				}
+			}
+			if rig.Status(t) == "done" || rig.CloseRecords(t) != 1 {
+				t.Errorf("the close left %s %s with %d close records, want open with one refusal", rig.Issue, rig.Status(t), rig.CloseRecords(t))
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseProvesItsChecksAfterItsIssueReachesItsRevision(t *testing.T) {
+	t.Parallel()
+	rig := newCloseEvidenceRig(t, "VCUE", "closed", "merged", false, true, true)
+	expected := rig.Revision(t) + 1
+	var discovered, reached atomic.Bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		discovered.Store(true)
+		_, _ = w.Write(*rig.answer)
+	})
+	rig.discoveryAnswer.Store(&handler)
 	gate := storetest.NewStatementGate()
 	(*api.ServerDepsForTest(rig.Served)).Store = storetest.TracedStore(t, rig.Database, gate)
-	var queued atomic.Bool
-	var attempted atomic.Bool
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "update pull_request_heads h set checked_at = null")
-	}, func(ctx context.Context, _ *pgx.Conn) {
-		core.CloseRequestWantWholeReadForTest(core.CloseRequestOfForTest(ctx), delivery.CIWholeRead{Repo: rig.repo, Number: 91, SHA: apitest.NearHeadCommit})
-		queued.Store(true)
-		gate.Arm(func(data pgx.TraceQueryStartData) bool {
-			return strings.Contains(data.SQL, "update pull_request_heads h set ci_read_whole_sha")
-		}, func(context.Context, *pgx.Conn) {
-			attempted.Store(true)
-		})
+		return discovered.Load() && data.SQL == "select project_key from issues where key = $1"
+	}, func(context.Context, *pgx.Conn) {
+		apitest.SeedEvents(t, rig.Database, rig.Issue, 1, 0)
+		reached.Store(true)
 	})
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)),
-		apicode.ClosePullRequestOpen, rig.repo+"#91")
-	if !queued.Load() {
-		t.Fatal("the refused close queued no pending CI repair")
+	response := rig.Close(t, rig.Daemon, uuid.NewString(), expected)
+	if !reached.Load() {
+		t.Fatalf("the close answered %d %s before its issue reached revision %d", response.Code, response.Body.String(), expected)
 	}
-	if !attempted.Load() {
-		t.Fatal("the refused close did not try its queued CI repair")
+	refused := testserver.WantCloseRefused(t, response, apicode.CloseRevisionStale)
+	if refused.ExpectedRevision != int64(expected) || refused.Revision != int64(expected+2) {
+		t.Errorf("the refusal names %+v, want expected revision %d and current %d after the close's own fill", refused, expected, expected+2)
 	}
-	if got := apitest.CiReadWholeSHA(t, rig.Database, rig.repo, 91); got != "" {
-		t.Fatalf("the refused CI repair stored %q, want none", got)
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and state = 'merged' and head_sha = $2 and issue_key = $3
+		and attribution_complete and checked_at is not null`, rig.repo, closeEvidenceHead, rig.Issue); got != 1 {
+		t.Errorf("the close stored %d merged rows its checks need, want one", got)
+	}
+	if rig.Status(t) == "done" || rig.CloseRecords(t) != 1 || rig.Events(t, "issue.closed") != 0 {
+		t.Errorf("the close left %s %s with %d close records, want open with one refusal", rig.Issue, rig.Status(t), rig.CloseRecords(t))
 	}
 }
 

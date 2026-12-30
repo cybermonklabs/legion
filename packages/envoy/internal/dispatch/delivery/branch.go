@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -78,12 +79,16 @@ func (c *Branches) CacheState() string {
 }
 
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
-// precedence over the process cache for the rest of that request, except that an entry that is
-// not readable yields to a fresh readable process entry under the same spelling: a later attempt
-// of the request takes what the process recovered rather than asking GitHub for the same key again.
-// A writer passes nil and updates the process cache instead.
+// precedence over the process cache until ForgetUnread drops them. A writer passes nil and
+// updates the process cache instead.
 type BranchCarry struct {
 	known map[string]cachedBranch
+}
+
+// ForgetUnread drops each repository the request could not read, so that its next attempt takes
+// the process cache's answer or asks GitHub again.
+func (c *BranchCarry) ForgetUnread() {
+	maps.DeleteFunc(c.known, func(_ string, held cachedBranch) bool { return held.read != RepositoryReadable })
 }
 
 type RepositoryRead int
@@ -209,6 +214,11 @@ type BranchComparison struct {
 	err      error
 }
 
+// Failed says that GitHub gave no answer to the comparison.
+func (c *BranchComparison) Failed() bool {
+	return c.err != nil
+}
+
 func (b BranchCommit) stands(now time.Time) bool {
 	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
 }
@@ -306,11 +316,6 @@ func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead) {
 	held, fresh := c.get(carry, repoFull, now)
-	if fresh && held.read != RepositoryReadable {
-		if recovered, adopted := c.adoptRecovered(carry, repoFull, now); adopted {
-			return recovered.branch, recovered.read
-		}
-	}
 	if fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
@@ -344,23 +349,6 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 		return cachedBranch{}, false
 	}
 	return held, true
-}
-
-func (c *Branches) adoptRecovered(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {
-	if carry == nil {
-		return cachedBranch{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := strings.ToLower(repo)
-	own, carried := carry.known[key]
-	recovered, found := c.known[key]
-	if !carried || own.read == RepositoryReadable || !found || recovered.spelling != repo ||
-		recovered.read != RepositoryReadable || now.Sub(recovered.readAt) >= BranchCommitStaleAfter {
-		return cachedBranch{}, false
-	}
-	carry.known[key] = recovered
-	return recovered, true
 }
 
 // CachedDefaultBranch reads the current process's last answer for repo, named in any case,
