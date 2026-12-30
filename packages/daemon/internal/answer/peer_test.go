@@ -44,11 +44,6 @@ func peer(mode string) {
 		time.Sleep(2 * time.Second)
 		fmt.Fprintln(os.Stderr, "Session "+peerSession+" stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
 		os.Exit(1)
-	case "waits":
-		fmt.Fprintln(os.Stderr, "Session "+peerSession+" is held by another omp process (host peer, pid 1); waiting up to 35 s for its lease to expire…")
-		time.Sleep(time.Second)
-		fmt.Fprintln(os.Stderr, "Session "+peerSession+" stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
-		os.Exit(1)
 	case "answers":
 		work, err := os.Getwd()
 		if err != nil {

@@ -164,15 +164,6 @@ type Engine struct {
 	start   procgroup.Starter
 	log     *slog.Logger
 	keyDir  string
-	// leaseWait, when set, bounds how long an answer waits at start once Oh My
-	// Pi has said another process holds the session's lease. New leaves it 0,
-	// so Oh My Pi's own wait for the lease bounds it; a test sets it.
-	leaseWait time.Duration
-	// leaseEngaged, when set, takes one value as leaseWait ends Oh My Pi's wait
-	// for the lease, before the answer returns. New leaves it nil; a test sets
-	// it to read that bound engaging without waiting for the answer, which
-	// otherwise runs on to Oh My Pi's own 35 s stop.
-	leaseEngaged chan<- struct{}
 
 	configMu sync.Mutex
 	mu       sync.Mutex
@@ -225,19 +216,6 @@ func New(cfg Config) (*Engine, error) {
 }
 
 func (e *Engine) agentDir() string { return filepath.Join(e.home, ".omp", "agent") }
-
-// sawLeaseWait reports that leaseWait has read Oh My Pi's words for a held
-// lease and is ending its wait. It never blocks: leaseEngaged is nil outside a
-// test, and a test's channel holds the one value this sends.
-func (e *Engine) sawLeaseWait() {
-	if e.leaseEngaged == nil {
-		return
-	}
-	select {
-	case e.leaseEngaged <- struct{}{}:
-	default:
-	}
-}
 
 func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 	if err := req.validate(); err != nil {

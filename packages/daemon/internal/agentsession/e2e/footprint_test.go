@@ -35,60 +35,35 @@ const (
 )
 
 // TestDriverMemoryA10 checks that resuming a turn does not read its whole
-// history. Each topology resumes three checkpointed fixtures of 20, 50 and
-// 200 MiB, each on a rig of its own, all at once. A fixture is written before
-// its harness starts, so the driver first sees the session at the turn, and
-// the idle reading after the turn is that driver's first heap release: it
-// waits on no other turn's release, which comes at most once each 10 s.
+// history. The two topologies use the same three checkpointed fixtures.
 func TestDriverMemoryA10(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		var mu sync.Mutex
+		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
+		r.startAll()
+		driver := r.proc(r.driverRole())
+
+		c := r.dial()
 		read := map[int]int64{}
 		history := map[int]int64{}
-		t.Run("resume", func(t *testing.T) {
-			for _, size := range []int{20, 50, 200} {
-				t.Run(fmt.Sprintf("%dMiB", size), func(t *testing.T) {
-					t.Parallel()
-					written, got := resumeRead(t, m, size)
-					mu.Lock()
-					defer mu.Unlock()
-					history[size], read[size] = written, got
-				})
+		for _, size := range []int{20, 50, 200} {
+			sid, bytes := r.fixture(size)
+			history[size] = bytes
+			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
+				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
 			}
-		})
-		if t.Failed() {
-			return
+			before := r.dbRead.Load()
+			end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
+			read[size] = r.dbRead.Load() - before
+			if end.Code != string(event.CodeDone) {
+				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
+			}
+			after := r.idleMemory(driver)
+			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
 		}
-		if read[200] > 2*read[20]+1<<20 {
-			t.Errorf("resuming 200 MiB of history read %s, more than twice the %s for 20 MiB and 1 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
-		}
-		if read[200]*20 > history[200] {
-			t.Errorf("resuming 200 MiB of history read %s, more than a twentieth of its %s: the bytes a resume reads must not grow with the history", mib(read[200]), mib(history[200]))
+		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
+			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
 		}
 	})
-}
-
-// resumeRead writes a history of size MiB, starts a rig's harness on it, and
-// returns the history's bytes and the bytes its resumed turn read from
-// Postgres.
-func resumeRead(t *testing.T, m mode, size int) (history, read int64) {
-	r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
-	sid, history := r.fixture(size)
-	r.startAll()
-	driver := r.proc(r.driverRole())
-	c := r.dial()
-	if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
-		t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
-	}
-	before := r.dbRead.Load()
-	end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
-	read = r.dbRead.Load() - before
-	if end.Code != string(event.CodeDone) {
-		t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
-	}
-	after := r.idleMemory(driver)
-	t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(history), mib(read), mib(after))
-	return history, read
 }
 
 // Separate top-level tests keep the memory cases independently selectable by

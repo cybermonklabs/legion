@@ -255,18 +255,6 @@ func (c *Client) SessionHeld() bool {
 	}
 }
 
-// Oh My Pi writes these words to stderr before it is ready when another
-// process holds the session's lease, then waits for that lease (35 s in
-// 18.18.6) before it stops with exclusiveStop.
-const heldWait, heldWaitFor = " is held by another omp process", "; waiting up to "
-
-// SessionWaiting reports whether Oh My Pi has said that it waits for another
-// process's lease on its session.
-func (c *Client) SessionWaiting() bool {
-	said := c.stderr.String()
-	return strings.Contains(said, heldWait) && strings.Contains(said, heldWaitFor)
-}
-
 func (c *Client) Pid() int { return c.cmd.Process.Pid }
 
 func (c *Client) Close() {

@@ -54,6 +54,7 @@
 ["TestAnswerRunsThePinnedOMPOnADatabaseStoreSession"]	300
 ["TestAnswerRunsThePinnedOMPOnAFilesStoreSession"]	300
 ["TestAnswerSendsNoPromptWhileAnMCPServerConnects"]	300
+["TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease"]	300
 ["TestAnswerTimeBound"]	300
 ["TestAnswerTokensAndCost"]	300
 ["TestAnswerUnmeteredReplyIsDropped"]	300

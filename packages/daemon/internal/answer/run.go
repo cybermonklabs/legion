@@ -150,8 +150,8 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if err != nil {
 		return faulted(OmpFailed, "%v", err)
 	}
-	if end := r.awaitReady(ctx, parent); end.fault != "" {
-		return end
+	if _, err := r.client.Ready(ctx); err != nil {
+		return r.broke(ctx, parent, "start", err)
 	}
 	r.ready = true
 	state, end := r.offer(ctx, parent)
@@ -223,42 +223,6 @@ func (r *run) restartRead(ctx, parent context.Context) (earlier, ending) {
 		return earlier{}, r.broke(ctx, parent, "get_messages_page", err)
 	}
 	return reader.result(), ending{}
-}
-
-var errLeaseWaited = errors.New("the answer's bound on the wait for another process's lease on the session")
-
-// awaitReady waits for Oh My Pi's ready frame. Oh My Pi's own wait for a held
-// lease bounds it; with the engine's leaseWait set, the answer stops at the
-// first tick of leaseWait at which Oh My Pi has said it waits for that lease.
-func (r *run) awaitReady(ctx, parent context.Context) ending {
-	waitCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	if wait := r.e.leaseWait; wait > 0 {
-		go func() {
-			tick := time.NewTicker(wait)
-			defer tick.Stop()
-			for {
-				select {
-				case <-waitCtx.Done():
-					return
-				case <-tick.C:
-					if r.client.SessionWaiting() {
-						r.e.sawLeaseWait()
-						cancel(errLeaseWaited)
-						return
-					}
-				}
-			}
-		}()
-	}
-	_, err := r.client.Ready(waitCtx)
-	switch {
-	case err == nil:
-		return ending{}
-	case ctx.Err() == nil && errors.Is(context.Cause(waitCtx), errLeaseWaited):
-		return faulted(Lease, "Oh My Pi waited %s at start, since another process holds session %s: %s", r.e.leaseWait, r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
-	}
-	return r.broke(ctx, parent, "start", err)
 }
 
 func (r *run) broke(ctx, parent context.Context, what string, err error) ending {

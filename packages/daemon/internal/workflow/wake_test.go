@@ -364,6 +364,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	t.Run("a retro after the tree's close, every claim state", func(t *testing.T) {
 		for _, state := range supervise.States() {
 			t.Run(string(state), func(t *testing.T) {
+				t.Parallel()
 				starts := architectStarts(t, closedTree(t, state))
 				if state != supervise.StateQueued {
 					if len(starts) != 0 {

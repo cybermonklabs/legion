@@ -466,6 +466,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestPrePushResolvesTheSourceAfterEveryCheck"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestPrePushResolvesTheSourceAfterEveryCheck"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageMarksTheOKLineWithTheModelFallbackItRead"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestProbeImageMarksTheOKLineWithTheModelFallbackItRead"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags"]]
@@ -1264,6 +1265,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerRunsThePinnedOMPOnADatabaseStoreSession"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerRunsThePinnedOMPOnADatabaseStoreSession"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerRunsThePinnedOMPOnAFilesStoreSession"]	300	-
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerSendsNoPromptWhileAnMCPServerConnects"]	300	-
+//packages/daemon/internal/answer:answer_test	go	["TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerTimeBound"]	300	-
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerTokensAndCost"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerTokensAndCost"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerUnmeteredReplyIsDropped"]	300	-
