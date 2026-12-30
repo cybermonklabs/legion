@@ -304,6 +304,41 @@ describe("rule 11: a wait that a page names is never shortened", () => {
     expect(run.isReadDue()).toBe(true);
   });
 
+  test("a longer one that a page names after it counts", () => {
+    const run = new MailboxRun();
+    run.reads([], 1);
+    run.beats(2);
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(first, [], 1, { retry_after_ms: 1000 });
+    run.isAnswered(second, [], 1, { retry_after_ms: 20_000 });
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("RD13: it stands where a heartbeat makes that mailbox the first known one", () => {
+    const run = new MailboxRun();
+    const early = run.asks();
+    run.recovers();
+    run.isAnswered(early, [], 0, { retry_after_ms: 20_000 });
+    run.names("m1");
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
+  test("RD13: it ends with the first page that counts, where that one is of another mailbox", () => {
+    const run = new MailboxRun();
+    const early = run.asks();
+    run.recovers();
+    const read = run.asks();
+    run.isAnswered(early, [], 0, { retry_after_ms: 24 * 60 * 60_000 });
+    run.isAnswered(read, [copy(1, "a")], 1, { mailbox_id: "m2", more: true });
+    expect(run.isReadDue()).toBe(true);
+  });
+
   test("RD13: it ends at once where another mailbox turns out to be the first known one", () => {
     const run = new MailboxRun();
     const early = run.asks();
