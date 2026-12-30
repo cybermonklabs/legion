@@ -119,7 +119,7 @@ func requireRebuilt(t *testing.T, service *Service, artifactID, want string) {
 	}
 }
 
-func TestAClosingForARebuildDoesNotWaitForTheGate(t *testing.T) {
+func TestAClosingForARebuildLeavesADocumentWhoseGateIsTaken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	id := createDocuments(t, database, 1)[0]
@@ -731,7 +731,8 @@ func TestAPageOnAKeptDocumentIsJudgedByTheNewSchema(t *testing.T) {
 		t.Fatalf("the agent's edit: %v", err)
 	}
 	settleCurrentGeneration(t, service, id)
-	requireOpen(t, service, id, "after the agent's edit and its save")
+	_ = admitSocket(t, server.URL, id, "a page under the first schema").Close()
+	requireOpen(t, service, id, "after the agent's edit, its save and a page's visit")
 
 	installNow(t, service, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs))
 	page, response, err := documentDialer(t).Dial(socketURL(server.URL, id), http.Header{"X-Dispatch-User": []string{"alice"}})

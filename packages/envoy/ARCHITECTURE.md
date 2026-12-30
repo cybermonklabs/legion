@@ -368,6 +368,7 @@ The three share one module, which pins their dependency versions, and one image;
   So the callers that wait for one busy room leave the rooms connections to other documents, and a settlement, which waits for that lock with its transaction open, never waits for another read to reach a connection.
   Those callers take turns: a caller that waited holds the lock for a moment to learn that it is free, and without turns that moment could fail another caller's attempt again and again, so that neither reads.
   A settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
+  A write waits at most one second in all, before its lock and under it, for an open document that another catch-up holds, and then loads its document itself, so a catch-up that hangs delays an edit and does not stop it.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
   A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
 

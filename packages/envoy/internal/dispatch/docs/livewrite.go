@@ -47,6 +47,7 @@ type liveWrite struct {
 	actor              *model.Actor
 	edited             bool
 	keepsOpen          bool
+	waited             openRoomWaited
 	passedOpenRoom     bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
@@ -335,7 +336,7 @@ func (s *Service) readyRoomToForkFrom(ctx context.Context, tx pgx.Tx, write *liv
 	if open == nil || closedIssueCommentMark(ctx, write) || carriesLoadedDocument(ctx, write.artifactID) || !mayReadyInTransaction(ctx, tx, write.artifactID) {
 		return nil, nil
 	}
-	ready, err := s.readyOpenRoom(ctx, tx, write.artifactID, open)
+	ready, err := s.readyInTransaction(ctx, tx, write, open)
 	if err != nil {
 		return nil, editLoadError(err)
 	}

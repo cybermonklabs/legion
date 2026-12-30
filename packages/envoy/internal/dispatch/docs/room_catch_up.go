@@ -158,17 +158,17 @@ func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand
 	return bounds, err == nil && eligibleEditDocument(doc, maxItems), err
 }
 
-func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoomFromPool(ctx, wait context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if err := takeCatchUpTurn(ctx, instance.catchUpTurn); err != nil {
+	if err := takeCatchUpTurn(wait, instance.catchUpTurn); err != nil {
 		return 0, err
 	}
 	defer instance.catchUpTurn.Release(1)
 	for {
-		conn, err := rooms.Acquire(ctx)
+		conn, err := rooms.Acquire(wait)
 		if err != nil {
 			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
 		}
@@ -181,7 +181,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 			})
 		}
 		conn.Release()
-		if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		if err := lockCatchUp(wait, instance.catchUp); err != nil {
 			return 0, err
 		}
 		instance.catchUp.Release(1)
@@ -189,11 +189,15 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 }
 
 func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	return s.catchUpRoomWithin(ctx, ctx, q, room, live)
+}
+
+func (s *Service) catchUpRoomWithin(ctx, wait context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+	if err := lockCatchUp(wait, instance.catchUp); err != nil {
 		return 0, err
 	}
 	defer instance.catchUp.Release(1)
@@ -515,7 +519,7 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 	rooms, err := service.store.Pool.Rooms()
 	var outcome catchUpOutcome
 	if err == nil {
-		outcome, err = service.catchUpRoomFromPool(ctx, rooms, room, live)
+		outcome, err = service.catchUpRoomFromPool(ctx, ctx, rooms, room, live)
 	}
 	switch {
 	case err != nil:

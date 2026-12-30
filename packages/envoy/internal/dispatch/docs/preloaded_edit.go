@@ -42,7 +42,9 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		return nil, nil, err
 	}
 	defer s.hooks.parkBeforeLock(s.logger, artifactID)
-	if s.openRoomReady(ctx, artifactID) == nil {
+	waited := &openRoomWaited{}
+	ctx = context.WithValue(ctx, openRoomWaitedKey{}, waited)
+	if s.openRoomReady(ctx, artifactID, waited) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
 			return nil, nil, s.failedBeforeLock(ctx, artifactID, err)
@@ -61,7 +63,7 @@ func (s *Service) failedBeforeLock(ctx context.Context, artifactID string, err e
 	return editLoadError(err)
 }
 
-func (s *Service) openRoomReady(ctx context.Context, room string) *crdt.Doc {
+func (s *Service) openRoomReady(ctx context.Context, room string, waited *openRoomWaited) *crdt.Doc {
 	live := s.srv.GetDoc(room)
 	if live == nil {
 		return nil
@@ -69,7 +71,9 @@ func (s *Service) openRoomReady(ctx context.Context, room string) *crdt.Doc {
 	rooms, err := s.store.Pool.Rooms()
 	ready := false
 	if err == nil {
-		ready, err = s.readyOpenRoom(ctx, rooms, room, live)
+		ready, err = s.readyOpenRoom(ctx, rooms, room, live, waited, "before the edit's lock", func(wait context.Context) (catchUpOutcome, error) {
+			return s.catchUpRoomFromPool(ctx, wait, rooms, room, live)
+		})
 	}
 	if err != nil && ctx.Err() == nil {
 		s.log().Warn("dispatch: load a document again for an edit, because its open room did not reach the stored head", "room", room, "error", roomFailureClass(err), roomFailureSQLState(err))

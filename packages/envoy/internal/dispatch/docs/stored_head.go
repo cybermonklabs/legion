@@ -67,7 +67,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
+		outcome, err := s.catchUpRoomFromPool(ctx, ctx, rooms, room, live)
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}
