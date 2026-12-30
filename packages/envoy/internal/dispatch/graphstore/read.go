@@ -260,10 +260,14 @@ var nodesBeneathStatement = `
 			select $1::text, $2::text
 			union
 			select placed.from_kind, placed.from_id
-			from walked
+			from (
+				select walked.node_kind, walked.node_id, ` + AddressKindSQL("walked.node_kind", "walked.node_id") + ` as address_kind
+				from walked
+				offset 0
+			) walked
 			cross join lateral (
 				` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
+	`t.to_kind in (walked.node_kind, walked.address_kind)
 					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 			) placed
 			where placed.asserted and placed.from_kind not in ('` + KindRequirement + `', '` + KindCheck + `')

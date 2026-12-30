@@ -63,7 +63,7 @@ func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = (select `+id+` offset 0) and t.kind in (`+answerKindsList+`)`)
 }
 
 var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`

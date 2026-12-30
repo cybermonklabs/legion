@@ -1414,6 +1414,41 @@ func nodesBeneathInTheLog(t *testing.T, ctx context.Context, pool *store.Pool, p
 	return beneath
 }
 
+func TestTheWalkBeneathANodeKeepsTheKindItSearchesBy(t *testing.T) {
+	t.Parallel()
+	request := storetest.Request(t, storetest.Open(t))
+	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	ctx, sent := storetest.WithOwnRequestStatements(viewer)
+	if _, err := nodesBeneath(ctx, request.Pool, subtreeKind, subtreeRoot); err != nil {
+		t.Fatal(err)
+	}
+	if faults := sent.LostIndexes(t); len(faults) != 0 {
+		t.Errorf("the walk beneath a node: %v", faults)
+	}
+	if !storetest.PolicyOn(t, request.Pool, "graph_tuples") {
+		return
+	}
+	inTheStatement := strings.Replace(nodesBeneathStatement, `walked.address_kind)`,
+		AddressKindSQL("walked.node_kind", "walked.node_id")+`)`, 1)
+	if inTheStatement == nodesBeneathStatement {
+		t.Fatal("the statement searches by no kind that a control can put back into it")
+	}
+	controlled, control := storetest.WithOwnRequestStatements(viewer)
+	rows, err := request.Pool.Query(controlled, inTheStatement, subtreeKind, subtreeRoot, StateGone)
+	if err != nil {
+		t.Fatalf("send the control: %v", err)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the control: %v", err)
+	}
+	if faults := control.LostIndexes(t); !slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
+		return fault.Refused == nil && fault.Table == "graph_tuples" && slices.Contains(fault.Without, "to_kind")
+	}) {
+		t.Errorf("the check answered %v of the control, want graph_tuples searched without to_kind", faults)
+	}
+}
+
 // requireSameNodes holds a node read's answer to the reference's, as the set of `<kind>/<id>`
 // each names, sorted in Go's byte order for the reason requireSameTuples gives.
 func requireSameNodes(t *testing.T, name string, answered []Node, want []string) {

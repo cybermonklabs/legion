@@ -11,6 +11,7 @@ go_test(
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "block_links_test.go",
+        "constraint_pointer_test.go",
         "graph_excerpt_comments_hooks_test.go",
         "graph_excerpt_comments_test.go",
         "lens_artifact_id_test.go",

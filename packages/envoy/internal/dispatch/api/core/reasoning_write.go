@@ -191,7 +191,7 @@ func refuseGoneParents(ctx context.Context, q Queryer, nodes []ReasoningNode) er
 	return nil
 }
 
-var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_at, mark.deleted_by
+var deletedStandingDocumentQuery = `select stood.id::text, stood.slug, stood.name, mark.deleted_at, mark.deleted_by
 	from artifacts stood
 	join artifact_deletions mark on mark.artifact_id = stood.id
 	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
@@ -221,7 +221,7 @@ func RefuseDeletedStandingDocument(ctx context.Context, q Queryer, end StoredEnd
 	var deletedAt *time.Time
 	var deletedBy []byte
 	err := q.QueryRow(ctx, deletedStandingDocumentQuery, end.Kind, end.Id).
-		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
+		Scan(&document.ID, &document.Slug, &document.Name, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -231,6 +231,7 @@ func RefuseDeletedStandingDocument(ctx context.Context, q Queryer, end StoredEnd
 	if document.DeletedAt, document.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 		return fmt.Errorf("decode the actor that deleted the document %s stands on: %w", end.Id, err)
 	}
+	NoteRefusalItem(ctx, RefusalItem{Table: "artifacts", ID: document.ID})
 	return ArtifactDeletedError(document)
 }
 

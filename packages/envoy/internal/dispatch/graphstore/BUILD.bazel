@@ -67,6 +67,7 @@ go_test(
         "parties_test.go",
         "people_aliases_test.go",
         "people_lock_steps_test.go",
+        "pointer_catalogue_test.go",
         "pointer_rules_test.go",
         "project_check_plan_test.go",
         "project_test.go",

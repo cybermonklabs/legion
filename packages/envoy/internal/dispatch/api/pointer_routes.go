@@ -48,8 +48,17 @@ func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind
 		if err != nil {
 			return model.GraphNode{}, core.StoredEnd{}, err
 		}
-		if !found || (constraint && node.IssueKey != nil && *node.IssueKey != key) {
+		if !found {
 			return model.GraphNode{}, core.StoredEnd{}, core.NodeNotFound(key, address)
+		}
+		if constraint {
+			applies, err := refs.ConstraintAppliesTo(ctx, q, id, key)
+			if err != nil {
+				return model.GraphNode{}, core.StoredEnd{}, err
+			}
+			if !applies {
+				return model.GraphNode{}, core.StoredEnd{}, core.NodeNotFound(key, address)
+			}
 		}
 		return node, core.FarEndOf(node, address), nil
 	}

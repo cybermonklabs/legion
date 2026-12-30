@@ -29,6 +29,7 @@ type pointerEnds struct {
 	blockRetired  map[string]bool
 	nodeProjects  map[pointerTarget]string
 	lensKinds     map[string][]pointerTarget
+	held          map[string]int
 	invoked       map[string]invocation
 }
 
@@ -50,6 +51,7 @@ type pointerCheck struct {
 	ends                            pointerEnds
 	reserved                        map[pointerTarget]bool
 	blocks, invoked, locked, lenses []string
+	stated                          []string
 	projectKinds, projectIDs        []string
 	visibilityKinds, visibilityIDs  []string
 }
@@ -84,7 +86,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 	if len(c.ruled) == 0 {
 		return
 	}
-	c.ends.lensKinds = map[string][]pointerTarget{}
+	c.ends.lensKinds, c.ends.held = map[string][]pointerTarget{}, map[string]int{}
 	var near []pointerTarget
 	for _, index := range c.ruled {
 		tuple := &c.tuples[index]
@@ -100,7 +102,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 		}
 		switch {
 		case rule.single && tuple.FromKind == KindLens:
-			c.lenses = append(c.lenses, tuple.FromID)
+			c.lenses, c.stated = append(c.lenses, tuple.FromID), append(c.stated, tuple.FromID)
 			if !slices.ContainsFunc(nodes, func(node Node) bool { return node.Kind == KindLens && node.ID == tuple.FromID }) {
 				c.locked = append(c.locked, tuple.FromID)
 			}
@@ -128,7 +130,7 @@ func (c *pointerCheck) planEnds(nodes []Node) {
 			c.projectKinds, c.projectIDs = append(c.projectKinds, end.kind), append(c.projectIDs, end.id)
 		}
 	}
-	for _, list := range []*[]string{&c.invoked, &c.locked, &c.lenses} {
+	for _, list := range []*[]string{&c.invoked, &c.locked, &c.lenses, &c.stated} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
@@ -189,6 +191,9 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 			fill:   func(pgx.Rows) error { return nil },
 		})
 	}
+	if len(c.stated) > 0 {
+		reads = append(reads, c.countLensKinds())
+	}
 	if len(c.lenses) > 0 {
 		reads = append(reads, c.readLensKinds())
 	}
@@ -241,6 +246,36 @@ func (c *pointerCheck) decide() error {
 		}
 	}
 	return nil
+}
+
+func (c *pointerCheck) countLensKinds() pointerRead {
+	const what = "count the kinds of the lenses whose kind the write states"
+	return pointerRead{
+		what: what,
+		queued: func(b *store.WriteBatch) store.Queued {
+			var queued store.Queued
+			store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+				queued = b.Queue(what, `select newest.from_id, count(*) from (
+			`+CurrentTupleRead(`t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_id, t.asserted`,
+					`t.from_kind = $1 and t.from_id = any($2::text[]) and t.kind = $3 and t.to_kind <> '`+KindValue+`'`)+`
+			) newest
+			where newest.asserted
+			group by newest.from_id`, KindLens, c.stated, TupleHasKind)
+			})
+			return queued
+		},
+		fill: func(rows pgx.Rows) error {
+			for rows.Next() {
+				var lens string
+				var kinds int
+				if err := rows.Scan(&lens, &kinds); err != nil {
+					return err
+				}
+				c.ends.held[lens] = kinds
+			}
+			return nil
+		},
+	}
 }
 
 func (c *pointerCheck) readLensKinds() pointerRead {
@@ -384,6 +419,7 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 				return ErrLensKindKept
 			}
 			e.lensKinds[tuple.FromID] = slices.Delete(kinds, at, at+1)
+			e.held[tuple.FromID]--
 			emptied = append(emptied, tuple.FromID)
 			continue
 		}
@@ -403,15 +439,15 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 			return e.inRetiredDocument(rule, tuple)
 		}
 		if rule.single {
-			kinds := e.lensKinds[tuple.FromID]
-			if len(kinds) > 0 {
+			if e.held[tuple.FromID] > 0 {
 				return ErrLensKindAsserted
 			}
-			e.lensKinds[tuple.FromID] = append(kinds, pointerTarget{kind: tuple.ToKind, id: tuple.ToID})
+			e.lensKinds[tuple.FromID] = append(e.lensKinds[tuple.FromID], pointerTarget{kind: tuple.ToKind, id: tuple.ToID})
+			e.held[tuple.FromID]++
 		}
 	}
 	for _, lens := range emptied {
-		if len(e.lensKinds[lens]) == 0 {
+		if e.held[lens] == 0 {
 			return &InvalidPointerError{Kind: TupleHasKind, From: WithArticle(KindLens), Retracted: true,
 				Rule: "a lens holds exactly one kind, so its has_kind tuple is retargeted, never retracted alone"}
 		}

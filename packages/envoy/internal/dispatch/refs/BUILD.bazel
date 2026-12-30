@@ -134,6 +134,7 @@ go_test(
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
+        "constraint_placement_test.go",
         "counted_kinds_author_only_test.go",
         "decision_nodes_test.go",
         "decision_writer_test.go",
