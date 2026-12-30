@@ -17,13 +17,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -400,24 +398,6 @@ type liveTasksRun struct {
 	control  string
 	unknown  string
 	failedAs string
-	played   map[string]map[claim.Token]bool
-}
-
-func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
-	t.Helper()
-	r := newTasksPodRig(t, &proof, false)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, nil)
-	boot(r)
-	r.registerArchitects()
-	for _, issue := range r.issues {
-		architect := r.workerOf(issue.key, claim.RoleArchitect)
-		architect.walksSteps.Store(true)
-		architect.turnsAtArrival.Store(true)
-		r.keepSessionFile(issue.key, architect.session)
-	}
-	l := &liveTasksRun{tasksRig: r, played: map[string]map[claim.Token]bool{}}
-	l.startWalk(r.issues[0].key, false)
-	return l
 }
 
 func (l *liveTasksRun) announce() {
@@ -481,19 +461,6 @@ func (l *liveTasksRun) controlled(control, form string, pairs ...string) string 
 		l.note("  %s", line)
 	}
 	return form
-}
-
-func (l *liveTasksRun) startWalk(key string, conflicting bool) {
-	l.t.Helper()
-	l.on(key)
-	r := l.tasksRig
-	r.conflicting, r.queue, r.together, r.walked, r.afterStep = conflicting, nil, nil, nil, nil
-	r.told, r.firstRunning, r.preparedHeads = map[string]toldCopy{}, map[string]map[string]record.TaskState{}, map[string]string{}
-	r.lasts, r.tested, r.changesAsked = map[string]string{}, map[string]string{}, map[string]int{}
-	r.conflictedInput, r.joinRepaired, r.retroBy, r.done = "", "", "", false
-	if l.played[key] == nil {
-		l.played[key] = map[claim.Token]bool{}
-	}
 }
 
 type liveTask struct {
@@ -729,7 +696,6 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	for _, task := range tasks {
 		step, _ := taskStepOf(taken[task].prompt)
 		l.take(taken[task].agent, taken[task].prompt, step)
-		l.played[l.key][taken[task].agent.token] = true
 	}
 	l.together = l.taskStates()
 	return taken
@@ -745,7 +711,6 @@ func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 			continue
 		}
 		l.take(c, prompt, step)
-		l.played[l.key][c.token] = true
 		return c, step
 	}
 }
@@ -788,73 +753,4 @@ func (l *liveTasksRun) queuedWork() []string {
 		l.t.Fatal(err)
 	}
 	return queued
-}
-
-func (l *liveTasksRun) issuePart(issue string) string {
-	l.t.Helper()
-	part, _, ok := l.tokenOf(issue, claim.RoleArchitect).Cut()
-	if !ok {
-		l.t.Fatalf("the architect's token of %s names no issue", issue)
-	}
-	return part
-}
-
-func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates []string, calls []fake.Call) {
-	l.t.Helper()
-	part := l.issuePart(issue)
-	ofIssue := func(token claim.Token) bool {
-		of, _, ok := token.Cut()
-		return ok && of == part
-	}
-	sandbox := "sandbox-" + strings.ToLower(issue)
-	var pods []string
-	for _, created := range creates {
-		if name, pod, _ := strings.Cut(created, " "); name == sandbox {
-			pods = append(pods, pod)
-		}
-	}
-	launched := map[claim.Token]int{}
-	var mine []tasksPodLaunch
-	for _, launch := range launches {
-		if ofIssue(launch.claim) {
-			mine = append(mine, launch)
-			launched[launch.claim]++
-		}
-	}
-	restarts := map[claim.Token]int{}
-	before := map[claim.Token]runtime.SpawnSpec{}
-	for _, call := range calls {
-		switch {
-		case call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod" || call.Method == "ReplaceRoundPodAtLaunch":
-			l.t.Fatalf("Legion asked the runtime for another pod: %s of %s %s", call.Method, call.Issue, call.PodUID)
-		case (call.Method == "Spawn" || call.Method == "Resume") && ofIssue(call.Spec.Claim):
-			token := call.Spec.Claim
-			if from, seen := before[token]; seen && l.claims[token] != nil && reviewerRestart(l.claims[token].session, from, call.Spec) {
-				restarts[token]++
-			}
-			before[token] = call.Spec
-		}
-	}
-	if len(mine) == 0 {
-		l.nothingRead("the runtime recorded no launch of %s", issue)
-	}
-	if len(pods) != 1 {
-		l.t.Fatalf("the runtime created the pods %v for %s's Sandbox %s, want its one pod", pods, issue, sandbox)
-	}
-	pod := pods[0]
-	for _, launch := range mine {
-		if launch.pod != pod {
-			l.t.Fatalf("%s of %s went into %s, not %s's one pod %s", launch.method, launch.claim, launch.pod, issue, pod)
-		}
-	}
-	restarted := 0
-	for _, token := range slices.Sorted(maps.Keys(l.played[issue])) {
-		if n, want := launched[token], 1+restarts[token]; n != want {
-			l.t.Fatalf("%s, which took steps of %s, was launched %d times, want %d: once, and once more for each of its %d restarts as a reviewer at a new head in its session %s, so each step it took, in every task, ran in that one session in %s",
-				token, issue, n, want, restarts[token], l.claims[token].session, pod)
-		}
-		restarted += restarts[token]
-	}
-	l.note("%s: %d launches of %d claims, each in its one pod %s; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
-		issue, len(mine), len(launched), pod, len(l.played[issue]), restarted)
 }

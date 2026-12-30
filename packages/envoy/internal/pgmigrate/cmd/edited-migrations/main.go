@@ -85,7 +85,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if failed {
 		if dispatchRefused {
-			fmt.Fprintln(stdout, "edited-migrations: change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there, or has not run in production and a later migration restores each database that ran it, which a test shows; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
+			fmt.Fprintln(stdout, "edited-migrations: for Dispatch's store, change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there, or has not run in production and a later migration restores each database that ran it, which a test shows; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
 		}
 		fmt.Fprintln(stdout, "edited-migrations: NOT OK")
 		return 1
