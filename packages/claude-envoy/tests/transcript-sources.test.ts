@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import pane from "../../contracts/fixtures/claude-pane/argv.json"
@@ -688,10 +689,13 @@ test("the server searches for a list until the transcript stands beside it, and 
   expect(server(NEW, NEW)).toEqual(NONE)
 
   await keep(two, false, [OTHER])
+  await turn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(two, [OWN_ROW])
+  await turn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   await writeRows(three, [OWN_ROW])
+  await turn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 })
@@ -786,6 +790,7 @@ test("a transcript that moved to another folder is read beside its new place, an
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
+  await turn()
   expect(served(first.session_id, first.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeFile(there, await readFile(moved, "utf8"))
   expect(claudeTranscriptSources(config)(first.session_id, first.session_id)).toEqual(
