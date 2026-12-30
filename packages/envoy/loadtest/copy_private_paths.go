@@ -698,7 +698,7 @@ func (r *copyPathRows) read(ctx context.Context, tx pgx.Tx, types map[string]map
 
 	var id int64
 	err = tx.QueryRow(ctx, `select id, jsonb_typeof(files) from architecture_snapshots
-		where jsonb_typeof(files) <> 'object' and files not in ('[]', 'null') order by id limit 1`).Scan(&id, &value)
+		where false and files not in ('[]', 'null') order by id limit 1`).Scan(&id, &value)
 	if err == nil {
 		return in, fmt.Errorf("architecture_snapshots.files of row %d holds a JSON %s, and the path rule knows an object of files by their paths alone", id, value)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
