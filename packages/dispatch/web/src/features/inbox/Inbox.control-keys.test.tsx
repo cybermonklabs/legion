@@ -9,8 +9,8 @@ import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
   mockIssueReads,
+  movableReadingPaneWidth,
   renderInbox,
-  setInboxViewport,
   shortRow,
 } from "./inbox-page-fixture";
 
@@ -34,7 +34,7 @@ function openInboxAt(width: number) {
     mockAskReads(ROWS),
     mockIssueReads(),
   ];
-  const restore = setInboxViewport({ width });
+  const { restore, setWidth } = movableReadingPaneWidth(width);
   const { unmount } = renderInbox();
   return {
     leave: () => {
@@ -42,6 +42,7 @@ function openInboxAt(width: number) {
       restore();
       for (const read of reads) read.mockRestore();
     },
+    setWidth: (next: number) => act(async () => setWidth(next)),
     user: userEvent.setup(),
   };
 }
@@ -92,6 +93,25 @@ test("Shift+F opens the Filter panel from the reading pane, and types an F in th
     expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(inPane).toHaveFocus();
+  } finally {
+    leave();
+  }
+});
+
+test("a window that goes below the split width closes the panel a key opened and hands the focus back to the row the key was pressed on", async () => {
+  const { leave, setWidth, user } = openInboxAt(1440);
+  try {
+    await screen.findByTestId("inbox-pane");
+    for (const key of [FILTER_KEY, VIEW_KEY]) {
+      const row = shortRow("ask-b");
+      act(() => row.focus());
+      await user.keyboard(key);
+      expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+      await setWidth(900);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(row).toHaveFocus();
+      await setWidth(1440);
+    }
   } finally {
     leave();
   }

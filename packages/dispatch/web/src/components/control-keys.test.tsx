@@ -496,6 +496,39 @@ test("a page that leaves with a key's panel open takes the key's listeners with 
   }
 });
 
+test("a bar that goes with a key's panel open hands the focus back to where the key was pressed, unless another control took it", async () => {
+  const user = userEvent.setup();
+  const page = (form: "wide" | "phone", takes = false) => (
+    <KeymapProvider>
+      <Scoped scope="inbox">
+        <button type="button">A row</button>
+        <KeyedRow key={form} keyScope="inbox" />
+        {takes ? (
+          <button ref={(taker) => taker?.focus()} type="button">
+            Takes the focus
+          </button>
+        ) : null}
+      </Scoped>
+    </KeymapProvider>
+  );
+  const view = render(page("wide"));
+  try {
+    const row = screen.getByRole("button", { name: "A row" });
+    act(() => row.focus());
+    await user.keyboard(FILTER_KEY);
+    await act(async () => view.rerender(page("phone")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row).toHaveFocus();
+
+    await user.keyboard(FILTER_KEY);
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
+    await act(async () => view.rerender(page("wide", true)));
+    expect(screen.getByRole("button", { name: "Takes the focus" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Shift+V on a narrow bar opens the View menu of its own More while another bar's More stands open", async () => {
   const user = userEvent.setup();
   const restore = layOutBar({ width: 390 });

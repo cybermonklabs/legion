@@ -138,7 +138,12 @@ export function useControlRowKeys(
   useLayoutEffect(() => {
     const row = rowRef.current;
     return () => {
-      if (handBack?.row === row) handBack?.watch.abort();
+      if (handBack?.row !== row) return;
+      const { from, trigger, watch } = handBack;
+      watch.abort();
+      queueMicrotask(() => {
+        if (focusOnDocument()) giveBack(from, trigger);
+      });
     };
   }, [rowRef]);
   const binding = (id: string, keys: string, label: string, name: ControlName): KeyBinding => ({

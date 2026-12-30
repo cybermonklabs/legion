@@ -271,7 +271,7 @@ test("k-filter-keys: on the Inbox page, after a press elsewhere shuts the Filter
   ).toBeFocused();
 });
 
-// SLOW(>=2s): the Inbox laid out four times, with its View menu opened by key in two of them.
+// SLOW(>=2s): the Inbox laid out five times, with its View menu opened by key in three of them.
 test("k-filter-keys: on the Inbox page the focus goes back to the row Shift+V was pressed on, by Escape after the window widened with the View menu open in More, and at once as the window narrows and closes the menu", async ({
   page,
 }) => {
@@ -295,6 +295,15 @@ test("k-filter-keys: on the Inbox page the focus goes back to the row Shift+V wa
   await page.setViewportSize(TIGHT);
   await expect(menu, "k-filter-keys: the View menu closes as it goes into More").toBeHidden();
   await expect(row, "k-filter-keys: the focus is back on the row").toBeFocused();
+
+  await shiftVOpens(page, "Sort by", "in the narrow bar again");
+  await page.setViewportSize({ height: 900, width: 900 });
+  await expect(
+    page.getByRole("button", { name: "Inbox options" }),
+    "k-filter-keys: the Inbox keeps its controls in Inbox options"
+  ).toBeVisible();
+  await expect(menu, "k-filter-keys: the View menu closes with its bar").toBeHidden();
+  await expect(row, "k-filter-keys: the focus is on the row below 1024 px").toBeFocused();
 });
 
 // SLOW(>=2s): Firefox opens the Inbox, then its filter panel and the Priority list by key.
