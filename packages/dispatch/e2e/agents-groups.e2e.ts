@@ -24,6 +24,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
+import { designFindings, NOTHING_READ } from "./design-audits";
 import { expectFootClear } from "./foot-probe";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
@@ -460,6 +461,37 @@ test("an agent row stands at the height recorded for its width @phone", async ({
       );
     } else {
       expect(directory.top, "the directory is on the name's line").toBeLessThan(name.bottom);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): three sessions seeded and one page load on a phone.
+test("on a phone the copy buttons of an agent row stand beside a short name, and no press area covers another control @phone @phone-only", async ({
+  browser,
+}) => {
+  const named = [
+    [TALKER, "Talker"],
+    [SILENT, "Planner"],
+    [DOZING, "Reviewer"],
+  ] as const;
+  await setLiveSessions(named.map(([id, title]) => session(id, title)));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    for (const [id, title] of named) {
+      const row = agentRow(page, id);
+      const name = await boxOf(row.locator("[data-agent-toggle]"));
+      for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+        const button = await boxOf(row.getByRole("button", { exact: true, name: copy }));
+        expect.soft(button.top, `"${copy}" is on a line under the name`).toBeLessThan(name.bottom);
+      }
+      const covered = (await designFindings(page, `[data-agent-row="${id}"]`, "presses")).filter(
+        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
+      );
+      expect.soft(covered, `the row of ${title}`).toEqual([]);
     }
   } finally {
     await context.close();

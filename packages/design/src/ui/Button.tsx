@@ -33,7 +33,7 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 export { buttonLook };
 
 const WRAPS =
-  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere max-md:px-2! md:min-h-7";
 
 interface ShownReason {
   readonly id: string;

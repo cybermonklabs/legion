@@ -160,15 +160,16 @@ test("a copy the hidden text box takes puts the focus on the button", async ({ p
   await expect(button).toBeFocused();
 });
 
-for (const [width, line] of [
-  [390, 36],
-  [1440, 28],
+for (const [width, line, side] of [
+  [390, 36, 8],
+  [1440, 28, 12],
 ] as const) {
-  test(`at ${width} px a copy button is ${line} px high and breaks a long word inside its line`, async ({
+  test(`at ${width} px a copy button is ${line} px high with ${side} px sides and breaks a long word inside its line`, async ({
     page,
   }) => {
     await open(page, width);
     expect((await box(sessionId(page))).height).toBe(line);
+    await expect(sessionId(page)).toHaveCSS("padding-inline", `${side}px`);
     const narrow = page.getByTestId("narrow");
     const long = narrow.getByRole("button");
     const [frame, face] = [await box(narrow), await box(long)];
