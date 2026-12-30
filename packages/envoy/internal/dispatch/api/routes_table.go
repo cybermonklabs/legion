@@ -163,7 +163,7 @@ func referenceBlockIndexOwedDescription() string {
 }
 
 func (s *server) routes() []core.ApiRoute {
-	declared := s.Registries().SortedDeclarations()
+	declared := s.servedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
@@ -181,7 +181,7 @@ func (s *server) routes() []core.ApiRoute {
 			routes = append(routes, route)
 			continue
 		}
-		for _, route := range s.testHookRoutesOf(declaration.Decl) {
+		for _, route := range testHookRoutes(s, declaration.Decl) {
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
 		}

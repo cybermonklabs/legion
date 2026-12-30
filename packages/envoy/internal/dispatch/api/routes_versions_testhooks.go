@@ -3,20 +3,21 @@
 package api
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *server) testHookRoutesOf(hook core.RouteDecl) []core.ApiRoute {
-	if !s.Deps.TestHooks.Enabled {
-		return nil
-	}
-	return testHookRoutes(s, hook)
+func (s *server) servedDeclarations() []core.RegisteredDecl {
+	return slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
+		return declaration.Decl.TestHook && !s.Deps.TestHooks.Enabled
+	})
 }
 
 func testHookRoutes(s *server, hook core.RouteDecl) []core.ApiRoute {
 	atV1 := v1Route(s, hook)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)
 	atV2.Version = core.ApiV2

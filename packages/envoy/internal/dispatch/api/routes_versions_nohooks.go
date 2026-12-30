@@ -4,4 +4,8 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-func (s *server) testHookRoutesOf(core.RouteDecl) []core.ApiRoute { return nil }
+func (s *server) servedDeclarations() []core.RegisteredDecl {
+	return s.Registries().SortedDeclarations()
+}
+
+func testHookRoutes(*server, core.RouteDecl) []core.ApiRoute { return nil }

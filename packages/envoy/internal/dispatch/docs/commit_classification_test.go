@@ -1709,7 +1709,6 @@ func liveCommitRows() []liveCommitRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
-			serveTwoBuilds(t, room.database)
 			room.load(t)
 			settleCurrentGeneration(t, room.service, room.artifactID)
 			waitForLandedAppends(t, room.service, room.artifactID)
