@@ -325,6 +325,30 @@ test("an accept that landed with no answer keeps the card under its own reason",
   }
 });
 
+test("a take that Dispatch accepts of an attempt that a Stop withdrew is withdrawn, not a turn, and its request is forgotten", async () => {
+  const withdrawn = {
+    body: "Ship it.",
+    delivery: "steer",
+    withdrawn_at: "2026-09-30T00:00:01Z",
+  } as const;
+  for (const [frame, route, id] of [
+    [personSends("Ship it?"), "accept", "message_id"],
+    [personPosts("Ship it?"), "take", "comment_id"],
+  ] as const) {
+    const session = host({ [route]: () => ({ ...withdrawn, [id]: MESSAGE }) });
+    const accepted = await acceptUserTurn({
+      rendered: renderInbound(frame, SESSION, DIRECT),
+      ...session,
+    });
+    expect(accepted).toBe("withdrawn");
+    expect(session.order).toEqual([
+      `handle:${MESSAGE}#1`,
+      `${route}:${MESSAGE}#1`,
+      "warn:withdrawn",
+    ]);
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a take Dispatch refuses because a Stop of this session withdrew its attempt is withdrawn, not a card", async () => {
   for (const [frame, route] of [
