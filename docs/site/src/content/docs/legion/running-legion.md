@@ -190,7 +190,7 @@ A push to that branch of that repository clears the head the daemon holds, so th
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
-If the second read answers the same, or fails otherwise, the launch carries the daemon's last answer for that repository, branch and role, the file or that there is none, and the daemon logs a warning; with no earlier answer, the launch fails and counts against the claim's launch failure budget.
+If the second read answers the same, or fails with an error that is not a 404, the launch carries the daemon's last answer for that repository, branch and role, the file or that there is none, and the daemon logs a warning; with no earlier answer, the launch fails and counts against the claim's launch failure budget.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 The GitHub API use messages below run each minute and make no GitHub requests.
@@ -1880,8 +1880,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
    The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor.
-   An issue pod below it is kept until a role of the issue waits for a new pod.
-   Then an update round replaces it once its roles answer, or at its bound whatever they did.
+   A pod below it is kept until a role waits for a new pod or the issue has left its repository.
+   Then an update round replaces it once its roles answer and their turns and background work end, or at its bound; a project pause holds the replacement until the resume.
    Or move the issue to `backlog`, and to `todo` once the release runs and its old pod is gone.
    Either way, have the roles of those issues push before you take the release.
    At a release that moves the
