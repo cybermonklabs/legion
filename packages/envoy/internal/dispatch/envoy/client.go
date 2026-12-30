@@ -779,8 +779,9 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 }
 
 // Unsubscribe removes topics from a session's persisted interests and
-// returns the topics the listener actually removed.
-func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
+// returns the topics the listener actually removed. The asker goes nowhere: the listener's route
+// has no field for it.
+func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
 	body, err := json.Marshal(listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	if err != nil {
 		return nil, fmt.Errorf("encode POST /v1/interests/unsubscribe body: %w", err)
