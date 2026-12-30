@@ -199,6 +199,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 
 	const early = "placed-first"
 	placeSession(t, database, early, "SEEDA")

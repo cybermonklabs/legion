@@ -45,6 +45,7 @@ func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	plant(t, database, "projects", map[string]any{"key": "SEEDC"})
 	placeSession(t, database, "placed-first", "SEEDB")
 	placeSession(t, database, "another", "SEEDC")
