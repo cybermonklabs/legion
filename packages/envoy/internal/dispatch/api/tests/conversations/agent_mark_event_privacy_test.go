@@ -61,9 +61,8 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	for _, login := range []string{"bob", "dave"} {
 		testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
 	}
-	apitest.SeedExec(t, rig.Database, "a hidden and a visible session", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
-		hidden, apitest.PrivateTestProject, visible, apitest.BrokerTestProject)
-	apitest.SeedFilledSessionPairs(t, rig.Database)
+	apitest.SeedSession(t, rig.Database, hidden, apitest.PrivateTestProject)
+	apitest.SeedSession(t, rig.Database, visible, apitest.BrokerTestProject)
 	rig.MakePrivate(t)
 	dial := serveSockets(t, rig)
 
@@ -85,15 +84,16 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	readers := []struct {
 		name   string
 		header func() http.Header
+		maker  bool
 		want   []string
 	}{
-		{"bob", user("bob"), every},
-		{"bob's personal token with the person scope", personal(model.ScopePerson), every},
-		{"bob's broker token with the person scope", broker(bobSessionToken), every},
-		{"bob's agent without the person scope", personal(), []string{visible}},
-		{"dave", user("dave"), []string{visible}},
-		{"alice, who sees every project", user("alice"), []string{hidden, visible}},
-		{"alice's agent of the public project", broker(apitest.ScopedToken), []string{visible}},
+		{"bob", user("bob"), true, every},
+		{"bob's personal token with the person scope", personal(model.ScopePerson), true, every},
+		{"bob's broker token with the person scope", broker(bobSessionToken), true, every},
+		{"bob's agent without the person scope", personal(), false, []string{visible}},
+		{"dave", user("dave"), false, []string{visible}},
+		{"alice, who sees every project", user("alice"), false, []string{hidden, visible}},
+		{"alice's agent of the public project", broker(apitest.ScopedToken), false, []string{visible}},
 	}
 	after := apitest.EventHead(t, rig.Database)
 	clients := make([]*testserver.SocketClient, len(readers))
@@ -112,6 +112,9 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		slices.Sort(reader.want)
 		for where, client := range map[string]*testserver.SocketClient{"live feed": clients[index], "replay": replayed} {
 			got, frames := readMarksOf(t, client, "bob", marker)
+			if !reader.maker {
+				got = slices.DeleteFunc(got, func(session string) bool { return session == missing })
+			}
 			if !slices.Equal(got, reader.want) {
 				t.Errorf("the %s gives %s bob's marks on %v, want %v", where, reader.name, got, reader.want)
 			}

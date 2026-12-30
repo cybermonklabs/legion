@@ -63,12 +63,11 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer) *privacyRig {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}
 	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
-		rig.place(t, agent, placed[0])
+		apitest.SeedSession(t, rig.Database, agent, placed[0])
 		apitest.SeedExec(t, rig.Database, "tie the agent to "+placed[1], `insert into session_owners (session_id, login) values ($1, $2)`, agent, placed[1])
 		rig.source.SetReplay(agent, agentstream.Frame(vaultFrame))
 		rig.source.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[%s]}`, agent, vaultFrame)))
 	}
-	apitest.SeedFilledSessionPairs(t, rig.Database)
 	return rig
 }
 
@@ -78,11 +77,6 @@ func newPrivacyRig(t *testing.T, tracer pgx.QueryTracer) *privacyRig {
 	rig.list(t, bob)
 	rig.hideVault(t)
 	return rig
-}
-
-func (rig *privacyRig) place(t *testing.T, agent, project string) {
-	t.Helper()
-	apitest.SeedExec(t, rig.Database, "place the agent in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, project)
 }
 
 func (rig *privacyRig) list(t *testing.T, login string) {
@@ -111,7 +105,7 @@ func (rig *privacyRig) limit(t *testing.T, login string) {
 
 func (rig *privacyRig) hideOpenAgent(t *testing.T) {
 	t.Helper()
-	rig.place(t, openAgent, "VAULT")
+	apitest.SeedSession(t, rig.Database, openAgent, "VAULT")
 	rig.passAccessRefresh(t)
 }
 
@@ -447,6 +441,7 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 	}{
 		{"the project lists the reader", vaultAgent, func(t *testing.T, rig *privacyRig) { rig.list(t, carol) }},
 		{"a new agent proves its person", absentAgent, func(t *testing.T, rig *privacyRig) {
+			apitest.SeedSession(t, rig.Database, absentAgent, "")
 			if err := access.TieSession(t.Context(), rig.Database.Pool, absentAgent, carol); err != nil {
 				t.Fatal(err)
 			}

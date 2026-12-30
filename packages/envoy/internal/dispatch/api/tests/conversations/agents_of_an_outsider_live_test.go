@@ -23,12 +23,11 @@ func TestAnOutsiderFollowsOnlyTheAgentsThatTheyMaySee(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, login, "full", "")
 	}
 	for agent, project := range map[string]string{hidden: apitest.PrivateTestProject, visible: apitest.BrokerTestProject} {
-		apitest.SeedExec(t, rig.Database, "place the agent in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, project)
+		apitest.SeedSession(t, rig.Database, agent, project)
 		apitest.SeedExec(t, rig.Database, "tie the agent to dave", `insert into session_owners (session_id, login) values ($1, 'dave')`, agent)
 		source.SetReplay(agent, agentstream.Frame(said))
 		source.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[%s]}`, agent, said)))
 	}
-	apitest.SeedFilledSessionPairs(t, rig.Database)
 	rig.MakePrivate(t)
 	client := serveSockets(t, rig)(apitest.AsUser("bob"))
 	for _, tc := range []struct {

@@ -5,6 +5,7 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -32,9 +33,18 @@ func SeedExec(t testing.TB, database *store.Store, what, query string, args ...a
 	}
 }
 
-func SeedFilledSessionPairs(t testing.TB, database *store.Store) {
+func SeedSession(t testing.TB, database *store.Store, session, project string) {
 	t.Helper()
-	SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	SeedExec(t, database, "session "+session+" in project "+strconv.Quote(project), `
+		with filled as (
+			insert into session_projects_filled default values on conflict do nothing
+		), acted as (
+			insert into session_projects (session_id, project_key) select $1::text, $2::text where $2::text <> ''
+		)
+		insert into agent_sessions (id, project_key, target_project_keys)
+		values ($1::text, nullif($2::text, ''), array_remove(array[$2::text], ''))
+		on conflict (id) do update set target_project_keys = agent_sessions.target_project_keys || excluded.target_project_keys
+	`, session, project)
 }
 
 func StoreRankOrder(t *testing.T, database *store.Store, project, setting string) {
