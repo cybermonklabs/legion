@@ -58,7 +58,7 @@ test("A1: Insert uses the page gutter beside a focused empty paragraph", async (
     box.getBoundingClientRect = () => new window.DOMRect(40, 0, 300, 100);
     view.coordsAtPos = () => ({ left: 48, right: 48, top: 10, bottom: 30 });
     view.dispatch(view.state.tr);
-    expect(Number.parseFloat(button.style.left) - 28).toBe(-24);
+    expect(button.style.left).toBe("-24px");
     expect(button.style.top).toBe("20px");
     expect(menu(view)).toBeNull();
   });
@@ -77,7 +77,7 @@ test("A1: Insert starts at the caret when a clipping ancestor leaves no room", a
     Object.defineProperty(clip, "clientLeft", { value: 2 });
     view.coordsAtPos = () => ({ left: 48, right: 48, top: 10, bottom: 30 });
     view.dispatch(view.state.tr);
-    expect(Number.parseFloat(button.style.left) - 28).toBe(38);
+    expect(button.style.left).toBe("38px");
     expect(menu(view)).toBeNull();
   });
 });
