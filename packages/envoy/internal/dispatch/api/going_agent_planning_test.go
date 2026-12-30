@@ -22,7 +22,7 @@ func (w commandWitness) plannerLease(t *testing.T, as http.Handler, words string
 	t.Helper()
 	startBarRun(t, as, goingRunInput{Words: words, Line: "ask"})
 	_, listener := w.server.agentOf(t.Context())
-	t.Cleanup(listener.stopInTest)
+	t.Cleanup(func() { listener.stopInTest() })
 	if _, refusal := listener.hello(t.Context(), agentwire.HelloRequest{Instance: "lease-witness"}); refusal != nil {
 		t.Fatalf("say hello: %v", refusal)
 	}
