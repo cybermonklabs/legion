@@ -746,6 +746,25 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 		if slices.Contains(a, "--neighbour-profile") {
 			write(shapeNeighbourFile, neighbourFile{ScheduleSentShare: 1, ScheduleLowestMinuteShare: 1})
 		}
+		if file := argAfter(a, "--schedule"); file != "" {
+			in, err := readMixSchedule(file)
+			if err != nil {
+				return err
+			}
+			start, err := strconv.Atoi(argAfter(a, "--schedule-start-minute"))
+			if err != nil {
+				return err
+			}
+			window, err := time.ParseDuration(argAfter(a, "--duration"))
+			if err != nil {
+				return err
+			}
+			replay := testReplay(in, start, window)
+			if j.outcome == "flat" {
+				flatten(replay)
+			}
+			write(summaryFileName, map[string]any{"mix": map[string]any{"schedule": replay}})
+		}
 		if j.outcome == "no-growth" {
 			write(campaignHubStoreFile, map[string]any{"streams": []any{}})
 		} else {
@@ -1797,21 +1816,7 @@ func testDryRunStart(start []string) []string {
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
 
-const (
-	testScheduleName      = "schedule-2026-11-30T22.json"
-	testScheduleFullCount = "dispatch://example/comment/full-count"
-)
-
-func testSchedule(busiest int) mixScheduleDocument {
-	d := mixScheduleDocument{Schema: mixScheduleSchema, Hour: time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC),
-		Source: mixScheduleSource{View: "example-view", PagesRead: 1, Lines: 6100, Complete: true}, Counts: make([]int64, 60)}
-	for i := range d.Counts {
-		d.Counts[i] = 100
-	}
-	d.Counts[busiest] = 200
-	d.derive()
-	return d
-}
+const testScheduleFullCount = "dispatch://example/comment/full-count"
 
 var testDryRunSteps = []campaignStep{{Step: "restore", StartedAt: "2026-12-18T06:10:00Z", EndedAt: "2026-12-18T07:40:00Z"},
 	{Step: "multiply", StartedAt: "2026-12-18T07:40:00Z", EndedAt: "2026-12-18T08:05:00Z"}}

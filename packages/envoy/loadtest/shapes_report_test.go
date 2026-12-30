@@ -188,7 +188,7 @@ func TestShapesReportRefusesInputsItCannotDecide(t *testing.T) {
 		"-alone-extra": {runs: []testRun{{shape: "x", c: shapeAlone, regional: 10, measures: passingLines()}}},
 	} {
 		root := t.TempDir()
-		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
+		args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"))
 		if c.extra {
 			args = append(args, "-alone-extra", writeAloneExtra(t, root))
 		}
@@ -199,7 +199,7 @@ func TestShapesReportRefusesInputsItCannotDecide(t *testing.T) {
 			t.Fatalf("err = %v, want a refusal naming %q", err, name)
 		}
 	}
-	if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", t.TempDir(), "-run", "x:shared:/a", "-run", "x:alone:/b"}); err == nil {
+	if err := runShapesReport(append(testReportFlags(t, t.TempDir()), "-out", t.TempDir(), "-run", "x:shared:/a", "-run", "x:alone:/b")); err == nil {
 		t.Fatal("one shape given as shared and as alone was accepted")
 	}
 }
@@ -217,7 +217,7 @@ func TestShapesReportRefusesARunWithoutItsRunRecord(t *testing.T) {
 		root := t.TempDir()
 		arg := writeTestRun(t, root, 0, r)
 		_, dir, _ := strings.Cut(arg, ":"+string(shapeShared)+":")
-		if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", arg}); err == nil || !strings.Contains(err.Error(), dir) {
+		if err := runShapesReport(append(testReportFlags(t, root), "-out", filepath.Join(root, "out"), "-run", arg)); err == nil || !strings.Contains(err.Error(), dir) {
 			t.Fatalf("%s: err = %v, want a refusal naming the run %s", name, err, dir)
 		}
 	}
@@ -1371,7 +1371,7 @@ func TestShapesReportNamesNoneForACaseOnlyWhereItsLastTierFailedOrTheSpecSaysSo(
 	if a := caseOf(t, sum, shapeAlone); a.WhyNone != nil || !slices.Contains(sum.Rerun, "alone-48") {
 		t.Fatalf("alone case %+v, rerun %v, want no none while alone-48 still owes a run", a, sum.Rerun)
 	}
-	if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", t.TempDir(), "-run", "x:shared:/x", "-case-none", "both=spec"}); err == nil || !strings.Contains(err.Error(), "both") {
+	if err := runShapesReport(append(testReportFlags(t, t.TempDir()), "-out", t.TempDir(), "-run", "x:shared:/x", "-case-none", "both=spec")); err == nil || !strings.Contains(err.Error(), "both") {
 		t.Fatalf("err = %v, want a refusal naming both, no case", err)
 	}
 }
@@ -1448,8 +1448,8 @@ func TestShapesReportJudgesAMoveAgainstThePreparedCopysReadyTime(t *testing.T) {
 		t.Errorf("a move ending 33 h after the snapshot: next_dump_routes = %+v, want n4-48 routed: with its clone, patch and prewarm it would start 34.5 h after it, past 34 h", r)
 	}
 	root := t.TempDir()
-	args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-derived", writeDerive(t, root, testDump1, 2*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
-		"-run", writeTestRun(t, root, 0, on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1))}
+	args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"), "-derived", writeDerive(t, root, testDump1, 2*time.Hour, "HYPERDISK_BALANCED", "n4-48"),
+		"-run", writeTestRun(t, root, 0, on(shared("prod-32", 4060, passingLines()), testDump1, testCopy, "first", 1)))
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-derived") {
 		t.Errorf("a move with no run of its shapes and no -prepared: err = %v, want it refused, naming -derived: nothing gives its runs' ready time", err)
 	}
@@ -2002,28 +2002,123 @@ func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShortInAMinute(t *test
 }
 
 func TestShapesReportVoidsARunWhoseReplaySentUnderItsScheduleInAMinute(t *testing.T) {
-	fell := func(r testRun) testRun {
-		return withSchedule(r, "5ca1ab1e", scheduleMinute(36, 2000, 2000), scheduleMinute(37, 2000, 1880), scheduleMinute(38, 2000, 2000))
+	sent := func(r testRun, n int64) testRun {
+		return withReplay(t, r, func(s *mixScheduleRecord) { s.Minutes[37].Sent, s.Minutes[37].Dropped = n, 20000-n })
 	}
-	held := withSchedule(shared("held", 3500, passingLines()), "5ca1ab1e",
-		scheduleMinute(36, 2000, 2000), scheduleMinute(37, 2000, 1920), scheduleMinute(38, 2000, 2000))
-	sum, _ := runShapesReportOn(t, fell(shared("fell-short", 3000, passingLines())), fell(testRun{shape: "fell-alone", c: shapeAlone, regional: 3000, measures: passingLines()}),
-		held, withSchedule(shared("unscheduled", 4000, passingLines()), "5ca1ab1e"))
+	sum, _ := runShapesReportOn(t, sent(shared("fell-short", 3000, passingLines()), 18800), sent(testRun{shape: "fell-alone", c: shapeAlone, regional: 3000, measures: passingLines()}, 18800),
+		sent(shared("held", 3500, passingLines()), 19200))
 	for _, name := range []string{"fell-short", "fell-alone"} {
 		r := shapeNamed(t, sum, name).Runs[0]
 		if !r.Void || r.VoidClass != voidShort || len(r.VoidReasons) != 1 {
 			t.Fatalf("%s: void=%v class=%q reasons=%q, want void as %s alone: its replay sent 0.94 of a minute's schedule", name, r.Void, r.VoidClass, r.VoidReasons, voidShort)
 		}
-		for _, v := range []string{"37", "1880", "2000"} {
+		for _, v := range []string{"37", "18800", "20000"} {
 			if !strings.Contains(r.VoidReasons[0], v) {
-				t.Errorf("%s's void reason %q does not name %s: it names source minute 37, its 1880 sent and 2000 offered", name, r.VoidReasons[0], v)
+				t.Errorf("%s's void reason %q does not name %s: it names source minute 37, its 18800 sent and 20000 offered", name, r.VoidReasons[0], v)
 			}
 		}
 	}
-	for _, name := range []string{"held", "unscheduled"} {
-		if s := shapeNamed(t, sum, name); s.Runs[0].Void || s.CountedPasses != 1 {
-			t.Errorf("%s: void=%v reasons=%q counted passes %d, want a counted pass: no minute of a schedule sent under 0.95 of what it offered", name, s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedPasses)
+	if s := shapeNamed(t, sum, "held"); s.Runs[0].Void || s.CountedPasses != 1 {
+		t.Errorf("held: void=%v reasons=%q counted passes %d, want a counted pass: no minute of a schedule sent under 0.95 of what it offered", s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedPasses)
+	}
+}
+
+func TestShapesReportVoidsARunWhoseReplayWasNotSpreadOverTheHourAsTheCampaignsScheduleIs(t *testing.T) {
+	missed := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
+	busiest := func(planned int64) func(*mixScheduleRecord) {
+		return func(r *mixScheduleRecord) { r.Minutes[46].Offered, r.Minutes[46].Sent = planned, planned }
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*mixScheduleRecord)
+		files  map[string]any
+		lines  []measure
+		class  string
+		says   []string
+	}{
+		{name: "as-scheduled", change: func(*mixScheduleRecord) {}},
+		{name: "within-5-percent", change: busiest(41500)},
+		{name: "over-5-percent", change: busiest(42500), class: voidNotSpread, says: []string{"1 of its 60 minutes", "source minute 46 with 42500 planned", "gives 40082"}},
+		{name: "flat", change: flatten, class: voidNotSpread, says: []string{"source minute 46 with 20333 planned", "gives 39999", testScheduleName}},
+		{name: "flat-over-a-limit", change: flatten, lines: missed, class: voidNotSpread, says: []string{"source minute 46"}},
+		{name: "another-schedule", change: func(r *mixScheduleRecord) { r.Name, r.SHA256 = "schedule-2026-12-01T22.json", "0ddba11" }, class: voidNotSpread,
+			says: []string{"schedule-2026-12-01T22.json", "0ddba11", testScheduleName}},
+		{name: "another-start", change: func(r *mixScheduleRecord) { r.StartMinute = 5 }, class: voidNotSpread, says: []string{"from source minute 5", "from minute 0"}},
+		{name: "a-minute-missing", change: func(r *mixScheduleRecord) { r.Minutes = slices.Delete(r.Minutes, 30, 31) }, class: voidNotSpread,
+			says: []string{"source minute 31 in the place of minute 30"}},
+		{name: "nothing-planned", change: func(r *mixScheduleRecord) {
+			for i := range r.Minutes {
+				r.Minutes[i].Offered, r.Minutes[i].Sent = 0, 0
+			}
+		}, class: voidNotSpread, says: []string{"60 minutes counts no planned request"}},
+		{name: "no-schedule", files: map[string]any{summaryFileName: summary{Mix: &mixRecord{MixSHA256: "5ca1ab1e"}}}, class: voidNotSpread, says: []string{"records no schedule"}},
+		{name: "no-summary", files: map[string]any{summaryFileName: nil}, class: voidNotSpread, says: []string{"records no schedule"}},
+		{name: "planned-as-scheduled-and-sent-flat", change: func(r *mixScheduleRecord) {
+			for i := range r.Minutes {
+				r.Minutes[i].Sent = min(20333, r.Minutes[i].Offered)
+			}
+		}, class: voidShort, says: []string{"source minute 46 with 20333 sent of 40000 offered"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := shared("a", 3000, passingLines())
+			if c.lines != nil {
+				r.measures = c.lines
+			}
+			if r.files = c.files; c.change != nil {
+				r = withReplay(t, r, c.change)
+			}
+			sum, _ := runShapesReportOn(t, r)
+			s := shapeNamed(t, sum, "a")
+			got := s.Runs[0]
+			if c.class == "" {
+				if got.Void || s.CountedPasses != 1 {
+					t.Fatalf("void=%v reasons=%q counted passes %d, want a counted pass", got.Void, got.VoidReasons, s.CountedPasses)
+				}
+				return
+			}
+			if !got.Void || got.VoidClass != c.class || len(got.VoidReasons) != 1 || s.CountedPasses+s.CountedFails != 0 {
+				t.Fatalf("void=%v class=%q reasons=%q counted=%d, want a run void as %s alone that counts for nothing", got.Void, got.VoidClass, got.VoidReasons, s.CountedPasses+s.CountedFails, c.class)
+			}
+			for _, v := range c.says {
+				if !strings.Contains(got.VoidReasons[0], v) {
+					t.Errorf("the void reason %q does not say %q", got.VoidReasons[0], v)
+				}
+			}
+		})
+	}
+}
+
+func TestShapesReportHoldsOnlyATrialOnTheSeedToNoSchedule(t *testing.T) {
+	trial := func(kind string) testRun {
+		r := shared("a", 3000, passingLines())
+		r.files = map[string]any{summaryFileName: nil, shapeRecordFile: map[string]any{"copy_source_kind": kind, "copy_build_started_at": testDump1,
+			"copy_ready_at": testDump1, "run_started_at": "2026-12-01T16:00:00Z"}}
+		return r
+	}
+	report := func(kind string, flags ...string) (shapesSummary, error) {
+		root := t.TempDir()
+		out := filepath.Join(root, "out")
+		args := append([]string{"-out", out, "-alone-extra", writeAloneExtra(t, root)}, dropFlags(runArgs(t, root, []testRun{trial(kind)}), "-schedule", "-schedule-start-minute")...)
+		err := runShapesReport(append(args, flags...))
+		if _, statErr := os.Stat(filepath.Join(out, shapesReportFile)); statErr != nil {
+			return shapesSummary{}, err
 		}
+		return readShapesSummary(t, out), err
+	}
+	rehearsal := []string{"-rehearsal", "a trial of the steps"}
+	sum, _ := report(copySourceSeed, rehearsal...)
+	if s := shapeNamed(t, sum, "a"); s.Runs[0].Void || s.CountedPasses != 1 {
+		t.Errorf("a trial on the seed that sends no hour: void %q, counted passes %d, want a counted pass", s.Runs[0].VoidReasons, s.CountedPasses)
+	}
+	sum, _ = report(copySourceDump, rehearsal...)
+	if r := shapeNamed(t, sum, "a").Runs[0]; !r.Void || r.VoidClass != voidNotSpread || !strings.Contains(strings.Join(r.VoidReasons, ";"), "names no schedule") {
+		t.Errorf("the same trial on a dump's copy: void=%v class=%q reasons=%q, want void as %s", r.Void, r.VoidClass, r.VoidReasons, voidNotSpread)
+	}
+	if _, err := report(copySourceSeed); err == nil || !strings.Contains(err.Error(), "-schedule is required") {
+		t.Errorf("a report that is no rehearsal's and names no schedule answered %v, want a refusal naming -schedule", err)
+	}
+	if err := runShapesReport(append(runArgs(t, t.TempDir(), nil), "-run", "a:shared:/a", "-out", t.TempDir(), "-schedule-start-minute", "60")); err == nil || !strings.Contains(err.Error(), "-schedule-start-minute 60") {
+		t.Errorf("a window that starts at minute 60 of its hour answered %v, want a refusal naming -schedule-start-minute", err)
 	}
 }
 
@@ -2035,7 +2130,7 @@ func TestShapesReportRefusesNeighbourFilesInFieldsTheirWritersDoNotWrite(t *test
 		r := shared("a", 3000, passingLines())
 		r.files = files
 		root := t.TempDir()
-		if err := runShapesReport([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, r)}); err == nil || !strings.Contains(err.Error(), name) {
+		if err := runShapesReport(append(testReportFlags(t, root), "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, r))); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s in made-up fields: err = %v, want it refused, naming it", name, err)
 		}
 	}
@@ -2094,7 +2189,7 @@ func TestShapesReportRefusesAShapeWhoseSettingChangedDuringTheCampaign(t *testin
 	cachedAgain.instance = map[string]any{"dataCacheEnabled": true}
 	for name, runs := range map[string][]testRun{"dispatch_env": {first, changed}, "data cache": {cached, cachedAgain}} {
 		root := t.TempDir()
-		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
+		args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"))
 		var dirs []string
 		for i, r := range runs {
 			arg := writeTestRun(t, root, i, r)
@@ -2118,7 +2213,7 @@ func TestShapesReportTakesEachRunsGaugeAsItsOwnClones(t *testing.T) {
 	ungauged := first
 	ungauged.env = map[string]string{"DISPATCH_MEANING_PREWARM_SESSIONS": "3"}
 	root := t.TempDir()
-	args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out")}
+	args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"))
 	for i, r := range []testRun{first, ungauged} {
 		args = append(args, "-run", writeTestRun(t, root, i, r))
 	}
@@ -2154,8 +2249,8 @@ func TestShapesReportHoldsARunsVerdictUntilItsCopysCheckOnItsDumpPassed(t *testi
 		}, 1},
 	} {
 		root := t.TempDir()
-		args := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, runs[0]), "-run", writeTestRun(t, root, 1, runs[1]),
-			"-run", writeTestRun(t, root, 2, b), "-recall", "copy-aprime=" + writeRecall(t, root, "scratch-b-2", testCommit, true)}
+		args := append(testReportFlags(t, root), "-out", filepath.Join(root, "out"), "-run", writeTestRun(t, root, 0, runs[0]), "-run", writeTestRun(t, root, 1, runs[1]),
+			"-run", writeTestRun(t, root, 2, b), "-recall", "copy-aprime="+writeRecall(t, root, "scratch-b-2", testCommit, true))
 		args = append(args, c.more(root)...)
 		if err := runShapesReport(args); err == nil {
 			t.Fatalf("%s: a shape was named though a's copy's recall check on dump 1 is not in", name)
@@ -2321,8 +2416,9 @@ func TestShapesReportCarriesTheFleetEachRunUsed(t *testing.T) {
 
 func TestShapesReportCarriesEachRunsScheduleAndMixHashAsWritten(t *testing.T) {
 	root := t.TempDir()
-	_, _ = runShapesReportIn(t, root, nil, withSchedule(shared("a", 3000, passingLines()), "5ca1ab1e", scheduleMinute(36, 2000, 1990), scheduleMinute(37, 2400, 2400)),
-		shared("b", 3500, passingLines()))
+	unscheduled := shared("b", 3500, passingLines())
+	unscheduled.files = map[string]any{summaryFileName: nil}
+	_, _ = runShapesReportIn(t, root, nil, withReplay(t, shared("a", 3000, passingLines()), func(s *mixScheduleRecord) { s.Minutes[36].Sent, s.Minutes[36].Dropped = 19900, 100 }), unscheduled)
 	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
 	if err != nil {
 		t.Fatal(err)
@@ -2506,7 +2602,7 @@ func TestShapesReportTakesTheRecallHostAtTheHeadsBuildNeverTheBaseControl(t *tes
 		arg := args[host]
 		out := filepath.Join(root, "out-"+host)
 		recall := writeRecall(t, root, "scratch-"+filepath.Base(arg[strings.LastIndex(arg, ":")+1:]), testCommit, true)
-		err := runShapesReport(append([]string{"-sql-proxy-version", testSQLProxyVersion, "-out", out, "-alone-extra", writeAloneExtra(t, root), "-recall", testCopy + "=" + recall}, runs...))
+		err := runShapesReport(append(append(testReportFlags(t, root), "-out", out, "-alone-extra", writeAloneExtra(t, root), "-recall", testCopy+"="+recall), runs...))
 		if err != nil && strings.Contains(err.Error(), "-recall") {
 			return shapesSummary{}, err
 		}
@@ -2540,8 +2636,8 @@ func TestShapesReportTakesTheRecallHostAtTheHeadsBuildNeverTheBaseControl(t *tes
 			_, dir, _ = strings.Cut(dir, ":")
 			recall := writeRecall(t, root, "scratch-"+filepath.Base(dir), testCommit, true)
 			out := filepath.Join(root, "out")
-			flags := []string{"-sql-proxy-version", testSQLProxyVersion, "-out", out, "-alone-extra", writeAloneExtra(t, root),
-				"-run", arg, "-recall", test.check + "=" + recall}
+			flags := append(testReportFlags(t, root), "-out", out, "-alone-extra", writeAloneExtra(t, root),
+				"-run", arg, "-recall", test.check+"="+recall)
 			if test.shared {
 				flags = append(flags, "-clone-of", "copy-hd="+testCopy)
 			}
@@ -2990,8 +3086,9 @@ func TestShapesReportNamesTopUpRatesOfferedAndSent(t *testing.T) {
 	t.Parallel()
 	top := &mixTopUpRecord{Name: "top-up.json", SHA256: "hash", Source: mixTopUpSource{Day: "2026-12-26", Hour: time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC), Multiple: 10, CountSource: "request-counter"},
 		Routes: []mixTopUpRate{{Method: "GET", Route: "/api/v1/search", MixPerSecond: 3.9, GivenPerSecond: 8.6, PerSecond: 8.6, Offered: 860, Sent: 850}}}
+	in, _ := testCampaignSchedule(t)
 	r := shared("prod-32", 4000, passingLines())
-	r.files = map[string]any{summaryFileName: summary{Mix: &mixRecord{TopUp: top}}}
+	r.files = map[string]any{summaryFileName: summary{Mix: &mixRecord{TopUp: top, Schedule: testReplay(in, 0, time.Hour)}}}
 	sum, err := runShapesReportOn(t, r, r)
 	if err != nil {
 		t.Fatal(err)
@@ -3031,10 +3128,8 @@ func TestScheduleOverFivePercentIsReportedWithoutVoidingTheRun(t *testing.T) {
 		for _, sent := range []int64{104, 106} {
 			t.Run(fmt.Sprintf("%s/%d", source, sent), func(t *testing.T) {
 				r := specRun(t, "prod-32", 4000, passingLines())
-				r.files = map[string]any{}
 				if source == "replay" {
-					r.files[summaryFileName] = map[string]any{"mix": map[string]any{"schedule": mixScheduleRecord{
-						Minutes: []mixScheduleMinute{{Minute: 7, At: winStart, Offered: 100, Sent: sent}}}}}
+					r = withReplay(t, r, func(s *mixScheduleRecord) { s.Minutes[7].Sent = 200 * sent })
 				} else {
 					r.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 1, ScheduleSentShare: 1,
 						ScheduleMinutes: []neighbourScheduleMinute{{Minute: 7, Scheduled: 100, Sent: sent, SentShare: float64(sent) / 100}}}
