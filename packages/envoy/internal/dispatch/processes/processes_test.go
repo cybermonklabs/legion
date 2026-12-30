@@ -686,7 +686,16 @@ func TestAProductionDeregistrationSendsNoTestHookNotice(t *testing.T) {
 	if rowExists(t, database, announced.ID) {
 		t.Fatal("the announced deregistration left its row in the registry")
 	}
-	testwait.Receive(t, "the deregistration wake after the announced deregistration", deregistered)
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, markerChannel); err != nil {
+		t.Fatalf("notify the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker after the announced deregistration", marker)
+	select {
+	case <-deregistered:
+	default:
+		t.Fatalf("the announced registration %s sent no notice on %s at its deregistration, want one: the test hooks wait for it",
+			announced.ID, DeregisteredChannel)
+	}
 }
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
