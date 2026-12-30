@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
@@ -255,6 +255,92 @@ test("the page's plain keys wait while a panel waits for its code, as they do wh
   await user.keyboard("e");
   expect(ran).toEqual(["mod+k", "e"]);
 });
+
+function RowPage() {
+  const [open, setOpen] = useState(false);
+  const row = useRef<HTMLButtonElement>(null);
+  useKeymap("global", [
+    {
+      effect: "moves the reader",
+      id: "open-columns",
+      keys: "o",
+      label: "Open the columns",
+      run: () => setOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "leave-row",
+      inEditable: true,
+      keys: "Escape",
+      label: "Leave the row",
+      run: () => row.current?.blur(),
+    },
+  ]);
+  return (
+    <>
+      <PanelTrigger label="Columns" onOpenChange={setOpen} open={open} returnFocusRef={row}>
+        {() => <button type="button">Status</button>}
+      </PanelTrigger>
+      <button ref={row} type="button">
+        Row
+      </button>
+    </>
+  );
+}
+
+function openRowPage() {
+  render(
+    <KeymapProvider>
+      <RowPage />
+    </KeymapProvider>,
+    { wrapper: MemoryRouter }
+  );
+  return {
+    row: screen.getByRole("button", { name: "Row" }),
+    trigger: screen.getByRole("button", { name: "Columns" }),
+    user: userEvent.setup(),
+  };
+}
+
+test("Escape before the code has come puts the focus back on the row a key opened the panel from", async () => {
+  const { row, trigger, user } = openRowPage();
+  row.focus();
+  await user.keyboard("o");
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(row).toHaveFocus();
+
+  await user.keyboard("{Escape}");
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(row).toHaveFocus();
+
+  await arrives();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(row).toHaveFocus();
+});
+
+for (const [when, ready] of Object.entries({
+  "before its code has come": async () => expect(screen.queryByRole("dialog")).toBeNull(),
+  "once its code has come": async () => {
+    await arrives();
+    expect(screen.getByRole("dialog", { name: "Columns" })).toBeVisible();
+  },
+})) {
+  test(`a held Escape closes the panel ${when} and acts no more, so the focus stays on the row it was opened from`, async () => {
+    const { row, trigger, user } = openRowPage();
+    row.focus();
+    await user.keyboard("{Escape}");
+    expect(row).not.toHaveFocus();
+
+    row.focus();
+    await user.keyboard("o");
+    await ready();
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+
+    await user.keyboard("{Escape>2/}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(row).toHaveFocus();
+  });
+}
 
 function Ring() {
   const [open, setOpen] = useState(false);

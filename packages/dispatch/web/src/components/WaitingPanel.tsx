@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { appKeymap, PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { card } from "../theme/shell-classes";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
@@ -49,9 +49,10 @@ export function WaitingPanel({
   focusOnOpen = true,
   label,
   onOpenChange,
+  returnFocusRef,
 }: Pick<
   PanelPopoverProps,
-  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange"
+  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange" | "returnFocusRef"
 >): ReactNode {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<CSSProperties>();
@@ -98,7 +99,8 @@ export function WaitingPanel({
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      anchorRef.current?.focus();
+      appKeymap.suppressRepeatsFor(event);
+      (returnFocusRef?.current ?? anchorRef.current)?.focus();
       close.current();
     };
     document.addEventListener("click", moveOn, true);
@@ -111,7 +113,7 @@ export function WaitingPanel({
       document.removeEventListener("input", moveOn, true);
       window.removeEventListener("keydown", cancelOnEscape, true);
     };
-  }, [anchorRef, box]);
+  }, [anchorRef, box, returnFocusRef]);
 
   useLayoutEffect(() => {
     if (failure === undefined) return;
