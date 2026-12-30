@@ -124,7 +124,7 @@ func asUnsentWake(err error) *unsentWake {
 }
 
 func privateWakeSubject(project string) string {
-	return contracts.PrivateSubject(project, bus.LegionWakeTopic)
+	return contracts.PrivateSubject(project, contracts.LegionWakeSubject(strings.ToLower(project)))
 }
 
 func wakeSubjects(project wakeProject, list privateAnswer, host bool) ([]string, *unsentWake) {
