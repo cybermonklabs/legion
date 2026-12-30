@@ -7,6 +7,7 @@ import {
 import {
   type AgentStreamPlan,
   type AgentStreamPlanChange,
+  type AgentStreamToolChild,
   type AgentStreamToolResultView,
   capAgentStreamList,
   fitAgentStreamToolCallView,
@@ -63,9 +64,20 @@ export interface AgentStreamToolFrames {
   readonly ended: ReadonlySet<string>;
   readonly calls: WeakMap<object, DescribedCall>;
   readonly results: WeakMap<object, AgentStreamToolResultFields>;
+  readonly children?: ReadonlyMap<string, ReadonlyMap<string, AgentStreamToolChild>>;
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
+
+export function resultChildren(
+  tools: AgentStreamToolFrames | undefined,
+  toolCallId: string
+): Extract<AgentStreamToolResultView, { kind: "subagent" }> | undefined {
+  const children = tools?.children?.get(toolCallId);
+  if (children === undefined || children.size === 0) return undefined;
+  const view = fitAgentStreamToolResultView({ children: [...children.values()], kind: "subagent" });
+  return view?.kind === "subagent" ? view : undefined;
+}
 
 export function callsTool(content: unknown, toolCallId: string): boolean {
   return (
