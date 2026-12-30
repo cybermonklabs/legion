@@ -39,12 +39,22 @@ impl Scratch {
     }
 }
 
+/// Does this with a table of descriptors of its own. The other tests of this process start programs meanwhile, and until such a
+/// one has its own program it holds all that is open here, so that a port which was given back is still taken.
+pub fn apart<T: Send>(does: impl FnOnce() -> T + Send) -> T {
+    let alone = || {
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0, "a table of its own");
+        does()
+    };
+    std::thread::scope(|scope| scope.spawn(alone).join()).unwrap_or_else(|failed| std::panic::resume_unwind(failed))
+}
+
 /// An address that nobody has, and that nobody is given: the kernel picks ports from above these, for the other tests too.
 pub fn free() -> SocketAddr {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let next = |_| 10_000 + (std::process::id() % 256 * 64 + NEXT.fetch_add(1, Relaxed)) % 20_000;
     let is_free = |port: &u16| TcpListener::bind(("0.0.0.0", *port)).is_ok();
-    let port = (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port");
+    let port = apart(|| (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port"));
     ([127, 0, 0, 1], port).into()
 }
 
