@@ -7,7 +7,7 @@ import {
   selectedCardBorder,
 } from "../../../theme/classes";
 import { textMutedOnSurface, textMutedOnSurfaceMuted } from "../../../theme/shell-classes";
-import { ChangeLine, Chip, Parts, Spinner } from "../plan-card/plan-parts";
+import { ChangeLine, Chip, Parts, Spinner } from "../plan-card/PlanCard";
 import { type DiffLine, type RowView, rowView } from "../plan-card/plan-rows";
 import type { ChangePlan, PlanRow } from "../plan-card/run-api";
 import { drewRows, type PagePlan, usePagePlan } from "./page-plan";

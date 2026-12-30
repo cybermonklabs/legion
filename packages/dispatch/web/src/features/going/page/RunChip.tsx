@@ -7,7 +7,7 @@ import {
   surfaceBg,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
-import { MarkIcon, Spinner } from "../plan-card/plan-parts";
+import { MarkIcon, Spinner } from "../plan-card/PlanCard";
 import type { ChipKind } from "./going-words";
 
 function ChipMark({ kind }: { readonly kind: ChipKind }): ReactNode {

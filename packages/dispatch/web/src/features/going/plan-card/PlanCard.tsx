@@ -163,7 +163,7 @@ const MARK_PATHS = {
   waiting: "M8 3.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z",
 } as const;
 
-function MarkIcon({ kind }: { readonly kind: keyof typeof MARK_PATHS }): ReactNode {
+export function MarkIcon({ kind }: { readonly kind: keyof typeof MARK_PATHS }): ReactNode {
   return (
     <svg
       aria-hidden="true"
@@ -180,7 +180,7 @@ function MarkIcon({ kind }: { readonly kind: keyof typeof MARK_PATHS }): ReactNo
   );
 }
 
-function Spinner(): ReactNode {
+export function Spinner(): ReactNode {
   return (
     <svg
       aria-hidden="true"
@@ -232,7 +232,7 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
   }
 }
 
-function Parts({
+export function Parts({
   parts,
   tone,
 }: {
@@ -247,7 +247,7 @@ function Parts({
   ));
 }
 
-function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
+export function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       <span className={textMutedOnSurfaceMuted}>{change.label}</span>
@@ -274,7 +274,7 @@ function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
 
 const BARE_CHIPS: Readonly<Record<string, true>> = { assignee: true, priority: true };
 
-function Chip({ change }: { readonly change: ValueChange }): ReactNode {
+export function Chip({ change }: { readonly change: ValueChange }): ReactNode {
   if (change.field === "labels") return <Parts parts={change.after} />;
   const bare = BARE_CHIPS[change.field] === true;
   return (

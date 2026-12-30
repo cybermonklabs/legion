@@ -9,7 +9,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { RunPhase } from "../plan-card/PlanCard";
-import { Spinner } from "../plan-card/plan-parts";
+import { Spinner } from "../plan-card/PlanCard";
 import {
   approveHeld,
   approveWords,
