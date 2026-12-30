@@ -1,0 +1,14 @@
+# nats-edge-families-deny-dropped: Edge's broad key grant loses its barrier denies.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyGrants
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -217,7 +217,7 @@
+ 	case FamilyGrantDispatch:
+ 		name = "Dispatch"
+ 	case FamilyGrantEdge:
+-		name = "Edge"
++		return p
+ 	}
+ 	if name == "" {
+ 		return p

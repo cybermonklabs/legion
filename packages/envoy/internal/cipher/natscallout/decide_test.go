@@ -308,7 +308,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Owner: natsgrant.DispatchOwner("example-dispatch"), Families: natsgrant.FamilyGrantDispatch, Expires: now.Add(time.Hour), Drawn: true},
 		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Owner: natsgrant.WebhookListenerOwner("example-webhook"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Owner: natsgrant.DaemonOwner(), Expires: now.Add(30 * time.Minute), Drawn: true},
@@ -991,7 +991,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NoError(t, err)
 			want, err := natsgrant.Edge("edge-a", test.projects)
 			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Expires: now.Add(time.Hour), Drawn: true}, decision)
+			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
 			for _, project := range test.projects {
 				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")

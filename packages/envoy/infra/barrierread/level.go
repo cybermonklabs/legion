@@ -18,12 +18,12 @@ import (
 const heldPhase = "held"
 
 type judge struct {
-	rule                 natsversion.HubRule
-	firstDeny, firstRule func(name string) (int, bool)
+	rule                             natsversion.HubRule
+	firstCover, firstDeny, firstRule func(name string) (int, bool)
 }
 
 func currentJudge() judge {
-	return judge{rule: natsversion.CurrentHubRule(), firstDeny: natslevel.FirstDeny, firstRule: natslevel.FirstRule}
+	return judge{rule: natsversion.CurrentHubRule(), firstCover: firstCover, firstDeny: natslevel.FirstDeny, firstRule: natslevel.FirstRule}
 }
 
 // OldClient are the clients of one server, of one kind and with one level tag, that a login service
@@ -113,18 +113,8 @@ func (j judge) neededLevel(in Inputs) (int, error) {
 	return needed, nil
 }
 
-func (j judge) firstCover(subject string) (int, bool) {
-	records := natslevel.Records()
-	first := 0
-	for _, deny := range records[len(records)-1].Denies {
-		if deny.Example || !server.SubjectMatchesFilter(subject, deny.Subject) {
-			continue
-		}
-		if level, recorded := j.firstDeny(deny.Subject); recorded && (first == 0 || level < first) {
-			first = level
-		}
-	}
-	return first, first > 0
+func firstCover(subject string) (int, bool) {
+	return natslevel.FirstCover(func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
 }
 
 func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int) error {

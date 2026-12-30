@@ -1180,9 +1180,11 @@ func fixtureCatchupInputs() Inputs {
 		calls = append(calls, CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 			calls = append(calls,
-				CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
 				CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
 			)
+			if bucket != "envoy_transfers" {
+				calls = append(calls, CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single})
+			}
 		}
 	}
 	for _, durable := range []string{"envoy-catchup", "catchup-retirements"} {

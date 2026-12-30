@@ -19,8 +19,13 @@ const (
 	writerCatchupStore  = "kind:" + KindCatchupStore
 	writerFanout        = "kind:" + KindFanout
 	writerRoleStorage   = "kind:role-storage"
+	writerRoleMove      = "kind:role-move"
+	writerOwner         = "kind:owner"
+	writerEndTool       = "kind:end-tool"
 	writerStoreOperator = "OperatorHeldIn"
 )
+
+const roleCutoffs = "cutoff.>"
 
 var writerHeldOperator = operatorBuilder(OperatorPhaseHeld)
 
@@ -37,15 +42,12 @@ type ProtectedFamily struct {
 	Level   int
 }
 
-// A family's deny covers its capture and can be wider. A hostOnly family is one that listeners and
-// the listener beside Dispatch write, so only the user a host's sessions share is refused it. An
-// unheard family holds a list of a session's rights, so a grant that subscribes to every
-// notification is refused it live too.
+// A family's deny covers its capture and can be wider. An unheard family holds a list of a
+// session's rights, so a grant that subscribes to every notification is refused it live too.
 type protectedFamily struct {
 	ProtectedFamily
-	deny     string
-	hostOnly bool
-	unheard  bool
+	deny    string
+	unheard bool
 }
 
 func protectedFamilies() []protectedFamily {
@@ -55,14 +57,19 @@ func protectedFamilies() []protectedFamily {
 	captured := func(capture, deny string, writers ...string) protectedFamily {
 		return protectedFamily{ProtectedFamily: ProtectedFamily{Capture: capture, Writers: writers}, deny: deny}
 	}
-	listenerWritten := func(pattern string, before, after []string) protectedFamily {
-		return protectedFamily{hostOnly: true, deny: pattern, ProtectedFamily: ProtectedFamily{Capture: pattern, Writers: slices.Concat(before,
-			listenerFamilyBuilders(), after, []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"})}}
+	sessionListenerWritten := func(pattern string, others ...string) protectedFamily {
+		return family(pattern, slices.Concat(others, sessionListenerBuilders(), []string{"static:gke", "static:envoy-hub"})...)
 	}
+	listenerWritten := func(pattern string, others ...string) protectedFamily {
+		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
+	}
+	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
-	return []protectedFamily{
-		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),
+	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)
+	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"
+	rows := []protectedFamily{
+		family(strings.TrimSuffix(native.SessionMailboxPrefix, "session.")+">", writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator, writerRoleMove),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
@@ -79,12 +86,91 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane + "mark.*.*"),
 		family(envoyLane + "ownerwake.>"),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
+		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
+		family(topology.ControlPrefix+"fanout.>", writerFanout),
 		family(bus.KeptSessionPrefix + ">"),
-		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
-		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
-		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
-		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
-		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
+		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
+		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
+		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+		listenerWritten(bus.KeptTopicPrefix+"for.>", writerRoleMove),
+		listenerWritten(bus.KeptRoleForSubjects(">")),
+		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
+		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
+		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
+		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
+		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", edge...),
+		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
+		family(bus.RelayReplyPrefix+">", edge...),
+		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
+		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
+		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
+		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
+		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
+		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
+		refused,
+		family(native.MailboxFencePrefix+">", writerFanout),
+		family(bus.MailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+		family(native.SessionMailboxPrefix+">", writerFanout),
+		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
+		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
+		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
+		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
+		sessionListenerWritten(kvSubjects+"envoy_waiting_items.>", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
+		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleLeasesBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleLeasesBucket+"."+roleCutoffs, writerRoleMove),
+		family(kvSubjects+bus.RoleClaimBucket+"."+roleCutoffs, writerRoleMove),
+		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_outcomes.>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_role_groups.proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_privacy_answer.>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.MarksBucket+".>", writerOwner, writerFanout, writerEndTool, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+native.MarksBucket+"."+native.MarkKindComplete+".*", writerOwner, writerHeldOperator, writerStoreOperator),
+	}
+	for _, keys := range fanoutServiceKeys() {
+		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))
+	}
+	stores := holdMarkedBuckets()
+	for _, row := range rows {
+		bucket, whole := strings.CutSuffix(strings.TrimPrefix(row.deny, kvSubjects), ".>")
+		if whole && strings.HasPrefix(row.deny, kvSubjects) && !strings.Contains(bucket, ".") && !slices.Contains(stores, bucket) {
+			stores = append(stores, bucket)
+		}
+	}
+	for _, bucket := range stores {
+		for _, suffix := range []string{"hold.barrier", "hold.barrier.*"} {
+			key := kvSubjects + bucket + "." + suffix
+			if slices.Contains(RoleLeaseKeys(), key) {
+				continue
+			}
+			rows = append(rows, family(key, writerHeldOperator, writerStoreOperator))
+		}
+	}
+	return rows
+}
+
+// fanoutServiceKeys are the keys of fan-out's store but sign.*, the note that the operator keeps there
+// outside a hold too while each server leads in turn.
+func fanoutServiceKeys() []string {
+	return []string{
+		"newest.>", "behind.>", "place.>", "owner.>", "loss.>", native.MarkKindMail + ".>", native.MarkKindProjects + ".>",
+		bus.FanoutCheckpointKeyPrefix + ">", bus.FanoutReadinessKey,
 	}
 }
 
@@ -98,22 +184,42 @@ func ProtectedFamilies() []ProtectedFamily {
 	return families
 }
 
+// holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
+func holdMarkedBuckets() []string {
+	return append(copiedBuckets(), consumernames.SessionBucket, topology.MergeStateBucket, bus.DPoPProofBucket, bus.LegionAgentBucket,
+		bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+}
+
 type FamilyGrant uint8
 
 const (
 	FamilyGrantNone FamilyGrant = iota
 	FamilyGrantListener
 	FamilyGrantHost
+	FamilyGrantDispatch
+	FamilyGrantEdge
 )
 
-func listenerFamilyBuilders() []string {
-	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+// The listener beside Dispatch, which signs in with Dispatch's grant, serves no session.
+func sessionListenerBuilders() []string {
+	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
 }
 
 // FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
 // still renders these denies.
 func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
-	if grant != FamilyGrantListener && grant != FamilyGrantHost {
+	name := ""
+	switch grant {
+	case FamilyGrantListener:
+		name = "Listener"
+	case FamilyGrantHost:
+		name = "Host"
+	case FamilyGrantDispatch:
+		name = "Dispatch"
+	case FamilyGrantEdge:
+		name = "Edge"
+	}
+	if name == "" {
 		return p
 	}
 	p.PublishDeny = slices.Clone(p.PublishDeny)
@@ -122,7 +228,7 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
 		}
-		if family.hostOnly && grant != FamilyGrantHost || slices.Contains(p.PublishDeny, family.deny) {
+		if slices.Contains(family.Writers, name) || PassesFamily(p, family.deny) {
 			continue
 		}
 		p.PublishDeny = append(p.PublishDeny, family.deny)
@@ -171,7 +277,11 @@ func Builders() []Builder {
 		switch {
 		case name == "Host":
 			family = FamilyGrantHost
-		case slices.Contains(listenerFamilyBuilders(), name):
+		case name == "Dispatch":
+			family = FamilyGrantDispatch
+		case name == "Edge":
+			family = FamilyGrantEdge
+		case slices.Contains(sessionListenerBuilders(), name):
 			family = FamilyGrantListener
 		}
 		builders = append(builders, Builder{Name: name, Grant: FamilyDeny(grant, family)})

@@ -55,6 +55,11 @@ const (
 	IdentityReadinessProbe      = "readiness-probe"
 	IdentityNonWriter           = "non-writer"
 	IdentityRoleMarkerCollector = "role-marker-collector"
+	IdentityRoleMove            = "role-move"
+	IdentitySessionMove         = "session-move"
+	IdentityMarkOwner           = "owner"
+	IdentityEndTool             = "end-tool"
+	IdentityTopology            = "topology"
 )
 
 // Class is how a protected family may cross into the account whose stream captures it.
@@ -321,6 +326,7 @@ var identities = []string{
 	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
+	IdentityRoleMove, IdentitySessionMove, IdentityMarkOwner, IdentityEndTool, IdentityTopology,
 }
 
 func decodeFamilies(raw []byte, into *reviewedData) error {

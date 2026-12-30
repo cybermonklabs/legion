@@ -3,13 +3,13 @@
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -587,6 +587,9 @@
- func KeptRoleCursorSubject(role string) string {
+@@ -686,6 +686,9 @@
  	return KeptCursorPrefix + role
  }
-+
+ 
 +// KeptZZSubject is a kept lane no family row names.
 +func KeptZZSubject(s string) string { return KeptTopicPrefix + "zz." + s }
- 
++
  // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
- // carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
+ // carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no filter built
+ // from the stream's subjects takes and whose records the listener's durable acknowledges

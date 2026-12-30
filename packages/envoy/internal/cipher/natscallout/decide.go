@@ -268,7 +268,11 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 
 func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 	switch kind {
-	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+	case config.NATSDispatch:
+		return natsgrant.FamilyGrantDispatch
+	case config.NATSEdgeListener:
+		return natsgrant.FamilyGrantEdge
+	case config.NATSListener, config.NATSWebhookListener:
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone

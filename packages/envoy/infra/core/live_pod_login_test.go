@@ -181,6 +181,21 @@ func (h *podHub) list(t *testing.T) {
 		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(podStores(t)))
 }
 
+func ownReport(subject string, data []byte) bool {
+	var report contracts.Envelope
+	return subject == bus.LegionWakeTopic && json.Unmarshal(data, &report) == nil && report.Source == "envoy" && report.Topic == subject
+}
+
+func (h *podHub) heard(t *testing.T, what string) *natsgo.Msg {
+	t.Helper()
+	for {
+		message := testwait.Receive(t, what, h.arrivals)
+		if !ownReport(message.Subject, message.Data) {
+			return message
+		}
+	}
+}
+
 func (h *podHub) mark(t *testing.T) {
 	t.Helper()
 	for _, subject := range append(slices.Clone(h.subjects), podClosing) {
@@ -196,7 +211,7 @@ func (h *podHub) mark(t *testing.T) {
 			_, err := h.js.Publish(rigContext(t), subject, []byte(podMark))
 			require.NoError(t, err, subject)
 		}
-		require.Equal(t, podMark, string(testwait.Receive(t, "the administrator to hear its mark on "+subject, h.arrivals).Data))
+		require.Equal(t, podMark, string(h.heard(t, "the administrator to hear its mark on "+subject).Data))
 	}
 }
 
@@ -228,6 +243,11 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 		if info.State.Subjects[subject] > 0 {
 			last, err := stream.GetLastMsgForSubject(rigContext(t), subject)
 			require.NoError(t, err, subject)
+			if subject == bus.LegionWakeTopic {
+				require.True(t, string(last.Data) == podMark || ownReport(subject, last.Data), "the last message on %s: %q", subject, last.Data)
+				stored[subject] = "the mark and the listener's own reports"
+				continue
+			}
 			stored[subject] += fmt.Sprintf(", the last at sequence %d with %q", last.Sequence, last.Data)
 		}
 	}
@@ -399,7 +419,7 @@ func (h *podHub) close(t *testing.T) {
 		require.NoError(t, admin.Publish(podClosing, nil))
 	}
 	for closed := 0; closed < len(h.admins); {
-		message := testwait.Receive(t, "the administrator to hear the closing message of each server", h.arrivals)
+		message := h.heard(t, "the administrator to hear the closing message of each server")
 		if message.Subject == podClosing {
 			closed++
 			continue

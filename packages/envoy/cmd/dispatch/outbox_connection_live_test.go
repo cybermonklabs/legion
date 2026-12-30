@@ -349,7 +349,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			control := row.grant(t, controlling)
 			control.Publish = append(control.Publish, natsgrant.DispatchReplyPrefix(machine)+".>")
 			server := testnats.StartGranted(t,
-				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener))},
+				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantDispatch))},
 				testnats.GrantedUser{Public: sessionKey, Grant: grantOf(row.grant(t, forging))},
 				testnats.GrantedUser{Public: controlKey, Grant: grantOf(control)},
 			)
