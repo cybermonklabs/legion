@@ -736,6 +736,50 @@ filegroup(
 
 # keep
 tool_harness_test(
+    name = "jj_pin_attestation",
+    size = "small",
+    src = ".github/scripts/jj-pin-attestation.sh",
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/scripts/ci-tools.sh",
+        "@jj_pin//:archives",
+        "@jj_pin//:decision.json",
+        "@jj_pin_base//:base",
+    ] + glob(
+        [".github/ci-tools-attestations/**"],
+        allow_empty = True,
+    ),
+    env = {
+        "JJ_PIN_BASE_STATE": "$(rlocationpath @jj_pin_base//:base)",
+        "JJ_PIN_DECISION": "$(rlocationpath @jj_pin//:decision.json)",
+    },
+    tags = ["block-network"],
+    tools = [
+        "gh",
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "jj_pin_attestation_test",
+    size = "small",
+    src = ".github/scripts/jj-pin-attestation.test.sh",
+    data = [
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/jj-pin-attestation.sh",
+        "//bazel/sh:test-lib.sh",
+    ] + glob([".github/scripts/testdata/jj-pin-attestation/**"]),
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_push_test",
     size = "medium",
     timeout = "long",

@@ -1635,6 +1635,16 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
     machine.write_text("#!/bin/sh\nprintf '%s\\n' x86_64\n")
     machine.chmod(0o755)
 
+    class RepositoryShape(yaml.SafeDumper):
+        def increase_indent(self, flow=False, indentless=False):
+            return super().increase_indent(flow, False)
+
+    class Quoted(str):
+        pass
+
+    RepositoryShape.add_representer(
+        Quoted, lambda dumper, value: dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"'))
+
     def manifest(directory, version, digest, origin, *, extra=None, binary=None):
         rows = [
             {"name": name, "version": pinned, "digest": digest, "max_time": 30,
@@ -1646,7 +1656,10 @@ tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
             )
         ]
         rows[-1] = {**(extra or {}), **rows[-1]}
-        (directory / ".github/ci-tools.yaml").write_text(yaml.safe_dump({"tools": rows}, sort_keys=False))
+        rows = [{field: Quoted(value) if isinstance(value, str) else value for field, value in row.items()}
+                for row in rows]
+        (directory / ".github/ci-tools.yaml").write_text(
+            yaml.dump({"tools": rows}, Dumper=RepositoryShape, sort_keys=False))
 
     root = fixture / "workflow"
     selected = root / ".release-source"

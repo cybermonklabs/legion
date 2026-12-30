@@ -246,6 +246,14 @@ ci_tools_archive(
     row = "jj-aarch64",
 )
 
+jj_pin = use_repo_rule("//bazel:jj_pin.bzl", "jj_pin")
+
+jj_pin(
+    name = "jj_pin",
+    base = "@jj_pin_base//:state",
+    ci_tools = "//:.github/ci-tools.yaml",
+)
+
 ci_tools_archive(
     name = "jq_linux_amd64",
     build_file_content = 'exports_files(["jq"])',

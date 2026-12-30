@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":jj_pin_test.bzl", "jj_pin_decision_test")  # keep
 
 exports_files(
     [
@@ -65,6 +66,12 @@ harness_test(
         "change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+)
+
+# keep
+jj_pin_decision_test(
+    name = "jj_pin_decision_test",
+    size = "small",
 )
 
 harness_test(
