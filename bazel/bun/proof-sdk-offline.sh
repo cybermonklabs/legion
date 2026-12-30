@@ -108,7 +108,8 @@ fetch() {
   printf 'Offline SDK fetch: starting the proxy at %ss\n' "$SECONDS" >&2
   start_proxy "$work"
   if ! http_proxy="$proxy" https_proxy="$proxy" curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
-    echo "::error::the proxy refused registry.npmjs.org, so it faults more than the old proof SDK route"
+    echo "::error::registry.npmjs.org could not be reached through the proxy; the proxy's log follows"
+    cat "$log"
     exit 1
   fi
   grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
