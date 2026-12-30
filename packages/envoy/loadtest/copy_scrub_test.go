@@ -848,7 +848,7 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	if !copyServerVocabulary[private] {
 		t.Fatalf("%s is no word of the server's code, so the test names no vocabulary key", private)
 	}
-	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1248,7 +1248,7 @@ func TestAPrivateWritersPhaseAndRoleAreReplacedOneForOne(t *testing.T) {
 				t.Errorf("%s's handoffs hold the phase %q and its events name %v, want the one phase in both", issue, phase, slices.Collect(maps.Keys(images)))
 			}
 			read := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/handoffs/"+phase+"/latest", nil)
-			read.Header.Set("X-Dispatch-User", "alice")
+			read.Header.Set("X-Dispatch-User", copiedWriter(t, database, issue))
 			answer := httptest.NewRecorder()
 			if handler.ServeHTTP(answer, read); answer.Code != http.StatusOK {
 				t.Errorf("GET %s's handoff of the phase %s answered %d: %s", issue, phase, answer.Code, answer.Body.String())
