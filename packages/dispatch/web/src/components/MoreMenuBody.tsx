@@ -2,6 +2,7 @@ import {
   Menu,
   MenuCheckboxItem,
   MenuItem,
+  type MenuItemProps,
   MenuPopup,
   type MenuPopupProps,
   type MenuProps,
@@ -48,11 +49,14 @@ export function MoreMenuItem({
   refusal,
 }: MoreMenuItemProps): ReactNode {
   const held = refusal !== undefined;
-  const own = {
+  const own: Omit<MenuItemProps, "children"> = {
     "aria-describedby": refusal?.id,
     "aria-label": held ? label : undefined,
     disabled: held,
     label,
+    onClickCapture: held
+      ? ({ currentTarget }) => currentTarget.focus({ preventScroll: true })
+      : undefined,
   };
   const press = heldPress(held, onPress).onClick;
   return checked === undefined ? (
@@ -72,9 +76,14 @@ export function MoreMenuItem({
   );
 }
 
+export interface MenuEntry {
+  readonly row: 0 | -1;
+}
+
 export interface MoreMenuBodyProps {
   readonly anchorRef: RefObject<HTMLButtonElement | null>;
   readonly children: ReactNode;
+  readonly entry: MenuEntry;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -82,6 +91,7 @@ export interface MoreMenuBodyProps {
 export function MoreMenuBody({
   anchorRef,
   children,
+  entry,
   label,
   onOpenChange,
 }: MoreMenuBodyProps): ReactNode {
@@ -97,8 +107,8 @@ export function MoreMenuBody({
     }
   );
   useLayoutEffect(() => {
-    itemsIn(popup)[0]?.focus({ preventScroll: true });
-  }, [popup]);
+    itemsIn(popup).at(entry.row)?.focus({ preventScroll: true });
+  }, [entry, popup]);
   const shut = () => {
     if (popup?.contains(document.activeElement)) anchorRef.current?.focus();
     onOpenChange(false);
@@ -117,20 +127,11 @@ export function MoreMenuBody({
     }
     if (key !== "Tab") return;
     event.preventBaseUIHandler();
-    event.preventDefault();
-    const items = itemsIn(menu);
-    const next = items[items.indexOf(target) + (shiftKey ? -1 : 1)];
-    if (next === undefined) shut();
-    else next.focus();
+    if (shiftKey) event.preventDefault();
+    shut();
   };
   return (
-    <Menu
-      highlightItemOnHover={false}
-      loopFocus={false}
-      onOpenChange={change}
-      open
-      restoreFocusTo={() => false}
-    >
+    <Menu highlightItemOnHover={false} onOpenChange={change} open restoreFocusTo={() => false}>
       <MenuPopup
         {...ARM_ON_PRESS}
         align="end"
@@ -143,6 +144,7 @@ export function MoreMenuBody({
         }}
         onKeyDown={onKeyDown}
         ref={setPopup}
+        staysInWindow
       >
         <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
       </MenuPopup>

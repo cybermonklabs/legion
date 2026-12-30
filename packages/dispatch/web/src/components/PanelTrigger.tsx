@@ -72,7 +72,6 @@ export interface PanelTriggerOptions {
   readonly openOnArrow?: boolean;
   readonly panelClassName?: string;
   readonly panelLabel?: string;
-  readonly role?: "menuitem";
   readonly size?: ControlSize;
   readonly stacked?: boolean;
   readonly title?: string;
@@ -99,7 +98,6 @@ export function PanelTrigger({
   openOnArrow = false,
   panelClassName,
   panelLabel,
-  role,
   size = "comfortable",
   stacked = false,
   title,
@@ -152,7 +150,6 @@ export function PanelTrigger({
           }
         : undefined,
     ref: trigger,
-    role,
   } as const;
   return (
     <>

@@ -343,40 +343,6 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   }
 });
 
-function MenuWithPanelItem() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div aria-label="More" role="menu">
-      <PanelTrigger label="Save view" onOpenChange={setOpen} open={open} role="menuitem">
-        {(close) => (
-          <button onClick={close} type="button">
-            Save
-          </button>
-        )}
-      </PanelTrigger>
-    </div>
-  );
-}
-
-test("a trigger given the menuitem role is an item of its menu that opens its panel and takes the reader back", async () => {
-  const user = userEvent.setup();
-  const view = render(<MenuWithPanelItem />);
-  try {
-    const item = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitem", {
-      name: "Save view",
-    });
-    expect(item).toHaveAttribute("aria-haspopup", "dialog");
-    expect(screen.queryByRole("button", { name: "Save view" })).toBeNull();
-    await user.click(item);
-    const panel = screen.getByRole("dialog", { name: "Save view" });
-    await user.click(within(panel).getByRole("button", { name: "Save" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(item).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
-
 function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   return (
     <PanelTrigger

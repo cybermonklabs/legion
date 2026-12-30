@@ -1,11 +1,13 @@
 import { PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type BarActionProps, PanelAction } from "./BarAction";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
-import { armHandOff } from "./focus-place";
+import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
+import type { MenuEntry } from "./MoreMenuBody";
 import type { PanelTriggerAppearance } from "./PanelTrigger";
 import { usePanelParts } from "./panel-parts-store";
 import { WaitingPanel } from "./WaitingPanel";
@@ -31,7 +33,8 @@ export interface MoreMenuProps {
 }
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [entry, setEntry] = useState<MenuEntry | null>(null);
+  const setOpen = (open: boolean) => setEntry(open ? { row: 0 } : null);
   const trigger = useRef<HTMLButtonElement>(null);
   const parts = usePanelParts();
   const close = () => {
@@ -40,14 +43,14 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
   };
   const place = { anchorRef: trigger, label: LABEL, onOpenChange: setOpen };
   let menu: ReactNode = null;
-  if (open && parts === undefined) menu = <WaitingPanel {...place} align="right" />;
-  if (open && parts !== undefined) {
+  if (entry !== null && parts === undefined) menu = <WaitingPanel {...place} align="right" />;
+  if (entry !== null && parts !== undefined) {
     const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
     const appearance: PanelTriggerAppearance = { Item: MorePanelItem, kind: "item" };
     menu = (
-      <MoreMenuBody {...place}>
+      <MoreMenuBody {...place} entry={entry}>
         {display === undefined ? null : (
-          <DisplayMenu {...display} appearance={appearance} role="menuitem" size={size} />
+          <DisplayMenu {...display} appearance={appearance} size={size} />
         )}
         {actions.map((action) => {
           const { checked, label, onPress, panel } = action;
@@ -58,7 +61,6 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
                 appearance={appearance}
                 key={label}
                 panel={panel}
-                role="menuitem"
                 shown={words(action)}
               />
             );
@@ -81,16 +83,23 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       </MoreMenuBody>
     );
   }
+  const openOnArrow = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || inputMethodKey(event)) return;
+    event.preventDefault();
+    armHeldControl(event.currentTarget);
+    setEntry({ row: event.key === "ArrowDown" ? 0 : -1 });
+  };
   return (
     <>
       <ToolbarButton
-        aria-expanded={open}
+        aria-expanded={entry !== null}
         aria-haspopup="menu"
         data-control={CONTROL.moreMenu}
         glyph="dots"
         glyphOnly
         label={LABEL}
-        onClick={open ? close : heldPress(false, () => setOpen(true)).onClick}
+        onClick={entry === null ? heldPress(false, () => setOpen(true)).onClick : close}
+        onKeyDown={openOnArrow}
         ref={trigger}
         size={size}
       />

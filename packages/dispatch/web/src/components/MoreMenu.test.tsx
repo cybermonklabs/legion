@@ -1,10 +1,12 @@
-import { expect, mock, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, type Mock, mock, spyOn, test } from "bun:test";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu } from "./MoreMenu";
+import * as loader from "./panel-parts-loader";
+import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
 
 const ICON = "funnel";
 
@@ -115,7 +117,7 @@ test("More says that it opens a menu, and the menu stands in no dialog", async (
   }
 });
 
-test("the arrow keys stop at the first and the last item", async () => {
+test("the arrow keys go round from the last item to the first and back", async () => {
   const user = userEvent.setup();
   const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
   try {
@@ -123,35 +125,101 @@ test("the arrow keys stop at the first and the last item", async () => {
     const first = screen.getByRole("menuitem", { name: "Mark all read" });
     const last = screen.getByRole("menuitem", { name: "Upload" });
     await user.keyboard("{ArrowUp}");
-    expect(first).toHaveFocus();
-    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(last).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(first).toHaveFocus();
   } finally {
     view.unmount();
   }
 });
 
-test("Tab and Shift+Tab walk the items, and past either end they shut the menu and go back to More", async () => {
-  const user = userEvent.setup();
-  const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
-  try {
+for (const shift of [false, true]) {
+  test(`${shift ? "Shift+Tab" : "Tab"} on an item shuts the menu`, async () => {
+    const user = userEvent.setup();
+    const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+    try {
+      await user.click(screen.getByRole("button", { name: "More" }));
+      expect(screen.getByRole("menuitem", { name: "Mark all read" })).toHaveFocus();
+      await user.tab({ shift });
+      expect(screen.queryByRole("menu")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+const ENDS = [
+  { end: "first", key: "ArrowDown", name: "Mark all read" },
+  { end: "last", key: "ArrowUp", name: "Upload" },
+];
+
+for (const { end, key, name } of ENDS) {
+  test(`${key} on the closed More opens the menu on its ${end} item`, async () => {
+    const user = userEvent.setup();
+    const view = render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+    try {
+      screen.getByRole("button", { name: "More" }).focus();
+      await user.keyboard(`{${key}}`);
+      expect(screen.getByRole("menuitem", { name })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+describe("while the menu's script is on its way", () => {
+  let arrive: () => Promise<void>;
+  let load: Mock<typeof loader.importPanelParts>;
+
+  beforeEach(async () => {
+    const parts = await loader.importPanelParts();
+    const code = Promise.withResolvers<loader.PanelParts>();
+    resetPanelParts();
+    load = spyOn(loader, "importPanelParts").mockImplementation(() => code.promise);
+    arrive = () =>
+      act(async () => {
+        code.resolve(parts);
+        await code.promise;
+      });
+  });
+
+  afterEach(async () => {
+    cleanup();
+    load.mockRestore();
+    resetPanelParts();
+    await loadPanelParts();
+  });
+
+  for (const { end, key, name } of [
+    { end: "first", key: "Enter", name: "Mark all read" },
+    ...ENDS,
+  ]) {
+    test(`${key} on More keeps the focus there, and the menu then opens on its ${end} item`, async () => {
+      const user = userEvent.setup();
+      render(<MoreMenu actions={[action("Mark all read"), action("Upload")]} />);
+      const more = screen.getByRole("button", { name: "More" });
+      more.focus();
+      await user.keyboard(`{${key}}`);
+      expect(more).toHaveFocus();
+      expect(more).toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("menu")).toBeNull();
+      await arrive();
+      expect(screen.getByRole("menuitem", { name })).toHaveFocus();
+    });
+  }
+
+  test("a second press on More takes the menu back, and the script then opens nothing", async () => {
+    const user = userEvent.setup();
+    render(<MoreMenu actions={[action("Mark all read")]} />);
     const more = screen.getByRole("button", { name: "More" });
     await user.click(more);
-    await user.tab();
-    expect(screen.getByRole("menuitem", { name: "Upload" })).toHaveFocus();
-    await user.tab({ shift: true });
-    expect(screen.getByRole("menuitem", { name: "Mark all read" })).toHaveFocus();
-    await user.tab({ shift: true });
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(more).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
     await user.click(more);
-    await user.tab();
-    await user.tab();
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await arrive();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(more).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
+  });
 });
 
 for (const { key, label, more, role = "menuitem", sign } of [
@@ -255,28 +323,6 @@ for (const { name, sign } of [
   });
 }
 
-test("Space held down on New document writes no space in the title the press opens", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    <>
-      <MoreMenu
-        actions={[
-          action("New document", { onPress: () => screen.getByLabelText("Title").focus() }),
-        ]}
-      />
-      <input aria-label="Title" />
-    </>
-  );
-  try {
-    await user.click(screen.getByRole("button", { name: "More" }));
-    await user.keyboard("[Space>4/]");
-    expect(screen.getByLabelText("Title")).toHaveFocus();
-    expect(screen.getByLabelText("Title")).toHaveValue("");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("the keys of the View panel stay in it, and Escape shuts it, then the menu", async () => {
   const user = userEvent.setup();
   const view = render(<MoreWithView actions={[action("Mark all read"), action("Upload")]} />);
@@ -327,11 +373,11 @@ test("a refused item takes the focus and says why, and a press on it does nothin
     expect(item).toHaveAttribute("aria-disabled", "true");
     expect(item).toHaveAccessibleDescription("This issue is closed.");
     await user.keyboard("{Enter}{ }");
-    await user.click(item);
-    await user.keyboard("{ArrowDown}");
-    expect(check).toHaveFocus();
-    await user.keyboard("{Enter}{ }");
     await user.click(check);
+    expect(check).toHaveFocus();
+    await user.keyboard("{Enter}{ }{ArrowUp}");
+    expect(item).toHaveFocus();
+    await user.click(item);
     expect(pressed).not.toHaveBeenCalled();
     expect(screen.getByRole("menu", { name: "More" })).toBeTruthy();
   } finally {

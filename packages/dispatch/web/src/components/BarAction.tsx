@@ -25,14 +25,12 @@ export function PanelAction({
   action: { label, onPress, refusal },
   appearance,
   panel,
-  role,
   shown,
   size,
 }: {
   readonly action: BarActionProps;
   readonly appearance: PanelTriggerAppearance;
   readonly panel: ViewPanelProps["children"];
-  readonly role?: ViewPanelProps["role"];
   readonly shown: ReactNode;
   readonly size?: ControlSize;
 }): ReactNode {
@@ -48,7 +46,6 @@ export function PanelAction({
         setOpen(next);
       }}
       open={open}
-      role={role}
       size={size}
       title={label}
       tooltip={refusal?.words}
