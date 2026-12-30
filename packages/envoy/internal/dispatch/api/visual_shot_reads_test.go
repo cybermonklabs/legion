@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -244,7 +245,7 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(cookie)
-	request.Header.Set(displayTreesHeader, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	testwait.Returns(t, "the work the read of "+target+" detached to end", served.detached.Wait)

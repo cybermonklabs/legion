@@ -17,10 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -205,28 +208,6 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.updateAgentTokenScopesFrom(w, r, actor, v2Body[updateAgentTokenScopesInput](r))
 }
 
-type myAnswersV2Query struct {
-	pageQuery
-}
-
-func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
-	}
-	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
-}
-
 type markV2 struct {
 	Kind          string    `json:"kind" enum:"issue,agent,document,thread,message,ask"`
 	ID            string    `json:"id"`
@@ -353,7 +334,7 @@ func textMarkKind(kind string) bool {
 
 func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.requireHeldV2(w, r, id, "thread", `
-		select exists (select 1 from asks where id = $1)
+		select exists (select 1 from `+askrows.Judged(askrows.ID)+` a where a.id = $1)
 		    or exists (select 1 from comments where id = $1 and ask_id is null and reply_to is null)
 		    or exists (select 1 from messages where id = $1 and in_reply_to is null)
 	`, errorf(apicode.ThreadNotFound, "no ask, root comment or root message has the id %s", id))
@@ -372,7 +353,14 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "message":
 		return s.requireMessageV2(w, r, id)
 	case "ask":
-		return s.requireAskV2(w, r, id)
+		held, err := s.askReads().Held(r.Context(), id)
+		if err == nil && !held {
+			err = askroutes.NoAsk(id)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+		return err == nil
 	}
 	writeError(w, r, apicode.InvalidKind, "kind must be one of "+strings.Join(slices.Sorted(maps.Keys(markArms)), ", "))
 	return false
@@ -397,22 +385,22 @@ func agentMark(session string, state userAgentState) markV2 {
 }
 
 func storedDocumentMark(id string, version int, readAt time.Time) markV2 {
-	return markV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(timestampValue(readAt))}
+	return markV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(apiform.Timestamp(readAt))}
 }
 
 func storedThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, version int64) markV2 {
 	return markV2{
-		Kind: "thread", ID: id, ReadThrough: new(timestampValue(readThrough)),
-		Dismissed: new(dismissedAt != nil), DismissedAt: timestampPtr(dismissedAt), Version: &version,
+		Kind: "thread", ID: id, ReadThrough: new(apiform.Timestamp(readThrough)),
+		Dismissed: new(dismissedAt != nil), DismissedAt: apiform.TimestampPtr(dismissedAt), Version: &version,
 	}
 }
 
 func storedMessageMark(id string, dismissedAt time.Time) markV2 {
-	return markV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(timestampValue(dismissedAt))}
+	return markV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(apiform.Timestamp(dismissedAt))}
 }
 
 func storedAskMark(id string, snoozedUntil time.Time) markV2 {
-	return markV2{Kind: "ask", ID: id, SnoozedUntil: new(timestampValue(snoozedUntil))}
+	return markV2{Kind: "ask", ID: id, SnoozedUntil: new(apiform.Timestamp(snoozedUntil))}
 }
 
 func defaultMark(kind, id string) markV2 {
@@ -437,8 +425,8 @@ const (
 		where login = $1 and thread_id::text = $2`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
 		where login = $1 and message_id::text = $2`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ask_id::text = $2`
+	askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+		where s.login = $1 and s.ask_id::text = $2`
 )
 
 func (s *server) marksOf(ctx context.Context, actor model.Actor, kind, id string) ([]markV2, error) {
@@ -549,7 +537,7 @@ var marksPageSpecs = func() map[string]marksPageSpec {
 		"document": {table: "user_document_reads", idColumn: "artifact_id"},
 		"thread":   {table: "user_threads", idColumn: "thread_id"},
 		"message":  {table: "user_agent_thread_dismissed", idColumn: "message_id"},
-		"ask":      {table: "user_ask_snooze", idColumn: "ask_id"},
+		"ask":      {table: askrows.SnoozedUnchecked, idColumn: "ask_id"},
 	}
 	specs := make(map[string]marksPageSpec, len(markKinds))
 	for index, kind := range markKinds {
@@ -861,10 +849,10 @@ func scanMarksPageRow(rows pgx.Rows) (total int, mark markV2, ok bool, err error
 		return total, issueMark(*id, state), true, nil
 	case "agent":
 		state := userAgentState{
-			ClearedBefore: timestampPtr(clearedBefore),
-			ReadThrough:   timestampPtr(readThrough),
+			ClearedBefore: apiform.TimestampPtr(clearedBefore),
+			ReadThrough:   apiform.TimestampPtr(readThrough),
 			UnreadReplies: *unreadReplies,
-			PinnedAt:      timestampPtr(pinnedAt),
+			PinnedAt:      apiform.TimestampPtr(pinnedAt),
 		}
 		return total, agentMark(*id, state), true, nil
 	case "document":
@@ -1110,7 +1098,7 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	}
 	var documents, asks []string
 	for _, write := range writes {
-		canonical, ok := postgresUUID(write.id)
+		canonical, ok := access.CanonicalID(write.id)
 		switch {
 		case !ok:
 		case write.kind == "document":
@@ -1248,14 +1236,11 @@ func lockMarkThreads(
 	return held, read.agentRoots, nil
 }
 
-const markProjects = `
+var markProjects = `
 	select project_key from (
 		select project_key from issues where key = any($1::text[])
 		union
-		select coalesce(i.project_key, ar.project_key)
-		from asks a
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
+		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
 		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
@@ -1297,7 +1282,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		if input.PinnedItems != nil {
-			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
+			apiform.WarnLoneCR(r.Context(), "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
@@ -1423,7 +1408,7 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 	}
 	if string(input.SnoozedUntil) == "null" {
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			event, err := s.unsnoozeAskIn(ctx, tx, actor, id)
+			_, event, err := s.askUses().SnoozeIn(ctx, tx, id, nil, actor)
 			changed, events := markEvents(event)
 			return changed, events, err
 		}, true
@@ -1439,7 +1424,7 @@ func (s *server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		_, event, err := s.snoozeAskIn(ctx, tx, actor, id, until)
+		_, event, err := s.askUses().SnoozeIn(ctx, tx, id, &until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true

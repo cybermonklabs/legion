@@ -45,7 +45,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
     Otherwise an older result can replace a newer one.
 
-  - A new decision for whom a question waits: does it use `AskedOfPersonExpression` (`internal/dispatch/inbox/inboxsql/asks.go`)?
+  - A new decision for whom a question waits: does it read `askrows.Person`, or `askrows.AskedOfPersonExpression` where the statement joins the issue and the project itself (`internal/dispatch/asks/rows`)?
     Otherwise the question can be missing from the right person's Inbox.
 
   - A saved approval: does it go through `queueReview` (`internal/dispatch/docs/approval_review.go`)?

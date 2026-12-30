@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -291,12 +292,12 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 				legion: collaboratorLegion{
 					Role:      role,
 					RoleToken: token,
-					StartedAt: timestampValue(holder.first()),
+					StartedAt: apiform.Timestamp(holder.first()),
 				},
 			}
 			if index+1 < len(holders) && !holder.current {
 				next := &holders[index+1]
-				replacedAt := timestampValue(next.takenAfter(holder.newest()))
+				replacedAt := apiform.Timestamp(next.takenAfter(holder.newest()))
 				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.session, &replacedAt
 			}
 			agents = append(agents, agent)
@@ -365,7 +366,7 @@ func newCollaboratorAgent(id string, tally *collaboratorTally) collaboratorAgent
 		Kind:      "session",
 		SessionID: id,
 		Reasons:   tally.reasonNames(),
-		LastAt:    timestampPtr(tally.lastAt),
+		LastAt:    apiform.TimestampPtr(tally.lastAt),
 	}
 }
 
@@ -390,7 +391,7 @@ func collaboratorPeople(people map[string]*collaboratorTally) []collaboratorPers
 			Kind:    "user",
 			Login:   login,
 			Reasons: people[login].reasonNames(),
-			LastAt:  timestampPtr(people[login].lastAt),
+			LastAt:  apiform.TimestampPtr(people[login].lastAt),
 		})
 	}
 	return rows

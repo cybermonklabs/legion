@@ -711,7 +711,7 @@ func projectionAskRows() []projectionRow {
 			},
 		},
 		{
-			name: "the asked-of write (api/ask_asked_of.go)",
+			name: "the asked-of write (asks/handto.go)",
 			write: func(t *testing.T, rig *projectionRig) {
 				handAskOn(t, rig.handler, rig.askerAsks[0], "bob", "alice")
 			},
@@ -726,7 +726,7 @@ func projectionAskRows() []projectionRow {
 			},
 		},
 		{
-			name: "the decided-wording restoration's write of an ask's wording (docs/decided_wording.go)",
+			name: "a write of an ask's wording by SQL, as the release before restores a decided wording",
 			write: func(t *testing.T, rig *projectionRig) {
 				if tag, err := rig.database.Pool.Exec(ctx, frozenAskWording, rig.askerAsks[0], "The decided wording?", []byte(`[]`), false, "high"); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("restore the decided wording: %d rows, %v", tag.RowsAffected(), err)
@@ -734,10 +734,10 @@ func projectionAskRows() []projectionRow {
 			},
 		},
 		{
-			name: "the graph census' backfill, which marks every ask row of the release before (graphcensus.BackfillAsks)",
+			name: "the graph census' backfill of the objects of the release before (graphcensus.BackfillObjects)",
 			write: func(t *testing.T, rig *projectionRig) {
-				if _, err := graphcensus.BackfillAsks(ctx, rig.database); err != nil {
-					t.Fatalf("backfill the asks' nodes: %v", err)
+				if _, err := graphcensus.BackfillObjects(ctx, rig.database); err != nil {
+					t.Fatalf("backfill the objects' nodes: %v", err)
 				}
 			},
 		},

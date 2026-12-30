@@ -183,7 +183,7 @@ func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeB
 
 func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
 	own, effective := rank.Ranked.Own, rank.Ranked.Effective
-	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewer.Reads(effective.Project) {
 		return nil
 	}
 	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {

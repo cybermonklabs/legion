@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestServedOpenAPIDocument(t *testing.T) {
@@ -458,7 +459,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 						if path != OpenAPIV2Path && !bytes.Equal(response.Body.Bytes(), content) {
 							t.Errorf("%s did not receive the uploaded bytes", credential.name)
 						}
-						for _, field := range []string{"Authorization", "Cookie", "Accept-Encoding", displayTreesHeader} {
+						for _, field := range []string{"Authorization", "Cookie", "Accept-Encoding", texttrees.Header} {
 							if !strings.Contains(strings.ToLower(strings.Join(response.Header().Values("Vary"), ",")), strings.ToLower(field)) {
 								t.Errorf("%s: Vary %q omits %s", credential.name, response.Header().Values("Vary"), field)
 							}

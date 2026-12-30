@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -326,8 +327,10 @@ func (*heldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return ctx
 }
 
+var heldInboxStatement = askStatementFor(asks.Reader{Snoozes: "alice"}, asks.Waiting(nil, "", nil, false))
+
 func (h *heldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if (data.SQL == inboxRowsQuery(false) || data.SQL == askSnapshotV2Query) && h.armed.CompareAndSwap(true, false) {
+	if (data.SQL == heldInboxStatement || data.SQL == asks.SnapshotTime) && h.armed.CompareAndSwap(true, false) {
 		h.act()
 	}
 }

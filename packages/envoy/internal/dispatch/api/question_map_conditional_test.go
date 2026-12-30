@@ -928,7 +928,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		msg := uuid.NewString()
 		seedExec(t, db, "msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, msg, issue.Key)
 
-		res := pauseDuringRead(t, &harness.hooks.afterScope, "alice", "message", msg, func() {
+		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "message", msg, func() {
 			qmInsertVersion(t, db, issue.PrimaryArtifactID, "# V2\n\n"+questionBlockText("q1", "Q1?")+"\n"+questionBlockText("q2", "Q2?"))
 		})
 		if res.Code != http.StatusOK {
@@ -957,7 +957,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 			}
 			refKey := qmArtifactRefKey(t, db, issue.PrimaryArtifactID)
 
-			res := pauseDuringRead(t, &harness.hooks.afterScope, "bob", kind, srcID, func() {
+			res := pauseDuringRead(t, &harness.hooks.AfterScope, "bob", kind, srcID, func() {
 				qmSetNodeVisibility(t, db, graphstore.KindArtifact, refKey, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 			})
 			if res.Code != http.StatusOK {
@@ -980,7 +980,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		child := uuid.NewString()
 		seedExec(t, db, "child", `insert into comments (id, issue_key, author, body, reply_to) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'ch', $3::uuid)`, child, issue.Key, rootSpec)
 
-		res := pauseDuringRead(t, &harness.hooks.afterScope, "alice", "comment", child, func() {
+		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "comment", child, func() {
 			seedExec(t, db, "reparent child", `update comments set reply_to = $1::uuid where id = $2::uuid`, rootOther, child)
 		})
 		if res.Code != http.StatusOK {
@@ -1003,7 +1003,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		msg := uuid.NewString()
 		seedExec(t, db, "msg on issue", `insert into comments (id, issue_key, author, body, anchor) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c', jsonb_build_object('artifact_id', $3::text))`, msg, issue.Key, copyDoc)
 
-		res := pauseDuringRead(t, &harness.hooks.beforeCopy, "alice", "comment", msg, func() {
+		res := pauseDuringRead(t, &harness.hooks.BeforeCopy, "alice", "comment", msg, func() {
 			if r := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsk+"/answer", map[string]any{
 				"text": "Done.", "expected_edited_at": readBlockAsk(t, handler, srcAsk).EditedAt,
 			}, "alice"); r.Code != http.StatusOK {
@@ -1028,7 +1028,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		ownAsk := uuid.NewString()
 		seedExec(t, db, "ownAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Own?', $3::uuid, 'oq2')`, ownAsk, issue.Key, copyDoc)
 
-		res := pauseDuringRead(t, &harness.hooks.beforeCopySnapshot, "alice", "artifact", copyDoc, func() {
+		res := pauseDuringRead(t, &harness.hooks.BeforeCopySnapshot, "alice", "artifact", copyDoc, func() {
 			qmInsertVersion(t, db, copyDoc, "# V2\n\n"+questionBlockText("cq1", "Src?")+"\n"+questionBlockText("oq2", "Own?"))
 		})
 		if res.Code != http.StatusOK {
@@ -1054,7 +1054,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		seedExec(t, db, "cmt", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c')`, cmt, issue.Key)
 
 		var secondRes *httptest.ResponseRecorder
-		oldRes := pauseDuringRead(t, &harness.hooks.afterScope, "alice", "comment", cmt, func() {
+		oldRes := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "comment", cmt, func() {
 			seedExec(t, db, "rewrite markdown at same version number", `
 				update artifact_versions set markdown = $1
 				where artifact_id = $2::uuid and number = $3

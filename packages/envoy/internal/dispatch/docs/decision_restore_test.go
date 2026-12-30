@@ -1769,7 +1769,7 @@ func (issue *restoreIssue) answerArmingCopies(document, blockID, text string) (s
 	change.Who, change.At = alice, at
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		answered, err := asks.Settle(ctx, tx, ask.ID, change)
+		answered, err := asks.SettleAtOnce(ctx, tx, ask.ID, change)
 		if err != nil {
 			return err
 		}

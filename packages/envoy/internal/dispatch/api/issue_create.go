@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -29,7 +31,7 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. An integer 0..3 → its
 // value. Anything else → 400 INVALID_PRIORITY.
 func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err error) {
-	return decodeTriState(raw, nil, func(raw json.RawMessage) (*int, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*int, error) {
 		var value int
 		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
 			return nil, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
@@ -620,7 +622,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
+		advice.DocumentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
@@ -649,7 +651,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
-	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
+	WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -890,7 +892,7 @@ func (s *server) respondWithExistingExternalIssue(
 		record:  true,
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
+	WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
 }
 
 func isUniqueViolation(err error) bool {

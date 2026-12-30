@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func treesRequest(t *testing.T, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
@@ -688,15 +689,15 @@ func commentsToFill() []model.Comment {
 	return comments
 }
 
-func builtShapedComments(comments []model.Comment, trees bool) []shapedComment {
-	reader := builtDisplayTrees(trees)
-	reads := shapedComments(comments, reader)
-	reader.resolve()
+func builtShapedComments(comments []model.Comment, trees bool) []displaymodel.ShapedComment {
+	reader := texttrees.Built(trees)
+	reads := texttrees.ShapedComments(comments, reader)
+	reader.Resolve()
 	return reads
 }
 
 // The parallel reading answers exactly what reading each text where it stands answered: the same
-// trees, each against its own row, in the order the rows came in (buildDisplayTrees).
+// trees, each against its own row, in the order the rows came in (texttrees.buildEach).
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
@@ -717,12 +718,12 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 
 // Several readers of one list at once are answered the same trees: each reader's goroutines
 // write only their own text's slot, and one text is built once however many readers want it
-// (displayTreeBuilds). Run under -race, this is the check that the reading is safe.
+// (texttrees.latestBuilds). Run under -race, this is the check that the reading is safe.
 func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
 	want := builtShapedComments(comments, true)
-	answers := make([][]shapedComment, 8)
+	answers := make([][]displaymodel.ShapedComment, 8)
 	var readers sync.WaitGroup
 	for reader := range answers {
 		readers.Add(1)

@@ -15,11 +15,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -99,9 +102,9 @@ type commentReadV2Query struct {
 }
 
 type commentReadV2 struct {
-	shapedComment
-	Replies []shapedComment          `json:"replies"`
-	Blocks  *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	displaymodel.ShapedComment
+	Replies []displaymodel.ShapedComment `json:"replies"`
+	Blocks  *displaymodel.ItemBlocks     `json:"blocks,omitempty"`
 }
 
 type commentStateInput struct {
@@ -222,7 +225,7 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 }
 
 func (s *server) heldV2(r *http.Request, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || hidesID(r.Context(), id) {
+	if _, err := uuid.Parse(id); err != nil || access.HidesID(r.Context(), id) {
 		return false, nil
 	}
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
@@ -278,13 +281,13 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	}
 	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
 	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
-		trees: wantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -345,11 +348,11 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 	for index, entry := range read.Entries {
 		items[index] = postCorrectionV2{ID: entry.id, postHistoryEntry: entry}
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range items {
-		reader.body(&items[index].BodyTree, items[index].Body)
+		reader.Body(&items[index].BodyTree, items[index].Body)
 	}
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, postCorrectionsV2{
 		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, page: newPage(items, tally.total, query.pageQuery),
 	})
@@ -415,14 +418,14 @@ func commentStateOf(comment model.Comment) string {
 	return "resolved"
 }
 
-func commentStateSetter(comment model.Comment) putSetter {
+func commentStateSetter(comment model.Comment) apiform.Setter {
 	switch {
 	case !comment.Resolved:
-		return noSetterRecorded
+		return apiform.NoSetterRecorded
 	case comment.ResolvedBy == nil:
-		return setBy("")
+		return apiform.SetBy("")
 	}
-	return setBy(actorIdentity(*comment.ResolvedBy))
+	return apiform.SetBy(apiform.IdentityOf(*comment.ResolvedBy))
 }
 
 func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
@@ -432,24 +435,24 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
+	var unchanged func(current string, setter apiform.Setter) bool
 	var state string
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
 		state = body.State
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
+		unchanged = func(current string, setter apiform.Setter) bool {
 			present := body
 			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
+			return apiform.ChangesNothing(body, present, setter, apiform.IdentityOf(actor))
 		}
 	case commentStateInput:
 		state = body.State
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
+		unchanged = func(current string, setter apiform.Setter) bool {
 			present := body
 			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
+			return apiform.ChangesNothing(body, present, setter, apiform.IdentityOf(actor))
 		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
@@ -470,9 +473,9 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
 		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
-		shaped := newShapedComment(comment, wantsDisplayTrees(r))
+		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if state == "accepted" {
-			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
+			WriteJSON(w, http.StatusOK, acceptedComment{ShapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
@@ -525,7 +528,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
 	if answerNotModified(w, r, etag) {
 		return
@@ -540,8 +543,8 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedComments(listed.Items, reader)
-	reader.resolve()
+	reads := texttrees.ShapedComments(listed.Items, reader)
+	reader.Resolve()
 	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -718,11 +721,11 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		present := body
 		present.State = "accepted"
-		accepter := setBy("")
+		accepter := apiform.SetBy("")
 		if attemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = setBy(actorIdentity(actor))
+			accepter = apiform.SetBy(apiform.IdentityOf(actor))
 		}
-		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
+		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
 			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}
@@ -769,7 +772,7 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
+	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -803,7 +806,7 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[agentMessagesV2Query](r)
-	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, wantsDisplayTrees(r))
+	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -838,7 +841,7 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), wantsDisplayTrees(r), query.Limit, query.Offset)
+	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -923,8 +926,8 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if withBody && wantsDisplayTrees(r) {
-		shapeBuilt(true, func(reader *displayTreeReader) {
+	if withBody && texttrees.Wanted(r) {
+		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
 				shapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}

@@ -22,38 +22,25 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type pageQuery struct {
-	Limit  int `query:"limit"`
-	Offset int `query:"offset"`
-}
+type pageQuery = routing.PageQuery
 
 const (
 	DefaultListLimit = 50
 	MaxListLimit     = 200
 )
 
-type QueryFilter[T any] struct {
-	Set   bool
-	None  bool
-	Value T
-}
+type QueryFilter[T any] = routing.QueryFilter[T]
 
 const QueryNone = "none"
-
-func (filter *QueryFilter[T]) FilterParts() (set, none *bool, value reflect.Value) {
-	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
-}
 
 type queryFilterParts interface {
 	FilterParts() (set, none *bool, value reflect.Value)
 }
 
-type QuerySort struct {
-	Field      string
-	Descending bool
-}
+type QuerySort = routing.QuerySort
 
 const uploadFilePart = "file"
 
@@ -189,7 +176,7 @@ type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
 	query    QuerySchema
-	tooLarge *apiError
+	tooLarge *apicode.Refused
 }
 
 var (
@@ -952,7 +939,7 @@ func PatternNames(pattern, name string) bool {
 	return slices.Contains(PatternWildcards(pattern), name)
 }
 
-func jsonContentTypeRefusal(r *http.Request) *apiError {
+func jsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || (contentType != "application/json" && !strings.HasSuffix(contentType, "+json")) {
 		return errorf(apicode.JSONContentType, "JSON mutations require Content-Type application/json")

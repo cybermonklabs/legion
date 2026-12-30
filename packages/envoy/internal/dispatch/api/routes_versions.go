@@ -142,11 +142,11 @@ var (
 	fileRoundTripBodyLimit     = bodyLimitOf(fileRoundTripLimit, errFileRoundTripTooLarge)
 )
 
-func bodyLimitOf(bytes int64, tooLarge *apiError) BodyLimit {
-	return BodyLimit{Bytes: bytes, Code: tooLarge.code, Message: tooLarge.message}
+func bodyLimitOf(bytes int64, tooLarge *apicode.Refused) BodyLimit {
+	return BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
 }
 
-func bodyLimitRefusal(limit BodyLimit) *apiError {
+func bodyLimitRefusal(limit BodyLimit) *apicode.Refused {
 	switch {
 	case limit.Code.IsZero():
 		return nil
@@ -245,6 +245,8 @@ type routeRow struct {
 	PublisherReads      bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
+	SendsOnLaterPost    bool
+	OutsideTeam         OutsideTeam
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -342,7 +344,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":

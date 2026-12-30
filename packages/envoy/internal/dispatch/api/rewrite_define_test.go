@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -389,13 +392,13 @@ func (rig *rewriteRig) ask(question string, options ...map[string]string) string
 	}](rig.t, response).ID
 }
 
-func (rig *rewriteRig) rewrite(id string) askRewriteAnswer {
+func (rig *rewriteRig) rewrite(id string) askroutes.AskRewriteAnswer {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 	if response.Code != http.StatusAccepted {
 		rig.t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 	}
-	return decodeBody[askRewriteAnswer](rig.t, response)
+	return decodeBody[askroutes.AskRewriteAnswer](rig.t, response)
 }
 
 func (rig *rewriteRig) waitRewrite(id, state string) string {
@@ -732,17 +735,17 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	id := rig.ask(rewriteQuestion)
-	press := func() (askRewriteAnswer, *model.WriteRecipients) {
+	press := func() (askroutes.AskRewriteAnswer, *model.WriteRecipients) {
 		t.Helper()
 		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 		if response.Code != http.StatusAccepted {
 			t.Fatalf("alice's Rewrite of %s: %d %s", id, response.Code, response.Body.String())
 		}
-		return decodeBody[askRewriteAnswer](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+		return decodeBody[askroutes.AskRewriteAnswer](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
 	}
 	first, recipients := press()
 	if !first.Started {
@@ -940,6 +943,48 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 	if refines != 1 {
 		t.Fatalf("the ask holds %d refines, want the new run's alone", refines)
+	}
+}
+
+// A run whose heartbeat lapsed counts as stopped, so a second press starts a new run. When the first
+// run's model answers after that, while the new run is still rewriting, its words do not reach the
+// ask: the new run's alone do.
+// If this test fails because it is brittle, delete it.
+func TestARunThatANewerRunReplacedDoesNotWriteItsWords(t *testing.T) {
+	t.Parallel()
+	const late = "Ship the reviewer?\nThe held ask's test fails on its first call; wait for a fix or ship it today."
+	firstHold, releaseFirst := heldReply(t)
+	secondHold, releaseSecond := heldReply(t)
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{logger: logger, rules: []modeltest.Rule{
+		{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Hold: firstHold, Text: rewriteJSON(t, late, false,
+			option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))}},
+		{Contains: rewriteMarker, Reply: modeltest.Reply{Hold: secondHold, Text: keptRewrite(t)}},
+	}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	first := rig.runRow(id).run
+	pollUntil(t, 20*time.Second, "the first run's model call", func() bool { return len(rig.rewriteRequests()) == 1 })
+	pollUntil(t, 20*time.Second, "a press that starts a second run", func() bool {
+		rig.ageHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
+		return rig.rewrite(id).Started
+	})
+	pollUntil(t, 20*time.Second, "the second run's model call", func() bool { return len(rig.rewriteRequests()) == 2 })
+
+	releaseFirst()
+	if record := awaitRunRecord(t, logged, first); record["outcome"] != "not_applied" {
+		t.Fatalf("the replaced run's record is %v, want its words not applied", record)
+	}
+	if got := rig.question(id); got != rewriteQuestion {
+		t.Fatalf("the ask asks %q after the replaced run ended, want the agent's %q", got, rewriteQuestion)
+	}
+	if row := rig.runRow(id); row.run == first || row.state != model.RewriteRewriting {
+		t.Fatalf("the ask's run is %s, %s, want the second one still rewriting", row.run, row.state)
+	}
+	releaseSecond()
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if got := rig.question(id); got != rewriteBody {
+		t.Fatalf("the ask asks %q, want the second run's %q", got, rewriteBody)
 	}
 }
 
@@ -1303,6 +1348,47 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	}
 }
 
+func TestAnOpenPageHearsOfTheWordsOfARewrite(t *testing.T) {
+	t.Parallel()
+	hold, release := heldReply(t)
+	rig := newRewriteRig(t, []string{"btw"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Hold: hold, Text: keptRewrite(t)}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	published, unsubscribe := rig.served.deps.Events.Subscribe()
+	defer unsubscribe()
+	release()
+	rig.waitRewrite(id, model.RewriteRewritten)
+
+	testwait.Until(t, "the open page to hear that ask "+id+" has the words of its rewrite", func() (string, bool) {
+		select {
+		case event := <-published:
+			payload := asJSON(t, event.Payload)
+			return event.Type + " " + payload, event.Type == "ask.edited" && strings.Contains(payload, id)
+		default:
+			return "no event", false
+		}
+	})
+}
+
+func TestARewriteThatEndsAfterItsIssueClosedSaysThatTheQuestionClosed(t *testing.T) {
+	t.Parallel()
+	hold, release := heldReply(t)
+	rig := newRewriteRig(t, []string{"btw"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Hold: hold, Text: keptRewrite(t)}})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	if closed := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+rig.issue, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close the issue during the rewrite: %d %s", closed.Code, closed.Body.String())
+	}
+	release()
+
+	if reason := rig.waitRewrite(id, model.RewriteFailed); reason != "the question was answered or closed while it was rewritten" {
+		t.Errorf("the rewrite failed with %q, want the words for a question that closed", reason)
+	}
+	if got := rig.question(id); got != rewriteQuestion {
+		t.Errorf("the closed ask asks %q, want the agent's words", got)
+	}
+}
+
 // A press of Rewrite answers the ask's original question and each original option with its tree,
 // to a caller that sent `Dispatch-Trees: 1` alone. ask.rewriting and ask.rewrite_failed carry the
 // trees of that same wording under `payload.rewrite.original`: in the event log's trees map under
@@ -1323,7 +1409,7 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 		t.Helper()
 		request := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
 		if trees {
-			request.Header.Set(displayTreesHeader, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		response := httptest.NewRecorder()
 		rig.handler.ServeHTTP(response, request)
@@ -2056,7 +2142,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	if kept := rig.runRow(id).calls; kept != "[]" {
 		t.Fatalf("the second run, before its model call, reads calls %s, want [] and not the first run's", kept)
 	}
-	rig.ageHeartbeat(id, runHeartbeatLapse+time.Second)
+	rig.ageHeartbeat(id, askrows.RewriteHeartbeatLapse+time.Second)
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != askRewriteStopped {
 		t.Fatalf("the ask's read of the stopped run carries %+v, want failed with %q", rewrite, askRewriteStopped)
@@ -3042,6 +3128,13 @@ func TestADefineOfARewritesOriginalGetsTheSideQuestion(t *testing.T) {
 		if _, asked := rig.defineAsks(map[string]any{"ask_id": askID, "words": []string{words}}); !asked {
 			t.Errorf("a Define of the original's %q sent no side question", words)
 		}
+	}
+	if _, asked := rig.defineAsks(map[string]any{"ask_id": strings.ToUpper(askID), "words": []string{"up the node."}}); !asked {
+		t.Error("a Define of the original's words that names the ask in capitals sent no side question")
+	}
+	refused := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": "x" + askID + "y", "words": []string{"node"}}, "alice")
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"DEFINITION_INPUT"`) {
+		t.Errorf("a Define of an ask's id between two letters: status=%d body=%s, want 400 DEFINITION_INPUT", refused.Code, refused.Body.String())
 	}
 }
 

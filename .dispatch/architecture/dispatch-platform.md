@@ -4,13 +4,34 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-agents: build
+  dispatch-architecture: build
+  dispatch-asks: build
   dispatch-auth: build
+  dispatch-checks: build
+  dispatch-delivery: build
+  dispatch-deploys: build
+  dispatch-documents: build
   dispatch-duty: build
   dispatch-events: build
+  dispatch-github: build
+  dispatch-going: build
+  dispatch-graph: build
+  dispatch-identity: build
+  dispatch-issues: build
+  dispatch-legion: build
   dispatch-lib: build
+  dispatch-model: build
+  dispatch-pmdoc: build
+  dispatch-posts: build
+  dispatch-priorities: build
+  dispatch-projects: build
+  dispatch-search: build
   dispatch-store: build
+  dispatch-text: build
   dispatch-versions: build
   dispatch-web: runtime
+  envoy: build
   envoy-client: runtime
   envoy-listener: build
   pgmigrate: build
@@ -25,11 +46,13 @@ paths:
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
+  - packages/envoy/internal/dispatch/platform/apiform
+  - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
   - packages/envoy/internal/dispatch/webcaps
-  - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode

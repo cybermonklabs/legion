@@ -127,7 +127,7 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 	return err
 }
 
-func errNoBrokerConfigured() *apiError {
+func errNoBrokerConfigured() *apicode.Refused {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
@@ -273,7 +273,7 @@ func brokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	return actor
 }
 
-func brokerTokenRefusal(err error) (*apiError, bool) {
+func brokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
@@ -289,7 +289,7 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
 		if wait, named := ciphertoken.RetryAfter(err); named {
-			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		return refusal, true
 	}
@@ -304,13 +304,13 @@ func (s *server) verifyRefusal(err error) error {
 		wait := s.deps.BrokerTokens.RetryAfter()
 		refusal := errorf(apicode.BrokerTokenRateLimited,
 			"too many access tokens checked from this address; try again in %s", wait)
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
 		return refusal
 	}
 	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
 	refusal := errorf(apicode.ProofStoreUnavailable,
 		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
-	refusal.retryAfter = 1
+	refusal.RetryAfter = 1
 	return refusal
 }
 

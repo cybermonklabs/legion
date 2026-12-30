@@ -16,7 +16,7 @@ func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 	answer, err := issuePlanPage(r, source, key, query)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
 		refusal := errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
-		refusal.retryAfter = blockIndexOwedRetryAfter
+		refusal.RetryAfter = blockIndexOwedRetryAfter
 		err = refusal
 	}
 	if err != nil {

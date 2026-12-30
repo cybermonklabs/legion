@@ -7,16 +7,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func readMultipartActor(r *http.Request, parameters map[string]string) (*apiError, error) {
+func readMultipartActor(r *http.Request, parameters map[string]string) (*apicode.Refused, error) {
 	boundary, present := parameters["boundary"]
 	if !present {
 		return nil, http.ErrMissingBoundary
 	}
 	var actor *string
-	var unstorable *apiError
+	var unstorable *apicode.Refused
 	var invalidField string
 	textReader := bufio.NewReader(nil)
 	counts := newArtifactMultipartCount()

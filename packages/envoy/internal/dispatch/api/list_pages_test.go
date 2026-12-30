@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1848,9 +1849,9 @@ func requireCrossPageCommentHydration(t *testing.T, response *httptest.ResponseR
 	t.Helper()
 	page := decodeBody[struct {
 		Items []struct {
-			ID               string          `json:"id"`
-			QuestionDocument *string         `json:"question_document"`
-			ReplyBlock       *replyBlockRead `json:"reply_block"`
+			ID               string                       `json:"id"`
+			QuestionDocument *string                      `json:"question_document"`
+			ReplyBlock       *displaymodel.ReplyBlockRead `json:"reply_block"`
 		} `json:"items"`
 	}](t, response)
 	found := make(map[string]bool)
@@ -1903,7 +1904,7 @@ func TestTheV2CommentPageReadsItsRowsThroughItsListsIndex(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
 			}
-			answered := decodeBody[page[shapedComment]](t, response).Items
+			answered := decodeBody[page[displaymodel.ShapedComment]](t, response).Items
 			page := decodeBody[commentsPage](t, response)
 			want := list.ids[min(offset, len(list.ids)):min(offset+limit, len(list.ids))]
 			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
@@ -1939,7 +1940,7 @@ func costOf(reads requestReads) commentPageCost {
 	return commentPageCost{reads.custom.heap(commentsTable), reads.generic.heap(commentsTable)}
 }
 
-func commentPageOverreads(reads requestReads, statement string, answered []shapedComment, limit int) []string {
+func commentPageOverreads(reads requestReads, statement string, answered []displaymodel.ShapedComment, limit int) []string {
 	beside := 0
 	for _, row := range answered {
 		if row.ReplyTo != nil {
@@ -2082,12 +2083,12 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			target := fmt.Sprintf("%s?limit=%d&offset=%d", listed.path, limit, offset)
 			response, reads := rig.read(t, target, "alice")
 			wantStatus(t, "read "+target, response, http.StatusOK)
-			answered := decodeBody[page[shapedComment]](t, response)
+			answered := decodeBody[page[displaymodel.ShapedComment]](t, response)
 			if answered.Total != listed.size || len(answered.Items) != limit {
 				t.Fatalf("%s: a total of %d and %d comments, want %d and %d", listed.name, answered.Total, len(answered.Items), listed.size, limit)
 			}
 			onPage := func(id *string) bool {
-				return id != nil && slices.ContainsFunc(answered.Items, func(row shapedComment) bool { return row.ID == *id })
+				return id != nil && slices.ContainsFunc(answered.Items, func(row displaymodel.ShapedComment) bool { return row.ID == *id })
 			}
 			reply, quote := answered.Items[4], answered.Items[6]
 			if reply.ReplyTo == nil || onPage(reply.ReplyTo) {
@@ -2146,7 +2147,7 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 	target := fmt.Sprintf("%s?artifact=%s&limit=%d&offset=100", filtered.path, *filtered.spec, limit)
 	response, reads := rig.read(t, target, "alice")
 	wantStatus(t, "read "+target, response, http.StatusOK)
-	if answered := decodeBody[page[shapedComment]](t, response); answered.Total != shorter/5 || len(answered.Items) != limit {
+	if answered := decodeBody[page[displaymodel.ShapedComment]](t, response); answered.Total != shorter/5 || len(answered.Items) != limit {
 		t.Fatalf("%s: a total of %d and %d comments, want %d and %d", target, answered.Total, len(answered.Items), shorter/5, limit)
 	}
 	reads.log(t, target)

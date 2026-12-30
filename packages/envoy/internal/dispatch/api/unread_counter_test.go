@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -294,20 +295,20 @@ func counterMessageRows() []counterRow {
 			name:  "the end-to-end seed's setCreatedAt moving a reply from after the read mark to before it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(beforeTheMark(rig))})
+				rig.putState(t, "alice", map[string]any{"read_through": apiform.Timestamp(beforeTheMark(rig))})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				update(t, rig, frozenSetMessageCreated, timestampValue(beforeTheMark(rig).Add(-time.Minute)), rig.aliceReply.ID)
+				update(t, rig, frozenSetMessageCreated, apiform.Timestamp(beforeTheMark(rig).Add(-time.Minute)), rig.aliceReply.ID)
 			},
 		},
 		{
 			name:  "the end-to-end seed's setCreatedAt moving a reply from before the read mark to after it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.aliceReply.CreatedAt)})
+				rig.putState(t, "alice", map[string]any{"read_through": apiform.Timestamp(rig.aliceReply.CreatedAt)})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				update(t, rig, frozenSetMessageCreated, timestampValue(rig.aliceReply.CreatedAt.Add(time.Minute)), rig.aliceReply.ID)
+				update(t, rig, frozenSetMessageCreated, apiform.Timestamp(rig.aliceReply.CreatedAt.Add(time.Minute)), rig.aliceReply.ID)
 			},
 		},
 		{
@@ -458,14 +459,14 @@ func counterMarkRows() []counterRow {
 			name:  "a read mark (PUT /api/v1/me/agents/{session_id}/state, writeUserAgentStateIn)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.now(t))})
+				rig.putState(t, "alice", map[string]any{"read_through": apiform.Timestamp(rig.now(t))})
 			},
 		},
 		{
 			name:  "a Clear (PUT /api/v1/me/agents/{session_id}/state, writeUserAgentStateIn)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"cleared_before": timestampValue(rig.now(t))})
+				rig.putState(t, "alice", map[string]any{"cleared_before": apiform.Timestamp(rig.now(t))})
 			},
 		},
 		{
@@ -623,28 +624,28 @@ func counterMarkRows() []counterRow {
 				rig.putState(t, "alice", map[string]any{"read_replies": []string{rig.extra.ID}})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.extra.CreatedAt)})
+				rig.putState(t, "alice", map[string]any{"read_through": apiform.Timestamp(rig.extra.CreatedAt)})
 			},
 		},
 		{
 			name:  "a read mark (PATCH /api/v2/me/marks/agent/{id})",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.patchMark(t, map[string]any{"read_through": timestampValue(rig.now(t))})
+				rig.patchMark(t, map[string]any{"read_through": apiform.Timestamp(rig.now(t))})
 			},
 		},
 		{
 			name:  "a Clear (PATCH /api/v2/me/marks/agent/{id})",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.patchMark(t, map[string]any{"cleared_before": timestampValue(rig.now(t))})
+				rig.patchMark(t, map[string]any{"cleared_before": apiform.Timestamp(rig.now(t))})
 			},
 		},
 		{
 			name:  "the Inbox's mark-all (POST /api/v1/me/inbox/read, inboxReadMarkAgentReplies)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": timestampValue(rig.now(t))}), http.StatusOK)
+				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": apiform.Timestamp(rig.now(t))}), http.StatusOK)
 			},
 		},
 		{
@@ -661,7 +662,7 @@ func counterMarkRows() []counterRow {
 				}
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": timestampValue(rig.now(t))}), http.StatusOK)
+				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": apiform.Timestamp(rig.now(t))}), http.StatusOK)
 			},
 		},
 		{
@@ -674,7 +675,7 @@ func counterMarkRows() []counterRow {
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
 				wantStatus(t, "alice's filtered marks write", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{
-					"filter": map[string]any{}, "set": map[string]any{"read_through": timestampValue(rig.now(t))},
+					"filter": map[string]any{}, "set": map[string]any{"read_through": apiform.Timestamp(rig.now(t))},
 				}, "alice"), http.StatusOK)
 			},
 		},
@@ -693,7 +694,7 @@ func counterMarkRows() []counterRow {
 			name:  "a read mark sent under another casing of the login (aLiCe)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "aLiCe", map[string]any{"read_through": timestampValue(rig.now(t))})
+				rig.putState(t, "aLiCe", map[string]any{"read_through": apiform.Timestamp(rig.now(t))})
 			},
 		},
 	}
