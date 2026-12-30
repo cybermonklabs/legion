@@ -1242,6 +1242,21 @@ fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_i
     }
 }
 
+/// A unit can give a file that it reads another name, or another time, and what the file holds stays. So the unit comes to rest, and other
+/// content still runs it.
+#[test]
+fn a_unit_that_gives_its_file_another_stamp_itself_comes_to_rest() {
+    for own in ["ln in k; rm k", "ln in k; mv k j; rm j", "touch in", "chmod 644 in"] {
+        let line: &'static str = format!("own=shell:cat in; {own}; cat in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for text in ["1", "2"] {
+            project.scratch.write("in", text);
+            assert_eq!(project.ran(), ["own"], "{own}: the file holds {text}");
+            assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        }
+    }
+}
+
 /// A tool can set its link anew in each run, or change its time or its owner. The link leads where it led, so the unit comes to rest, and
 /// a link that leads elsewhere still runs it.
 #[test]
