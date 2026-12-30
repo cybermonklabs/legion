@@ -29,14 +29,16 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	carries := []struct {
 		name     string
 		handOver bool
-		carry    func(apply func(id string, fact intake.Fact))
+		carry    func(apply func(source, id string, fact intake.Fact))
 	}{
-		{"a person's label on the child", false, func(apply func(string, intake.Fact)) {
-			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
+		{"a person's label on the child", false, func(apply func(string, string, intake.Fact)) {
+			apply("dispatch", "person-moves-the-child-to-todo", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2,
+				Type: "issue.updated", Status: "todo", StatusChanged: true, PersonActor: "alice", Title: "child", Parent: rootKey, Rank: "B"})
+			apply("dispatch", "person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
+				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true, Labels: []string{"legion"}, PersonActor: "alice"})
 		}},
-		{"the root's hand-over at its linger's expiry", true, func(apply func(string, intake.Fact)) {
-			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+		{"the root's hand-over at its linger's expiry", true, func(apply func(string, string, intake.Fact)) {
+			apply("outbox", "handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: 2, TodoMoveSeq: 2})
 		}},
 	}
 	stops := []struct {
@@ -55,7 +57,7 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	}
 }
 
-func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
+func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(source, id string, fact intake.Fact)), closeAsked bool) {
 	const stopTimeout, linger = 7 * time.Second, time.Hour
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -134,9 +136,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		}
 	}
 
-	carry(func(id string, fact intake.Fact) {
+	carry(func(source, id string, fact intake.Fact) {
 		t.Helper()
-		applyFact(t, pool, "dispatch", id, fact, engine, admission)
+		applyFact(t, pool, source, id, fact, engine, admission)
 	})
 	var carried *record.Issue
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

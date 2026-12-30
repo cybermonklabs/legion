@@ -73,10 +73,6 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	apply := func(id string, fact intake.Fact) {
-		t.Helper()
-		applyFact(t, pool, "dispatch", id, fact, engine, admission)
-	}
 
 	implementer := launchedClaim(t, sup, rootKey, childKey, claim.RoleImplementer)
 	machine, _ := sup.Machine(implementer)
@@ -93,7 +89,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		t.Fatalf("the implementer's step run = %q; want it open", run)
 	}
 
-	apply("stop-task", intake.TaskStopped{Issue: childKey, Task: "a", By: owner, Generation: 1})
+	applyFact(t, pool, "dispatch", "stop-task", intake.TaskStopped{Issue: childKey, Task: "a", By: owner, Generation: 1}, engine, admission)
 	var stops int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'step_stop'
 		and payload->>'tree' = $2 and payload->>'role' = 'implementer' and (payload->>'generation')::int = 1`, childKey, rootKey).Scan(&stops); err != nil || stops != 1 {
@@ -119,7 +115,8 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
 	}
-	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
+	seq := child.LastDispatchSeq + 1
+	applyFact(t, pool, "outbox", "handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1, Seq: seq, TodoMoveSeq: seq}, engine, admission)
 	var carried *record.Issue
 	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
