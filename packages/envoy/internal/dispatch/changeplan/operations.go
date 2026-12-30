@@ -226,7 +226,7 @@ func (p *planner) words(asked intent) error {
 		a := &actions[i]
 		if asked.actions[a.id] && a.plan == nil && !slices.ContainsFunc(picked, func(c chosen) bool { return c.action == a }) {
 			if len(p.changes) == 0 && len(picked) == 0 {
-				return ask("%s. Which one do you mean?", a.missing)
+				return p.askUnmadeFirst("%s. Which one do you mean?", a.missing)
 			}
 			if err := p.source.Note(p.ctx, "Left out: "+a.missing); err != nil {
 				return err
@@ -270,7 +270,7 @@ func (p *planner) leaveOut(asked intent) error {
 			continue
 		}
 		if len(p.changes) == 0 {
-			return ask("%s. Which one do you mean?", a.missing)
+			return p.askUnmadeFirst("%s. Which one do you mean?", a.missing)
 		}
 		if err := p.source.Note(p.ctx, "Left out: "+a.missing); err != nil {
 			return err

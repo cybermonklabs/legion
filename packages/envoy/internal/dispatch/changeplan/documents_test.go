@@ -316,6 +316,29 @@ func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
 	}
 }
 
+func TestADocumentQuestionComesBeforeWordsWithNoTarget(t *testing.T) {
+	t.Parallel()
+	architect := Agent{ID: "session-architect-01", Title: "Architect of DEMO-16", Role: "architect", Issues: []string{"DEMO-16"}}
+	const message = "in the spec, say exports keep 30 days, and tell the architect"
+	for name, tc := range map[string]struct {
+		agents []Agent
+		op     string
+		words  string
+	}{
+		"no agent to message":                {op: "op:send", words: message},
+		"an agent the request does not pick": {agents: []Agent{architect}, op: "op:send", words: message},
+		"an issue the comment does not pick": {op: "op:comment", words: "in the spec, say exports keep 30 days, and comment that it changed"},
+	} {
+		source := exportPapers()
+		source.agents = map[string][]Agent{"DEMO-16": tc.agents}
+		source.yes = map[string]bool{"op:document": true, tc.op: true}
+		source.blocks = map[string][]DocumentBlock{}
+		if got := calls(t, source, Request{Words: tc.words, Issue: "DEMO-16", Project: "DEMO"}); !slices.Equal(got, []string{"spec has no words yet. Should I write it as a new document?"}) {
+			t.Errorf("%s: got %q; want the question about the spec, which the bar cannot change, before the question about the words", name, got)
+		}
+	}
+}
+
 func TestANewDocumentGoesOnNoClosedIssue(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()

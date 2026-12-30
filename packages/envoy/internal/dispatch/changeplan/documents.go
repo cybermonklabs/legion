@@ -228,6 +228,15 @@ func (p *planner) leaveUnmade() error {
 	return nil
 }
 
+func (p *planner) askUnmadeFirst(format string, args ...any) error {
+	for _, document := range p.documented {
+		if document.question != "" {
+			return ask("%s", document.question)
+		}
+	}
+	return ask(format, args...)
+}
+
 func (p *planner) chooseDocument() (*Document, error) {
 	found, page, near, err := p.documentCandidates()
 	if err != nil {
