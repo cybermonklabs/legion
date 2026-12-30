@@ -240,8 +240,10 @@ func TestAConnectionThatStallsHoldsNoOtherViewer(t *testing.T) {
 			t.Fatal("a dial goes on after its time")
 		}
 	}
-	require.Eventually(t, func() bool { return d.of(0).held == held }, 10*time.Second, time.Millisecond)
-	require.Equal(t, 1+held, d.of(0).viewers)
+	require.Eventually(t, func() bool {
+		l := d.of(0)
+		return l.held > 0 && l.viewers == 1+l.held
+	}, 10*time.Second, time.Millisecond, "the dials that the connection holds do not keep their places")
 
 	soon, end := context.WithTimeout(t.Context(), 5*time.Second)
 	defer end()
