@@ -1321,9 +1321,11 @@ So that the ranges and the settled entries stay bounded while heartbeats stay un
 The entries count beside the ranges because adjacent settled sequences join one range, so a session whose messages are all settled without a completion would otherwise keep an entry for each with no read.
 The read goes by the consumer's name (`bus.SessionConsumers.InfoByName`) and leaves the session's record as it is.
 With fresh names a read by the session (`bus.SessionConsumers.Info`) can give up a replacement that another listener left open there, and then a message that the consumer's old filter passed over is lost.
-An open replacement so stays open until a restart finishes it at its saved start, and until the next change what the session confirmed since that start can then come a second time.
+So this read leaves an open replacement open.
+A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time.
 It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
+A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.
 The record then drops the ranges of that stream at or below the ack floor, and a start drops a floor it has not applied.
@@ -2165,7 +2167,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, answered 503 with `Retry-After: 1`.
 
 - `registration_continuity` (`subscribeHandler`): the session's known-session record holds a key, and the registration presents neither that key nor, with another key, the record's current registration proof or a token of the person whose principal recorded the key (`session.Admission.RegistrationKey`), answered 403; a registration of the principal that the record names, and that recorded the key itself, is not asked for it.
-  At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says.
+  At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says, while the known-session store answers.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
 

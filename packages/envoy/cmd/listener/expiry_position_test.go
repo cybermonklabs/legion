@@ -721,8 +721,6 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 	})
 }
 
-// lateExpiryReads runs between at each read of the stream that follows a cycle's walk. The cycle's first read comes before
-// the walk.
 type lateExpiryReads struct {
 	presenceReads
 	between func()
@@ -752,8 +750,6 @@ func (r *expiryRig) expireInACycle(t *testing.T, sequence uint64) {
 	r.cycle(t, func() { r.ageOut(t, sequence) })
 }
 
-// edgeExpiryRelay is expiryRelay for an edge listener. Only an edge's socket withholds a message from its session, and the
-// relay takes that answer on an edge's reply subject alone.
 func edgeExpiryRelay(t *testing.T) *relayRig {
 	t.Helper()
 	url := expiryURL(t)

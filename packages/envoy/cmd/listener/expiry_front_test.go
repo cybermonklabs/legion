@@ -662,7 +662,6 @@ func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T
 
 			at(61)
 			rig.storeBeside(t)
-			// ageOut would also move the clock on, and the test counts its seconds.
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: gone + 1}); err != nil {
 				t.Fatalf("remove the messages through %d from the stream: %v", gone, err)
 			}

@@ -1639,6 +1639,7 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	rig.relays.setOwned(false)
 	logs := &logtest.Buffer{}
 	rig.harness.config.logger = logging.NewWithWriter("test", logs)
+	counted := countsRefusals(rig.deps)
 	rig.rebuildRoutes()
 	rig.makePrivate(t, "PRIV")
 	broad, narrow := rig.personToken(sessionID, "INFRA", "PRIV"), rig.namedToken(sessionID, "INFRA")
@@ -1655,6 +1656,7 @@ func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
 	refused := rig.subscribe(t, narrow, sessionID, asking)
 	restore()
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refusal whose narrowing the session bucket refused")
+	counted(t, refusal.RegistrationRepairFailed, 1)
 	if !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
 		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), refusal.RegistrationRepairFailed.String())
 	}
