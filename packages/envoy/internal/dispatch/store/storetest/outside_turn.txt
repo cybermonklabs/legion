@@ -1,4 +1,5 @@
 cmd/dispatch-seed.(*seedRun).inTransaction
+cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
 going/eval.WriteSeed
 internal/dispatch/api.(*GateReader).confirmJoinedApproval
@@ -51,6 +52,7 @@ internal/dispatch/api.(*server).storeProjectProvenSessions
 internal/dispatch/api.(*server).writeConstraint
 internal/dispatch/api.(*server).writeIssueStep
 internal/dispatch/api.(*server).writeMarksIn
+internal/dispatch/api.(*server).writeNodeOperations
 internal/dispatch/api.(*server).writeNodeStateAs
 internal/dispatch/api.(*server).writePointer
 internal/dispatch/api.(*server).writeProjectAccess
