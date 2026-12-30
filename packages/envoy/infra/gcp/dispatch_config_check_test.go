@@ -77,6 +77,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			setMergeGroupCancel(a)
 			a.SignInWorkspaceDomains = dispatchWorkspaceDomains
 		}), nil},
+		{"adopted network", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
+				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet",
+			}
+		}), nil},
 		{"issue-create scope", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.IssueCreateScope = true
 			a.IssueCreateOutageProjects = []string{"LEGION", "ACME"}
