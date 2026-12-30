@@ -433,9 +433,11 @@ func readNode(name string, d document) (Node, []Problem) {
 	if err != nil {
 		return nil, []Problem{readerProblem(pos, "", noJSONForm)}
 	}
-	object, _ := inst.(map[string]any)
-	id, _ := object["id"].(string)
-	typ, _ := object["type"].(string)
+	var members map[string]json.RawMessage
+	var id, typ string
+	_ = json.Unmarshal(d.data, &members)
+	_ = json.Unmarshal(members["id"], &id)
+	_ = json.Unmarshal(members["type"], &typ)
 	node, keptKind, droppedLimit := nodeOf(d.data, typ, pos)
 	var problems []Problem
 	for _, r := range schemaRefusals(inst) {

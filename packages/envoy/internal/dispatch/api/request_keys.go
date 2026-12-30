@@ -1007,59 +1007,65 @@ type answerHoldings struct {
 
 func answerHoldingsOf(stored []byte) answerHoldings {
 	var holdings answerHoldings
-	decoder := json.NewDecoder(bytes.NewReader(stored))
-	decoder.UseNumber()
-	var answer any
-	if decoder.Decode(&answer) == nil {
+	var answer json.RawMessage
+	if json.NewDecoder(bytes.NewReader(stored)).Decode(&answer) == nil {
 		holdings.hold(answer)
 	}
 	return holdings
 }
 
-func (h *answerHoldings) hold(value any) {
-	switch value := value.(type) {
-	case []any:
-		for _, item := range value {
+func (h *answerHoldings) hold(value json.RawMessage) {
+	switch value[0] {
+	case '[':
+		for _, item := range answerItems(value) {
 			h.hold(item)
 		}
-	case map[string]any:
-		id, named := answerID(value["id"])
-		if _, carriesBody := value["body"]; !named && carriesBody {
-			id, named = answerID(value["message_id"])
+	case '{':
+		members := answerMembers(value)
+		id, named := answerID(members["id"])
+		if _, carriesBody := members["body"]; !named && carriesBody {
+			id, named = answerID(members["message_id"])
 		}
 		if named {
 			h.ids = append(h.ids, id)
-			versions, _ := value["versions"].([]any)
-			for _, version := range versions {
+			for _, version := range answerItems(members["versions"]) {
 				if number, numbered := versionNumber(version); numbered {
 					h.versionDocuments = append(h.versionDocuments, id)
 					h.versionNumbers = append(h.versionNumbers, number)
 				}
 			}
 		}
-		for _, member := range value {
+		for _, member := range members {
 			h.hold(member)
 		}
 	}
 }
 
-func answerID(value any) (string, bool) {
-	text, ok := value.(string)
-	if !ok {
-		return "", false
-	}
+func answerItems(value json.RawMessage) []json.RawMessage {
+	var items []json.RawMessage
+	_ = json.Unmarshal(value, &items)
+	return items
+}
+
+func answerMembers(value json.RawMessage) map[string]json.RawMessage {
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(value, &members)
+	return members
+}
+
+func answerID(value json.RawMessage) (string, bool) {
+	var text string
+	_ = json.Unmarshal(value, &text)
 	id, err := uuid.Parse(text)
 	return id.String(), err == nil
 }
 
-func versionNumber(version any) (int64, bool) {
-	fields, _ := version.(map[string]any)
-	number, ok := fields["number"].(json.Number)
-	if !ok {
+func versionNumber(version json.RawMessage) (int64, bool) {
+	var number *int64
+	if json.Unmarshal(answerMembers(version)["number"], &number) != nil || number == nil {
 		return 0, false
 	}
-	value, err := number.Int64()
-	return value, err == nil
+	return *number, true
 }
 
 func storedStatus(status int) bool {

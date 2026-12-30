@@ -319,16 +319,16 @@ type EditPreconditionMismatch struct {
 
 // EditOp is one agent document editing operation.
 type EditOp struct {
-	Op         string          `json:"op" required:"true"`
-	Find       string          `json:"find,omitempty"`
-	With       string          `json:"with,omitempty"`
-	Occurrence *int            `json:"occurrence,omitempty"`
-	Markdown   string          `json:"markdown,omitempty"`
-	After      string          `json:"after,omitempty"`
-	Before     string          `json:"before,omitempty"`
-	Block      string          `json:"block,omitempty"`
-	Index      json.RawMessage `json:"index,omitempty"`
-	Type       string          `json:"type,omitempty"`
-	Attributes map[string]any  `json:"attributes,omitempty"`
-	Into       string          `json:"into,omitempty"`
+	Op         string                     `json:"op" required:"true"`
+	Find       string                     `json:"find,omitempty"`
+	With       string                     `json:"with,omitempty"`
+	Occurrence *int                       `json:"occurrence,omitempty"`
+	Markdown   string                     `json:"markdown,omitempty"`
+	After      string                     `json:"after,omitempty"`
+	Before     string                     `json:"before,omitempty"`
+	Block      string                     `json:"block,omitempty"`
+	Index      json.RawMessage            `json:"index,omitempty"`
+	Type       string                     `json:"type,omitempty"`
+	Attributes map[string]json.RawMessage `json:"attributes,omitempty"`
+	Into       string                     `json:"into,omitempty"`
 }

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,10 +16,12 @@ const goingAnswerTreeMember = "text_tree"
 
 type GoingAnswerTree struct{ text going.AnswerText }
 
-func (a *GoingAnswerTree) endingWithTree(event string, data map[string]any) (map[string]any, bool) {
-	piece, _ := data["text"].(string)
+func (a *GoingAnswerTree) endingWithTree(event string, data map[string]json.RawMessage) (map[string]json.RawMessage, bool) {
+	var piece, code string
+	_ = json.Unmarshal(data["text"], &piece)
+	_ = json.Unmarshal(data["code"], &code)
 	a.text.Add(event, piece)
-	if !(going.Event{Name: event}).Terminal() || data["code"] == contracts.GoingErrorAnswerWithdrawn {
+	if !(going.Event{Name: event}).Terminal() || code == contracts.GoingErrorAnswerWithdrawn {
 		return nil, false
 	}
 	text := a.text.String()
@@ -43,10 +44,8 @@ func (a *GoingAnswerTree) Streamed(frames []GoingEvent) error {
 		if err != nil {
 			return err
 		}
-		var data map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(stored))
-		decoder.UseNumber()
-		if err := decoder.Decode(&data); err != nil {
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &data); err != nil {
 			return fmt.Errorf("decode frame %d: %w", frames[index].Sequence, err)
 		}
 		if ending, ok := a.endingWithTree(event.Name, data); ok {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -31,7 +32,7 @@ type residentRooms struct {
 }
 
 type liveAskAttributes struct {
-	Blocks map[string]map[string]any `json:"blocks"`
+	Blocks map[string]map[string]json.RawMessage `json:"blocks"`
 }
 
 type liveWritePauseState struct {

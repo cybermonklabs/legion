@@ -125,15 +125,8 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 
 func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
 	members := map[string]bool{}
-	types := []any{body.Type}
-	for _, arm := range body.Arms {
-		types = append(types, arm)
-	}
-	for _, value := range types {
-		if value == nil {
-			continue
-		}
-		for name := range core.MembersDeclaredByForTest(reflect.TypeOf(value)) {
+	for _, typ := range core.BodyTypesForTest(body) {
+		for name := range core.MembersDeclaredByForTest(typ) {
 			members[name] = true
 		}
 	}

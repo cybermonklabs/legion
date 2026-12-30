@@ -266,13 +266,16 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 	return encodeDocumentTreeHolding(tree, nil, nil)
 }
 
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin *crdt.YMap) ([]byte, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {
-		for _, key := range slices.Sorted(maps.Keys(margin)) {
-			marks.Set(transaction, key, margin[key])
+		if margin != nil {
+			records := margin.Entries()
+			for _, key := range slices.Sorted(maps.Keys(records)) {
+				marks.Set(transaction, key, records[key])
+			}
 		}
 		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {

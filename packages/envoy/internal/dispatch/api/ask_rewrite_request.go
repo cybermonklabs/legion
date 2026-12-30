@@ -67,20 +67,9 @@ func jsonHeld(body []byte) string {
 	if json.Unmarshal(body, &value) != nil {
 		return "bytes that are not JSON"
 	}
-	switch value := value.(type) {
-	case map[string]any:
-		if len(value) == 0 {
-			return "an empty JSON object"
-		}
-		names := slices.Sorted(maps.Keys(value))
-		held := "the member " + quotedNames(names)
-		if len(names) > 1 {
-			held = "the members " + quotedNames(names)
-		}
-		if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
-			held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
-		}
-		return held
+	switch value.(type) {
+	case nil:
+		return "JSON null"
 	case []any:
 		return "a JSON array"
 	case string:
@@ -90,7 +79,20 @@ func jsonHeld(body []byte) string {
 	case bool:
 		return "a JSON boolean"
 	}
-	return "JSON null"
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(body, &members)
+	if len(members) == 0 {
+		return "an empty JSON object"
+	}
+	names := slices.Sorted(maps.Keys(members))
+	held := "the member " + quotedNames(names)
+	if len(names) > 1 {
+		held = "the members " + quotedNames(names)
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
+		held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
+	}
+	return held
 }
 
 func instructedRewriteBody(r *http.Request) (string, error) {

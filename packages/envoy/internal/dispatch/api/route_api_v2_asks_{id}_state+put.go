@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -44,11 +45,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
 		Handler:  (&server{Server: s}).putAskStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  answerAskStateInput{},
-			"resolved":  resolveAskStateInput{},
-			"retracted": resolveAskStateInput{},
-			"declined":  declineAskStateInput{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"answered":  reflect.TypeFor[answerAskStateInput](),
+			"resolved":  reflect.TypeFor[resolveAskStateInput](),
+			"retracted": reflect.TypeFor[resolveAskStateInput](),
+			"declined":  reflect.TypeFor[declineAskStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.AskWriteV2{},
