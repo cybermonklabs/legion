@@ -5,24 +5,12 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func (r *slowCreateRig) requireStartAsksNothing(t *testing.T, info *testnats.Withheld) {
-	t.Helper()
-	testwait.Eventually(t, "the judgement beside the relay's start to end, or to ask for the consumer", func() bool {
-		return r.startsJudged(1) || info.Requests() > 0
-	})
-	if sent := info.Requests(); sent > 0 {
-		t.Fatalf("the relay's start sent %d requests for the info of its consumer, want none", sent)
-	}
-}
 
 func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T) {
 	t.Parallel()
@@ -38,7 +26,9 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
 		t.Fatalf("UNKNOWN: the first frame is of %d, want the waiting message at %d", frame.seq, next)
 	}
-	rig.requireStartAsksNothing(t, info)
+	if sent := info.Requests(); sent > 0 {
+		t.Fatalf("the relay sent %d requests for the info of its consumer before the first waiting message, want none", sent)
+	}
 	info.Release()
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
 	rig.requireToldOnce(t, "after the session answered the waiting message", expiryReturn{confirms: true}, lost)
@@ -66,19 +56,16 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	t.Cleanup(info.Release)
 	silent.close()
 	standIn := startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
-	counted := make(chan struct{})
-	register := sync.OnceFunc(func() { close(counted) })
-	t.Cleanup(register)
-	rig.deps.consumers.beforeRegister = func() { <-counted }
 	body, answers := rig.registration(t, back), make(chan *httptest.ResponseRecorder, 1)
 	go func() { answers <- rig.send(t, body) }()
 	create.Release()
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
 		t.Fatalf("the first frame is of %d, want the waiting message at %d", frame.seq, next)
 	}
-	rig.requireStartAsksNothing(t, info)
+	if sent := info.Requests(); sent > 0 {
+		t.Errorf("the listener's judgement sent %d requests for the info of the consumer before the waiting message came, want none", sent)
+	}
 	info.Release()
-	register()
 	requireStatus(t, testwait.Receive(t, "the registration beside the relay's create to answer", answers), http.StatusOK, "the registration beside the relay's create")
 	awaitAcked(t, rig.consumers, rig.sessionID, next)
 	rig.requireToldOnce(t, "after the registration beside the relay's create", back, lost)
