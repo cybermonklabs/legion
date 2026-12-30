@@ -655,6 +655,9 @@ struct Said {
     twice: Vec<String>,
     /// For each unit that a status says waits, the unit that it waits for.
     needs: BTreeMap<String, String>,
+    /// The units of which the run said that the next run starts them, or puts back what an earlier run made: each ran in
+    /// this run, and something that it read is another one now ([`later_of`]).
+    later: BTreeSet<String>,
 }
 
 /// What the engine does with the outputs that a check compares.
@@ -744,6 +747,9 @@ struct Counts {
     /// which two units that read each other's outputs ran once more.
     settled: usize,
     each_other: usize,
+    /// Units of which a run said that the next run starts them, or puts back what an earlier run made, though they ran in
+    /// it: the next run did so each time, or the search says so.
+    later: usize,
 }
 
 impl Counts {
@@ -784,6 +790,7 @@ impl Counts {
         self.said_unplaced += other.said_unplaced;
         self.settled += other.settled;
         self.each_other += other.each_other;
+        self.later += other.later;
     }
 
     fn text(&self) -> String {
@@ -805,7 +812,8 @@ impl Counts {
              start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
              held against the next run {}, of them it said restore {}, wait or unknown {}, hold behind a unit with no result \
              and no place said, and ran {}; runs that ended well, with a status \
-             and a second run after them {}, two units that read each other ran once more {}; steps: {}",
+             and a second run after them {}, two units that read each other ran once more {}; units that a run gave to the \
+             next run {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -841,6 +849,7 @@ impl Counts {
             self.said_unplaced,
             self.settled,
             self.each_other,
+            self.later,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -849,6 +858,29 @@ impl Counts {
 /// What a file holds, in hexadecimal, or `-` where it is not there.
 fn hex(path: &Path) -> String {
     fs::read(path).map_or("-".to_owned(), |bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The units of which a run says on standard error that the next run starts them, or puts back what an earlier run made
+/// (`<unit>: …: the next run starts it`).
+fn later_of(errors: &str) -> BTreeSet<String> {
+    let gives = [": the next run starts it", ": the next run puts back what an earlier run made"];
+    let lines = errors.lines().filter(|line| gives.iter().any(|one| line.contains(one)));
+    let units = lines.filter_map(|line| line.split_once(": ").map(|(unit, _)| unit));
+    units.filter(|unit| !unit.contains(' ') && *unit != "load").map(str::to_owned).collect()
+}
+
+/// The lines that the engine writes for a unit that it gives to the next run, as a run of the search printed them, name
+/// that unit; the lines of the load, and those that give nothing to the next run, name none.
+#[test]
+fn the_units_that_a_run_gives_to_the_next_one_are_read_from_its_words() {
+    let errors = "load: the units are decided again: u3 made out/u3.txt anew after the load of the project had read it\n\
+        u4: it had two starts in this run and gets no third one: the next run starts it, because {\"own\":[\"param\",\"u4\"]} changed\n\
+        u0: {\"own\":[\"param\",\"u0\"]} changed after it had run, and nothing starts twice in one run for that: the next run starts it\n\
+        u0.i: out/u1.txt changed after it had run, and nothing starts twice in one run for that: the next run puts back what an \
+        earlier run made\n\
+        u2: it fails, and the next run starts it again\n";
+    assert_eq!(later_of(errors).into_iter().collect::<Vec<_>>(), ["u0", "u0.i", "u4"]);
+    assert!(later_of("load: nothing that rests on it is kept: the next run starts it\n").is_empty());
 }
 
 /// Ends each worker that a plug-in at this root started and that still sleeps: one that the engine did not end with its
@@ -948,7 +980,8 @@ impl Search {
         let units = ends(&printed);
         let has_result = units.iter().filter(|(_, word)| ["ran", "kept", "restored"].contains(&word.as_str()));
         self.placed.extend(has_result.map(|(unit, _)| unit.clone()));
-        Said { code, units, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs }
+        let later = later_of(&errors);
+        Said { code, units, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs, later }
     }
 
     fn engine(&mut self, verb: &str, words: &[String], jobs: usize) -> Said {
@@ -1112,7 +1145,8 @@ impl Search {
 
     /// Each unit that ran in this run has what running it now gives (`loadgen-plugin expect`), where nothing that it read
     /// can have changed after it read it ([`Search::read_late`]). Where the load did not hold after the first pass, the
-    /// plug-in started anew after that pass, and each unit that rests on the load ran again after it.
+    /// plug-in started anew after that pass, and each unit that rests on the load ran again after it. A unit of which the
+    /// run said that the next run starts it may be otherwise: the next run may not keep it so ([`Search::early_reads`]).
     fn ran_now(&mut self, said: &Said) -> Result<(), String> {
         let root = self.root();
         let mut expected: Option<BTreeMap<String, String>> = None;
@@ -1127,7 +1161,11 @@ impl Search {
             }
             let now = self.outputs(&root, unit);
             let wanted = expected.as_ref().and_then(|all| all.get(unit.as_str()));
-            if wanted != Some(&now) {
+            if wanted != Some(&now) && said.later.contains(unit) {
+                self.counts.later += 1;
+                let (step, state) = (self.steps.len().saturating_sub(1), self.state.clone());
+                self.early.insert(unit.clone(), Early { step, old: now, right: wanted.cloned(), state });
+            } else if wanted != Some(&now) {
                 return Err(format!(
                     "{unit}: it ran in this run, and running it now gives otherwise, although nothing that it read can \
                      have changed after it read it.\n  here: {now:?}\n  now: {wanted:?}\nthe run said on standard error:\n{}",
@@ -1254,13 +1292,38 @@ impl Search {
     }
 
     /// Right after a run in which nothing failed and nobody else changed anything (`ran`): a status that calls no unit
-    /// stale, and a second run that keeps each unit (the module's doc).
+    /// stale, and a second run that keeps each unit (the module's doc). Where the run gave units to the next run, that run
+    /// starts or puts back each of them, gives none to the run after it, and is held to all this itself.
     fn settled_after(&mut self, words: &[String], jobs: usize, ran: &Said) -> Result<(), String> {
         if ran.code != Some(0) || ran.units.values().any(|end| end == "failed") {
             return Ok(());
         }
         self.counts.settled += 1;
         let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
+        if !ran.later.is_empty() {
+            let next = self.engine("run", &words, jobs);
+            if !matches!(next.code, Some(0 | 1)) {
+                return Err(format!("the engine did not end well ({:?}):\n{}", next.code, next.errors));
+            }
+            let said = |unit: &String| next.units.get(unit).map_or("nothing", String::as_str);
+            let missed = ran.later.iter().filter(|unit| !["ran", "restored"].contains(&said(unit)));
+            let missed: Vec<String> = missed.map(|unit| format!("{unit} {}", said(unit))).collect();
+            if !missed.is_empty() {
+                return Err(format!(
+                    "LATER: a run that ended well said that the next run starts {:?}, and that run says {}\n{}",
+                    ran.later,
+                    missed.join(", "),
+                    next.errors
+                ));
+            }
+            if !next.later.is_empty() {
+                return Err(format!(
+                    "SETTLED never: two runs in a row, with nothing changed, give units to the next run: {:?}, then {:?}",
+                    ran.later, next.later
+                ));
+            }
+            return self.settled_after(&words, jobs, &next);
+        }
         let plant = std::env::var("LOAD_SEARCH_PLANT_SETTLED").unwrap_or_default();
         let planted = self.root().join("state/plant-once");
         if plant == "status" {
@@ -1274,8 +1337,11 @@ impl Search {
         let stale = self.stale(&said);
         if !stale.is_empty() {
             return Err(format!(
-                "SETTLED status: right after a run that ended well, the status says {}",
-                stale.join(", ")
+                "SETTLED status: right after a run that ended well, the status says {}\nthe run said on standard \
+                 error:\n{}\nthe status said on standard error:\n{}",
+                stale.join(", "),
+                ran.errors,
+                said.errors
             ));
         }
         if plant == "run" {
