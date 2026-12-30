@@ -57,6 +57,41 @@ const (
 	RefusesDeleted DeletedDocument = true
 )
 
+func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
+	artifact, err := s.LoadArtifact(ctx, q, id)
+	if err == nil && deleted == RefusesDeleted {
+		err = ArtifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, Owner{}, err
+	}
+	if err := RefuseNoProjectDocument(version, artifact); err != nil {
+		return model.Artifact{}, Owner{}, err
+	}
+	return artifact, DocumentOwner(artifact.ID), nil
+}
+
+// refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
+func RefuseNoProjectDocument(version ApiVersion, artifact model.Artifact) error {
+	if artifact.IssueKey != nil {
+		return Errorf(
+			apicode.ArtifactLinked,
+			"artifact belongs to issue %s; use %s/issues/%s/...",
+			*artifact.IssueKey,
+			VersionPrefix(version),
+			*artifact.IssueKey,
+		)
+	}
+	if artifact.SessionID != nil {
+		return Errorf(
+			apicode.ArtifactAgentOwned,
+			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
+			*artifact.SessionID,
+		)
+	}
+	return nil
+}
+
 func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
@@ -166,11 +201,15 @@ func refuseMissingArtifact(err error) error {
 
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
-func (s *Server) RefuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
+func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(s.Deps.Store.Pool), RefusesDeleted)
+	return OpenOwnerRefusal(ctx, s.Deps.Store.Pool, owner, write)
+}
+
+func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {
+	_, open, err := OwnerStatus(ctx, owner, PooledOwnerRead(q), RefusesDeleted)
 	if err != nil {
 		return err
 	}

@@ -128,7 +128,7 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	}
 	if lazy.held {
 		if transaction && boundary == nil {
-			if err := store.SetViewer(ctx, tx, lazy.storeViewer()); err != nil {
+			if err := store.SetViewer(ctx, tx, storeViewerOf(lazy.Viewer)); err != nil {
 				return ctx, model.Viewer{}, err
 			}
 			raw := &LazyViewer{Caller: lazy.Caller, Viewer: lazy.Viewer, held: true}
@@ -142,7 +142,7 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	}
 	fresh := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if transaction && boundary == nil {
-		if err := store.SetViewer(ctx, tx, fresh.storeViewer()); err != nil {
+		if err := store.SetViewer(ctx, tx, storeViewerOf(fresh.Viewer)); err != nil {
 			return ctx, model.Viewer{}, err
 		}
 	}
@@ -165,11 +165,8 @@ type LazyViewer struct {
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
 
-func (v *LazyViewer) storeViewer() store.Viewer {
-	return store.Viewer{
-		Sees: v.Viewer.Sees, Person: v.Viewer.Person, Session: v.Viewer.Session,
-		HeldTo: v.Viewer.HeldTo, Open: v.Viewer.Open,
-	}
+func storeViewerOf(viewer model.Viewer) store.Viewer {
+	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open}
 }
 
 func (v *LazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) {
@@ -185,10 +182,7 @@ func (v *LazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 	if viewer.All {
 		return nil, errServerViewerOnRequest
 	}
-	prepared, err := store.Prepare(store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	prepared, err := store.Prepare(storeViewerOf(viewer))
 	if err == nil {
 		kept.Store(prepared)
 	}
@@ -220,6 +214,10 @@ func WithHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 
 func AsServer(ctx context.Context) context.Context {
 	return WithHeldViewer(ctx, *model.ServerViewer)
+}
+
+func WithStepViewer(ctx context.Context, caller model.Actor, viewer model.Viewer) context.Context {
+	return withReadViewer(ctx, &LazyViewer{Caller: caller, Viewer: viewer, held: true})
 }
 
 func withReadViewer(ctx context.Context, held *LazyViewer) context.Context {

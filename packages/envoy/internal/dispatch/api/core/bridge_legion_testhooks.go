@@ -30,6 +30,8 @@ type CheckStateSubjectFieldsForTest struct {
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
+const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
+
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
@@ -47,6 +49,8 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 func DeliveryViewReadViewerForTest(v *deliveryViewRead) *model.Viewer { return v.viewer }
 
 func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
+
+const KindComputationForTest = KindComputationForAPI
 
 var LoadMessageDeliveryAttemptForTest = LoadMessageDeliveryAttempt
 

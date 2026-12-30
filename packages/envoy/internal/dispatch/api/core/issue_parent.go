@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -221,12 +222,16 @@ func readDependencyKeys(ctx context.Context, q store.Queryer, keys []string) ([]
 		order by named.position
 	`, keys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
+	named, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dependencyKey, error) {
 		var target dependencyKey
 		return target, row.Scan(&target.key, &target.project, &target.private)
 	})
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
+	}
+	return named, nil
 }
 
 func parentNotFound(parent string) error {
@@ -358,18 +363,18 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent string) error {
 	if parent == key {
 		return Errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
-	parentProject, parentPrivate, err := IssueProject(ctx, tx, parent)
+	parentProject, parentPrivate, err := IssueProject(ctx, q, parent)
 	if err != nil {
 		return err
 	}
 	if parentProject == "" || (caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	above, err := refs.IssueAncestors(ctx, q, parent)
 	if err != nil {
 		return err
 	}
@@ -377,7 +382,7 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	for index, ancestor := range chain {
 		if ancestor == key {
 			pathKeys := slices.Clone(chain[:index+1])
-			hidden, err := HiddenIssueKeys(ctx, tx, slices.Clone(pathKeys))
+			hidden, err := HiddenIssueKeys(ctx, q, slices.Clone(pathKeys))
 			if err != nil {
 				return err
 			}
@@ -386,12 +391,12 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 			return Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
-	return refuseParentTooDeep(ctx, tx, key, parent)
+	return refuseParentTooDeep(ctx, q, key, parent)
 }
 
-func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
+func refuseParentTooDeep(ctx context.Context, q Queryer, child, parent string) error {
 	var above, below int
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
@@ -466,13 +471,13 @@ func (e openForeignChildrenError) body(code string) ForeignChildOpenError {
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
+func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project, caller, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")
 	}
 	var children []foreignChildOpen
-	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
@@ -537,13 +542,13 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 }
 
 // refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
-func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits IssueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, caller string, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
 	}
 	for _, target := range targets {
-		targetProject, targetPrivate, err := IssueProject(ctx, tx, target)
+		targetProject, targetPrivate, err := IssueProject(ctx, q, target)
 		if err != nil {
 			return err
 		}
@@ -558,12 +563,12 @@ func refuseBlockedByTargets(ctx context.Context, tx pgx.Tx, issue, project, call
 	return nil
 }
 
-func assertBlockersLeaveNoWaitPath(ctx context.Context, tx pgx.Tx, issue string, targets []string) error {
+func assertBlockersLeaveNoWaitPath(ctx context.Context, q Queryer, issue string, targets []string) error {
 	from := make([]workflowstore.DependencyNode, len(targets))
 	for index, target := range targets {
 		from[index] = workflowstore.DependencyNode{Issue: target, Milestone: workflowstore.IssueDelivery}
 	}
-	return assertNoWaitPath(ctx, tx, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
+	return assertNoWaitPath(ctx, q, from, workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueStart})
 }
 
 type IssueNeedsChange struct {
@@ -573,6 +578,21 @@ type IssueNeedsChange struct {
 
 func (change IssueNeedsChange) moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
+}
+
+func blockerChangeOf(ctx context.Context, q store.Queryer, caller string, before model.Issue, read issueWriteRead) (IssueNeedsChange, error) {
+	if !read.waits.Provided && !read.changesBlockers {
+		return IssueNeedsChange{}, nil
+	}
+	seen, err := visibleBlockers(ctx, q, caller, before.BlockedBy)
+	if err != nil {
+		return IssueNeedsChange{}, err
+	}
+	removes := read.blockerRemoves
+	if read.waits.Provided {
+		removes = slices.DeleteFunc(slices.Clone(seen), func(key string) bool { return slices.Contains(read.waits.targets, key) })
+	}
+	return mergeNeeds(seen, read.targets, removes)
 }
 
 func mergeNeeds(seen []string, named IssueWaitsInput, removes []string) (IssueNeedsChange, error) {

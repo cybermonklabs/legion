@@ -66,6 +66,39 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	}
 }
 
+func TestAJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
+	t.Parallel()
+	const judgedRule, askingRule store.OwnerRule = "a rule of the judged route", "a rule of the asking route"
+	made := testserver.MadeUpRow()
+	made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, "/owner-rule-judged", []store.OwnerRule{judgedRule}
+	route := api.MountRowForTest(made)[0]
+	table := api.RouteLayerTableForTest()
+	for name, ctx := range map[string]context.Context{
+		"no rules held":            t.Context(),
+		"the asking route's rules": store.WithOwnerRules(t.Context(), "POST /asking-route", []store.OwnerRule{askingRule}),
+	} {
+		run := func(ctx context.Context, rule store.OwnerRule) error {
+			return store.AsOwner(ctx, nil, rule, func(pgx.Tx) error { return nil })
+		}
+		judged := false
+		judge := func(_ *core.Server, ctx context.Context, _ core.QueryerForTest, _ core.RuleCallerForTest, _ core.RuleStepForTest) (*core.RuleAtCallForTest, error) {
+			judged = true
+			if err := run(ctx, judgedRule); err != nil {
+				t.Errorf("%s: the judged route's own rule is refused: %v", name, err)
+			}
+			if err := run(ctx, askingRule); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+				t.Errorf("%s: the asking route's rule answered %v, want %v", name, err, store.ErrOwnerRuleNotDeclared)
+			}
+			return nil, nil
+		}
+		verdict, err := api.ServerJudgeRulesForTest(&api.ServerForTest{Server: &core.Server{}}, ctx, nil, nil, core.RuleCallerForTest{},
+			core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{}}), judge, table[len(table)-1:])
+		if err != nil || verdict != api.AllowedStepForTest() || !judged {
+			t.Errorf("%s: judgeRules answered %+v, %v and ran the route's judge: %t; want it allowed by that judge", name, verdict, err, judged)
+		}
+	}
+}
+
 func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
 	t.Parallel()
 	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))

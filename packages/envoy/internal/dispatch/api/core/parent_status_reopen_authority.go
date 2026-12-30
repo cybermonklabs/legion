@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -46,9 +45,9 @@ const (
 	reopenUndoKept
 )
 
-func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call IssueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
+func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, q Queryer, call IssueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
 	if before.Parent != nil && before.CancelledCloseSeq > 0 && !personOrStatusRepair(call.Writer) {
-		matches, err := projectStatusControllerMatches(ctx, tx, call.Writer, before.Project)
+		matches, err := projectStatusControllerMatches(ctx, q, call.Writer, before.Project)
 		if err != nil {
 			return reopenNoCheck, err
 		}
@@ -57,7 +56,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 		}
 		return reopenAsController, nil
 	}
-	needsController, err := rule.childReopenNeedsController(ctx, tx, call.Writer, before, chain)
+	needsController, err := rule.childReopenNeedsController(ctx, q, call.Writer, before, chain)
 	if err != nil {
 		return reopenNoCheck, err
 	}
@@ -65,7 +64,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 		return reopenNoCheck, nil
 	}
 	if fields == closedStatus && call.Step == nil && call.WriteID == "" && call.Fields.ExpectedSeq != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-		undo, kept, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
+		undo, kept, err := call.canUndoAcceptanceClose(ctx, q, before, chain)
 		switch {
 		case err != nil:
 			return reopenNoCheck, err
@@ -75,14 +74,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 			return reopenNoCheck, nil
 		}
 	}
-	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.Writer, before.Project))
-}
-
-func (decision patchReopenDecision) recheck(ctx context.Context, tx pgx.Tx, writer IssueWriter, project string) error {
-	if decision != reopenAsController {
-		return nil
-	}
-	return requireChildReopenController(lockProjectStatusControllerMatch(ctx, tx, writer, project))
+	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, q, call.Writer, before.Project))
 }
 
 func (call IssueWriteCall) acceptancePreviousStatus(before, after model.Issue, closing bool) string {

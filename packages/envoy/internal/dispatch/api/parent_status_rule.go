@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,8 +63,8 @@ func locksHeld[Step plannedWrite](held []string, steps []Step) bool {
 	return true
 }
 
-func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, rule core.ParentStatusRule, above []string) ([]core.StatusChangeEntry, error) {
-	rows, err := core.ReadIssueWriteRows(ctx, tx, above)
+func previewReopenAbove(ctx context.Context, q core.Queryer, writer core.IssueWriter, rule core.ParentStatusRule, above []string) ([]core.StatusChangeEntry, error) {
+	rows, err := core.ReadIssueWriteRows(ctx, q, above)
 	if err != nil {
 		return nil, err
 	}

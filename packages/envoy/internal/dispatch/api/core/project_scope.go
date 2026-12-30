@@ -3,11 +3,12 @@ package core
 import (
 	"context"
 	"errors"
-
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -52,7 +53,7 @@ func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
 	return actor.ID, true, nil
 }
 
-type ProjectResolver func(ctx context.Context, q store.Queryer, r *http.Request) (project string, private bool, err error)
+type ProjectResolver func(ctx context.Context, q store.Queryer, path PathValues) (project string, private bool, err error)
 
 func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 	if stated != ProjectPathNoneForAPI {
@@ -132,7 +133,15 @@ func PostgresUUID(value string) (string, bool) {
 	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
 }
 
-func CheckIssueProject(ctx context.Context, q store.Queryer, caller, checkIssue string) (string, bool, error) {
+// isRowID says that value is an id in a spelling that a query may take as it stands. uuid.Parse
+// also takes a URN and any two characters around an id, and PostgreSQL refuses both.
+func isRowID(value string) bool {
+	_, err := uuid.Parse(value)
+	_, stored := PostgresUUID(value)
+	return err == nil && stored
+}
+
+func CheckIssueProject(ctx context.Context, q Queryer, caller, checkIssue string) (string, bool, error) {
 	var project string
 	var private bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
@@ -156,7 +165,7 @@ func ProjectVisibility(ctx context.Context, q Queryer, key string) (private, fou
 		return false, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, false, fmt.Errorf("read whether project %s is private: %w", key, err)
 	}
 	return private, true, nil
 }
@@ -188,13 +197,20 @@ func AddressesOneSession(route ApiRoute) bool {
 
 func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {
 	actor, broker, err := s.BrokerCredentialActor(r)
-	if err != nil {
+	if err != nil || SignInRefusal(actor, broker) == nil {
 		return "", false, err
 	}
-	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false, nil
-	}
 	return *actor.Service, true, nil
+}
+
+func SignInRefusal(actor model.Actor, broker bool) error {
+	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return nil
+	}
+	return Errorf(apicode.SignInRequired,
+		"this request's credential acts for service %s and no person, so there is nobody to "+
+			"record this write under; run `agent-secrets login` on this machine and try again",
+		*actor.Service)
 }
 
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}

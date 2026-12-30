@@ -1,8 +1,8 @@
 package core
 
 import (
+	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -32,8 +32,7 @@ type issueCreate struct {
 	refusedTarget      error
 }
 
-func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input CreateIssueInput, outage bool) (issueCreate, error) {
-	ctx := r.Context()
+func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWriter, input CreateIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
 	var create issueCreate
 	var err error
 	if create.waits, err = resolveIssueWaits(input.waits); err != nil {
@@ -43,7 +42,7 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		return issueCreate{}, err
 	}
 	if input.Unassigned {
-		if create.assignee, _, err = s.ParseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 		if create.assignee != nil {
@@ -56,7 +55,7 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 	}
 	if input.External != "" {
 		if input.Project == "" {
-			return issueCreate{}, Errorf(apicode.InvalidIssue, "project is required when external is set")
+			return issueCreate{}, InputErrorf("project", apicode.InvalidIssue, "project is required when external is set")
 		}
 		if create.external, err = parseIssueCreationExternal(input.External); err != nil {
 			return issueCreate{}, err
@@ -66,12 +65,12 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 	if ProjectKeyPattern.MatchString(input.Project) {
 		viewer, resolved := ResolvedViewer(ctx, true)
 		if !resolved {
-			if viewer, err = s.CallerViewer(r); err != nil {
+			if viewer, err = s.ViewerAt(ctx, caller.Caller); err != nil {
 				return issueCreate{}, err
 			}
 		}
 		if callerProject != "" {
-			private, found, err := ProjectVisibility(ctx, s.Deps.Store.Pool, input.Project)
+			private, found, err := ProjectVisibility(ctx, q, input.Project)
 			if err != nil {
 				return issueCreate{}, err
 			}
@@ -86,13 +85,13 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 	}
 	namesTargets := create.parentKey != "" || len(create.waits.targets) > 0
 	if callerProject != "" && namesTargets {
-		if _, err := foreignDependencyTargets(ctx, s.Deps.Store.Pool, input.Project, callerProject, create.waits, create.parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if input.External != "" {
 		repository, number, _ := strings.Cut(create.external.reference, "#")
-		existing, err := externalIssueForImport(ctx, s.Deps.Store.Pool, input.External, input.Project, repository, number)
+		existing, err := externalIssueForImport(ctx, q, input.External, input.Project, repository, number)
 		if err == nil {
 			create.existing = existing
 			return create, nil
@@ -105,15 +104,17 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		}
 	}
 	if !ProjectKeyPattern.MatchString(input.Project) {
-		return issueCreate{}, Errorf(apicode.InvalidIssue, "%s", ProjectKeyProblem("project", input.Project))
+		return issueCreate{}, InputErrorf("project", apicode.InvalidIssue, "%s", ProjectKeyProblem("project", input.Project))
 	}
 	if create.title == "" {
-		return issueCreate{}, Errorf(apicode.InvalidIssue, "title is required")
+		return issueCreate{}, InputErrorf("title", apicode.InvalidIssue, "title is required")
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
 		return issueCreate{}, CapExceededError("title", length, contracts.IssueTitleMax)
 	}
-	WarnOfALoneCR(r, "labels", input.Labels...)
+	if warn != nil {
+		warn("labels", input.Labels...)
+	}
 	if create.labels, err = normalizeIssueLabels(input.Labels); err != nil {
 		return issueCreate{}, err
 	}
@@ -121,17 +122,17 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		return issueCreate{}, err
 	}
 	if !outage {
-		if _, err := refuseP0WithoutScope(ctx, s.Deps.Store.Pool, caller, input.Project, create.priority, nil); err != nil {
+		if _, err := refuseP0WithoutScope(ctx, q, caller, input.Project, create.priority, nil); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if create.parentKey != "" && create.priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(ctx, s.Deps.Store.Pool, caller, input.Project, create.parentKey); err != nil {
+		if _, err := refuseNewChildP0WithoutScope(ctx, q, caller, input.Project, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
 	if !input.Unassigned {
-		if create.assignee, _, err = s.ParseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 	}
@@ -145,7 +146,7 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		return issueCreate{}, err
 	}
 	if callerProject == "" && namesTargets && ViewerHidesRows(ctx) {
-		_, create.refusedTarget = foreignDependencyTargets(ctx, s.Deps.Store.Pool, input.Project, callerProject, create.waits, create.parentKey)
+		_, create.refusedTarget = foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey)
 		if refusal := (*ApiError)(nil); create.refusedTarget != nil && !errors.As(create.refusedTarget, &refusal) {
 			return issueCreate{}, create.refusedTarget
 		}

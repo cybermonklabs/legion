@@ -20,6 +20,8 @@ import (
 
 const AgentTokenUseForTest = agentTokenUse
 
+var AllowedProjectLoginForTest = AllowedProjectLogin
+
 const AskReadersForTest = askReaders
 
 const AuthBrokerTokenForTest = authBrokerToken
@@ -72,9 +74,9 @@ var BrokerSocketKeptGetForTest = (*BrokerSocketKept).Get
 
 type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
-func CallerKindFactsBrowserLateOfForTest(v callerKindFacts) bool { return v.BrowserLate }
+func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
-func CallerKindFactsNoCredentialOfForTest(v callerKindFacts) bool { return v.NoCredential }
+func CallerKindFactsNoCredentialOfForTest(v CallerKindFacts) bool { return v.NoCredential }
 
 type ClaimAnswerForTest = ClaimAnswer
 
@@ -85,6 +87,8 @@ const CredentialSignInForTest = CredentialSignIn
 var CurrentSessionMoveForTest = CurrentSessionMove
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
+
+type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = foreignChildOpen
 
@@ -124,6 +128,12 @@ type LoneCRWarnerFieldsForTest struct {
 	Clock   clock.Clock
 }
 
+type MountFieldsForTest struct {
+	Route *ApiRoute
+}
+
+type MountKeyForTest = MountKey
+
 func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
 	return &AuthTime{Seconds: f.Seconds}
 }
@@ -142,12 +152,20 @@ func NewLoneCRWarnerForTest(f LoneCRWarnerFieldsForTest) *LoneCRWarner {
 	return &LoneCRWarner{Callers: f.Callers, Clock: f.Clock}
 }
 
+func NewMountForTest(f MountFieldsForTest) *Mount {
+	return &Mount{Route: f.Route}
+}
+
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {
 	return &ParentStatusConflict{issues: f.Issues}
 }
 
 func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTest) *parentStatusConflictIssue {
 	return &parentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, of: f.Of, reason: f.Reason}
+}
+
+func NewRefusedBatchForTest(f RefusedBatchFieldsForTest) *RefusedBatch {
+	return &RefusedBatch{Err: f.Err}
 }
 
 type ParentStatusConflictBodyForTest = ParentStatusConflictBody
@@ -181,9 +199,17 @@ var ReadNoHistoryForTest = ReadNoHistory
 
 var ReferenceSeenForTest = ReferenceSeen
 
+type RefusedBatchFieldsForTest struct {
+	Err error
+}
+
 const RelationParentForTest = relationParent
 
 var RestrictedPersonViewerForTest = RestrictedPersonViewer
+
+type RouteAnswerForTest = RouteAnswer
+
+func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
 const SearchFallbackKeywordForTest = searchFallbackKeyword
 
@@ -207,11 +233,13 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = sightClass
+type SightClassForTest = SightClassForAPI
 
 const SightDeploymentForTest = SightDeploymentForAPI
 
 const SightOwnForTest = SightOwnForAPI
+
+func SightRowNounForTest(v *sightRow) string { return v.noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 

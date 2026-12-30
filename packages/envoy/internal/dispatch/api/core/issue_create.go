@@ -74,6 +74,13 @@ type CreateIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+func (input CreateIssueInput) seededSpec() string {
+	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
+		return ""
+	}
+	return *input.Spec
+}
+
 // outageCreate is supplied only by the authenticated server-internal outage route.
 // After queues its mapping and effect with the new issue in the ledger transaction.
 type OutageCreate struct {
@@ -106,7 +113,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	create, err := s.readIssueCreate(r, caller, input, outage != nil)
+	var pool Queryer
+	if s.Deps.Store != nil {
+		pool = s.Deps.Store.Pool
+	}
+	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
+		WarnOfALoneCR(r, field, values...)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -261,16 +274,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if rule := s.Deps.ParentStatusRule; rule.On() {
-			chain, err := readRuleChain(r.Context(), tx, parentKey)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if conflict := createParentConflict(chain, rule); conflict != nil {
-				s.WriteHandlerError(w, r, conflict)
-				return
-			}
+		if err := createParentStatusConflict(r.Context(), tx, s.Deps.ParentStatusRule, parentKey); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	rankProjects, err := rankOrderProjects(r.Context(), tx, blockers)
@@ -373,10 +379,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var markdown string
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		markdown = *input.Spec
-	}
+	markdown := input.seededSpec()
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	// The issue's row and its spec's artifacts row are both written below, after the document
@@ -624,7 +627,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+	if advice != nil && input.seededSpec() != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
@@ -664,11 +667,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 // parent again here, under the locks, as the lock step asked before them
 // (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
 // that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
+func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
 	var private bool
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select i.project_key, i.assignee, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -684,6 +687,20 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
+}
+
+func createParentStatusConflict(ctx context.Context, q Queryer, rule ParentStatusRule, parentKey string) error {
+	if !rule.On() {
+		return nil
+	}
+	chain, err := readRuleChain(ctx, q, parentKey)
+	if err != nil {
+		return err
+	}
+	if conflict := createParentConflict(chain, rule); conflict != nil {
+		return conflict
+	}
+	return nil
 }
 
 // duplicateGateTimeout bounds the near-copy gate's whole read, on the context and as the read
@@ -796,7 +813,7 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
-func externalIssueForImport(ctx context.Context, q store.Queryer, ref, project, repo, number string) (string, error) {
+func externalIssueForImport(ctx context.Context, q Queryer, ref, project, repo, number string) (string, error) {
 	holder, err := resolveImportHolder(ctx, q, ref, repo, number)
 	switch {
 	case err != nil:

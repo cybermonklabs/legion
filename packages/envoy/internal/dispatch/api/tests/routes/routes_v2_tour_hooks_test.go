@@ -93,7 +93,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				}
 				response := tour.Serve(sending)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-				if want := apitest.DeclaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}
@@ -269,8 +269,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
-					sameAnswer = apitest.JsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
-						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
+					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
+						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
 				if route.AnswerHoldsSecret && route.Replay == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {

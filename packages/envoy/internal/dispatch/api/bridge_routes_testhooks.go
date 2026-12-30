@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
+
 const AsOfCallerRowForTest = asOfCallerRow
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -83,6 +85,10 @@ const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
+type LayerJudgeForTest = layerJudge
+
+var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
+
 var LinkSuccessorForTest = linkSuccessor
 
 const MaintenanceSweepBatchForTest = maintenanceSweepBatch
@@ -105,6 +111,10 @@ func NewCommentThreadOptionsForTest(f CommentThreadOptionsFieldsForTest) *commen
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
+func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
+	return &routeLayer{applies: f.Applies, judge: f.Judge, wrap: f.Wrap}
+}
+
 type OpenAPIEmitterForTest = openAPIEmitter
 
 var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
@@ -116,6 +126,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
+
+const PremortemConvertRouteForTest = premortemConvertRoute
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
 
@@ -153,6 +165,14 @@ type RouteIndexV2ForTest = routeIndexV2
 
 func RouteIndexV2PageForTest(v *routeIndexV2) core.Page[core.RouteIndexV2Entry] { return v.Page }
 
+type RouteLayerFieldsForTest struct {
+	Applies func(core.ApiRoute) bool
+	Judge   layerJudge
+	Wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
+}
+
+type RouteLayerForTest = routeLayer
+
 var ServeAtCutForTest = serveAtCut
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
@@ -174,6 +194,14 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 }
 
 var ServerGoingPlanBackendForTest = (*server).GoingPlanBackend
+
+var ServerJudgeCallerRuleForTest = (*server).judgeCallerRule
+
+var ServerJudgeCallerRuleLateForTest = (*server).judgeCallerRuleLate
+
+var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
+
+var ServerJudgeRulesForTest = (*server).judgeRules
 
 func ServerListInboxFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.listInbox
@@ -203,6 +231,8 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
+var ServerThroughLayersForTest = (*server).throughLayers
+
 var ServerTransactionViewerForTest = (*server).TransactionViewer
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
@@ -227,4 +257,10 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
+var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
+
+var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
+
+type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement

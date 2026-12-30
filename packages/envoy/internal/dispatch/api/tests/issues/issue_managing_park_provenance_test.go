@@ -56,7 +56,7 @@ func TestManagingParentRepeatingBacklogCannotTakeOverAPersonsPark(t *testing.T) 
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	child := rig.Issue(t, nil, parent, "in_progress")
-	setChildStatusAsPerson(t, rig, child, "backlog")
+	testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 	before := childStatusSnapshotOf(t, rig, child, parent)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	patch := testserver.ChildStatusRoutes[0]

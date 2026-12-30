@@ -93,6 +93,7 @@ func init() {
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
+	copyRead("/_test/read-check/{kind}/{id}", "/_test/read-check/{kind}/{id}", "/_test/read-check/message/$message")
 
 	read := func(pattern, target, sql string) {
 		ReadRowDrives["GET /api/v2"+pattern] = apitest.RowDrive{Target: "/api/v2" + target, Statement: apitest.StatementOf(sql)}

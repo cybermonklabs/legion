@@ -13,17 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) ParseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
+func parseIssueAssignee(ctx context.Context, q Queryer, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
 	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, Errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := s.AllowedProjectLogin(ctx, login, func() (project string, err error) {
-			err = s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
-				project, _, err = IssueProject(ctx, q, issueKey)
-				return err
-			})
+		canonical, err := AllowedProjectLogin(ctx, q, login, func() (string, error) {
+			project, _, err := IssueProject(ctx, q, issueKey)
 			return project, err
 		})
 		if err != nil {
@@ -33,9 +30,9 @@ func (s *Server) ParseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 	})
 }
 
-func (s *Server) AllowedLogin(ctx context.Context, login string) (string, error) {
+func AllowedLogin(ctx context.Context, q Queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
+	known, err := signedIn(ctx, q, canonical)
 	if err != nil {
 		return "", err
 	}
@@ -45,10 +42,10 @@ func (s *Server) AllowedLogin(ctx context.Context, login string) (string, error)
 	return canonical, nil
 }
 
-func (s *Server) AllowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
+func AllowedProjectLogin(ctx context.Context, q Queryer, login string, targetProject func() (string, error)) (string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted {
-		return s.AllowedLogin(ctx, login)
+		return AllowedLogin(ctx, q, login)
 	}
 	canonical := model.CanonicalLogin(login)
 	if canonical != "" {
@@ -56,7 +53,7 @@ func (s *Server) AllowedProjectLogin(ctx context.Context, login string, targetPr
 		if err != nil {
 			return "", err
 		}
-		people, err := ProjectNamedPeople(ctx, s.Deps.Store.Pool, viewer, project, []string{canonical})
+		people, err := ProjectNamedPeople(ctx, q, viewer, project, []string{canonical})
 		if err != nil {
 			return "", err
 		}
@@ -67,12 +64,12 @@ func (s *Server) AllowedProjectLogin(ctx context.Context, login string, targetPr
 	return "", Errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
-func (s *Server) signedIn(ctx context.Context, canonical string) (bool, error) {
+func signedIn(ctx context.Context, q Queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil
 	}
 	var known bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil

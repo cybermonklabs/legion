@@ -47,6 +47,8 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
+var AllowedStepForTest = allowedStep
+
 var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
@@ -173,6 +175,8 @@ const CodeStateNotPermittedForTest = codeStateNotPermitted
 
 const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
 
+func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
+
 var CommentBodyV2EtagForTest = commentBodyV2.etag
 
 type CommentBodyV2ForTest = commentBodyV2
@@ -200,8 +204,6 @@ type CommentThreadFollowersForTest = commentThreadFollowers
 
 const CommentThreadRepliesQueryForTest = commentThreadRepliesQuery
 
-var CompressAnswersForTest = compressAnswers
-
 type ConstraintReadForTest = constraintRead
 
 var DecisionEntriesReadForTest = decisionEntriesRead
@@ -226,8 +228,6 @@ type DeliveryRankDecisionForTest = deliveryRankDecision
 type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
 
 type DeliveryRankRequestForTest = deliveryRankRequest
-
-type DeliveryRankUnreadForTest = deliveryRankUnread
 
 func DeliveryTargetResolveErrorForTest(v *deliveryTarget) string { return v.resolveError }
 
@@ -261,6 +261,12 @@ var FirstTermForTest = firstTerm
 
 var FixedRelatedViewerForTest = fixedRelatedViewer
 
+const GapInputNotDeclaredForTest = gapInputNotDeclared
+
+type GateReaderFieldsForTest struct {
+	S *server
+}
+
 var GateReaderRecordTaskCarryForTest = (*GateReader).recordTaskCarry
 
 func GateReaderSForTest(v *GateReader) *server { return v.s }
@@ -282,6 +288,20 @@ func GoingRunGoneRemovedForTest(v *goingRunGone) bool { return v.removed }
 func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
+
+var GoingStepsForTest = goingSteps
+
+func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
+
+type HandlerRefusalFieldsForTest struct {
+	Code    string
+	Message string
+	Status  int
+}
+
+type HandlerRefusalForTest = handlerRefusal
+
+func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
 
 const HandoffRequestLimitForTest = handoffRequestLimit
 
@@ -364,6 +384,12 @@ var ItemBlockRowsQueriesForTest = itemBlockRowsQueries
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type KnownSessionsForTest = knownSessions
+
+type LayerJudgementForTest = layerJudgement
+
+func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.inputRefusal }
+
+func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
 var LegionRoleTokenOfForTest = legionRoleTokenOf
 
@@ -476,6 +502,10 @@ var NewDeliveryHubForTest = newDeliveryHub
 
 var NewEventStreamRelayForTest = newEventStreamRelay
 
+func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
+	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
+}
+
 func NewHeadStatesForTest(f HeadStatesFieldsForTest) *headStates {
 	return &headStates{checks: f.Checks, head: f.Head, pullChecks: f.PullChecks, pullRequests: f.PullRequests, repo: f.Repo, states: f.States, verificationVersion: f.VerificationVersion}
 }
@@ -492,6 +522,10 @@ func NewMessageRelayForTest(f MessageRelayFieldsForTest) *messageRelay {
 
 func NewNodeStateWriteForTest(f NodeStateWriteFieldsForTest) *nodeStateWrite {
 	return &nodeStateWrite{allowed: f.Allowed, at: f.At, issue: f.Issue, state: f.State, target: f.Target, who: f.Who}
+}
+
+func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
+	return &plannedStep{body: f.Body, path: f.Path, route: f.Route, values: f.Values}
 }
 
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *relaySettle {
@@ -553,11 +587,26 @@ var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
 
+func PlannedStepBodyForTest(v *plannedStep) *[]byte { return &v.body }
+
+func PlannedStepCallForTest(v *plannedStep) *commandCall { return &v.call }
+
+type PlannedStepFieldsForTest struct {
+	Body   []byte
+	Path   string
+	Route  *core.ApiRoute
+	Values core.StepPath
+}
+
+type PlannedStepForTest = plannedStep
+
+func PlannedStepPathForTest(v *plannedStep) *string { return &v.path }
+
+func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
+
 type PointerWrittenForTest = pointerWritten
 
 type PostHistoryReadForTest = postHistoryRead
-
-const PremortemConvertRouteForTest = premortemConvertRoute
 
 type PreparedPullForTest = preparedPull
 
@@ -628,6 +677,12 @@ const RoleHolderWaitForTest = roleHolderWait
 
 const RoomReadIntervalForTest = roomReadInterval
 
+func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
+
+var RouteLayerTableForTest = routeLayerTable
+
+var RouteMountedAtForTest = routeMountedAt
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 type RunReportReturnInputForTest = runReportReturnInput
@@ -692,7 +747,11 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 	return v.brokerTokenStillLive
 }
 
+var ServerCallerOfForTest = (*server).callerOf
+
 var ServerCallerStillResolvesForTest = (*server).callerStillResolves
+
+func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
 func ServerCheckStatesHooksForTest(v *server) *core.CheckStatesHooks { return &v.CheckStatesHooks }
 
@@ -733,6 +792,16 @@ func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.Even
 type ServerForTest = server
 
 func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.EmbedBudget }
+
+var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+
+var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
+
+var ServerBeginCapabilityCheckForTest = (*server).beginCapabilityCheck
+
+var ServerJudgeStepForTest = (*server).judgeStep
+
+func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
 
 func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
 
@@ -948,6 +1017,8 @@ type StateTargetForTest = stateTarget
 
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
+var StepAnswerOfForTest = stepAnswerOf
+
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
 var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
@@ -1012,9 +1083,7 @@ var WithDecodedV2ForTest = withDecodedV2
 
 var WithMountedRouteForTest = withMountedRoute
 
-var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
-
-type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+var WithStepActorForTest = withStepActor
 
 var WriteNodeStateForTest = writeNodeState
 

@@ -31,11 +31,14 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	seenBlockers, err := s.seenBlockersForLongLists(ctx, call)
-	if err != nil {
-		return IssueWriteResult{}, err
+	if namesLongBlockerList(call) {
+		if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
+			call.seenBlockers, err = seenBlockersForLongLists(ctx, q, call)
+			return err
+		}); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
-	call.seenBlockers = seenBlockers
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -73,11 +76,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
-		}
-	}
+	trimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
 		if err != nil {
@@ -108,30 +107,34 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	}
 }
 
-func (s *Server) probeEqualMove(ctx context.Context, call IssueWriteCall) error {
+func trimRankNeighbours(move *RankInput) {
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil {
+			*neighbour = strings.TrimSpace(*neighbour)
+		}
+	}
+}
+
+func probeEqualMove(ctx context.Context, q Queryer, call IssueWriteCall) error {
 	move := call.Fields.Rank
 	if move == nil {
 		return nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-func planBoardMove(ctx context.Context, tx pgx.Tx, call IssueWriteCall) (boardrank.Plan, error) {
+func planBoardMove(ctx context.Context, q Queryer, call IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
-	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, tx)
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }
@@ -174,64 +177,56 @@ func (s *Server) appendRankRunEvents(
 	return appended, nil
 }
 
-func (s *Server) preflightIssueWriteTargets(ctx context.Context, call IssueWriteCall, waits IssueWaitsInput, parentKey string) error {
+func preflightIssueWriteTargets(ctx context.Context, q Queryer, call IssueWriteCall, waits IssueWaitsInput, parentKey string) error {
+	if parentKey != "" || len(waits.targets) > 0 {
+		if _, err := foreignDependencyTargets(ctx, q, "", call.Writer.CallerProject, waits, parentKey); err != nil {
+			return err
+		}
+	}
 	rank := call.Fields.Rank
-	if parentKey == "" && len(waits.targets) == 0 && rank == nil {
+	if rank == nil {
 		return nil
 	}
-	return s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-		if parentKey != "" || len(waits.targets) > 0 {
-			if _, err := foreignDependencyTargets(ctx, q, "", call.Writer.CallerProject, waits, parentKey); err != nil {
-				return err
-			}
+	for _, neighbour := range []*string{rank.After, rank.Before} {
+		if neighbour == nil {
+			continue
 		}
-		if rank == nil {
-			return nil
+		key := strings.TrimSpace(*neighbour)
+		if key == "" || key == call.Key {
+			return refuseBoardRank(boardrank.ErrSelfNeighbour)
 		}
-		for _, neighbour := range []*string{rank.After, rank.Before} {
-			if neighbour == nil {
-				continue
-			}
-			key := strings.TrimSpace(*neighbour)
-			if key == "" || key == call.Key {
-				return refuseBoardRank(boardrank.ErrSelfNeighbour)
-			}
-			rows, err := readDependencyKeys(ctx, q, []string{key})
-			if err != nil {
-				return err
-			}
-			row := rows[0]
-			if row.project == "" || !ReferenceSeen(ctx)(row.project) {
-				return refuseBoardRank(boardrank.ErrMissingNeighbour)
-			}
+		rows, err := readDependencyKeys(ctx, q, []string{key})
+		if err != nil {
+			return err
 		}
-		return nil
-	})
+		row := rows[0]
+		if row.project == "" || !ReferenceSeen(ctx)(row.project) {
+			return refuseBoardRank(boardrank.ErrMissingNeighbour)
+		}
+	}
+	return nil
 }
 
-func (s *Server) seenBlockersForLongLists(ctx context.Context, call IssueWriteCall) ([]string, error) {
+func namesLongBlockerList(call IssueWriteCall) bool {
 	longest := len(call.Fields.Waits.targets)
 	for _, list := range []*[]string{call.Fields.NeedsAdd, call.Fields.NeedsRemove} {
 		if list != nil {
 			longest = max(longest, len(*list))
 		}
 	}
-	if longest <= contracts.MaxIssueBlockers {
-		return nil, nil
+	return longest > contracts.MaxIssueBlockers
+}
+
+func seenBlockersForLongLists(ctx context.Context, q Queryer, call IssueWriteCall) ([]string, error) {
+	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by'`, call.Key)
+	if err != nil {
+		return nil, err
 	}
-	var seen []string
-	err := s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
-		rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by'`, call.Key)
-		if err != nil {
-			return err
-		}
-		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		seen, err = visibleBlockers(ctx, q, call.Writer.CallerProject, held)
-		return err
-	})
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	seen, err := visibleBlockers(ctx, q, call.Writer.CallerProject, held)
 	if err != nil || len(seen) <= contracts.MaxIssueBlockers {
 		return nil, err
 	}

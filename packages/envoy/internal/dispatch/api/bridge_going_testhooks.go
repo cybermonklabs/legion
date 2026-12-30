@@ -67,6 +67,8 @@ func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused 
 	return &goingRunRefused{key: f.Key, login: f.Login}
 }
 
+func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
+
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 func ServerAgentReadsForTest(v *server) *http.Handler { return &v.AgentReads }
@@ -96,3 +98,5 @@ var ServerReadGoingRequestForTest = (*server).readGoingRequest
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
 
 var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
+
+var V2DecoderArmOfForTest = (*v2Decoder).armOf

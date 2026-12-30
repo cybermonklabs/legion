@@ -22,7 +22,7 @@ func AmbiguousIssueRef(ref string, keys []string) error {
 }
 
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
-	return issueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	return IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
 }
 
 func validateIssueRef(ref string) error {
@@ -39,7 +39,7 @@ const issueRefKeysQuery = `
 	where lower(l.url) = any($1) order by i.key
 `
 
-func issueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error) {
+func IssueRefKeysOn(ctx context.Context, q Queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
 		var key string

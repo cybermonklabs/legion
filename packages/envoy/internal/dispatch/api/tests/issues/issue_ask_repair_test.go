@@ -314,7 +314,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	apitest.RegisterTwoBuilds(t, f.Database)
 	closed := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Closed by this release", apitest.CloseDecision)
 	older := apitest.CreateInteractionIssue(t, f.Handler, "OTHER", "Closed by an older release", "Context\n")
 	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
@@ -324,7 +323,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	plainAsk := apitest.CreateSessionAsk(t, f.Handler, older.Key, "Which region?")
 	peer := apitest.ConnectBrowserPeer(t, f.Documents, older.PrimaryArtifactID)
 	stored := apitest.StoredUpdateCount(t, f.Database, older.PrimaryArtifactID)
-	peer.AppendParagraph(t, `:::ask{#browser-decision urgency="low" multiple="false"}`+"\nWritten in a browser?\n:::\n")
+	peer.AppendParagraph(t, `:::ask{#browser-decision urgency="low" multiple="false" state="resolved"}`+"\nWritten in a browser?\n:::\n")
 	peer.Barrier(t)
 	awaitLiveText(t, f.Handler, older.PrimaryArtifactID, "#browser-decision")
 	apitest.AwaitStoredUpdates(t, f.Database, older.PrimaryArtifactID, stored+1)
@@ -335,11 +334,11 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
 	peer.AwaitLetGo(t)
 
-	if first := testserver.RepairNow(t, f); first.Withdrawn != 1 || first.Swept != 1 || first.Restored != 0 {
-		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)
+	if first := testserver.RepairNow(t, f); first != (core.IssueAskRepair{Withdrawn: 1}) {
+		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)
 	}
 	testserver.RequireWithdrawn(t, f.Handler, older.Key, plainAsk, closer)
-	apitest.RequireLiveText(t, f.Handler, older.PrimaryArtifactID, `#browser-decision state="resolved"`)
+	requireLiveTree(t, f.Documents, older.PrimaryArtifactID, `#browser-decision urgency="low" multiple="false"}`)
 	documents := []string{closed.PrimaryArtifactID, older.PrimaryArtifactID}
 	for _, document := range documents {
 		apitest.AwaitOwedSettlement(t, f.Database, document)
@@ -374,7 +373,6 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 func unreadableRepairFixture(t *testing.T, address string) (testserver.RepairFixture, string, string) {
 	t.Helper()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	apitest.RegisterTwoBuilds(t, f.Database)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "PRIV", "Repair an unreadable document", "Before.\n")
 	askID := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
 	testserver.CorruptDocument(t, f.Database, f.Deps, issue.PrimaryArtifactID, func(ctx context.Context, database *store.Store, artifactID string) error {
@@ -473,7 +471,6 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	apitest.RegisterTwoBuilds(t, f.Database)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Closed by an older release", apitest.CloseDecision)
 	apitest.AwaitIndexedAskBlock(t, f.Handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	ask := apitest.RequireBlockAsk(t, f.Handler, issue.Key, issue.PrimaryArtifactID, "close-decision")

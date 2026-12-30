@@ -41,10 +41,9 @@ func (s *server) retractCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
-	if reason == "" {
-		core.WriteError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	reason := retractionReason(input.Reason)
+	if err := retractionReasonRefusal(reason); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !core.RequireUUIDPath(w, r, "result", apicode.ResultIDInput) {
@@ -94,12 +93,12 @@ func (s *server) retractCheckResultAs(
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	unchangedHolds, err := resultRetractionRefusal(r.Context(), tx, resultID, unchanged)
+	repeats, err := repeatsStandingRetraction(r.Context(), tx, resultID, unchanged)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
-	if unchangedHolds {
+	if repeats {
 		return model.CheckResultRetraction{}, true
 	}
 
@@ -128,7 +127,15 @@ func (s *server) retractCheckResultAs(
 	return retraction, true
 }
 
-func resultRetractionRefusal(
+func retractionReasonRefusal(reason string) error {
+	if reason == "" {
+		return core.Errorf(apicode.RetractionInput,
+			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	}
+	return nil
+}
+
+func repeatsStandingRetraction(
 	ctx context.Context, q core.Queryer, resultID string, unchanged func(model.CheckResultRetracted) bool,
 ) (bool, error) {
 	retracted, err := resultIsRetracted(ctx, q, resultID)
@@ -146,6 +153,18 @@ func resultRetractionRefusal(
 	}
 	return false, core.Errorf(apicode.ResultRetracted,
 		"result %s was retracted already. Read the retraction that stands, and record a new result for the check.", resultID)
+}
+
+func retractionReason(raw string) string {
+	return strings.TrimSpace(pmdoc.LineFeeds(raw))
+}
+
+func retractionUnchangedBy(body retractResultStateInput, actor model.Actor) func(model.CheckResultRetracted) bool {
+	return func(standing model.CheckResultRetracted) bool {
+		present := body
+		present.Reason = pmdoc.LineFeeds(standing.Reason)
+		return core.PutChangesNothing(body, present, core.SetBy(core.ActorIdentity(standing.Actor)), core.ActorIdentity(actor))
+	}
 }
 
 // refuseRetractionBy refuses every caller but the three a retraction belongs to:
@@ -186,9 +205,9 @@ func claimingSession(ctx context.Context, q core.Queryer, key string) (string, e
 }
 
 // (refuseRetractionOfUncoveredCheck). This read takes no row lock, so it leaves the transaction
-func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedResult, error) {
+func readRetractedResult(ctx context.Context, q core.Queryer, id string) (retractedResult, error) {
 	var result retractedResult
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select issue_key, check_issue_key, check_block_id, commit_sha, session
 		from check_results where id = $1
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
@@ -222,14 +241,18 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 	return nil
 }
 
-func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+	id, ok := core.PostgresUUID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c
 		join issues i on i.key = c.check_issue_key
 		join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, id))
 }
 
 func resultIsRetracted(ctx context.Context, q core.Queryer, id string) (bool, error) {

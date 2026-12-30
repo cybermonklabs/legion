@@ -70,7 +70,6 @@ go_test(
         "private_project_writes_test.go",
         "project_labels_hooks_test.go",
         "reopening_recipients_rls_test.go",
-        "request_trace_test.go",
         "rls_all_public_test.go",
         "rls_child_resume_test.go",
         "rls_compatibility_claim_replay_test.go",

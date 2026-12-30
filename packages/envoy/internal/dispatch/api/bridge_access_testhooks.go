@@ -54,8 +54,6 @@ var RouteFactsOfForTest = routeFactsOf
 
 var ServerAgentOpenAskCountsForTest = (*server).agentOpenAskCounts
 
-var ServerAllowedProjectLoginForTest = (*server).AllowedProjectLogin
-
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
@@ -67,6 +65,14 @@ var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillRea
 var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
+
+var ServerJudgeSignInForTest = (*server).judgeSignIn
+
+var ServerJudgeV2AuthoritiesForTest = (*server).judgeV2Authorities
+
+var ServerJudgeV2BodyForTest = (*server).judgeV2Body
+
+var ServerListSessionAnswersForTest = (*server).listSessionAnswers
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade

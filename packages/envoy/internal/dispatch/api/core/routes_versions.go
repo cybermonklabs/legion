@@ -205,7 +205,7 @@ type RouteRow struct {
 	Method       string
 	Pattern      string
 	Caller       CallerRule
-	Sight        sightClass
+	Sight        SightClassForAPI
 	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
@@ -249,7 +249,7 @@ type RouteRow struct {
 	SendsOnLaterPost    bool
 	OutsideTeam         OutsideTeam
 
-	CLI        []cliBinding
+	CLI        []CliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
@@ -305,6 +305,7 @@ type ApiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          DelegationWriteForAPI
 	DelegationState     string
+	TestHook            bool
 	StoresNothing       bool       `json:"-" dispatch:"private"`
 	Columns             bool       `json:"-" dispatch:"private"`
 	Ref                 RouteRef   `json:"-" dispatch:"private"`
