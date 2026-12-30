@@ -602,7 +602,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 		name, table, statement string
 		start                  func(t *testing.T, fake *clocktest.Fake, opened time.Time, client *testserver.SocketClient)
 	}{
-		{"a subscription's read", "events", "(select created_at from events where id = $1)", func(t *testing.T, _ *clocktest.Fake, _ time.Time, client *testserver.SocketClient) {
+		{"a subscription's read", "events", "$2::bigint is null", func(t *testing.T, _ *clocktest.Fake, _ time.Time, client *testserver.SocketClient) {
 			testserver.SendEventsSubscribe(t, client, "events", nil)
 		}},
 		{"the check of its caller", "people", "insert into people", func(t *testing.T, fake *clocktest.Fake, opened time.Time, _ *testserver.SocketClient) {
