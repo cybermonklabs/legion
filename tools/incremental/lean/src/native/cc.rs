@@ -916,11 +916,13 @@ pub(super) fn script(found: &[PathBuf], tools: &Tools, sysroot: &Path) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{Find, Found, HERE, Tools, beside_in, driver_file, locked, memo, program_hash, replaced, script};
+    use super::{Find, Found, HERE, Res, Tools, beside_in, driver_file, locked, memo, program_hash, replaced, script};
     use crate::toolchain::stamp_of;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     /// What a test does once, right after the bytes of this file were read for their digest ([`after_read`]).
     type AfterRead = (PathBuf, Box<dyn FnOnce() + Send>);
@@ -1008,6 +1010,81 @@ mod tests {
         HERE.set(Arc::default());
         assert!(words.is_err(), "{words:?}");
         assert_eq!(words, fails(&tools, Path::new("/")));
+    }
+
+    /// How many threads ask one key at once in the tests of [`memo`].
+    const ASKERS: usize = 8;
+
+    /// Has [`ASKERS`] threads ask one key of `found` at once, and gives what each got, or the words of its panic. `find`
+    /// gets the count of the threads that asked so far. A thread that has no answer after 20 s fails the test.
+    fn ask_together(
+        found: &Arc<Found>,
+        find: impl Fn(&AtomicUsize) -> Res<String> + Send + Sync + 'static,
+    ) -> Vec<Result<Res<String>, String>> {
+        let (asked, find) = (Arc::new(AtomicUsize::new(0)), Arc::new(find));
+        let (to, from) = std::sync::mpsc::channel();
+        for _ in 0..ASKERS {
+            let (found, asked, find, to) = (found.clone(), asked.clone(), find.clone(), to.clone());
+            std::thread::spawn(move || {
+                HERE.set(found);
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    asked.fetch_add(1, SeqCst);
+                    memo("the key".to_owned(), || find(&asked))
+                }));
+                let said = |panic: Box<dyn std::any::Any + Send>| {
+                    panic.downcast_ref::<&str>().map_or_else(|| "a panic".to_owned(), |words| (*words).to_owned())
+                };
+                let _ = to.send(got.map_err(said));
+            });
+        }
+        let got = (0..ASKERS).map(|_| from.recv_timeout(Duration::from_secs(20)));
+        got.map(|got| got.expect("a thread that asked has no answer after 20 s")).collect()
+    }
+
+    /// Waits until all [`ASKERS`] threads have asked, and a while longer, so that those that wait for this finding do so.
+    fn all_asked(asked: &AtomicUsize) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while asked.load(SeqCst) < ASKERS {
+            assert!(Instant::now() < until, "not all threads asked");
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    /// Threads that ask one key while its answer is being found wait for that finding, and all get its words: the answer
+    /// is found once.
+    #[test]
+    fn threads_that_ask_one_key_at_once_get_one_finding() {
+        let found = Arc::new(Found::default());
+        let finds = Arc::new(AtomicUsize::new(0));
+        let counted = finds.clone();
+        let got = ask_together(&found, move |asked| {
+            let at = counted.fetch_add(1, SeqCst) + 1;
+            all_asked(asked);
+            Err(format!("the words of finding {at}"))
+        });
+        assert_eq!(finds.load(SeqCst), 1, "the answer was found more than once: {got:?}");
+        assert!(got.iter().all(|got| *got == Ok(Err("the words of finding 1".to_owned()))), "{got:?}");
+    }
+
+    /// Where the thread that finds an answer panics while others wait for it, nobody waits for ever: the next one finds
+    /// it anew, and the others get that answer.
+    #[test]
+    fn a_finding_that_panics_leaves_nobody_waiting() {
+        let found = Arc::new(Found::default());
+        let finds = Arc::new(AtomicUsize::new(0));
+        let counted = finds.clone();
+        let got = ask_together(&found, move |asked| {
+            if counted.fetch_add(1, SeqCst) == 0 {
+                all_asked(asked);
+                panic!("the first finding fails");
+            }
+            Ok("the second finding".to_owned())
+        });
+        assert_eq!(finds.load(SeqCst), 2, "{got:?}");
+        assert_eq!(got.iter().filter(|got| **got == Err("the first finding fails".to_owned())).count(), 1, "{got:?}");
+        let second = Ok(Ok("the second finding".to_owned()));
+        assert_eq!(got.iter().filter(|got| **got == second).count(), ASKERS - 1, "{got:?}");
     }
 
     /// A tool that a script takes the place of while the build runs is one that [`replaced`] names, so the engine keeps
