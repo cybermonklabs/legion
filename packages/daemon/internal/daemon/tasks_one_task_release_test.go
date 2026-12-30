@@ -220,14 +220,6 @@ func (r *leftIssueRig) keepPriorImplementation() {
 		where issue = $1 and role = 'implementer'`, r.key, hand.ID, hand.Version); err != nil {
 		t.Fatalf("record the implementation handoff on the predecessor's phase: %v", err)
 	}
-	row, err := record.NewOutboxRow(r.key, run, ended)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
-		values ($1, $2, $3, 0, $4, '')`, row.Issue, row.Kind, row.Payload, row.NextAt); err != nil {
-		t.Fatalf("queue the predecessor's implementation result: %v", err)
-	}
 }
 
 func (r *leftIssueRig) wentOnFromItsTask() {
