@@ -40,6 +40,7 @@ type tokenIntake struct {
 	mu       sync.Mutex
 	projects map[feedRead]json.RawMessage
 	last     int64
+	sent     map[string]uint64
 }
 
 func newTokenIntake(t *testing.T, subjects ...string) *tokenIntake {
@@ -54,7 +55,7 @@ func newTokenIntake(t *testing.T, subjects ...string) *tokenIntake {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
 	r := &tokenIntake{t: t, hub: hub, admin: admin, stream: stream, tokenFile: daemonGrantTokenFile(t), logs: &lockedBuffer{},
-		pool: migratedPool(t), feed: newDispatchFeed(), facts: newTokenFacts(), projects: map[feedRead]json.RawMessage{}, last: 100}
+		pool: migratedPool(t), feed: newDispatchFeed(), facts: newTokenFacts(), projects: map[feedRead]json.RawMessage{}, last: 100, sent: map[string]uint64{}}
 	r.spec = consumerSpec(r.logs)
 	r.spec.Repositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
 	r.spec.ReadDispatchEvent = r.feed.read
@@ -218,6 +219,9 @@ func (r *tokenIntake) publish(events ...tokenEvent) map[string]uint64 {
 	last := map[string]uint64{}
 	for _, event := range events {
 		last[event.consumer] = publish(r.t, r.admin, event.subject, event.data).Sequence
+		r.mu.Lock()
+		r.sent[event.consumer]++
+		r.mu.Unlock()
 	}
 	return last
 }
@@ -493,34 +497,40 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 	for _, form := range []string{"public", "private"} {
 		for _, outage := range []struct {
 			name string
-			over func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishWaiting func())
+			over func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func())
 		}{
-			{"a restart of the daemon", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishWaiting func()) {
+			{"a restart of the daemon", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				r.kill(d)
-				publishWaiting()
+				publishLate()
 				release(gates)
 				r.start()
 			}},
-			{"a restart of the server", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishWaiting func()) {
-				publishWaiting()
+			{"a restart of the server", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				reconnected := d.js.Conn().Stats().Reconnects
 				r.hub.StopServer(r.t)
 				r.hub.StartServer(r.t)
+				publishLate()
 				release(gates)
 				r.awaitReconnect(d, reconnected)
 			}},
-			{"a reconnect that the auth service refuses at first", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishWaiting func()) {
+			{"a reconnect that the auth service refuses at first", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
 				reconnected := d.js.Conn().Stats().Reconnects
 				r.hub.StopService()
 				r.hub.StopServer(r.t)
 				r.hub.StartServer(r.t)
-				publishWaiting()
+				publishLate()
 				release(gates)
 				if d.js.Conn().IsConnected() {
 					r.t.Error("the daemon is connected while no auth service admits it")
 				}
 				r.hub.StartService(r.t)
 				r.awaitReconnect(d, reconnected)
+			}},
+			{"breaks of its connection while the server runs", func(r *tokenIntake, d *tokenDaemon, gates []*factGate, publishLate func()) {
+				r.breakConnection(d)
+				publishLate()
+				r.breakConnection(d)
+				release(gates)
 			}},
 		} {
 			t.Run(form+" events over "+outage.name, func(t *testing.T) {
@@ -546,11 +556,15 @@ func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T
 				r.publish(delivered...)
 				r.requireDeliveredAndHeld(gates)
 				waiting := append(in(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent()), r.githubEvent())
-				outage.over(r, d, gates, func() { r.publish(waiting...) })
+				r.publish(waiting...)
+				r.requireOneInHandAndOthersWaiting()
+				late := append(in(r.issueEvent(), r.wakeEvent()), r.githubEvent())
+				outage.over(r, d, gates, func() { r.publish(late...) })
 				r.settle()
 				r.requireAppliedOnce("applied before the outage", applied...)
 				r.requireAppliedOnce("delivered and not acknowledged at the outage", delivered...)
 				r.requireAppliedOnce("waiting through the outage", waiting...)
+				r.requireAppliedOnce("stored during the outage", late...)
 				if lines := daemonGrantRefusals(r.logs, r.hub, r.spec.Project); lines != "" {
 					t.Errorf("the daemon's token was refused a permission beside the delete of the earlier consumer:\n%s", lines)
 				}
@@ -589,6 +603,81 @@ func (r *tokenIntake) requireDeliveredAndHeld(gates []*factGate) {
 func release(gates []*factGate) {
 	for _, gate := range gates {
 		close(gate.open)
+	}
+}
+
+func (r *tokenIntake) breakConnection(d *tokenDaemon) {
+	r.t.Helper()
+	reconnected := d.js.Conn().Stats().Reconnects
+	if err := d.js.Conn().ForceReconnect(); err != nil {
+		r.t.Fatalf("break the daemon's connection: %v", err)
+	}
+	r.awaitReconnect(d, reconnected)
+}
+
+func (r *tokenIntake) requireOneInHandAndOthersWaiting() {
+	r.t.Helper()
+	var missing []string
+	if !testwait.Holds(20*time.Second, 50*time.Millisecond, func() bool {
+		missing = nil
+		for _, name := range r.names() {
+			info, err := r.info(name)
+			switch {
+			case err != nil:
+				missing = append(missing, fmt.Sprintf("%s could not be read: %v", name, err))
+			case info.NumAckPending != 1 || info.NumPending == 0:
+				missing = append(missing, fmt.Sprintf("%s has %d in hand and %d waiting", name, info.NumAckPending, info.NumPending))
+			}
+		}
+		return len(missing) == 0
+	}) {
+		r.t.Errorf("when the connection breaks, each reader must have one event in hand and at least one waiting: %s", strings.Join(missing, "; "))
+	}
+}
+
+func (r *tokenIntake) most(span time.Duration, read func(*jetstream.ConsumerInfo) int) map[string]int {
+	r.t.Helper()
+	most := map[string]int{}
+	for end := time.Now().Add(span); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for _, name := range r.names() {
+			info, err := r.info(name)
+			if err != nil {
+				r.t.Fatalf("read %s: %v", name, err)
+			}
+			most[name] = max(most[name], read(info))
+		}
+	}
+	return most
+}
+
+func (r *tokenIntake) requireOneInHand(when string) {
+	r.t.Helper()
+	most := r.most(3*time.Second, func(info *jetstream.ConsumerInfo) int { return info.NumAckPending })
+	r.t.Logf("events in hand %s: %v", when, most)
+	for name, count := range most {
+		if count > 1 {
+			r.t.Errorf("%s: %s had %d events in hand at one time, want one", when, name, count)
+		}
+	}
+}
+
+func (r *tokenIntake) requireOneOpenPull(when string) {
+	r.t.Helper()
+	open := func(info *jetstream.ConsumerInfo) int { return info.NumWaiting }
+	testwait.Holds(pullExpiry+5*time.Second, 100*time.Millisecond, func() bool {
+		for _, name := range r.names() {
+			if info, err := r.info(name); err != nil || open(info) != 1 {
+				return false
+			}
+		}
+		return true
+	})
+	most := r.most(pullExpiry+5*time.Second, open)
+	r.t.Logf("open pulls %s: %v", when, most)
+	for name, count := range most {
+		if count != 1 {
+			r.t.Errorf("%s: %s had %d pulls open at the hub, want one", when, name, count)
+		}
 	}
 }
 
@@ -697,4 +786,68 @@ func TestAStartOnTheServiceTokenOverAStreamWithoutPrivateSubjects(t *testing.T) 
 	r.publish(private...)
 	r.settle()
 	r.requireAppliedOnce("the private events sent once the stream stores them, with no restart of the daemon", private...)
+}
+
+const pullExpiry = 30 * time.Second
+
+func TestBreaksOfTheConnectionAloneLeaveEachReaderOnePullAndOneEventInHand(t *testing.T) {
+	t.Parallel()
+	for _, form := range []string{"public", "private"} {
+		t.Run(form+" events", func(t *testing.T) {
+			t.Parallel()
+			r := newTokenIntake(t, "notifications.>", "private.>")
+			r.spec.AckWait = 30 * time.Second
+			each := func() []tokenEvent {
+				if form == "private" {
+					return append(r.private(r.issueEvent(), r.wakeEvent()), r.githubEvent())
+				}
+				return r.oneForEachConsumer()
+			}
+			d := r.start()
+			first := each()
+			r.publish(first...)
+			r.settle()
+			r.requireOneOpenPull("before a break")
+			for range 4 {
+				r.breakConnection(d)
+			}
+			r.requireOneOpenPull("after four breaks with nothing waiting")
+
+			held := each()
+			var gates []*factGate
+			for _, event := range held {
+				gates = append(gates, r.facts.hold(event.label))
+			}
+			r.publish(held...)
+			r.requireDeliveredAndHeld(gates)
+			var waiting []tokenEvent
+			for range 5 {
+				waiting = append(waiting, each()...)
+			}
+			r.publish(waiting...)
+			r.requireOneInHand("with five more waiting on each reader after the breaks")
+			for range 3 {
+				r.breakConnection(d)
+			}
+			r.requireOneInHand("after three more breaks with one event in hand and five waiting")
+			release(gates)
+			released := time.Now()
+			r.settle()
+			t.Logf("every event was acknowledged %s after the handlers went on", time.Since(released).Round(time.Millisecond))
+			r.requireAppliedOnce("applied before the breaks", first...)
+			r.requireAppliedOnce("in hand at the breaks", held...)
+			r.requireAppliedOnce("waiting at the breaks", waiting...)
+			for _, name := range r.names() {
+				info, err := r.info(name)
+				if err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
+				r.mu.Lock()
+				sent := r.sent[name]
+				r.mu.Unlock()
+				t.Logf("%s delivered %d times for %d events", name, info.Delivered.Consumer, sent)
+			}
+			r.requireOneOpenPull("after the waiting events were applied")
+		})
+	}
 }
