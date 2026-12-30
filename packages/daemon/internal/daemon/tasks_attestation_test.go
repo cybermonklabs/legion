@@ -374,11 +374,14 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					// Dispatch exposes binding IDs in workflow snapshots for outside launches
+					// only. Match the prompt's binding against the daemon's saved launch below.
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v", id, liveRepo, pull, head, launch)
+						t.Fatalf("the %s prompt lacks the durable placement for %s#%d at %s: launch %+v, placement %+v",
+							id, liveRepo, pull, head, launch, launch.Placement)
 					}
 					task.placement = *launch.Placement
 					break

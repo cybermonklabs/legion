@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -233,6 +234,35 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	}
 	if got, err := NewestStatusChange(nil, sessionRetro); err != nil || got != nil {
 		t.Fatalf("an empty page answers %+v, %v; want nil", got, err)
+	}
+}
+
+func TestAParentOnlyMoveKeepsItsHintWithoutChangingStopRecovery(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.LEGION.LEGION-1.issue.updated"
+	for _, row := range []struct {
+		field string
+		moved bool
+	}{
+		{field: "parent", moved: true},
+		{field: "title"},
+	} {
+		t.Run(row.field, func(t *testing.T) {
+			t.Parallel()
+			raw, err := json.Marshal(envoyEnvelope{
+				EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: subject,
+				DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: "issue updated", TraceID: "trace",
+				Payload: `{"id":21,"seq":3,"type":"issue.updated","issue_key":"LEGION-1","payload":{"key":"LEGION-1","status":"backlog","changed":["` + row.field + `"]}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hint, matched, err := taskIssueHint("LEGION", newDelivery(t, "dispatch", subject, raw, 21, time.Time{}), nil)
+			if err != nil || !matched || hint.ParentChanged != row.moved || hint.Lifecycle {
+				t.Fatalf("notice changing %s gave %+v, matched %t, error %v, want parent changed %t without a stop transition",
+					row.field, hint, matched, err, row.moved)
+			}
+		})
 	}
 }
 

@@ -262,6 +262,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if err != nil {
 			return err
 		}
+		if hint.ParentChanged && !hint.Lifecycle {
+			if err := q.refreshMovedAncestor(ctx, hint); err != nil {
+				return err
+			}
+		}
 		if snapshot.Open && before < snapshot.Revision {
 			var applied int64
 			if hint.Kind == intake.StopReachedEventType {
@@ -1041,6 +1046,21 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 		return false, err
 	}
 	return q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
+}
+
+func (q *taskIssueQueue) refreshMovedAncestor(ctx context.Context, hint intake.IssueHint) error {
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil || !change.ParentChanged || fact.StatusChanged {
+		return err
+	}
+	// A parked ancestor can have no local issue record. Refresh the queued
+	// roots that still name it, even though its own task graph has no work.
+	prepared, err := q.work.prepareRepository(ctx, fact)
+	if err != nil || len(prepared.Reread) == 0 {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), prepared, q.lifecycleHandlers...)
+	return err
 }
 
 func (q *taskIssueQueue) applyLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {

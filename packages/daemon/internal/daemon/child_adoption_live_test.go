@@ -617,6 +617,19 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool
 
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
 	r.t.Helper()
+	r.board.mu.Lock()
+	before := r.board.issues[key]
+	r.board.mu.Unlock()
+	changed := []string{}
+	if before.status != status {
+		changed = append(changed, "status")
+	}
+	if before.parent != parent {
+		changed = append(changed, "parent")
+	}
+	if before.handed != handed {
+		changed = append(changed, "labels")
+	}
 	r.board.place(key, status, parent, handed)
 	if !r.board.feeds(key) {
 		r.board.feed(key, 1)
@@ -634,7 +647,8 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 			"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 			"payload": map[string]any{
 				"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
-				"labels": liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+				"changed": changed,
+				"labels":  liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
 		if err != nil {
