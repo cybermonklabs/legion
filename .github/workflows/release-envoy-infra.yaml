@@ -155,8 +155,8 @@ jobs:
           expected=0
           while IFS= read -r target; do
             for archive in "infra-assets/pulumi-resource-envoy-infra-v$VERSION-${target/\//-}.tar.gz" "infra-assets/envoy-infra-${target/\//-}.tar.gz"; do
-              if [ ! -s "$archive" ]; then
-                echo "::error::The build left no $archive, so envoy-infra $VERSION is not published." >&2
+              if [ ! -f "$archive" ] || [ ! -s "$archive" ]; then
+                echo "::error::The build left no non-empty file $archive, so envoy-infra $VERSION is not published." >&2
                 exit 1
               fi
               expected=$((expected + 1))

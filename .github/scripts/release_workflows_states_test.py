@@ -75,10 +75,11 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
             ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
             ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
-            # One leg of the matrix fails, before or after it uploads its archives, or the vet and test job fails.
+            # One leg of the matrix fails, before or after it uploads its archives, or the unit test fails after
+            # infra_check has read the provider pin.
             ("infra-leg-build", dict(failures=["infra_build.3:Build the infrastructure archives, and smoke-test them on linux/amd64"]), (*without_infra, "nats", "postgres")),
             ("infra-leg-after-upload", dict(failures=["infra_build.3:Check this job holds no credential (tripwire)"]), (*without_infra, "nats", "postgres")),
-            ("infra-check", dict(failures=["infra_check"]), (*without_infra, "nats", "postgres")),
+            ("infra-check", dict(failures=["infra_check:Unit test envoy-infra"]), (*without_infra, "nats", "postgres")),
             ("nats-build", dict(failures=["nats_hub_build"]), (*without_infra, "infra", "postgres")),
             ("postgres-build", dict(failures=["postgres_fixture_build"]), (*without_infra, "infra", "nats")),
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
