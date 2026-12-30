@@ -223,9 +223,6 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 	if err != nil {
 		return false, err
 	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
 		return false, err
 	}
@@ -233,18 +230,12 @@ func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Querye
 		return false, nil
 	}
 	for _, update := range updates {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
 		if err := crdt.ApplyUpdateV1(doc, update.Update, nil); err != nil {
 			return false, nil
 		}
 		if parksOrGuards(doc) {
 			return false, nil
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
 	}
 	return true, nil
 }
