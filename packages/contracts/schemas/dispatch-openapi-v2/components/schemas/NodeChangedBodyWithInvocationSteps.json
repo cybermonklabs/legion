@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "current_revision": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "node",
+    "current_revision"
+  ],
+  "type": "object"
+}
