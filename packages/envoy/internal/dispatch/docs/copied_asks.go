@@ -316,8 +316,8 @@ type documentAsks struct {
 	asks       []model.Ask
 }
 
-func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
-	copies, err := lockedCopiesOf(ctx, tx, ahead, documents...)
+func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	copies, err := lockedCopiesOf(ctx, tx, documents...)
 	if err != nil || len(copies) == 0 {
 		return nil, err
 	}
@@ -327,7 +327,7 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 	return copies, nil
 }
 
-func oweIssueCopies(ctx context.Context, tx pgx.Tx, _ *blockWriteReads, documents ...documentAsks) ([]string, error) {
+func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var copies []string
 	for _, document := range documents {
 		if document.owner.IssueKey == nil {
@@ -349,7 +349,7 @@ func oweIssueCopies(ctx context.Context, tx pgx.Tx, _ *blockWriteReads, document
 	return copies, nil
 }
 
-func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
+func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
 		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
@@ -366,25 +366,12 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: stored-ask-state
-	if ahead != nil {
-		b := &pgx.Batch{}
-		for _, document := range documents {
-			queueCopiesOf(b, document, &copies)
-		}
-		ahead.queue(b)
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	for _, document := range documents {
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
 			return nil, err
 		}
-		ahead.keep()
-	} else {
-		for _, document := range documents {
-			found, err := copiesOf(ctx, tx, document)
-			if err != nil {
-				return nil, err
-			}
-			copies = append(copies, found...)
-		}
+		copies = append(copies, found...)
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
@@ -419,21 +406,6 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
-}
-
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
-		return
-	}
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read copies of asks: %w", err)
-		}
-		*copies = append(*copies, found...)
-		return nil
-	})
 }
 
 func copiesStatement(document documentAsks) (string, []any, bool) {
@@ -486,12 +458,10 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: stored-ask-state
-	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
-	if err != nil {
+	if _, _, err := lockArtifactOwner(ctx, tx, document.artifactID); err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, ahead, document)
+	copies, err := owedCopiesOf(ctx, tx, document)
 	if err != nil {
 		return err
 	}

@@ -327,9 +327,5 @@ func (prepared *preparedClose) consumeLocked() {
 	}
 	if state.roomGeneration == prepared.generation {
 		state.settleFailures = 0
-		state.unsettled = len(state.inflight) > 0
-		if !state.unsettled {
-			state.lastActor = nil
-		}
 	}
 }

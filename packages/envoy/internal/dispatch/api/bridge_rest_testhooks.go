@@ -308,6 +308,8 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
 var ServerResolverOfForTest = (*server).resolverOf
 
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
