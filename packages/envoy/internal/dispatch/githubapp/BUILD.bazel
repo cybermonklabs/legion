@@ -21,6 +21,7 @@ go_library(
         "pages.go",
         "pull_request_writes.go",
         "pull_requests_token.go",
+        "read_once.go",
         "reason.go",
         "repository_authority.go",
         "request_counter.go",

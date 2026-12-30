@@ -147,6 +147,7 @@ type bootConfig struct {
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
+	WebSearch                 webSearchSettings
 	IssueCreateScope          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string

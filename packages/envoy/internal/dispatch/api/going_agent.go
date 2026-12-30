@@ -55,6 +55,7 @@ type AgentListener struct {
 	health       atomic.Pointer[agentwire.Health]
 	plans        bool
 	leases       goingLeases
+	web          goingWebReader
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
@@ -82,7 +83,8 @@ func (s *server) listenAgentAt(runtime string, plans bool) (*AgentListener, erro
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
-		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots), plans: plans}
+		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots), plans: plans,
+		web: goingWebReader{admit: goingPublicAddress, limit: goingWebReadTime}}
 	if plans {
 		a.decisionTime = goingPlannerDecisionTime
 	}
