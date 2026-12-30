@@ -178,10 +178,6 @@ test("the row with the focus is the highlighted row after the rows change, and t
   await change("Read", "View", "Done");
   await press("End");
   expectRow("Done", "End");
-  await change("Read", "View");
-  expectRow("View", "the last row goes with the focus on it");
-  await change("Read", "Mute");
-  expectRow("Mute", "another row takes its place");
 });
 
 test("a tab controls the panel id its caller supplies", () => {

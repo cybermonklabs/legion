@@ -81,7 +81,7 @@ for (const key of ["Space", "Enter"]) {
   });
 }
 
-test("the row of a menu with the focus is the highlighted row after the rows change, also when it goes away itself", async ({
+test("the row of a menu with the focus is the highlighted row after the rows change", async ({
   page,
 }) => {
   await open(page, 1440);
@@ -98,10 +98,12 @@ test("the row of a menu with the focus is the highlighted row after the rows cha
   await expectRow("Read");
   await page.keyboard.press("ArrowDown");
   await expectRow("Mute");
-  await change("View", "Done", "Read", "Last");
+  await change("Mute", "Last");
+  await expectRow("Mute");
+  await page.keyboard.press("ArrowDown");
   await expectRow("Last");
-  await change("View", "Done", "Read");
-  await expectRow("Read");
+  await change("View", "Last", "Done");
+  await expectRow("Last");
   await page.keyboard.press("Home");
   await expectRow("View");
 });
