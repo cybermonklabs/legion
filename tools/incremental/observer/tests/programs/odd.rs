@@ -843,6 +843,31 @@ pub fn main() {
         println!("{}", std::fs::read(s(2)).unwrap().len());
         return;
     }
+    // Becomes the program at the second path by this call, with its own variables and the ones that come after it.
+    if s(0) == "becomes" {
+        let program = c(s(2));
+        let mut all: Vec<CString> = std::env::vars().map(|(name, value)| c(&format!("{name}={value}"))).collect();
+        all.extend(a[3..].iter().map(|one| c(one)));
+        let all: Vec<*const c_char> = all.iter().map(|one| one.as_ptr()).chain([std::ptr::null()]).collect();
+        let words = [program.as_ptr(), std::ptr::null()];
+        // The second call names no variables that anybody can read, and the kernel then starts nothing.
+        let bad = std::ptr::without_provenance::<*const c_char>(8);
+        unsafe {
+            match s(1) {
+                "execve" => syscall(SYS_execve, program.as_ptr(), words.as_ptr(), all.as_ptr()),
+                "execveat" => syscall(SYS_execveat, AT_FDCWD, program.as_ptr(), words.as_ptr(), all.as_ptr(), 0),
+                "execve-none" => {
+                    syscall(SYS_execve, program.as_ptr(), words.as_ptr(), std::ptr::null::<*const c_char>())
+                }
+                "execve-bad" => {
+                    assert_eq!(syscall(SYS_execve, program.as_ptr(), words.as_ptr(), bad), -1);
+                    return;
+                }
+                other => panic!("odd: no way to become a program named {other}"),
+            }
+        };
+        panic!("odd: {}: {}", s(2), std::io::Error::last_os_error());
+    }
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),

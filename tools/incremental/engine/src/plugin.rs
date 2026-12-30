@@ -7,6 +7,7 @@ use crate::message::{
     Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
     PutAnswer, Question, Ran, Reply, Request, SPEAKS, ToPut, Two, Unit, Use, Why,
 };
+use crate::place::Places;
 use crate::profile::{self, Class, Span};
 use crate::reason::News;
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -416,8 +417,11 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, load } => {
+            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, hears, load } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
+                let mut named = Places::new(self.root.clone());
+                named.name(places.clone())?;
+                self.process.greeted(named.locations(), hears);
                 (self.places, self.load) = (places, load);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())

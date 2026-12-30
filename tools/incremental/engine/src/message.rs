@@ -447,6 +447,10 @@ pub enum Reply {
         /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         places: BTreeMap<String, String>,
+        /// The variables of which the plug-in itself hears which unit reads them. Else a unit that is given a variable with the
+        /// location of a place in it, by whichever process, counts as one that knows where the place is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hears: Vec<String>,
         /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
         /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]

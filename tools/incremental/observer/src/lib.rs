@@ -98,6 +98,10 @@ pub enum Ask {
     /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
     /// it holds in that checkout alone. The engine gives the answer.
     Place(String),
+    /// Where the second is, as [`Ask::Place`]: the work started a program with the variable that has the first as its name,
+    /// and its value says where that place is. Nobody sees who reads a variable. A client that hears it from the work leaves
+    /// this out. It never has the value.
+    Told(String, String),
 }
 
 /// What was found.
@@ -352,6 +356,12 @@ impl Watched {
     /// Whether some process marked the begin of this unit.
     pub fn is_marked(&self, unit: &str) -> bool {
         self.world.is_marked(unit)
+    }
+
+    /// Takes the places beside the root, each by its name and a text that says where it is. [`Ask::Told`] is about these too
+    /// from now on, also for what was started before.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.world.places(named);
     }
 
     /// The files that it had to read since the last time that this was asked.
