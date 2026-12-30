@@ -42,7 +42,6 @@ export class QuestionScroll {
   }
 
   private addTail(box: HTMLElement, page: boolean): HTMLElement {
-    // Leave the previous offset reachable when a shorter question reduces scroll height.
     const node = document.createElement("div");
     node.setAttribute("aria-hidden", "true");
     node.style.flex = "none";
