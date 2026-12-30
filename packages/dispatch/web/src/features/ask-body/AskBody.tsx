@@ -767,6 +767,7 @@ export function AskBody({
               labelHidden={askBackBox || !reasonRequired}
               look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
+              pickerFloats={outline}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}

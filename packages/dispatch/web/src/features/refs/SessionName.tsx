@@ -229,15 +229,13 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
+      {attribution === "" ? null : (
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}
         >
           {attribution}
         </span>
-      ) : attribution === "" ? null : (
-        <span {...(fallbackMark === undefined ? undefined : page?.authorText)}>{attribution}</span>
       )}
       {liveLink}
     </span>
