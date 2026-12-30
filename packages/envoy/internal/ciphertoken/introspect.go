@@ -135,12 +135,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 }
 
 func sessionUseOf(answer Introspection) *oauthwire.SessionUse {
-	use, issued := answer.SessionUse, answer.Projects
-	if answer.IssuedProjects != nil {
-		issued = answer.IssuedProjects
-	}
+	use := answer.SessionUse
 	if use == nil || use.Session != answer.Session || use.Principal == nil || fold.Login(deref(use.Person)) != fold.Login(answer.Person) || deref(use.Service) != answer.Service ||
-		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), issued) {
+		deref(use.ProjectScope) != answer.ProjectScope || !slices.Equal(deref(use.Projects), answer.Projects) {
 		return nil
 	}
 	own := *use
