@@ -33,7 +33,11 @@ export const hostlessSession = "hostless-claim";
 export const sqlCut = { from: at + 5, to: at + 120_000, observedAt: at + 130_000 };
 export type BoundParameters = readonly (readonly [string, string])[];
 export type Recording = { fingerprint: string; params: BoundParameters; ndjson: string };
-type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
+export type ReadSql = (
+  sql: string,
+  params: BoundParameters,
+  signal?: AbortSignal
+) => string | Promise<string>;
 
 function identifySql(sql: string, params: BoundParameters) {
   return {
@@ -49,12 +53,13 @@ function requestKey({ fingerprint, params }: Pick<Recording, "fingerprint" | "pa
 export function recordSql(read: ReadSql) {
   const records = new Map<string, Recording>();
   return {
-    async read(sql: string, params: BoundParameters) {
+    async read(sql: string, params: BoundParameters, signal?: AbortSignal) {
+      signal?.throwIfAborted();
       const identity = identifySql(sql, params);
       const key = requestKey(identity);
       const previous = records.get(key);
       if (previous !== undefined) return previous.ndjson;
-      const ndjson = await read(sql, params);
+      const ndjson = await read(sql, params, signal);
       records.set(key, { ...identity, ndjson });
       return ndjson;
     },
@@ -84,9 +89,10 @@ export function replaySql(recordings: readonly Recording[]) {
   };
 }
 
-export async function runSqlWorkload(read: ReadSql) {
+export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: number) {
   const { from, to, observedAt } = sqlCut;
-  const signal = AbortSignal.timeout(600_000);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([AbortSignal.timeout(600_000), controller.signal]);
   let storeFailure: unknown;
   let requests = 0;
   const store = Bun.serve({
@@ -94,6 +100,7 @@ export async function runSqlWorkload(read: ReadSql) {
     port: 0,
     fetch: withReplicaFixture(async (request) => {
       requests++;
+      const readSignal = AbortSignal.any([signal, request.signal]);
       try {
         const form = await request.formData();
         const sql = form.get("query");
@@ -109,11 +116,11 @@ export async function runSqlWorkload(read: ReadSql) {
           "Duplicate SQL parameter"
         );
         // The multipart transport encodes newlines as CRLF; the source SQL uses LF.
-        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params), {
+        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params, readSignal), {
           headers: { "content-type": "application/x-ndjson" },
         });
       } catch (error) {
-        storeFailure ??= error;
+        if (!readSignal.aborted) storeFailure ??= error;
         return new Response(null, { status: 422 });
       }
     }),
@@ -133,59 +140,89 @@ export async function runSqlWorkload(read: ReadSql) {
   const registry = registerSurfaces([timeline], reader);
   const model = registry.openWriter(":memory:");
   const headers = { "Tailscale-User-Login": "fixture@example.com" };
+  async function runTogether<const Tasks extends readonly Promise<unknown>[]>(tasks: Tasks) {
+    try {
+      return await Promise.all(tasks);
+    } catch (error) {
+      controller.abort(error);
+      await Promise.allSettled(tasks);
+      throw error;
+    }
+  }
   try {
-    assert(sources.intervalRevisions);
+    const { intervalRevisions } = sources;
+    assert(intervalRevisions);
     const workCut = {
       ...sqlCut,
       previous: null,
       sessions: [s, "old-comment"].map((sessionId) => ({ host: h, sessionId })),
     };
     const workCommit = at + 140_000;
-    for (const [observation, certified] of [
+    const workObservations = [
       [workCommit - 1, false],
       [workCommit, false],
       [workCommit + 1, true],
-    ] as const) {
-      assert.deepEqual(
-        await Array.fromAsync(
-          sources.intervalRevisions({ ...workCut, observedAt: observation }, signal)
-        ),
-        [
-          { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
-          { host: h, sessionId: s, revision: "2", certified, refused: false },
-        ],
-        `Work certification relative to native commit (${observation - workCommit} ms)`
-      );
-    }
+    ] as const;
     const invalidation = at + 130_001;
-    for (const observation of [invalidation - 1, invalidation, invalidation + 1]) {
-      assert.deepEqual(
-        await Array.fromAsync(
-          sources.intervalRevisions(
-            {
-              ...workCut,
-              observedAt: observation,
-              sessions: ["other-project", "future-invalidation", "compacted-work"].map(
-                (sessionId) => ({ host: h, sessionId })
-              ),
-            },
-            signal
+    const invalidationObservations = [invalidation - 1, invalidation, invalidation + 1];
+    const invalidationSessions = ["other-project", "future-invalidation", "compacted-work"].map(
+      (sessionId) => ({ host: h, sessionId })
+    );
+    const checkRevisionCuts = async () => {
+      const [workRevisions, invalidationRevisions] = await Promise.all([
+        Promise.all(
+          workObservations.map(([observedAt]) =>
+            Array.fromAsync(intervalRevisions({ ...workCut, observedAt }, signal))
           )
         ),
-        [
-          { host: h, sessionId: "compacted-work", revision: "1", certified: false, refused: false },
-          {
-            host: h,
-            sessionId: "future-invalidation",
-            revision: "1",
-            certified: observation > invalidation,
-            refused: false,
-          },
-          { host: h, sessionId: "other-project", revision: "1", certified: false, refused: false },
-        ],
-        `Retained proof at invalidation boundary (${observation - invalidation} ms)`
-      );
-    }
+        Promise.all(
+          invalidationObservations.map((observedAt) =>
+            Array.fromAsync(
+              intervalRevisions({ ...workCut, observedAt, sessions: invalidationSessions }, signal)
+            )
+          )
+        ),
+      ]);
+      for (const [index, [observation, certified]] of workObservations.entries()) {
+        assert.deepEqual(
+          workRevisions[index],
+          [
+            { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
+            { host: h, sessionId: s, revision: "2", certified, refused: false },
+          ],
+          `Work certification relative to native commit (${observation - workCommit} ms)`
+        );
+      }
+      for (const [index, observation] of invalidationObservations.entries()) {
+        assert.deepEqual(
+          invalidationRevisions[index],
+          [
+            {
+              host: h,
+              sessionId: "compacted-work",
+              revision: "1",
+              certified: false,
+              refused: false,
+            },
+            {
+              host: h,
+              sessionId: "future-invalidation",
+              revision: "1",
+              certified: observation > invalidation,
+              refused: false,
+            },
+            {
+              host: h,
+              sessionId: "other-project",
+              revision: "1",
+              certified: false,
+              refused: false,
+            },
+          ],
+          `Retained proof at invalidation boundary (${observation - invalidation} ms)`
+        );
+      }
+    };
 
     const publishedExperiments = model.db.query(
       `SELECT session_id AS sessionId, experiment_id AS experimentId, host, title,
@@ -261,7 +298,10 @@ export async function runSqlWorkload(read: ReadSql) {
         from: new Date(from).toISOString(),
         to: new Date(end).toISOString(),
       });
-    const initial = await model.refresh(modernOnly, { from, to: to - 1, observedAt: to }, signal);
+    const [initial] = await runTogether([
+      model.refresh(modernOnly, { from, to: to - 1, observedAt: to }, signal),
+      checkRevisionCuts(),
+    ]);
     const initialRows = publishedExperiments.values();
     assert.deepEqual(
       initialRows,
@@ -300,17 +340,28 @@ export async function runSqlWorkload(read: ReadSql) {
       },
     ]);
 
-    const generation = await model.refresh(sources, sqlCut, signal);
+    assert(sources.experiments);
+    assert(sources.transcriptSpans);
+    const selected = {
+      ...sqlCut,
+      previous: null,
+      sessions: [{ host: experimentHost, sessionId: experimentSession }],
+    };
+    const notes: SessionRowNote[] = [];
+    const [generation, afterCut, retainedSpan, openSpan] = await runTogether([
+      model.refresh(sources, sqlCut, signal),
+      Array.fromAsync(
+        sources.experiments({ ...sqlCut, previous: null, observedAt: observedAt + 1 }, signal)
+      ),
+      Array.fromAsync(sources.transcriptSpans(selected, signal, (note) => notes.push(note))),
+      Array.fromAsync(sources.transcriptSpans({ ...selected, observedAt: observedAt + 1 }, signal)),
+    ]);
     assert.notEqual(initial.id, generation.id);
     const configuredRows = publishedExperiments.values();
     assert.deepEqual(
       configuredRows,
       [lowerEdge, late, legacy, modern, startEdge],
       "Configured published memberships"
-    );
-    assert(sources.experiments);
-    const afterCut = await Array.fromAsync(
-      sources.experiments({ ...sqlCut, previous: null, observedAt: observedAt + 1 }, signal)
     );
     assert.deepEqual(
       afterCut
@@ -331,15 +382,8 @@ export async function runSqlWorkload(read: ReadSql) {
       afterCut.find(({ sessionId }) => sessionId === experimentSession)?.role,
       "new-role"
     );
-    assert(sources.transcriptSpans);
-    const selected = {
-      ...sqlCut,
-      previous: null,
-      sessions: [{ host: experimentHost, sessionId: experimentSession }],
-    };
-    const notes: SessionRowNote[] = [];
     assert.deepEqual(
-      await Array.fromAsync(sources.transcriptSpans(selected, signal, (note) => notes.push(note))),
+      retainedSpan,
       [
         {
           host: experimentHost,
@@ -353,13 +397,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.deepEqual(notes, [
       { host: experimentHost, sessionId: experimentSession, state: "approximate" },
     ]);
-    assert.deepEqual(
-      await Array.fromAsync(
-        sources.transcriptSpans({ ...selected, observedAt: observedAt + 1 }, signal)
-      ),
-      [],
-      "A visible open span must not revive an older closed span"
-    );
+    assert.deepEqual(openSpan, [], "A visible open span must not revive an older closed span");
     assert.deepEqual(
       model.db
         .query("SELECT host, session_id FROM activity WHERE host = '' OR session_id = ?")
@@ -367,7 +405,9 @@ export async function runSqlWorkload(read: ReadSql) {
       [],
       "Hostless claim published activity"
     );
-    const app = createHandler(registry.routes({ model, sources }));
+    const app = createHandler(registry.routes({ model, sources }), {
+      deadlineMs: fixtureRequestDeadlineMs,
+    });
     const selection = new URLSearchParams({
       root: "DEMO-1",
       from: new Date(from).toISOString(),
@@ -428,88 +468,103 @@ export async function runSqlWorkload(read: ReadSql) {
     const staleResponse = await get("/api/timeline/sessions", staleSelection);
     assert.equal(staleResponse.status, 404);
     assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
-    const recoveredModel = registry.openWriter(":memory:");
-    try {
-      const recovered = await recoveredModel.refresh(recoverySources, sqlCut, signal);
-      staleSelection.set("generation", recovered.id);
-      const recoveredApp = createHandler(
-        registry.routes({ model: recoveredModel, sources: recoverySources })
-      );
-      const result = await recoveredApp(
-        new Request(`http://localhost/api/timeline/sessions?${staleSelection}`, { headers })
-      );
-      assert.equal(result.status, 200);
-      const { rows } = sessionsSchema.parse(await result.json()).sessions;
+    async function checkRecoveredWork() {
+      const recoveredModel = registry.openWriter(":memory:");
+      try {
+        const recovered = await recoveredModel.refresh(recoverySources, sqlCut, signal);
+        staleSelection.set("generation", recovered.id);
+        const recoveredApp = createHandler(
+          registry.routes({ model: recoveredModel, sources: recoverySources })
+        );
+        const result = await recoveredApp(
+          new Request(`http://localhost/api/timeline/sessions?${staleSelection}`, { headers })
+        );
+        assert.equal(result.status, 200);
+        const { rows } = sessionsSchema.parse(await result.json()).sessions;
+        assert.deepEqual(
+          rows.map(({ sessionId, timeByState, partialWorkSessions }) => [
+            sessionId,
+            timeByState,
+            partialWorkSessions,
+          ]),
+          [["old-comment", { model: 490 }, 0]]
+        );
+        assert.deepEqual(
+          recoveredModel.db
+            .query(
+              "SELECT complete_through FROM session_work_coverage WHERE host = ? AND session_id = ?"
+            )
+            .get(h, "old-comment"),
+          { complete_through: 1_900_000_145_000 }
+        );
+      } finally {
+        recoveredModel.close();
+      }
+    }
+    async function checkIssueTranscript() {
+      details.set("host", h);
+      details.set("session", s);
+      const markers = await get("/api/timeline/markers", details);
+      assert.equal(markers.status, 200);
       assert.deepEqual(
-        rows.map(({ sessionId, timeByState, partialWorkSessions }) => [
-          sessionId,
-          timeByState,
-          partialWorkSessions,
-        ]),
-        [["old-comment", { model: 490 }, 0]]
+        markersSchema.parse(await markers.json()).markers.rows.map((row) => row.kind),
+        ["compaction"]
       );
+      const transcript = await get("/api/timeline/transcript", details);
+      assert.equal(transcript.status, 200);
+      const page = transcriptSchema.parse(await transcript.json());
+      assert.equal(page.receipt.generation, generation.id);
+      const entries = page.entries.rows;
+      assert.deepEqual(entries.map(({ text }) => text).sort(), [
+        "before display bucket boundary",
+        "first",
+        "included marker",
+        "newly observed append",
+        "second",
+      ]);
+      const expectedPair = entries.filter(
+        ({ at: time }) => time === new Date(at + 8).toISOString()
+      );
+      assert.equal(expectedPair.length, 2);
+      assert.equal(new Set(expectedPair.map(({ id }) => id)).size, 2);
+      const first = (await sources.transcript(h, s, from, to, null, 1, signal, to))[0];
+      assert(first);
+      assert.deepEqual([first.id, first.text], [expectedPair[0]?.id, expectedPair[0]?.text]);
+      const second = (await sources.transcript(h, s, from, to, first, 1, signal, to))[0];
+      assert(second);
+      assert.deepEqual([second.id, second.text], [expectedPair[1]?.id, expectedPair[1]?.text]);
+      const remainder = await sources.transcript(h, s, from, to, second, 10, signal, to);
       assert.deepEqual(
-        recoveredModel.db
-          .query(
-            "SELECT complete_through FROM session_work_coverage WHERE host = ? AND session_id = ?"
+        remainder.map(({ text }) => text),
+        ["before display bucket boundary", "included marker"]
+      );
+    }
+    async function checkUnavailableTranscripts() {
+      const unavailableTranscripts = [
+        [h, "reset", to],
+        [h, "late-tool", observedAt],
+        [h, "invalidated", at + 110_000],
+        ["fixture-loading", s, observedAt],
+      ] as const;
+      await Promise.all(
+        unavailableTranscripts.map(([host, session, cut]) =>
+          assert.rejects(
+            sources.transcript(host, session, from, to, null, 1, signal, cut),
+            TranscriptObservationError,
+            `Expected an observation error for ${host}/${session}`
           )
-          .get(h, "old-comment"),
-        { complete_through: 1_900_000_145_000 }
+        )
       );
-    } finally {
-      recoveredModel.close();
+      assert.deepEqual(
+        await sources.transcript("wrong-host", s, from, to, null, 1, signal, observedAt),
+        []
+      );
     }
-    details.set("host", h);
-    details.set("session", s);
-    const markers = await get("/api/timeline/markers", details);
-    assert.equal(markers.status, 200);
-    assert.deepEqual(
-      markersSchema.parse(await markers.json()).markers.rows.map((row) => row.kind),
-      ["compaction"]
-    );
-    const transcript = await get("/api/timeline/transcript", details);
-    assert.equal(transcript.status, 200);
-    const page = transcriptSchema.parse(await transcript.json());
-    assert.equal(page.receipt.generation, generation.id);
-    const entries = page.entries.rows;
-    assert.deepEqual(entries.map(({ text }) => text).sort(), [
-      "before display bucket boundary",
-      "first",
-      "included marker",
-      "newly observed append",
-      "second",
+    await runTogether([
+      checkRecoveredWork(),
+      checkIssueTranscript(),
+      checkUnavailableTranscripts(),
     ]);
-    const expectedPair = entries.filter(({ at: time }) => time === new Date(at + 8).toISOString());
-    assert.equal(expectedPair.length, 2);
-    assert.equal(new Set(expectedPair.map(({ id }) => id)).size, 2);
-    const first = (await sources.transcript(h, s, from, to, null, 1, signal, to))[0];
-    assert(first);
-    assert.deepEqual([first.id, first.text], [expectedPair[0]?.id, expectedPair[0]?.text]);
-    const second = (await sources.transcript(h, s, from, to, first, 1, signal, to))[0];
-    assert(second);
-    assert.deepEqual([second.id, second.text], [expectedPair[1]?.id, expectedPair[1]?.text]);
-    const remainder = await sources.transcript(h, s, from, to, second, 10, signal, to);
-    assert.deepEqual(
-      remainder.map(({ text }) => text),
-      ["before display bucket boundary", "included marker"]
-    );
-
-    for (const [host, session, cut] of [
-      [h, "reset", to],
-      [h, "late-tool", observedAt],
-      [h, "invalidated", at + 110_000],
-      ["fixture-loading", s, observedAt],
-    ] as const) {
-      await assert.rejects(
-        sources.transcript(host, session, from, to, null, 1, signal, cut),
-        TranscriptObservationError,
-        `Expected an observation error for ${host}/${session}`
-      );
-    }
-    assert.deepEqual(
-      await sources.transcript("wrong-host", s, from, to, null, 1, signal, observedAt),
-      []
-    );
 
     const experiment = experimentSelection(experimentId);
     const experimentResponse = await get("/api/timeline", experiment);
@@ -573,13 +628,6 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     experimentDetails.set("host", experimentHost);
     experimentDetails.set("session", experimentSession);
-    const experimentTranscript = await get("/api/timeline/transcript", experimentDetails);
-    assert.equal(experimentTranscript.status, 200);
-    assert(
-      transcriptSchema
-        .parse(await experimentTranscript.json())
-        .entries.rows.some(({ text }) => text === "Synthetic experiment activity")
-    );
 
     // The edge sessions' transcript spans end at the window start or have no end, and they have no
     // activity, so neither has an observed span in the window.
@@ -618,7 +666,16 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     legacyDetails.set("host", legacyHost);
     legacyDetails.set("session", legacySession);
-    const legacyTranscript = await get("/api/timeline/transcript", legacyDetails);
+    const [experimentTranscript, legacyTranscript] = await Promise.all([
+      get("/api/timeline/transcript", experimentDetails),
+      get("/api/timeline/transcript", legacyDetails),
+    ]);
+    assert.equal(experimentTranscript.status, 200);
+    assert(
+      transcriptSchema
+        .parse(await experimentTranscript.json())
+        .entries.rows.some(({ text }) => text === "Synthetic experiment activity")
+    );
     assert.equal(legacyTranscript.status, 200);
     assert.deepEqual(
       transcriptSchema.parse(await legacyTranscript.json()).entries.rows.map(({ text }) => text),
@@ -725,10 +782,34 @@ export async function runSqlWorkload(read: ReadSql) {
       ["stale-link"]
     );
     assert(sources.changedSessions);
-    assert.deepEqual(
-      (await Array.fromAsync(sources.changedSessions({ ...scope, issueKeys: [] }, signal))).map(
-        ({ host, sessionId }) => [host, sessionId]
+    const [
+      changed,
+      sourceMarkers,
+      stageVisits,
+      otherStageVisits,
+      wideRevisions,
+      selectedRevisions,
+    ] = await runTogether([
+      Array.fromAsync(sources.changedSessions({ ...scope, issueKeys: [] }, signal)),
+      Array.fromAsync(sources.markers(scope, signal)),
+      Array.fromAsync(sources.stageMarkers?.(scope, "DEMO", signal) ?? []),
+      Array.fromAsync(sources.stageMarkers?.(scope, "OTHER", signal) ?? []),
+      Array.fromAsync(intervalRevisions({ ...sqlCut, from: at, previous: null }, signal)),
+      Array.fromAsync(
+        intervalRevisions(
+          {
+            ...scope,
+            sessions: [
+              { host: h, sessionId: "membership-only" },
+              { host: experimentHost, sessionId: experimentSession },
+            ],
+          },
+          signal
+        )
       ),
+    ]);
+    assert.deepEqual(
+      changed.map(({ host, sessionId }) => [host, sessionId]),
       [
         ...[
           "compacted-work",
@@ -751,64 +832,37 @@ export async function runSqlWorkload(read: ReadSql) {
         ["uncovered", "farm"],
       ]
     );
-    const sourceMarkers = await Array.fromAsync(sources.markers(scope, signal));
     assert.deepEqual(
       sourceMarkers.map(({ kind }) => kind),
       ["issue.claimed", "artifact.created", "pull.opened", "pull.merged", "compaction"]
     );
-    // Stage visits are read one project at a time, apart from the other marks.
     assert.deepEqual(
-      (await Array.fromAsync(sources.stageMarkers?.(scope, "DEMO", signal) ?? [])).map(
-        ({ id, kind, label }) => [id, kind, label]
-      ),
+      stageVisits.map(({ id, kind, label }) => [id, kind, label]),
       [["stage-visit-id", "stage.review", "done"]]
     );
-    assert.deepEqual(
-      await Array.fromAsync(sources.stageMarkers?.(scope, "OTHER", signal) ?? []),
-      []
-    );
+    assert.deepEqual(otherStageVisits, []);
     assert.equal(sourceMarkers[1]?.href, "dispatch://DEMO-1/artifact/fixture");
     assert.equal(sourceMarkers[1]?.label, "Current label");
 
-    assert.deepEqual(
-      // This wider source read includes the refused session that ends at the API window's start.
-      await Array.fromAsync(
-        sources.intervalRevisions({ ...sqlCut, from: at, previous: null }, signal)
-      ),
-      [
-        { host: h, sessionId: "left-edge", revision: "2", certified: false, refused: true },
-        { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
-        { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
-        { host: h, sessionId: "other-project", revision: "1", certified: false, refused: false },
-        { host: h, sessionId: s, revision: "2", certified: false, refused: false },
-        { host: other, sessionId: s, revision: "2", certified: false, refused: false },
-        { host: "uncovered", sessionId: "farm", revision: "1", certified: false, refused: false },
-      ]
-    );
-    assert.deepEqual(
-      await Array.fromAsync(
-        sources.intervalRevisions(
-          {
-            ...scope,
-            sessions: [
-              { host: h, sessionId: "membership-only" },
-              { host: experimentHost, sessionId: experimentSession },
-            ],
-          },
-          signal
-        )
-      ),
-      [
-        { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
-        {
-          host: experimentHost,
-          sessionId: experimentSession,
-          revision: "4",
-          certified: false,
-          refused: false,
-        },
-      ]
-    );
+    assert.deepEqual(wideRevisions, [
+      { host: h, sessionId: "left-edge", revision: "2", certified: false, refused: true },
+      { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
+      { host: h, sessionId: "old-comment", revision: "3", certified: false, refused: false },
+      { host: h, sessionId: "other-project", revision: "1", certified: false, refused: false },
+      { host: h, sessionId: s, revision: "2", certified: false, refused: false },
+      { host: other, sessionId: s, revision: "2", certified: false, refused: false },
+      { host: "uncovered", sessionId: "farm", revision: "1", certified: false, refused: false },
+    ]);
+    assert.deepEqual(selectedRevisions, [
+      { host: h, sessionId: "membership-only", revision: "1", certified: true, refused: false },
+      {
+        host: experimentHost,
+        sessionId: experimentSession,
+        revision: "4",
+        certified: false,
+        refused: false,
+      },
+    ]);
 
     const coverage = await sources.coverage({ ...sqlCut, previous: null }, signal);
     // The source reports only host inputs; each receipt adds its own uncounted member sessions.

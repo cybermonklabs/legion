@@ -20,7 +20,7 @@ import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
-import { spawnSurfaceChild } from "./surface-child";
+import { runSurfaceLauncher, spawnSurfaceChild, surfaceLauncherMode } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
@@ -384,42 +384,59 @@ async function surfaceChild(
   );
 }
 
-/** Runs the process mode that `argv` names: the service, its writer, a read worker or a surface
- * process. */
+/** Bun's worker entry has its own `argv[1]`, even though `import.meta.main` is false there. */
+export function isServiceEntry(meta: ImportMeta): boolean {
+  return meta.main || (process.argv[1] === meta.path && process.argv[2] === surfaceLauncherMode);
+}
+
+/** Runs the mode named by `argv`. A surface launcher does not load the service entry. */
 export async function runService(
-  entry: ServiceEntry,
+  loadEntry: () => ServiceEntry | Promise<ServiceEntry>,
   argv: readonly string[] = process.argv,
   env: NodeJS.ProcessEnv = process.env
 ) {
-  if (argv[2] === "--refresh") {
-    await refresh(env, entry.surfaces);
-  } else if (argv[2] === "--read") {
-    const lane = argv[3];
-    // A typo must not start a worker in the wrong lane.
-    if (lane !== "model" && lane !== "store")
-      throw new Error(`A read worker's lane is "model" or "store", not ${JSON.stringify(lane)}.`);
-    await read(env, entry.surfaces, lane);
-  } else if (argv[2] === "--surface") {
-    await surfaceChild(env, entry.surfaces, argv[3] ?? "");
-  } else {
-    const { server, ready, stop } = await start(env, entry);
-    const onSignal = () => {
-      void stop();
-    };
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
-    console.info(`Activity listening at ${server.url}`);
-    ready.then(
-      () => console.info("Activity ready"),
-      async (cause: unknown) => {
-        console.error("Activity could not load its read model.", cause);
-        process.exitCode = 1;
-        await stop();
-      }
-    );
+  const mode = argv[2];
+  switch (mode) {
+    case surfaceLauncherMode:
+      runSurfaceLauncher();
+      return;
+    case "--refresh":
+      await refresh(env, (await loadEntry()).surfaces);
+      return;
+    case "--read": {
+      const lane = argv[3];
+      if (lane !== "model" && lane !== "store")
+        throw new Error(`A read worker's lane is "model" or "store", not ${JSON.stringify(lane)}.`);
+      await read(env, (await loadEntry()).surfaces, lane);
+      return;
+    }
+    case "--surface":
+      await surfaceChild(env, (await loadEntry()).surfaces, argv[3] ?? "");
+      return;
+    case undefined:
+    case "":
+      break;
+    default:
+      throw new Error(`Unknown Activity process mode ${JSON.stringify(mode)}.`);
   }
+
+  const { server, ready, stop } = await start(env, await loadEntry());
+  const onSignal = () => {
+    void stop();
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  console.info(`Activity listening at ${server.url}`);
+  ready.then(
+    () => console.info("Activity ready"),
+    async (cause: unknown) => {
+      console.error("Activity could not load its read model.", cause);
+      process.exitCode = 1;
+      await stop();
+    }
+  );
 }
 
-if (import.meta.main) {
-  await runService({ path: import.meta.path, surfaces: await loadSurfaceModules() });
+if (isServiceEntry(import.meta)) {
+  await runService(async () => ({ path: import.meta.path, surfaces: await loadSurfaceModules() }));
 }

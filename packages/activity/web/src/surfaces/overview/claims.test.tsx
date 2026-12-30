@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type Checkin, checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
 import {
@@ -836,7 +836,9 @@ test("a later page keeps the claim its response gave: an unknown one shows its r
   );
   const same = list(ready);
   fireEvent.click(within(same).getByRole("button", { name: "Show more" }));
-  await waitFor(() => expect(within(same).queryByRole("button")).toBeNull());
+  await waitFor(() => expect(within(same).queryByRole("button") === null).toBe(true), {
+    container: same,
+  });
   expect(same.querySelector("[data-page-claim]")).toBeNull();
 });
 
@@ -897,49 +899,57 @@ test("the changes and open-work readers pass on the claim each later page's resp
   }
 });
 
-test("the page outside the coverage panel uses none of the internal words, and no link reads record or evidence", () => {
-  // Text of adjacent elements runs together in `textContent`, so only the start of a word is anchored.
-  const banned =
-    /\b(generation|observation|completeness|watermark|membership rows|retained snapshot|credited|at the cut|ended range)/i;
-  const { overview } = pages.ready;
-  const validation = {
-    method: "Earlier finishes of the same project and type",
-    outcome: "First close to done",
-    testFrom: overview.work.asOf,
-    testTo: overview.work.asOf,
-    training: 40,
-    targetCoverage: 0.8,
-    minimumCoverage: 0.7,
-    minimumSample: 20,
-    finished: 20,
-    overdue: 0,
-    sample: 20,
-    covered: 16,
-    coverage: 0.8,
-    abstained: 0,
-    censored: 0,
-  } as const;
-  const dated: Page = {
-    ...pages.ready,
-    overview: {
-      ...overview,
-      work: {
-        ...overview.work,
-        forecast: { status: "available", reason: null, validation, dated: 1 },
+describe("Overview copy", () => {
+  const renderedPages: { name: string; container: HTMLElement }[] = [];
+
+  beforeAll(() => {
+    const { overview } = pages.ready;
+    const validation = {
+      method: "Earlier finishes of the same project and type",
+      outcome: "First close to done",
+      testFrom: overview.work.asOf,
+      testTo: overview.work.asOf,
+      training: 40,
+      targetCoverage: 0.8,
+      minimumCoverage: 0.7,
+      minimumSample: 20,
+      finished: 20,
+      overdue: 0,
+      sample: 20,
+      covered: 16,
+      coverage: 0.8,
+      abstained: 0,
+      censored: 0,
+    } as const;
+    const dated: Page = {
+      ...pages.ready,
+      overview: {
+        ...overview,
+        work: {
+          ...overview.work,
+          forecast: { status: "available", reason: null, validation, dated: 1 },
+        },
       },
-    },
-  };
-  expect(pages.lastComment.checkin.checkpoint.kind).toBe("comment");
-  for (const [name, page] of [...Object.entries(pages), ["dated", dated] as const]) {
-    const container = show(page);
-    for (const panel of container.querySelectorAll(".coverage")) panel.remove();
-    const text = container.textContent ?? "";
-    expect([name, text.match(banned)?.[0] ?? null]).toEqual([name, null]);
-    expect([name, text.includes("does not show what you read")]).toEqual([name, false]);
-    const links = [...container.querySelectorAll("a")].map((link) => link.textContent?.trim());
-    for (const words of ["record", "Source record", "evidence", "Measure change effect"])
-      expect([name, words, links.includes(words)]).toEqual([name, words, false]);
-  }
+    };
+    for (const [name, page] of [...Object.entries(pages), ["dated", dated] as const])
+      renderedPages.push({ name, container: show(page) });
+  });
+
+  test("the page outside the coverage panel uses none of the internal words, and no link reads record or evidence", () => {
+    // Text of adjacent elements runs together in `textContent`, so only the start of a word is anchored.
+    const banned =
+      /\b(generation|observation|completeness|watermark|membership rows|retained snapshot|credited|at the cut|ended range)/i;
+    expect(pages.lastComment.checkin.checkpoint.kind).toBe("comment");
+    for (const { name, container } of renderedPages) {
+      for (const panel of container.querySelectorAll(".coverage")) panel.remove();
+      const text = container.textContent ?? "";
+      expect([name, text.match(banned)?.[0] ?? null]).toEqual([name, null]);
+      expect([name, text.includes("does not show what you read")]).toEqual([name, false]);
+      const links = [...container.querySelectorAll("a")].map((link) => link.textContent?.trim());
+      for (const words of ["record", "Source record", "evidence", "Measure change effect"])
+        expect([name, words, links.includes(words)]).toEqual([name, words, false]);
+    }
+  });
 });
 
 test("an open issue names its assignee only when the assignee is not the reader", () => {
