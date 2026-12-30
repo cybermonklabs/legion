@@ -158,7 +158,7 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
+				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before, nil); err != nil || verdict.Refusal == nil {
 					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
 				}
 				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Other text.", "with": "Changed."}}}
