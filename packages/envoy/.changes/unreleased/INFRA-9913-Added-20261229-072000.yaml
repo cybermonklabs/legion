@@ -15,8 +15,8 @@ body: |-
   NATS connection lifetime on which it was made. A reconnect ends it, and the listener makes a new
   one on a server that requires credentials, so a request that waited since an open server is never
   served under the listener's later credentials. Each keeps one cancellable loop for a late
-  confirmation. Its gauge is 0 until NATS answers, and clears when its connection ends, even while
-  an earlier reconnect hook is held or fails. A refusal or an unguarded server that follows an
+  confirmation. Its gauge is 0 until NATS answers, and clears when its connection ends. An earlier
+  reconnect hook that still runs delays the new subscription, and one that fails does not. A refusal or an unguarded server that follows an
   unanswered confirmation is logged. A confirmation's existing timeout also bounds asynchronous
   refusal bookkeeping. Shutdown admits no new hand-over through a subscription that is still being
   made, waits for that installation, and lets admitted work and messages that the current

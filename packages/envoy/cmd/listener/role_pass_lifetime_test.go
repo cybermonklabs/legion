@@ -491,41 +491,94 @@ func TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged(t *testing.T) {
 	})
 }
 
-func TestAReconnectClearsTheSubscriptionGaugeWhileAnEarlierHookHasNotSucceeded(t *testing.T) {
+func TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns(t *testing.T) {
 	t.Parallel()
 	onEachHandOver(t, func(t *testing.T, question bool) {
-		for _, row := range []struct {
-			name string
-			add  func(*passHookGate, *bus.Client)
-		}{{"the earlier hook is held", (*passHookGate).hold}, {"the earlier hook fails", (*passHookGate).fail}} {
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				gate, logs := newPassHookGate(), &logtest.Buffer{}
-				rig := newPassLifetimeRig(t, question, logs, func(client *bus.Client) { row.add(gate, client) })
-				t.Cleanup(gate.open)
-				if !rig.pass.stands.Load() {
-					t.Fatal("the subscription is not confirmed before the reconnect; the test proves nothing")
-				}
-				rig.reconnect(t, guardedHub)
-				testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
-				if stands, ready := rig.pass.stands.Load(), readyOf(t, rig.deps.client); stands || ready != passServing {
-					t.Fatalf("while an earlier reconnect hook has not succeeded the subscription stands %t and /readyz answers %+v, want false and %+v", stands, ready, passServing)
-				}
-				rig.requireTurnedAway(t, rig.asRoleService(t, rig.guardedURL), "a valid hand-over while an earlier reconnect hook has not succeeded")
-				rig.requireNothingServed(t, "a hand-over before guarded recovery")
-				interrupted := `"msg":"` + rig.pass.name + " interrupted"
-				subscribed := `"msg":"` + rig.pass.name + ` subscribed"`
-				testwait.Eventually(t, "the listener to log the interrupted hand-over connection", func() bool {
-					return len(logLines(logs.String(), interrupted)) > 0
-				})
-				gate.open()
-				rig.hooksSettled(t)
-				rig.requireRestored(t)
-				lost, confirmed := logLines(logs.String(), interrupted), logLines(logs.String(), subscribed)
-				if len(lost) != 1 || len(confirmed) != 1 {
-					t.Fatalf("over one reconnect the listener logged interruptions %q and subscriptions %q, want one of each", lost, confirmed)
-				}
-			})
+		gate, logs := newPassHookGate(), &logtest.Buffer{}
+		rig := newPassLifetimeRig(t, question, logs, gate.hold)
+		t.Cleanup(gate.open)
+		if !rig.pass.stands.Load() {
+			t.Fatal("the subscription is not confirmed before the reconnect; the test proves nothing")
 		}
+		rig.reconnect(t, guardedHub)
+		testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+		if stands, ready := rig.pass.stands.Load(), readyOf(t, rig.deps.client); stands || ready != passServing {
+			t.Fatalf("while an earlier reconnect hook still runs the subscription stands %t and /readyz answers %+v, want false and %+v", stands, ready, passServing)
+		}
+		rig.requireTurnedAway(t, rig.asRoleService(t, rig.guardedURL), "a valid hand-over while an earlier reconnect hook still runs")
+		rig.requireNothingServed(t, "a hand-over before the guarded recovery")
+		testwait.Eventually(t, "the listener to log the interrupted hand-over connection", func() bool {
+			return rig.interrupted(logs)
+		})
+		gate.open()
+		rig.hooksSettled(t)
+		rig.requireRestored(t)
+		rig.requireOneReconnect(t, logs)
 	})
+}
+
+func TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers(t *testing.T) {
+	t.Parallel()
+	onEachHandOver(t, func(t *testing.T, question bool) {
+		gate, logs := newPassHookGate(), &logtest.Buffer{}
+		rig := newPassLifetimeRig(t, question, logs, gate.fail)
+		t.Cleanup(gate.open)
+		rig.reconnect(t, guardedHub)
+		testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+		testwait.Eventually(t, "the listener to subscribe again although the earlier reconnect hook fails", func() bool {
+			return rig.interrupted(logs) && rig.pass.stands.Load()
+		})
+		rig.requireServed(t, rig.asRoleService(t, rig.guardedURL), "a hand-over while the earlier reconnect hook fails")
+		if copies, want := rig.keptCopies(t, passRole), map[bool]int{false: 1, true: 0}[question]; len(copies) != want {
+			t.Fatalf("a hand-over while the earlier reconnect hook fails left %+v stored, want %d copies", copies, want)
+		}
+		rig.requireEarlierHookFails(t)
+		gate.open()
+		rig.hooksSettled(t)
+		rig.requireRestored(t)
+		rig.requireOneReconnect(t, logs)
+	})
+}
+
+func TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub(t *testing.T) {
+	t.Parallel()
+	onEachHandOver(t, func(t *testing.T, question bool) {
+		gate, logs := newPassHookGate(), &logtest.Buffer{}
+		rig := newPassLifetimeRig(t, question, logs, gate.fail)
+		t.Cleanup(gate.open)
+		rig.reconnect(t, openHub)
+		testwait.Receive(t, "the reconnect hooks to reach the earlier hook", gate.entered)
+		testwait.Eventually(t, "the listener to log that the server asks for no credential", func() bool {
+			return len(logLines(logs.String(), rig.pass.name+" stopped")) > 0
+		})
+		rig.requireTurnedAway(t, rig.asRoleService(t, rig.openURL), "a hand-over over the open hub while the earlier reconnect hook fails")
+		rig.requireNothingServed(t, "a hand-over that came over an open hub")
+		if rig.pass.stands.Load() {
+			t.Fatal("on the open hub, while the earlier reconnect hook fails, the subscription stands")
+		}
+		rig.requireEarlierHookFails(t)
+		gate.open()
+		rig.reconnect(t, guardedHub)
+		rig.hooksSettled(t)
+		rig.requireRestored(t)
+	})
+}
+
+func (r *passLifetimeRig) requireEarlierHookFails(t *testing.T) {
+	t.Helper()
+	if _, err := r.deps.client.HookStall(); !errors.Is(err, errPassHook) {
+		t.Fatalf("the reconnect hooks report %v, want the earlier hook's failure; the test proves nothing", err)
+	}
+}
+
+func (r *passLifetimeRig) interrupted(logs *logtest.Buffer) bool {
+	return len(logLines(logs.String(), `"msg":"`+r.pass.name+" interrupted")) > 0
+}
+
+func (r *passLifetimeRig) requireOneReconnect(t *testing.T, logs *logtest.Buffer) {
+	t.Helper()
+	lost, confirmed := logLines(logs.String(), `"msg":"`+r.pass.name+" interrupted"), logLines(logs.String(), `"msg":"`+r.pass.name+` subscribed"`)
+	if len(lost) != 1 || len(confirmed) != 1 {
+		t.Fatalf("over one reconnect the listener logged the interruptions %q and the subscriptions %q, want one of each", lost, confirmed)
+	}
 }
