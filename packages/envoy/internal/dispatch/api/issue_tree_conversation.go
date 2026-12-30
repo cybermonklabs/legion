@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -125,29 +126,22 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, who model.Acto
 
 func (s *server) conversationWriteAdmitted(r *http.Request, q core.Queryer) (bool, error) {
 	route := conversationWriteRoute()
-	if _, _, refused := s.LimitedTokenRefusal(route)(r); refused {
+	caller, err := s.callerOf(r)
+	if err != nil {
+		return false, err
+	}
+	refusal := core.LimitedCallerRefusal(caller.Actor, core.LimitedTokenFactsOf(&route), s.LimitedTokenMessages(), route.Method, r)
+	if refusal == nil {
+		refusal = core.SignInRefusal(caller.Actor, caller.Broker)
+	}
+	if refusal == nil {
+		refusal = s.projectScopeRefusal(r.Context(), q, caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+			return s.RequestViewer(core.RequestWithViewer(r, caller.Actor).Context())
+		}, &route, r)
+	}
+	var refused *core.ApiError
+	if errors.As(refusal, &refused) {
 		return false, nil
 	}
-	if _, required, err := s.SignInRequired(r); err != nil || required {
-		return false, err
-	}
-	caller, broker, err := s.BrokerCredentialActor(r)
-	if err != nil {
-		return false, err
-	}
-	if !broker || caller.Project == nil || *caller.Project == "" {
-		return true, nil
-	}
-	r = core.RequestWithViewer(r, caller)
-	viewer, err := s.RequestViewer(r.Context())
-	if err != nil {
-		return false, err
-	}
-	resolve, _ := s.resolverOf(route.ProjectOf)
-	belongsTo, private, err := resolve(r.Context(), q, r)
-	if err != nil {
-		return false, err
-	}
-	credential := projectWriteCredential(caller, viewer, route)
-	return projectWriteCovers(r, route, readsDocumentByID(route, documentRowOf(route)), credential, viewer, belongsTo, private), nil
+	return refusal == nil, refusal
 }
