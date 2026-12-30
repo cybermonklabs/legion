@@ -50,7 +50,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	repositoryHeadWrites := func(ctx context.Context, tx pgx.Tx) error {
-		return lockRepositoryHeadWrites(ctx, tx, []string{repo})
+		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx)
@@ -89,7 +89,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
-		{Name: "a repository's head writers (lockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
+		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "the stored pull requests' heads (advisorystore.LockPullRequestLinkReadPairs)", Hold: storedHeads, Wait: storedHeads},
@@ -131,7 +131,7 @@ func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo strin
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, holder)
-	if err := lockRepositoryHeadWrites(ctx, holder, []string{repo}); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, holder, []string{repo}); err != nil {
 		t.Fatalf("hold the shared repository lock: %v", err)
 	}
 	written := make(chan error, 1)
