@@ -63,6 +63,7 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	for _, document := range documents {
 		awaitReferencesSettled(t, builds, document.artifact)
 	}
+	waitForNoOwnerOwedWindows(t, builds.database)
 
 	cut := databaseCutNow(t, builds.database)
 	for _, document := range documents {
