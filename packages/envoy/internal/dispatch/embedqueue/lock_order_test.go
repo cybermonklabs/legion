@@ -155,12 +155,12 @@ func seedDeletedComment(t *testing.T, database *store.Store) ([]pendingRow, rows
 	return seedDeletedPost(t, database, refs.ItemComment, comment)
 }
 
-func seedDeletedDirectMessage(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter) {
+func seedDeletedDirectPost(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter) {
 	t.Helper()
-	const message = "b2000000-0000-4000-8000-000000000002"
-	mustExec(t, database.Pool, `insert into messages (id, author, body, target)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', $2, 'session:s1')`, message, lockOrderPost)
-	return seedDeletedPost(t, database, refs.ItemMessage, message)
+	const post = "b2000000-0000-4000-8000-000000000002"
+	mustExec(t, database.Pool, `insert into comments (id, author, body, direct_session_id)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', $2, 's1')`, post, lockOrderPost)
+	return seedDeletedPost(t, database, refs.ItemComment, post)
 }
 
 func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id string) ([]pendingRow, rowsWriter) {
@@ -255,9 +255,9 @@ func startBehind(t *testing.T, database *store.Store, holder pgx.Tx, writer rows
 // TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish: an embedder and the write of an owner's windows each lock several
 // rows of one owner. While the middle window is held, each of the two takes what it takes first and waits. Two that take
 // the slot and the rows in different orders each hold what the other needs, and Postgres ends one of them. An owner's
-// lock would hide the order, because this release's embedder leaves a window whose owner is held. A message with no
-// issue has no owner, so only the slot and the order of the rows keep the two apart there. The write of the document and
-// the deletion of the comment run here without the lock that their callers hold.
+// lock would hide the order, because this release's embedder leaves a window whose owner is held. A direct post
+// has no owner, so only the slot and the order of the rows keep the two apart there. The write of the document and the
+// deletion of the comment run here without the lock that their callers hold.
 func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 	t.Parallel()
 	type windowsWrite struct {
@@ -265,7 +265,7 @@ func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 		seed func(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter)
 	}
 	owned := []windowsWrite{{"a changed document", seedChangedDocument}, {"a deleted comment", seedDeletedComment}}
-	every := append(slices.Clone(owned), windowsWrite{"a deleted message with no issue", seedDeletedDirectMessage})
+	every := append(slices.Clone(owned), windowsWrite{"a deleted direct post", seedDeletedDirectPost})
 	for _, embedder := range []struct {
 		embedderWrite
 		older   bool
