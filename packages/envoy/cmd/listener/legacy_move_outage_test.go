@@ -16,7 +16,8 @@ const outageMoveSession = "019a0000-1234-7000-8000-0000000000ab"
 // private_projects_unknown with Retry-After: 1 while that list is stale, the same as the source
 // registering again, and is not refused 403 as a principal change without continuity. A move whose
 // topics stay inside the projects its token names needs no list and is admitted in both states.
-// Each refused row leaves the known-session record naming the source.
+// A move whose prior key is not the recorded one is refused 403 in both states, and is not taken
+// for an outage. Each refused row leaves the known-session record naming the source.
 func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 	t.Parallel()
 	const legacy = "system:serviceaccount:example-legacy:runner"
@@ -26,13 +27,16 @@ func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 		move     bool
 		projects []string
 		admitted bool
+		wrongKey bool
 	}{
-		{"move inside its token's projects, list read", false, true, []string{"INFRA"}, true},
-		{"move inside its token's projects, list stale", true, true, []string{"INFRA"}, true},
-		{"move asking an unnamed public project, list read", false, true, []string{"INFRA", "PUB"}, true},
-		{"move asking an unnamed public project, list stale", true, true, []string{"INFRA", "PUB"}, false},
-		{"source again inside the move's projects, list stale", true, false, []string{"INFRA"}, false},
-		{"source again asking an unnamed public project, list stale", true, false, []string{"INFRA", "PUB"}, false},
+		{"move inside its token's projects, list read", false, true, []string{"INFRA"}, true, false},
+		{"move inside its token's projects, list stale", true, true, []string{"INFRA"}, true, false},
+		{"move asking an unnamed public project, list read", false, true, []string{"INFRA", "PUB"}, true, false},
+		{"move asking an unnamed public project, list stale", true, true, []string{"INFRA", "PUB"}, false, false},
+		{"source again inside the move's projects, list stale", true, false, []string{"INFRA"}, false, false},
+		{"source again asking an unnamed public project, list stale", true, false, []string{"INFRA", "PUB"}, false, false},
+		{"move with a wrong prior key asking an unnamed public project, list read", false, true, []string{"INFRA", "PUB"}, false, true},
+		{"move with a wrong prior key asking an unnamed public project, list stale", true, true, []string{"INFRA", "PUB"}, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -49,8 +53,12 @@ func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 			claims := sessionAnswer(outageMoveSession, "eve@example.com", mover.JKT())
 			claims.Projects = []string{"INFRA"}
 			claims.PersonPod, claims.SandboxUID = true, "019a0000-1234-7000-8000-00000000000b"
+			priorKey := c.rig.caller.JKT()
+			if row.wrongKey {
+				priorKey = ciphertokentest.NewCaller(t).JKT()
+			}
 			prior, err := json.Marshal(map[string]any{"prior_registration": map[string]string{
-				"principal": "service:" + legacy, "key_thumbprint": c.rig.caller.JKT(),
+				"principal": "service:" + legacy, "key_thumbprint": priorKey,
 			}})
 			if err != nil {
 				t.Fatal(err)
@@ -84,7 +92,14 @@ func TestALegacyMoveDuringAPrivateListOutageAnswersRetryable(t *testing.T) {
 				}
 				return
 			}
-			requirePrivateListOutage(t, answer, row.name)
+			if row.wrongKey {
+				requireStatus(t, answer, http.StatusForbidden, row.name)
+				if !strings.Contains(answer.Body.String(), "the move does not match") {
+					t.Fatalf("%s: want the move mismatch refusal, got %s", row.name, strings.TrimSpace(answer.Body.String()))
+				}
+			} else {
+				requirePrivateListOutage(t, answer, row.name)
+			}
 			if after.Principal != before.Principal || !after.PrincipalRecorded || after.PendingMove != nil || after.KeyThumbprint != before.KeyThumbprint {
 				t.Fatalf("a refused registration changed the record: %+v, want principal %q key %q with no pending move", after, before.Principal, before.KeyThumbprint)
 			}

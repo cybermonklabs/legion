@@ -3488,7 +3488,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if err != nil {
 			if hold.private != nil {
 				authorityErr := registrationAuthorityInOutage(ctx, r, d, body.SessionID, presentedProof, budgetEnds, moves...)
-				if errors.Is(authorityErr, errRegistrationContinuity) {
+				if errors.Is(authorityErr, errRegistrationContinuity) || errors.Is(authorityErr, session.ErrRegistrationMoveMismatch) {
 					refuseUnproven(authorityErr)
 					return
 				}
