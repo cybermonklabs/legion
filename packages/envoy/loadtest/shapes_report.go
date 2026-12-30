@@ -805,6 +805,9 @@ type shapeRun struct {
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
+	Listener           *layoutListener         `json:"listener,omitempty"`
+	Background         []owedLoop              `json:"background,omitempty"`
+	CIRecords          *ciRecordsRecord        `json:"ci_records,omitempty"`
 	ProductionFlags    *shapeProductionFlags   `json:"production_flags,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
@@ -1147,6 +1150,9 @@ const replayArrivalDeviations = 5
 // themselves while others are missing.
 // copyKind is "" where a run is judged before its shape.json is there, and is then held to no kind.
 func (s *replaySpread) difference(r *mixScheduleRecord, window reportWindow, copyKind string) string {
+	if r.atMeanRate() {
+		return "it was " + r.MeanRate + ", as a step after the measured hour is and that hour never"
+	}
 	if s == nil {
 		if copyKind == "" || copyKind == copySourceSeed {
 			return ""
@@ -1360,6 +1366,10 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
+	run.Background, run.CIRecords = rep.Background.owedLoops(), rep.Background.CIRecords
+	if rep.Layout != nil {
+		run.Listener = rep.Layout.Listener
+	}
 	if run.neighbourCPU != nil {
 		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
 	}
@@ -3150,6 +3160,8 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	writeShapeDiskReads(&b, sum.Shapes)
 	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
+	writeShapeBackground(&b, sum)
+	writeShapeCIRecords(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {

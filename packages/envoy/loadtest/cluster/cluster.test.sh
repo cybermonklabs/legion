@@ -2154,6 +2154,21 @@ case $verb in
             mkdir -p "$FAKE_DIR/window-end-files"
             printf '%s\n' "$window_end" >"$FAKE_DIR/window-end-files/${cmd[4]}"
           fi
+          # FAKE_REAL_PLAN: the real loadgen holds the run's mix, copy, schedule and rates to its own
+          # plan, and a run that it refuses ends with 1 and writes no summary, as the real one does.
+          if [ -n "${FAKE_REAL_PLAN:-}" ]; then
+            plan_args=(-source mix)
+            for ((n = 7; n < ${#cmd[@]}; n++)); do
+              case ${cmd[n]} in
+                -mix | -copy | -schedule) plan_args+=("${cmd[n]}" "$FAKE_DIR/runner${cmd[n + 1]}") ;;
+                -mix-hour | -rate-multiple | -session-multiple | -share | -schedule-start-minute | -duration) plan_args+=("${cmd[n]}" "${cmd[n + 1]}") ;;
+                -mean-rate) plan_args+=("${cmd[n]}") ;;
+              esac
+            done
+            mkdir -p "$FAKE_DIR/graph-jobs"
+            "$FAKE_REAL_PLAN" replay-plan "${plan_args[@]}" >"$FAKE_DIR/graph-jobs/${cmd[4]}.plan" 2>"$FAKE_DIR/graph-jobs/${cmd[4]}.refusal" ||
+              echo 1 >"$FAKE_DIR/graph-jobs/${cmd[4]}.rc"
+          fi
         fi
         if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen failover" ]; then
           mkdir -p "$FAKE_DIR/stepdir/failover"
@@ -2166,6 +2181,7 @@ case $verb in
             fi
             seq -f '{"seq":%.0f}' 5000 >"$FAKE_DIR/stepdir/failover/acknowledged.jsonl"
             printf '{"seq":5001}\n' >"$FAKE_DIR/stepdir/failover/unacknowledged.jsonl"
+            printf '{"person":"person-1"}\n' >"$FAKE_DIR/stepdir/failover/people.jsonl"
             echo 'the load ran' >"$FAKE_DIR/failover-run.log"
           fi
         fi
@@ -2373,6 +2389,7 @@ case $verb in
       *"rename to dispatch_replay"*) : >"$FAKE_DIR/replay-template" ;;
       *"drop database if exists dispatch_replay"*) rm -f "$FAKE_DIR/replay-template" ;;
       *"to_regclass('pg_catalog.pg_stat_checkpointer')"*) echo f ;;
+      *"to_regclass('public.priority_members') is not null"*) echo t ;;
       *pg_stat_bgwriter*) echo '{"at": "2026-10-28T12:00:00+00:00", "bgwriter": {"buffers_clean": 0, "maxwritten_clean": 0}}' ;;
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
@@ -2641,10 +2658,12 @@ case $verb in
       # the call and succeeds in place of loadgen.
       "/work/loadgen judge-input "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/judge-input-runs"
-        if [ -n "${FAKE_JUDGE_INPUT_FAIL:-}" ]; then
+        if [ -n "${FAKE_JUDGE_INPUT_FAIL:-}" ] || [ -s "$FAKE_DIR/graph-jobs/replay-mix-${cmd[3]##*/}.rc" ]; then
           echo 'loadgen judge-input: summary.json: no such file' >&2
           exit 1
         fi
+        : >"$FAKE_DIR/runner${cmd[3]}/envoy-processes-window.jsonl.gz"
+        : >"$FAKE_DIR/runner${cmd[3]}/judged-mix.json"
         ;;
       # replay-mix: loadgen job-files writes the step's framed files to the runner's standard output,
       # which cluster.sh forwards to the Job's log. The fake records the call and prints one framed
@@ -2652,6 +2671,8 @@ case $verb in
       'sh -c cd "/work/steps/'*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs"
         [[ -z ${FAKE_FAILOVER_SHIP_FAIL:-} || ${cmd[4]} != failover/failover ]] || { echo 'error: unable to upgrade connection' >&2; exit 1; }
+        script=${cmd[2]//\/work\/loadgen/echo}
+        printf '%s %s\n' "${cmd[4]}" "$(sh -c "${script//\/work\//$FAKE_DIR/runner/work/}" "${cmd[@]:3}")" >>"$FAKE_DIR/job-files-names"
         printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
           "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
         ;;
@@ -2958,7 +2979,7 @@ cat >"$bin/gh" <<'EOF'
 # The fake gh: the production repository's two files.
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
-  *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
+  *contents/dispatch/database.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
   *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
   *)
     echo "fake gh: unexpected call: $*" >&2
@@ -3156,6 +3177,7 @@ if [ "${FAKE_LOADGEN_FAIL:-}" = "$1" ]; then
   echo "fake loadgen: $1 failed" >&2
   exit 1
 fi
+[ -z "${FAKE_REAL_PLAN:-}" ] || [ "$1" != replay-plan ] || exec "$FAKE_REAL_PLAN" "$@"
 if [ -n "${FAKE_REAL_LOADGEN:-}" ]; then
   case $1 in prewarm-rate | prewarm-report | job-files | upkeep-lines | kept-lines) exec "$FAKE_REAL_LOADGEN" "$@" ;; esac
 fi
@@ -4094,7 +4116,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
-  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
+  FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -4292,6 +4314,17 @@ jq -n '{
   source: {view: "projects/example-project/locations/global/buckets/example-bucket/views/example-view", filter: "resource.type=\"k8s_container\" textPayload:\"msg=\\\"dispatch: request\\\"\" timestamp >= \"2026-11-30T22:00:00Z\" AND timestamp < \"2026-11-30T23:00:00Z\"", pages_read: 1, lines: 60, complete: true},
   counts: [range(60) | 1], total: 60, mean: 1, factors: [range(60) | 1], busiest_minute: 0
 }' >"$replay_schedule_file"
+readonly agents_mix_file=$tmp/mix-agents-2026-11-30T22.json
+jq -n --arg s "$(sha256sum "$replay_schedule_file" | cut -d' ' -f1)" '{
+  schema: 2, source: {from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z"},
+  routes: [{method: "GET", route: "/api/v1/issues"}, {method: "GET", route: "/api/v1/projects/{key}/membership"},
+    {method: "GET", route: "/api/v2/repositories/{owner}/{repo}/forward-merge"}],
+  agents: {multiple: 12.5, registered: 2289, target: 22890, hour: "2026-11-30T22:00:00Z", schedule_sha256: $s}
+}' >"$agents_mix_file"
+readonly after_mix_file=$tmp/mix-agents-2026-12-02T16.json
+jq '.source = {from: "2026-12-02T00:00:00Z", to: "2026-12-03T00:00:00Z"}
+  | .agents |= (del(.schedule_sha256) | .chosen_by = "writes" | .judged_hour = .hour | .hour = "2026-12-02T16:00:00Z" | .multiple = 11)' \
+  "$agents_mix_file" >"$after_mix_file"
 pod_field() {
   local want=$1
   shift
@@ -4507,7 +4540,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -5240,6 +5273,30 @@ pass "a paused seed fill is refused without starting a server"
 
 (
   source "$cluster"
+  RUN_DIR=$tmp/seed-finish-bound STATE=$tmp/seed-finish-bound/state.json
+  mkdir -p "$RUN_DIR"
+  printf '{}\n' >"$STATE"
+  copy_load_state() { :; }
+  copy_image_migrated() { return 1; }
+  runner_start() { :; }
+  runner_wait() { echo "$ended"; }
+  for ended in 1 timeout; do
+    for wait in prepare_seed_vectors copy_seed_finish; do
+      PREPARE_GRAPH_BUILD_TIMEOUT=2h
+      ! ("$wait") >"$RUN_DIR/$wait.log" 2>&1 || fail "$wait took a seed-finish that ended with $ended"
+      grep -F "ended with $ended; see " "$RUN_DIR/$wait.log" | grep -qF -- '--graph-build-timeout 2h' ||
+        fail "$wait of a prepare does not name the flag that bounds its waits: $(cat "$RUN_DIR/$wait.log")"
+    done
+    PREPARE_GRAPH_BUILD_TIMEOUT=""
+    ! (copy_seed_finish) >"$RUN_DIR/copy.log" 2>&1 || fail "a copy took a seed-finish that ended with $ended"
+    grep -qF "ended with $ended; see " "$RUN_DIR/copy.log" && ! grep -qF -- '--graph-build-timeout' "$RUN_DIR/copy.log" ||
+      fail "a plain copy names a flag that it does not take: $(cat "$RUN_DIR/copy.log")"
+  done
+) || exit 1
+pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a plain copy does not"
+
+(
+  source "$cluster"
   RUN=writer-control RUN_DIR=$tmp/prepare-writer STATE=$tmp/prepare-writer/state.json COPY_DIR=/work/copy
   mkdir -p "$RUN_DIR"
   printf '%s\n' '{"restore":{"snapshot":"snapshot","build_started_at":"started"},"dispatch_env":{"DISPATCH_EXAMPLE":"on"},"fill_resumes":{"source":{"backup_ref":"gs://example/dump/"}}}' >"$STATE"
@@ -5630,7 +5687,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
     DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200
-    RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= ENVOY_SERVICE=dispatch-listener)
+    RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=1 LISTENER_MEMORY=3Gi ENVOY_SERVICE=dispatch-listener)
   mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
@@ -6566,15 +6623,19 @@ hash -r
 
 part_rollout() {
 
-local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd case_ mix want said members_mix=$tmp/mix-members.json
+local access="DISPATCH_ACCESS_ACCOUNTS=system:serviceaccount:$ns:loadgen-replay"
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-rollout
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+jq '.routes = [{method: "GET", route: "/api/v1/projects/{key}/membership"}]' "$replay_mix_file" >"$members_mix"
+FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_ACCESS_ACCOUNTS run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --mix "$members_mix"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+grep -qE -- "set env deployment/dispatch .*$access( |\$)" "$fake/kubectl.log" ||
+  fail "up --mix, whose mix holds the membership route, did not name the replay's service account in DISPATCH_ACCESS_ACCOUNTS: $(grep -F 'set env' "$fake/kubectl.log")"
 awk '/^    type: RollingUpdate$/ { ru = 1 } /^      maxSurge: 1$/ { ms = 1 } /^      maxUnavailable: 0$/ { mu = 1 }
   END { exit !(ru && ms && mu) }' <<<"$(doc_of Deployment dispatch)" ||
   fail "up's dispatch Deployment is not RollingUpdate maxSurge 1 maxUnavailable 0"
@@ -6588,6 +6649,8 @@ new_image=$(jq -r .images.dispatch "$run_dir/state.json")
 dep=$(doc_of Deployment dispatch)
 { grep -qxF "          image: $new_image" <<<"$dep" && grep -qx '  replicas: 1' <<<"$dep"; } ||
   fail "rollout did not apply dispatch at its one replica with the image $new_image: $dep"
+awk -v b="$base" 'NR > b' "$fake/kubectl.log" | grep -qE -- "set env deployment/dispatch .*$access( |\$)" ||
+  fail "rollout dropped DISPATCH_ACCESS_ACCOUNTS: $(grep -F 'set env' "$fake/kubectl.log")"
 set_at=$(awk -v b="$base" 'NR > b && / apply --server-side / { n = NR } END { print n }' "$fake/kubectl.log")
 status_at=$(awk -v s="${set_at:-0}" 'NR > s && /rollout status deployment\/dispatch / { print NR; exit }' "$fake/kubectl.log")
 [ -n "$set_at" ] && [ -n "$status_at" ] ||
@@ -6607,6 +6670,23 @@ grep -qxF "          image: $(jq -r .images.listener "$run_dir/state.json")" <<<
 grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
   fail "rollout did not report the roll: $(cat "$tmp/out")"
 pass "rollout keeps the replicas and the database: it applies Dispatch's render with the new image at its replicas and waits for the RollingUpdate, with no scale to zero and no reset"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=up NS=$ns
+  set_run "$run"
+  for case_ in "|$members_mix|null" "DISPATCH_ACCESS_ACCOUNTS|$replay_mix_file|null" "DISPATCH_ACCESS_ACCOUNTS|$members_mix|system:serviceaccount:$ns:loadgen-replay"; do
+    IFS='|' read -r BUILD_SETTINGS mix want <<<"$case_"
+    state_set '.dispatch_env = {DISPATCH_EXAMPLE: "on"}'
+    said=$(access_accounts_place "$mix" 2>&1)
+    [ "$(state '.dispatch_env.DISPATCH_ACCESS_ACCOUNTS')" = "$want" ] && [ "$(state '.dispatch_env.DISPATCH_EXAMPLE')" = on ] ||
+      fail "a build that lists '$BUILD_SETTINGS' and the mix ${mix##*/} gave the servers $(state '.dispatch_env'), want $want beside their own"
+    [ "$BUILD_SETTINGS$want" != null ] || [[ $said == *"lists no DISPATCH_ACCESS_ACCOUNTS"* ]] || fail "up did not say that the build refuses the mix's membership route: $said"
+  done
+)
+pass "where a mix holds the membership route, up --mix sets DISPATCH_ACCESS_ACCOUNTS to the replay's service account on each server whose build lists the setting, a rollout keeps it, and up says so where the build does not list it"
 }
 
 part_runner_job() {
@@ -6659,15 +6739,19 @@ grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-size
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db \
+  --listener-cpu 7 --listener-memory 13Gi
 ((RC == 0)) || fail "up with a sized runner exited $RC: $(cat "$tmp/out")"
 { [ "$(grep -cxE ' +cpu: "16"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 32Gi' "$fake/created.yaml")" = 2 ] &&
   grep -qxE ' +cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/created.yaml"; } ||
   fail "the sized runner is not 16 CPU and 32Gi on dispatch-scratch-db: $(grep -nE ' (cpu|memory):|compute-class' "$fake/created.yaml")"
+{ [ "$(grep -cxE ' +cpu: "7"' "$fake/applied.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 13Gi' "$fake/applied.yaml")" = 2 ]; } ||
+  fail "the one listener pod does not request and limit 7 CPU and 13Gi: $(grep -nE ' (cpu|memory):' "$fake/applied.yaml")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the sized runner's run exited $RC: $(cat "$tmp/out")"
 for arg in "--runner-cpu 0|--runner-cpu '0' is not a whole number of CPUs" "--runner-memory 32|--runner-memory '32' is not a whole number of Gi" \
-  "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name"; do
+  "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name" \
+  "--listener-cpu 0|--listener-cpu '0' is not a whole number of CPUs" "--listener-memory 13|--listener-memory '13' is not a whole number of Gi"; do
   reset_fake
   # shellcheck disable=SC2086 # the flag and its value
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" ${arg%%|*}
@@ -6937,6 +7021,9 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 { ((RC != 0)) && grep -qF -- '--github-fake-graphql-costs' "$tmp/out" && grep -qF -- '--github-fake sample|0' "$tmp/out"; } ||
   fail "up took --github-fake-graphql-costs without --github-fake: exit $RC: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing GraphQL costs without the GitHub fake"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --mix "$agents_mix_file"
+{ ((RC != 0)) && grep -F -- '--github-fake' "$tmp/out" | grep -qF forward-merge && no_create; } ||
+  fail "up took a --mix that holds the forward-merge route with no --github-fake, or created something first: exit $RC: $(tail -n 3 "$tmp/out")"
 for bad_costs in "$tmp/no-such-graphql-costs.json" "$tmp" "$empty_costs" "$big_costs"; do
   reset_fake
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" \
@@ -7426,6 +7513,49 @@ for cmd in replay-mix tenfold; do
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
 pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day and a numeric --mix-hour other than the schedule's"
+local mix rate sess wanted other_schedule=$tmp/schedule-other.json schema_3=$tmp/mix-schema-3.json no_schedule=$tmp/mix-agents-no-schedule.json
+local s="--schedule $replay_schedule_file" phase="--background-multiple 2 --phase-duration 5m --embed-pending 1500" schedule_sha256
+schedule_sha256=$(jq -r .agents.schedule_sha256 "$agents_mix_file")
+jq '.counts[0] = 2 | .total = 61' "$replay_schedule_file" >"$other_schedule"
+jq '.schema = 3' "$replay_mix_file" >"$schema_3"
+jq 'del(.agents.schedule_sha256)' "$agents_mix_file" >"$no_schedule"
+for cmd in replay-mix tenfold; do
+  for bad in \
+    "$agents_mix_file|1|12.5|peak|$s|--rate-multiple|12.5" \
+    "$agents_mix_file|12.5|12|peak|$s|--session-multiple|12.5" \
+    "$agents_mix_file|12.5|12.5|peak|$s --registered-session-multiple 1|--registered-session-multiple|1" \
+    "$agents_mix_file|12.5|12.5|peak||--schedule|$schedule_sha256" \
+    "$agents_mix_file|12.5|12.5|peak|--schedule $other_schedule|--schedule|$schedule_sha256" \
+    "$no_schedule|12.5|12.5|21||--mix-hour|22" \
+    "$after_mix_file|11|11|peak|$s|--schedule|its hour's mean rate" \
+    "$after_mix_file|12.5|11|peak||--rate-multiple|11" \
+    "$schema_3|1|1|peak||--mix|schema 3" \
+    "$replay_mix_file|1|1|peak|--share 0.5|--share|schema 1" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share 0|--share|'0'" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share 1.01|--share|'1.01'" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share half|--share|'half'" \
+    "$replay_mix_file|1|1|peak|$phase --phase-mix $replay_mix_file|--phase-mix|schema 1" \
+    "$agents_mix_file|12.5|12.5|peak|$s --phase-mix $replay_mix_file|--phase-mix|--background-multiple" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase|--phase-mix|--background-multiple" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase --phase-mix $tmp/no-phase-mix.json|--phase-mix|$tmp/no-phase-mix.json" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase --phase-mix $agents_mix_file|--phase-mix|schema 2"; do
+    IFS='|' read -r mix rate sess case_hour case_flags expected wanted <<<"$bad"
+    reset_fake
+    rm -rf -- "$LOADTEST_CLUSTER_ROOT"
+    read -r -a flags <<<"$case_flags"
+    flags+=(--mix "$mix" "${embed_args[@]}" --rate-multiple "$rate" --session-multiple "$sess" --mix-hour "$case_hour" --duration 1m)
+    if [ "$cmd" = replay-mix ]; then
+      run_cluster replay-mix --namespace "$ns" refused "${flags[@]}"
+    else
+      run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"
+    fi
+    { ((RC != 0)) && grep -F -- "$cmd: $expected " "$tmp/out" | grep -qF -- "$wanted" && [ ! -s "$fake/kubectl.log" ] &&
+      [ ! -s "$fake/runner-starts" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
+      problems+="$cmd --mix ${mix##*/} --rate-multiple $rate --session-multiple $sess --mix-hour $case_hour $case_flags was not refused naming $expected and $wanted before any kubectl or runner call: exit $RC: $(tail -n 3 "$tmp/out")"$'\n'
+  done
+done
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+pass "replay-mix and tenfold refuse, before any kubectl or runner call and naming the flag and what it needs, a multiple other than a schema 2 mix's own, a registered multiple beside it, no schedule or another than its own, a schedule beside a mix that names none, another hour than its own, a mix of schema 3, a --share beside a capture or outside 0 to 1, and a --phase-mix that is missing, beside a capture, without the phase or no capture"
 }
 
 part_replay_mix() {
@@ -7517,6 +7647,9 @@ grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "replay-mix did 
 grep -q -- '-out /work/steps/smoke/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
 grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
 grep -qE 'job-files .*effects-faults.json' "$fake/kubectl.log" || fail "job-files did not ship effects-faults.json"
+for want in judged-mix.json envoy-processes-window.jsonl.gz; do
+  grep '^smoke ' "$fake/job-files-names" | tr ' ' '\n' | grep -xF -- "$want" >/dev/null || fail "job-files did not ship $want: $(grep '^smoke ' "$fake/job-files-names")"
+done
 grep -q -- "-targets dispatch-pods.$ns.svc:8766 " "$fake/runner-starts" || fail "the per-process sampler does not scrape port 8766: $(grep scrape-processes "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "replay-mix on a database outside the pod ran loadgen pod-cpu: $(cat "$fake/pod-cpu.log")"
 for badhour in 24 29; do
@@ -7630,7 +7763,7 @@ pass "shape --probe makes its clone's probe projects private before a server sta
 }
 
 part_replay_mix_scheduled() {
-local problems=""
+local problems="" bad job mix case_hour case_duration wanted
 replay_mix_setup "$tmp/root-replay-schedule" --layout split --api-replicas 2 --github-fake sample \
   --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" \
   --merge-window-no-record "the test's merge window worker has no record of the day"
@@ -7680,9 +7813,69 @@ start_flags=$(((${#measured} - ${#rest}) / 24))
 [ "$(grep -cxF -- "replay-plan -source mix -schedule $mounted_schedule -schedule-start-minute 59 -duration 1m -mix $replay_mix_file -mix-hour 22 -copy $run_dir/tmp/replay-mix-shaped-copy.json -rate-multiple 10 -session-multiple 1" "$fake/loadgen.log")" = 2 ] ||
   problems+="loadgen replay-plan did not check the run's schedule against the copy's record once a run: $(grep '^replay-plan' "$fake/loadgen.log")"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"
+local one_project='add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} callers=user share=1.5 one-project=LGA'
+for bad in 'add POST /api/v1/issues like POST /api/v1/issues one-project' \
+  'add POST /api/v1/issues like POST /api/v1/issues one-project share=1 per-hour=3' \
+  'add POST /api/v1/issues like POST /api/v1/issues one-project= per-hour=3' \
+  'add GET /api/v1/issues like GET /api/v1/issues one-project per-hour=3'; do
+  run_cluster replay-mix --namespace "$ns" bad-changes --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 1m --mix-change "$bad"
+  { ((RC != 0)) && grep -F -- "--mix-change '$bad'" "$tmp/out" | grep -qF one-project && [ ! -e "$run_dir/steps/bad-changes" ]; } ||
+    fail "replay-mix did not refuse --mix-change '$bad' before starting: exit $RC: $(tail -n 3 "$tmp/out")"
+done
+local rates=$tmp/agents-webhook-rates.json step=/work/steps/agents got
+jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "a test", lines: 24,
+  deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$rates"
+: >"$fake/loadgen.log"
+run_cluster replay-mix --namespace "$ns" agents --mix "$agents_mix_file" "${embed_args[@]}" \
+  --rate-multiple 12.5 --session-multiple 12.50 --mix-hour peak --duration 1m --warmup 5m --schedule "$mounted_schedule" --share 0.5 \
+  --background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file" --webhook-rates "$rates" \
+  --mix-change "$one_project"
+((RC == 0)) || fail "replay-mix of a schema 2 mix exited $RC: $(tail -n 5 "$tmp/out")"
+problems=""
+for bad in "replay-mix-agents|-mix $step/${agents_mix_file##*/}|-mix-hour peak|-duration 1m -warmup 5m|-share 0.5" \
+  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour peak|-duration 360s|-share 0.5" \
+  "phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-mix-hour 22|-duration 5m -warmup 0s|" \
+  "webhooks-phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-hour 22|-duration 5m|"; do
+  IFS='|' read -r job mix case_hour case_duration wanted <<<"$bad"
+  got=$(grep "^$job " "$fake/runner-starts") || problems+="$job never started"$'\n'
+  { [[ $got == *" $mix "* ]] && [[ $got == *" $case_hour "* ]] && [[ $got == *" $case_duration "* ]]; } || problems+="$job lacks $mix, $case_hour or $case_duration: $got"$'\n'
+  if [ -n "$wanted" ]; then
+    [[ $got == *" $wanted "* ]] || problems+="$job lacks $wanted: $got"$'\n'
+  else
+    [[ $got != *" -share "* ]] || problems+="$job, of the phase before the window, has a -share: $got"$'\n'
+  fi
+done
+jq -e '.sizing | .warmup_seconds == 300 and .window_seconds == 60' "$run_dir/steps/agents/hub-store.json" >/dev/null ||
+  problems+="the hub's claims were not sized with the run's --warmup: $(jq -c .sizing "$run_dir/steps/agents/hub-store.json")"$'\n'
+got=$(grep '^replay-plan ' "$fake/loadgen.log") || problems+="loadgen replay-plan did not check the load by agents"$'\n'
+for wanted in "-mix $agents_mix_file" "-share 0.5" "-mix-change $one_project"; do
+  [[ $got == *" $wanted"* ]] || problems+="loadgen replay-plan did not get '$wanted' of the window: $got"$'\n'
+done
+got=$(grep '^replay-mix-agents ' "$fake/runner-starts") || got=""
+[[ $got == *" -mix-change $one_project "* ]] || problems+="the measured run lacks its one-project change: $got"$'\n'
+[[ $got == *" -roster-sessions $step/roster-sessions.json "* && $got != *" -registered-session-multiple "* ]] ||
+  problems+="the measured run lacks the shared sessions of a load that registers fewer than it plans, or states a multiple of them: $got"$'\n'
+got=$(grep '^phase-agents ' "$fake/runner-starts") || got=""
+[[ $got == *" -session-multiple 1 "* && $got != *" -roster-sessions "* ]] ||
+  problems+="the phase before the window, of a day's capture, does not take the capture's own sessions: $got"$'\n'
+got=$(sed -n '/^roster-sessions-agents /,/ -out /p' "$fake/runner-starts") && [ -n "$got" ] || problems+="loadgen roster-sessions did not run for a load by agents that registers fewer sessions than it plans"$'\n'
+[[ $got == *" -mix $step/${agents_mix_file##*/} "* && $got == *" -session-multiple 12.50 -out "* && $got != *" -registered-session-multiple "* ]] ||
+  problems+="loadgen roster-sessions did not get the load by agents with no registered multiple: $got"$'\n'
+grep -qF "replay-mix agents: run $run's servers were given no DISPATCH_ACCESS_ACCOUNTS (up --mix gives it)" "$tmp/out" ||
+  problems+="replay-mix of a mix with the membership route did not say that its servers refuse it"$'\n'
+got=$(grep '^agents ' "$fake/job-files-names" | tr ' ' '\n')
+{ grep -xF judged-mix.json <<<"$got" >/dev/null && ! grep -xF -- "${agents_mix_file##*/}" <<<"$got" >/dev/null; } ||
+  problems+="job-files did not ship the judge's copy of the schema 2 mix alone, whose keys can be people's logins: $got"$'\n'
+{ cmp -s "$replay_mix_file" "$fake/runner$step/phase-mix/${replay_mix_file##*/}" && cmp -s "$agents_mix_file" "$fake/runner$step/${agents_mix_file##*/}" &&
+  [ "$(cd "$fake/runner$step" && echo mix-*.json)" = "${agents_mix_file##*/}" ]; } ||
+  problems+="the step does not hold the run's mix alone beside its files, and the phase's under phase-mix/: $(find "$fake/runner$step" -name 'mix-*.json')"$'\n'
+[ -z "$problems" ] || fail "${problems%$'\n'}"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the scheduled replay exited $RC: $(cat "$tmp/out")"
 pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen replay-plan -source mix on the copy's record checks the schedule, once, and its refusal stops it"
+pass "replay-mix gives --warmup to the measured run, its webhook sender and the hub claim's size, and none of it to the phase before the window"
+pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change with one rate and refuses it with none or two; loadgen roster-sessions gets the load's own count of registered sessions; the run's mix reaches the Job's log alone beside its files"
 }
 
 # followed_logs_check: the follows of four Dispatch pods' logs. dispatch-busy's first follow falls
@@ -8132,7 +8325,7 @@ jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containe
   fail "the ConfigMap does not carry the search profile's bytes"
 jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's search-profile path loses its base name"
-local problems="" file_flags=(mix schedule search-profile reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
+local problems="" file_flags=(mix phase-mix schedule search-profile reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -9704,7 +9897,7 @@ pass "the sampler streams every Dispatch pod of every Deployment, the worker's a
 part_layout_json() {
 
 replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi \
-  --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi
+  --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi --listener-cpu 6 --listener-memory 12Gi
 split_pods
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
 FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
@@ -9712,9 +9905,10 @@ FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" l
 jq -e '. == {layout: "split",
   deployments: [{name: "dispatch", roles: ["api", "rooms"], replicas: 2, cpu: "8", memory: "16Gi", pools: {DISPATCH_POOL_SIZE_SHARED: "48"}},
     {name: "dispatch-worker", roles: ["worker"], replicas: 1, cpu: "4", memory: "8Gi", pools: {}}],
+  listener: {cpu: "6", memory: "12Gi"},
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}]}' "$run_dir/steps/lj/layout.json" >/dev/null ||
-  fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
+  fail "layout.json does not give the layout, each Deployment, the listener's size and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
   fail "the run's cgroup samples did not reach the runner's step directory"
@@ -10606,15 +10800,17 @@ mkdir -p "$hub_df"
     and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
     "$tmp/hub-store.json" >/dev/null ||
     fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
-  for c in "10 10 1h 1h 26327322000 31" "10 10 3h 1h 52545402000 62" "10 10 15m 15m 6663762000 20" \
-    "1 2 5m 10m 447892200 20" "1 - - 5m 120166200 20"; do
-    read -r r m t w bytes gi <<<"$c"
+  for c in "10 10 1h 1h - 26327322000 31" "10 10 3h 1h - 52545402000 62" "10 10 15m 15m - 6663762000 20" \
+    "1 2 5m 10m - 447892200 20" "1 - - 5m - 120166200 20" "10 10 1h 1h 5m 27310500000 32" "10 - - 3h - 19718181000 23 0.5"; do
+    read -r r m t w warm bytes gi share <<<"$c"
     OPT=([rate-multiple]=$r [duration]=$w)
+    [ -z "$share" ] || OPT+=([share]=$share)
+    [ "$warm" = - ] || OPT+=([warmup]=$warm)
     [ "$m" = - ] || OPT+=([background-multiple]=$m [phase-duration]=$t)
     hub_claim_inputs
     hub_claim_size
     [ "$HUB_NEED_BYTES $HUB_NEED_GI" = "$bytes $gi" ] ||
-      fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t and --duration $w needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
+      fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t, --duration $w, --warmup $warm and --share ${share:-1} needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
   done
   OPT=()
   streams=$RUN_DIR/$HUB_STREAM_READINGS
@@ -11828,13 +12024,18 @@ shape_setup() {
 
 part_shape_refusals() {
 
-local bad flags
+local bad flags shape_fake
+shape_fake="--github-fake sample --github-fake-image ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape
 search_index_records "$prep"
 for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--prewarm 'restart,bogus' is not" \
-  "--webhook-rates $wrates|--webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file" \
+  "$shape_fake|shape: a run with --github-fake that stands for production's load (tenfold of production's data, a shape run, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
+  "$shape_fake --webhook-rates $wrates --webhook-no-record none|shape: --webhook-rates and --webhook-no-record were both given" \
+  "--webhook-rates $wrates|shape: --webhook-rates is for the deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and the run names no --github-fake" \
+  "$shape_fake --webhook-no-record none --ci-lane serve|shape: --ci-lane and --ci-backfill-commit switch the copy's CI lane in its Postgres pod" \
+  "$shape_fake --webhook-no-record none --ci-backfill-commit $commit_ok|shape: --ci-lane and --ci-backfill-commit switch the copy's CI lane in its Postgres pod" \
   "--prewarm cold --prewarm-duration 1m --prewarm-at 30s|--prewarm 'cold' is not a list of restart, stop, restart:NAME=VALUE" \
   "--prewarm warm --prewarm-duration 1m --prewarm-at 30s|--prewarm 'warm' is not a list of restart, stop, restart:NAME=VALUE" \
   "--prewarm restart,restart --prewarm-duration 1m --prewarm-at 30s|--prewarm 'restart,restart' is not a list" \
@@ -11876,7 +12077,6 @@ for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--pre
   "--prewarm restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60-size 3m|--prewarm-past-60-size belongs to --prewarm-past-60" \
   "--prewarm-past-60 restart|--prewarm-past-60 belongs to --prewarm" \
   "--prewarm restart,restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m --prewarm-scope-bytes 1|--prewarm 'restart,restart' is not a list" \
-  "--prewarm restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m --prewarm-scope-bytes 1 --webhook-rates $wrates|give --prewarm-past-60 no --webhook-rates" \
   "--prepare-record $tmp/prepare-failed.json|the copy $prep's prepare.json ($tmp/prepare-failed.json) breaks the search index rule: the search index build failed: time=2026-12-22T09:01:40Z" \
   "--prepare-record $tmp/prepare-foreign.json|breaks the search index rule: search_items_search is CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off), which does not end with USING gin (project_key, kind, search) WITH (fastupdate=off)" \
   "--prepare-record $tmp/prepare-next.json|breaks the search index rule: search_items_search_next is left" \
@@ -11937,7 +12137,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@
 { ((RC != 0)) && grep -qF -- "PART 'Bad_Part' is not" "$tmp/out"; } || fail "shape took a PART that is no part of an instance's name: $(cat "$tmp/out")"
 no_create || fail "a refused shape created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape ran the tool: $(cat "$fake/scratch-sql-calls")"
-pass "shape refuses a warm-up under 30 minutes, no --graph-bound or one of another form, --headroom and --prewarm on a second or control-delay run, a control-delay run with no --fault-delay, --neighbour-conns of 0 or on an alone run, --prewarm cold, --prewarm-relations, a malformed or repeated --dispatch-env, --graph-start-bound, --variant-sql, a malformed --headroom, both or neither of --neighbour-profile and --drop-neighbours, and a --prewarm-past-60 that names no step, lacks its size or scope bytes, has a size under --prewarm-duration or comes with --webhook-rates, and its flags without it; the pause flags and a --hub-claim-bytes that is no whole number above 0 are refused too, and by name a copy whose --prepare-record breaks the search index rule (its build failed, its search_items_search not the head's definition, search_items_search_next or search_items_search_old left), and --search-index-fix with no --prepare-record, each before the tool runs or anything is created"
+pass "shape refuses a warm-up under 30 minutes, no --graph-bound or one of another form, --headroom and --prewarm on a second or control-delay run, a control-delay run with no --fault-delay, --neighbour-conns of 0 or on an alone run, --prewarm cold, --prewarm-relations, a malformed or repeated --dispatch-env, --graph-start-bound, --variant-sql, a malformed --headroom, both or neither of --neighbour-profile and --drop-neighbours, and a --prewarm-past-60 that names no step, lacks its size or scope bytes, or has a size under --prewarm-duration, and its flags without it; a run with the GitHub fake and neither or both of --webhook-rates and --webhook-no-record, --webhook-rates without that fake, and --ci-lane and --ci-backfill-commit; the pause flags and a --hub-claim-bytes that is no whole number above 0 are refused too, and by name a copy whose --prepare-record breaks the search index rule (its build failed, its search_items_search not the head's definition, search_items_search_next or search_items_search_old left), and --search-index-fix with no --prepare-record, each before the tool runs or anything is created"
 }
 
 shape_prewarm_run() {
@@ -11958,7 +12158,7 @@ shape_prewarm_run() {
 }
 
 shape_prewarm_own() {
-  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
+  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|webhooks|ci-records)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
@@ -11991,7 +12191,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane webhooks ci-records'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -12019,7 +12219,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane webhooks ci-records'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
@@ -12062,7 +12262,7 @@ awk '/job-files -step/ && /graphs-warm.json/ { found = 1 } END { exit !found }' 
 shape_prewarm_logs shape headroom-1.2 headroom-1.5
 in_order "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" "prewarm-rate=$(kline 'prewarm-rate -log /work/steps/shape/prewarm-log.txt')" \
   "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
-grep -qxE "shape [^ ]+ judge-input\.json meta\.json summary\.json prewarm-log\.txt prewarm-rate\.json graphs-warm\.json $(for f in $own; do printf '%s ' "$f\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
+grep -qxE "shape [^ ]+ judge-input\.json meta\.json summary\.json prewarm-log\.txt prewarm-rate\.json graphs-warm\.json $(for f in $own; do printf '%s ' "$f\\.json"; done)judged-mix\.json envoy-processes-window\.jsonl\.gz" "$fake/job-files-runs" ||
   fail "the measured step's job-files does not ship judge-input.json, meta.json, summary.json, prewarm-log.txt, prewarm-rate.json, graphs-warm.json and its own files under their names: $(cat "$fake/job-files-runs")"
 shape_prewarm_later_files headroom-1.2
 cmp -s "$hot" "$fake/runner/work/steps/shape/hot-set-relations.txt" || fail "the hot set's relations were not staged in the runner"
@@ -12361,6 +12561,81 @@ jq -e --arg f "${replay_schedule_file##*/}" '.schedule == {file: $f, start_minut
 pass "shape refuses before its clone a neighbour start minute other than the schedule's and a scheduled window past the hour's end; a scheduled shape runs the schedule in its measured step alone, from its start minute, with the neighbour load from the same minute, its headroom step at the hour's mean rate, and shape.json names the schedule and that step"
 }
 
+part_shape_headroom_mix() {
+
+local bad flags image doc cm job mountdir got step_mix=$tmp/mix-agents-1.2.json other_hour=$tmp/mix-agents-other-hour.json run_mixes prev args a
+jq '.agents |= (.target = 27468 | .multiple = 15)' "$agents_mix_file" >"$step_mix"
+jq '.agents.hour = "2026-11-30T21:00:00Z"' "$step_mix" >"$other_hour"
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-headroom-mix
+printf 'no JSON\n' >"$tmp/mix-broken.json"
+for bad in "$agents_mix_file|--headroom 1.2 --headroom-duration 1m|--headroom 1.2 needs --headroom-mix 1.2=FILE|-target 27468" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$other_hour|has agents.hour \"2026-11-30T21:00:00Z\", and --mix \"2026-11-30T22:00:00Z\"" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$agents_mix_file|is a load of 22890 agents, and not of 27468" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$replay_mix_file|has schema 1, and not 2" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$tmp/mix-broken.json|is not the JSON of loadgen mix-agents" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$tmp/no-mix.json|is not a file" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-mix 1.2=$step_mix|names the factor 1.2 twice" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix --headroom-mix 1.5=$step_mix|--headroom-mix 1.5='$step_mix' names no factor of --headroom '1.2'" \
+  "$agents_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix $step_mix|is not F=FILE" \
+  "$agents_mix_file|--headroom-mix 1.2=$step_mix|--headroom-mix belongs to --headroom" \
+  "$replay_mix_file|--headroom 1.2 --headroom-duration 1m --headroom-mix 1.2=$step_mix|--headroom-mix is for a load by agents (schema 2)"; do
+  IFS='|' read -r got flags job doc <<<"$bad"
+  read -r -a flags <<<"$flags"
+  args=() prev=""
+  for a in "${shape_base[@]}"; do
+    case $prev in --mix) a=$got ;; --rate-multiple | --session-multiple) [ "$got" != "$agents_mix_file" ] || a=12.5 ;; esac
+    args+=("$a") prev=$a
+  done
+  [ "$got" != "$agents_mix_file" ] || args+=(--schedule "$replay_schedule_file")
+  run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --drop-neighbours "${flags[@]}"
+  { ((RC != 0)) && grep -F -- "$job" "$tmp/out" | grep -qF -- "$doc"; } || fail "shape with ${got##*/} took '${flags[*]}', or its refusal is not '$job' with '$doc': $(cat "$tmp/out")"
+done
+no_create && [ -z "$(scratch_verbs)" ] || fail "a refused load of a headroom step made something: $(scratch_verbs)"
+got=$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  OPT[mix]=$agents_mix_file OPT[phase-mix]=$replay_mix_file OPT[share]=0.1 HEADROOM_MIX[1.2]=$step_mix
+  shape_load_json
+) || fail "the run's loads could not be recorded: $got"
+jq -e --arg m "$(sha256sum <"$agents_mix_file" | cut -d' ' -f1)" --arg p "$(sha256sum <"$replay_mix_file" | cut -d' ' -f1)" --arg h "$(sha256sum <"$step_mix" | cut -d' ' -f1)" \
+  '.mix.sha256 == $m and .phase_mix.sha256 == $p and .phase_mix.schema == 1 and .headroom["1.2"].sha256 == $h and .share == 0.1' <<<"$got" >/dev/null ||
+  fail "the run's record does not name the load, that of the phase before its window and that of the step at 1.2 by their SHA-256: $got"
+
+image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
+for bad in "$agents_mix_file|.gz" "$replay_mix_file|"; do
+  got=${bad%|*}
+  run_mixes=(--mix "$got" --phase-mix "$replay_mix_file")
+  [ -z "${bad#*|}" ] || run_mixes+=(--headroom-mix "1.2=$step_mix")
+  run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- shape \
+    --private-projects none --public-projects "$public_projects" "${run_mixes[@]}"
+  ((RC == 0)) || fail "run-job with ${run_mixes[*]} exited $RC: $(cat "$tmp/out")"
+  doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
+  cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc") job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
+  mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
+  if [ -z "${bad#*|}" ]; then
+    jq -e --arg d "$mountdir" --arg f "${got##*/}" '.spec.template.spec.containers[0].args | .[index("--mix") + 1] == "\($d)/mix/\($f)" and .[index("--phase-mix") + 1] == "\($d)/phase-mix/\($f)"' <<<"$job" >/dev/null &&
+      [ "$(jq -r '.data.mix' <<<"$cm")" = "$(cat "$got")" ] || fail "run-job changed how it carries a day's capture: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+    continue
+  fi
+  jq -e --arg d "$mountdir" --arg m "${got##*/}" --arg h "${step_mix##*/}" --arg p "${replay_mix_file##*/}" '.spec.template.spec.containers[0].args
+    | .[index("--mix") + 1] == "\($d)/mix/\($m).gz" and .[index("--headroom-mix") + 1] == "1.2=\($d)/headroom-mix/\($h).gz" and .[index("--phase-mix") + 1] == "\($d)/phase-mix/\($p).gz"' <<<"$job" >/dev/null ||
+    fail "the Job's loads are not the mounted, compressed files: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+  for flags in "mix $got" "headroom-mix $step_mix" "phase-mix $replay_mix_file"; do
+    mkdir -p "$tmp/mounted/${flags%% *}"
+    jq -er --arg k "${flags%% *}" '.binaryData[$k]' <<<"$cm" | base64 -d >"$tmp/mounted/${flags%% *}/${flags##*/}.gz" || fail "the Job's ConfigMap does not carry --${flags%% *} compressed"
+    got=$(
+      # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+      source "$cluster"
+      CMD=shape load_file_unpack "${flags%% *}" "$tmp/mounted/${flags%% *}/${flags##*/}.gz"
+    ) || fail "the Job could not write --${flags%% *} out again: $got"
+    [ "${got##*/}" = "${flags##*/}" ] && cmp "$got" "${flags#* }" || fail "the Job's --${flags%% *} is not its caller's file under its own name: $got"
+  done
+done
+pass "shape refuses before its clone a step above a load by agents without a load of its own, one of another hour, of other agents or of a day's capture, and one beside a capture; run-job carries the loads of a run by agents compressed and the Job writes each out with its own bytes and name, and carries a day's capture as before"
+}
+
 part_shape_past_60_yield() {
 
 local run_dir
@@ -12412,7 +12687,8 @@ local fake_image
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
-  --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
+  --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450 \
+  --webhook-no-record "the test's day holds no delivery"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
