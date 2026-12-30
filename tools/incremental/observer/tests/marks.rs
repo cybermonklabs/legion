@@ -517,10 +517,12 @@ fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
     worker.end();
 }
 
+/// Only the very text of the gap, or a beginning that ends with `*`: the path alone is the start of the text and takes nothing.
 #[test]
 fn what_moved_and_is_accepted_by_its_name_is_no_question() {
+    let uuid = "moved: /proc/sys/kernel/random/uuid";
     for (accepted, is_question, is_whole) in
-        [("moved: /proc/sys/kernel/random/uuid", false, true), ("moved", true, true), ("host", true, false)]
+        [(&format!("{uuid}: *")[..], false, true), (uuid, true, false), ("moved", true, true), ("host", true, false)]
     {
         let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
         settings.accepted = vec![accepted.to_owned()];
@@ -544,17 +546,23 @@ fn what_moved_and_is_accepted_by_its_name_is_no_question() {
 #[test]
 fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
     let (scratch, mut settings) = ready("not-compared");
-    // A path, and not the start of one: `b` is not `b.txt`.
-    settings.accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup"].map(str::to_owned).to_vec();
+    scratch.write("lib/one.txt", "one\n");
+    scratch.write("doc/two.txt", "two\n");
+    // A path, and not the start of one: `b` is not `b.txt`, and `doc` is not `doc/two.txt`. `lib/*` takes all below `lib`.
+    let accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup", "file: lib/*", "file: doc"];
+    settings.accepted = accepted.map(str::to_owned).to_vec();
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "read a.txt", "read b.txt", "read /proc/self/cgroup", "end one"] {
+    let reads = ["read a.txt", "read b.txt", "read /proc/self/cgroup", "read lib/one.txt", "read doc/two.txt"];
+    for order in [&["begin one"][..], &reads, &["end one"]].concat() {
         worker.ask(order);
     }
     let one = worker.watched.seen("one", &[], &[]);
-    assert_eq!(files(&one.asked), ["b.txt"]);
+    let files = files(&one.asked);
+    assert!(files.contains(&"b.txt".to_owned()) && files.contains(&"doc/two.txt".to_owned()), "{files:?}");
+    assert!(!files.iter().any(|file| ["a.txt", "lib/one.txt"].contains(&file.as_str())), "{files:?}");
     // No name of the scratch directory: the record holds where the project is at another place.
     let accepted: Vec<&str> = one.accepted.iter().map(String::as_str).collect();
-    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt"]);
+    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt", "file: lib/one.txt"]);
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
 }
