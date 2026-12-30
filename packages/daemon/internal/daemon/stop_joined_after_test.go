@@ -119,12 +119,15 @@ func (b *gcBoard) reparent(key, parent string) {
 // suspend and no request that ends a session, also after the daemon's walk. The controls the tree
 // held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore put under it
 // before the move, and the grandchild beneath the closed or unrecorded intermediate. Two writers
-// stop the late work today: the custody write marks what lifecycleIssues
-// walks of Dispatch's children now (task_reconcile.go), and the workflow's stop walks this daemon's
-// records (linger.go ApplyStop, treeStops), which place the late work beneath gcStopped where the
-// records moved it. Both are E6's: every case stays red until E6 applies
-// delayed-stop-scope-task-reconcile.unapplied.diff (the walk leaves out what joined after the move)
-// and, where the records moved, delayed-stop-scope-linger.unapplied.diff (stopLeavesJoined).
+// reach the late work: the custody write marks what lifecycleIssues walks of Dispatch's children
+// (task_reconcile.go), and the workflow's stop walks this daemon's records (linger.go ApplyStop,
+// treeStops), which place the late work beneath gcStopped where the records moved it. The custody
+// walk leaves out what joined after the move (workflow.StopWalk, WithStopJoinedAfter), and so does
+// the workflow's stop (stopLeavesJoined). The deliveries go through every lifecycle handler
+// production's issue worker runs (readWithAdmission), so admission records the move with the
+// engine's leave (admit.go recordObservation: gcStopped's Dispatch status and cursor). Read by the
+// engine alone, gcStopped's record stays behind its own park, and the walk takes that park again
+// from Dispatch's current facts (R53, recoverTaskStopFromRead) with no move to scope the walk by.
 func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
@@ -157,7 +160,9 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 						if noticesFirst {
 							first = slices.Concat(notices, []intake.IssueHint{move})
 						}
-						r.readAll(first)
+						for _, hint := range first {
+							r.readWithAdmission(hint)
+						}
 						for _, stage := range []string{"after the stop, which reached the daemon after work joined beneath it", "after the daemon's walk"} {
 							if stage == "after the daemon's walk" {
 								r.walk()
