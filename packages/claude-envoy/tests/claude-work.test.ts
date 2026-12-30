@@ -36,11 +36,10 @@ interface Shown {
   readonly subagents: readonly AgentStreamSubagent[]
 }
 
-function watching(startedAt: number, reading: () => boolean = () => false) {
+function watching(startedAt: number) {
   const shown: Shown[] = []
   const work = new ClaudeWork({
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
-    reading,
     startedAt,
   })
   return {
@@ -1112,11 +1111,9 @@ test("a long session read before its subagents' rows, as after a restart, keeps 
   )
   const live = watching(BEFORE_ROWS)
   feedRows(live.work, inTimeOrder([...later, ...turns], childOwn))
-  const reading = { now: true }
-  const restarted = watching(BEFORE_ROWS, () => reading.now)
+  const restarted = watching(BEFORE_ROWS)
   restarted.feed([...later, ...turns])
   for (const row of childOwn) restarted.work.childTasks(row)
-  reading.now = false
   restarted.feed([prompt("one more", "23:38:00.000")])
   for (const row of childOwn) restarted.work.childTasks(row)
   expect(live.last().plan).toEqual([
@@ -1124,6 +1121,32 @@ test("a long session read before its subagents' rows, as after a restart, keeps 
     ...AFTER_CHILD.slice(1),
   ])
   expect(restarted.last().plan).toEqual(live.last().plan)
+})
+
+test("a session's change in the same millisecond as its subagent's comes after it, in whichever order the two are read", () => {
+  const ended = childOwn.find((row) => says(row, '"tool_use_id":"toolu_msg_007_0"'))
+  const later = reopened(String(ended?.["timestamp"]).slice("2026-12-28T".length, -1))
+  const childFirst = watching(BEFORE_ROWS)
+  childFirst.feed(withoutList)
+  for (const row of childOwn) childFirst.work.childTasks(row)
+  childFirst.feed(later)
+  const sessionFirst = watching(BEFORE_ROWS)
+  sessionFirst.feed([...withoutList, ...later])
+  for (const row of childOwn) sessionFirst.work.childTasks(row)
+  expect(childFirst.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ])
+  expect(sessionFirst.last().plan).toEqual(childFirst.last().plan)
+})
+
+test("a subagent's older task calls, first read after a TaskList answer, leave the list as the answer gave it", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed([...childTasks, ...reopened("23:40:00.000")])
+  const before = view.last().plan
+  expect(before).toEqual([{ content: READ, status: "in_progress" }, ...AFTER_CHILD.slice(1)])
+  for (const row of childOwn) view.work.childTasks(row)
+  expect(view.last().plan).toEqual(before)
 })
 
 test("a subagent's task call read again after many later changes of subagents does not apply twice", () => {

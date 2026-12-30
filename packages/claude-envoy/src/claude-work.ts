@@ -192,10 +192,6 @@ function noTasks(): TaskState {
   return { family: "tasks", tasks: new Map(), todos: [] }
 }
 
-function copied(state: TaskState): TaskState {
-  return { ...state, tasks: new Map(state.tasks) }
-}
-
 function statePlan(state: TaskState): readonly AgentStreamPlanEntry[] {
   return state.family === "todos" ? state.todos : taskPlan(state.tasks)
 }
@@ -249,7 +245,6 @@ function applyTaskChange(state: TaskState, change: TaskChange): boolean {
 }
 
 export interface ClaudeWorkDeps extends WorkDeps {
-  readonly reading?: () => boolean
   readonly transcriptCursor?: (agentId: string) => string | undefined
 }
 
@@ -273,8 +268,6 @@ export class ClaudeWork {
   readonly #childApplied = new Set<string>()
   #stoppedAt: number | undefined
   #state = noTasks()
-  #base = noTasks()
-  #baseAt = Number.NEGATIVE_INFINITY
   #changes: LoggedChange[] = []
   #changed = false
 
@@ -403,8 +396,6 @@ export class ClaudeWork {
     this.#childCalls.clear()
     this.#childApplied.clear()
     this.#state = noTasks()
-    this.#base = noTasks()
-    this.#baseAt = Number.NEGATIVE_INFINITY
     this.#changes = []
     this.#subagents.clear(startedAt)
     this.#changed = false
@@ -421,41 +412,37 @@ export class ClaudeWork {
 
   #change(change: TaskChange, at: number | undefined): boolean {
     const lastOwn = this.#changes.findLastIndex(({ childCall }) => childCall === undefined)
-    const floor = Math.max(this.#baseAt, this.#changes[lastOwn]?.at ?? Number.NEGATIVE_INFINITY)
+    const floor = this.#changes[lastOwn]?.at ?? Number.NEGATIVE_INFINITY
     const when = Math.max(at ?? this.#changes.at(-1)?.at ?? floor, floor)
-    return this.#log({ at: when, change }, lastOwn + 1)
+    const later = this.#changes.findIndex((logged, index) => index > lastOwn && logged.at > when)
+    const logged: LoggedChange = { at: when, change }
+    const changed = this.#log(logged, later)
+    if (change.kind === "listed") this.#changes.splice(0, this.#changes.indexOf(logged))
+    return changed
   }
 
   #childChange(change: TaskChange, at: number | undefined, childCall: string): boolean {
-    if (at === undefined || at <= this.#baseAt) return false
+    if (at === undefined) return false
     this.#childApplied.add(childCall)
-    return this.#log({ at, change, childCall }, 0)
+    const later = this.#changes.findIndex(
+      (logged) => logged.at > at || (logged.at === at && logged.childCall === undefined),
+    )
+    return this.#log({ at, change, childCall }, later)
   }
 
-  #log(logged: LoggedChange, from: number): boolean {
+  #log(logged: LoggedChange, later: number): boolean {
     const kept = this.#changes
-    const later = kept.findIndex(({ at }, index) => index >= from && at > logged.at)
     let changed = true
     if (later === -1) {
       kept.push(logged)
       changed = applyTaskChange(this.#state, logged.change)
     } else {
       kept.splice(later, 0, logged)
-      this.#state = copied(this.#base)
+      this.#state = noTasks()
       for (const { change } of kept) applyTaskChange(this.#state, change)
     }
-    this.#foldOldest()
     if (changed) this.#changed = true
     return changed
-  }
-
-  #foldOldest(): void {
-    if (this.#deps.reading?.() === true) return
-    for (const oldest of this.#changes.splice(0, this.#changes.length - WORK_ROWS_MAX)) {
-      applyTaskChange(this.#base, oldest.change)
-      this.#baseAt = oldest.at
-      if (oldest.childCall !== undefined) this.#childApplied.delete(oldest.childCall)
-    }
   }
 
   #childTasks(row: Fields): boolean {
