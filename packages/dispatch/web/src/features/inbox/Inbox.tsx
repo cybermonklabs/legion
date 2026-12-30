@@ -584,7 +584,6 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
       <div ref={ask.approval !== undefined && ask.state === "open" ? nearRef : undefined}>
         <AskCard
           approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
@@ -616,7 +615,11 @@ const InboxCardRow = memo(function InboxCardRow({
           initialThread={{ ask, ...ask.thread }}
           initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
           onAnswered={onAnswered}
-        />
+        >
+          {drawerShow === undefined ? null : (
+            <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />
+          )}
+        </AskCard>
       </div>
     </InboxRowShell>
   );
@@ -643,8 +646,11 @@ function ThreadCardRow({
       section={section}
       selected={false}
     >
-      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
-      <ThreadRowCard mark={{ marked, onMark, row, thread }} thread={thread} />
+      <ThreadRowCard mark={{ marked, onMark, row, thread }} thread={thread}>
+        {drawerShow === undefined ? null : (
+          <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />
+        )}
+      </ThreadRowCard>
     </InboxRowShell>
   );
 }
@@ -669,11 +675,14 @@ function AnsweredCardRow({
       section={section}
       selected={false}
     >
-      {drawerShow === undefined ? null : <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />}
       <AnsweredCard
         answered={answered}
         mark={thread === undefined ? undefined : { marked, onMark, row, thread }}
-      />
+      >
+        {drawerShow === undefined ? null : (
+          <DrawerRowLeftNotice id={rowId(row)} show={drawerShow} />
+        )}
+      </AnsweredCard>
     </InboxRowShell>
   );
 }

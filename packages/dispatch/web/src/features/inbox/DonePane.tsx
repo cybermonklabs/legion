@@ -353,16 +353,23 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
 
 export function AnsweredCard({
   answered,
+  children,
   mark,
 }: {
   answered: AnsweredAsk;
+  children?: ReactNode;
   mark?: DoneMark;
 }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  const record = <DoneTail answered={answered} />;
+  const record = (
+    <>
+      <DoneTail answered={answered} />
+      {children}
+    </>
+  );
   return (
     <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
       {thread === undefined || changeOn ? (
