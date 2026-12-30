@@ -13,8 +13,8 @@ import (
 )
 
 func readReviewEvidence(ctx context.Context, q store.Queryer, repo, head string) (ReviewCIEvidence, error) {
-	evidence, err := cievents.ReadEvidence(ctx, q, repo, head)
-	return ReviewCIEvidence(evidence), err
+	evidence, err := cievents.Read(ctx, q, repo, head)
+	return ReviewCIEvidence{Known: evidence.Known, Runs: evidence.Runs, Statuses: evidence.Statuses}, err
 }
 
 func storeCheckRun(t *testing.T, pool *store.Pool, id int, repo, head, name, state, conclusion string) {
