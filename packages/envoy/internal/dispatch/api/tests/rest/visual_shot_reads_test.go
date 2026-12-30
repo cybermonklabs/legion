@@ -173,10 +173,8 @@ type shotCorpus struct {
 }
 
 func shotReadPaths(c shotCorpus) map[string]string {
-	return map[string]string{
+	rows := map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
-		"/api/v1/agents/pods":                         "/api/v1/agents/pods?id=planner",
-		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
@@ -200,7 +198,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
 		"/api/v1/issues/{key}/handoffs":               "/api/v1/issues/" + c.issue + "/handoffs",
-		"/api/v1/issues/{key}/map":                    "/api/v1/issues/" + c.issue + "/map",
 		"/api/v1/issues/{key}/references":             "/api/v1/issues/" + c.issue + "/references?versions=latest",
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
@@ -209,8 +206,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
-		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
-		"/api/v1/me/asks/waiting-count":               "/api/v1/me/asks/waiting-count",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
@@ -220,33 +215,20 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
-		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
-		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
-		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
 		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
-		"/api/v2/me":                                  "/api/v2/me",
-		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
-		"/api/v2/me/inbox/dismissed":                  "/api/v2/me/inbox/dismissed",
-		"/api/v2/me/push":                             "/api/v2/me/push",
-		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 	}
+	for _, moduleRows := range shotReadPathsByModule.All() {
+		apitest.AddRows(rows, "shotReadPaths", moduleRows(c))
+	}
+	return rows
 }
 
-func shotReferenceReads(c shotCorpus) string {
-	return apitest.ReferenceReadsOf("v1",
-		"/api/v1/asks/"+c.ask,
-		"/api/v1/issues/"+c.issue+"/summary",
-		"/api/v1/references?to=dispatch://"+c.issue,
-		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
-		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
-	)
-}
+var shotReadPathsByModule apitest.ModuleRows[func(c shotCorpus) map[string]string]
 
 func shotRead(t *testing.T, handler http.Handler, served *api.ServerForTest, statements *shotStatements, cookie *http.Cookie, target string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
@@ -453,8 +435,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	})
 	broker := apitest.NewFakeBrokerRig(t)
 	cookies, cookie := shotSignIn(t, database, traced)
-	// The server's document service runs on serverClock, a fake only the waits for nothing owed
-	// below move, so each settlement the corpus's writes arm runs in such a wait.
 	serverClock := clocktest.New(time.Now())
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:                  traced,
@@ -464,8 +444,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		Identity:               cookies,
 		DocumentClock:          serverClock,
 	})
-	// noneOwed reads the documents owed a settlement, for the waits that move the document clocks
-	// until no document is owed one, as the visual seed waits before any row draws.
 	noneOwed := func() ([]string, bool) {
 		owed := settlementsOwed(t, database)
 		return owed, len(owed) == 0
@@ -615,8 +593,6 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.CloseAndWait(t)
 	apitest.AwaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", api.ServerDetachedForTest(served).Wait)
-	// settleLastPeer took the settlement timer the keystroke armed on roomClock and settled before
-	// the close returned; this wait checks that no document is still owed a settlement.
 	apitest.AwaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

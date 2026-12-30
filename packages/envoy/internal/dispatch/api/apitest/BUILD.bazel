@@ -9,6 +9,7 @@ go_library(
         "access_cases_world.go",
         "access_log.go",
         "acting_agent.go",
+        "added_rows.go",
         "advances_inheritance.go",
         "advances_relation.go",
         "agent_artifacts.go",
@@ -317,6 +318,15 @@ go_library(
         "message_publish_cutoff.go",
         "message_replay_release1.go",
         "messages.go",
+        "module_agents.go",
+        "module_api.go",
+        "module_asks.go",
+        "module_documents.go",
+        "module_going.go",
+        "module_graph.go",
+        "module_issues.go",
+        "module_posts.go",
+        "module_search.go",
         "move_resolvers.go",
         "multipart.go",
         "named_person_restricted.go",
@@ -338,6 +348,7 @@ go_library(
         "openapi_serve.go",
         "outside_task_grants.go",
         "own_dismiss.go",
+        "owner_turn.go",
         "page_builds.go",
         "parent_approval.go",
         "parent_status_rule.go",
@@ -715,7 +726,10 @@ go_test(
     name = "apitest_test",
     size = "small",  # keep
     timeout = "short",  # keep
-    srcs = ["references_access_scalars_test.go"],
+    srcs = [
+        "added_rows_test.go",
+        "references_access_scalars_test.go",
+    ],
     embed = [":apitest"],
 )
 

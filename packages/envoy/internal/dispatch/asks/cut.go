@@ -11,7 +11,7 @@ import (
 )
 
 // LeaveOut is QueueLeaveOut by itself, for asks that were read before: each at its JSON pointer.
-func (r *Reads) LeaveOut(ctx context.Context, asks []Ask, at func(index int) string, trees bool) error {
+func (r *Reads) LeaveOut(ctx context.Context, asks []model.Ask, at func(index int) string, trees bool) error {
 	ids := make([]string, len(asks))
 	for index := range asks {
 		ids[index] = asks[index].ID
@@ -31,10 +31,10 @@ func (r *Reads) LeaveOut(ctx context.Context, asks []Ask, at func(index int) str
 // the batch has closed, the function returned leaves it out of the answer for an ask at its JSON
 // pointer, and with trees the trees of what it leaves out. It says whether the ask's anchor names no
 // block and no record says that of it (docs.PositionOf). At present nothing is queued or left out.
-func (r *Reads) QueueLeaveOut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(ask Ask, place string) (undatedBlock bool) {
+func (r *Reads) QueueLeaveOut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(ask model.Ask, place string) (undatedBlock bool) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut || len(ids) == 0 {
-		return func(Ask, string) bool { return false }
+		return func(model.Ask, string) bool { return false }
 	}
 	var unworded, undatedBlocks map[string]bool
 	asof.QueueIDsAt(b, asof.AsksWordingUnknownStatement, ids, cut, &unworded)
@@ -43,7 +43,7 @@ func (r *Reads) QueueLeaveOut(ctx context.Context, b *pgx.Batch, ids []string, t
 	if r.QueueNamed != nil {
 		named = r.QueueNamed(ctx, b, ids)
 	}
-	return func(ask Ask, place string) bool {
+	return func(ask model.Ask, place string) bool {
 		undatedBlock := ask.Anchor.NamesNoBlock() && undatedBlocks[ask.ID]
 		asof.LeaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
 		LeaveOutParts(ctx, place, len(ask.Options), ask.Answer != nil)
