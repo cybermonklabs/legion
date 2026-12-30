@@ -13,6 +13,7 @@ go_library(
         "old_sessions.go",
         "origin.go",
         "pane_sessions.go",
+        "restored.go",
         "result_grants.go",
         "session_bindings.go",
         "store.go",
