@@ -2,7 +2,6 @@ package acprelay
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -268,7 +267,7 @@ func TestASideThatReadsNothingStillEnds(t *testing.T) {
 		name, why string
 		beat      time.Duration
 		pieces    int
-	}{{"the other side is silent", "silent", 100 * time.Millisecond, 2}, {"too much is unread", "took too little", time.Minute, unreadMost/pieceMost + 1}} {
+	}{{"the other side is silent", "silent", 100 * time.Millisecond, 2}, {"the other side sends more than it may", "more than it may", time.Minute, 3}} {
 		t.Run(row.name, func(t *testing.T) {
 			in, err := nc.SubscribeSync(at)
 			require.NoError(t, err)
@@ -332,38 +331,29 @@ func TestAnAgentThatTakesNothingIsLeftWhenItsViewerLeaves(t *testing.T) {
 	}
 }
 
-// The other side may take nothing at all for a while: NATS then holds a write, and a viewer that leaves
-// must not hold the agent's connection for so long.
+// NATS can hold a write for a while, and a viewer that leaves must not hold the agent's connection for
+// so long.
 func TestAViewerEndsWhileNATSTakesNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	stalled := testnats.StartStallRelay(t, url)
-	nc, other := testnats.Connect(t, stalled.URL()), testnats.Connect(t, url)
-	to, from := Subject(session, "up.a"), Subject(session, "down.a")
-	heard, err := other.SubscribeSync(to)
+	stalled := testnats.StartHandshakeHold(t, url)
+	nc := testnats.Connect(t, stalled.URL())
+	in, err := nc.SubscribeSync(Subject(session, "down.a"))
 	require.NoError(t, err)
-	require.NoError(t, other.Flush())
-	in, err := nc.SubscribeSync(from)
-	require.NoError(t, err)
-	c := start(nc, in, to, time.Minute)
-	_, err = c.Write([]byte("{}\n"))
-	require.NoError(t, err)
-	_, err = heard.NextMsg(10 * time.Second)
-	require.NoError(t, err)
-
-	stalled.Freeze()
-	wrote := make(chan error, 1)
+	c := start(nc, in, Subject(session, "up.a"), time.Minute)
+	release := stalled.HoldWriteLock(t, nc)
+	wrote := make(chan struct{})
 	go func() {
-		line := append(bytes.Repeat([]byte("x"), lineMost), '\n')
-		for {
-			if _, err := c.Write(line); err != nil {
-				wrote <- err
-				return
-			}
-		}
+		_, _ = c.Write([]byte("{}\n"))
+		close(wrote)
 	}()
-	stalled.AwaitParked(t)
-	testnats.AwaitLockHeld(t, nc)
+	require.Eventually(t, func() bool {
+		if c.sending.TryLock() {
+			c.sending.Unlock()
+			return false
+		}
+		return true
+	}, 10*time.Second, time.Millisecond, "the write does not reach NATS")
 	read := make(chan error, 1)
 	go func() {
 		_, err := c.Read(make([]byte, 1))
@@ -387,13 +377,100 @@ func TestAViewerEndsWhileNATSTakesNothing(t *testing.T) {
 	case <-time.After(restWait):
 		require.Fail(t, "Read waits for NATS")
 	}
-	stalled.Move()
-	select {
-	case err := <-wrote:
-		require.ErrorIs(t, err, io.ErrClosedPipe)
-	case <-time.After(30 * time.Second):
-		require.Fail(t, "Write goes on after the end")
+	release()
+	<-wrote
+	_, err = c.Write([]byte("{}\n"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+// pair is both ends of one connection.
+func pair(t *testing.T, beat time.Duration) (a, b *conn) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	nc := testnats.Connect(t, url)
+	atA, err := nc.SubscribeSync(Subject(session, "up.a"))
+	require.NoError(t, err)
+	atB, err := nc.SubscribeSync(Subject(session, "down.b"))
+	require.NoError(t, err)
+	a, b = start(nc, atA, atB.Subject, beat), start(nc, atB, atA.Subject, beat)
+	t.Cleanup(func() { _, _ = a.Close(), b.Close() })
+	return a, b
+}
+
+func (c *conn) waiting() (pieces, size int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, each := range c.got {
+		size += len(each.text)
 	}
+	return len(c.got), size
+}
+
+// All viewers of all agents share Dispatch's one connection, and NATS cuts it when too much waits there.
+// So a side sends only what the reader of the other one has room for, however short the lines are.
+func TestAWriterWaitsForTheOtherSidesReader(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{
+		"one long line":    strings.Repeat("x", 1<<20) + "\n",
+		"many short lines": strings.Repeat("x\n", 20_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := pair(t, time.Minute)
+			wrote := make(chan error, 1)
+			go func() {
+				_, err := a.Write([]byte(text))
+				wrote <- err
+			}()
+			select {
+			case <-wrote:
+				require.Fail(t, "nobody reads, and the writer does not wait")
+			case <-time.After(500 * time.Millisecond):
+			}
+			pieces, size := b.waiting()
+			require.Positive(t, pieces)
+			require.LessOrEqual(t, size+pieces*pieceCost, window)
+			got := make([]byte, len(text))
+			_, err := io.ReadFull(b, got)
+			require.NoError(t, err)
+			require.True(t, string(got) == text, "the text came otherwise than it was sent")
+			require.NoError(t, <-wrote)
+		})
+	}
+}
+
+func TestBothSidesWriteMuchAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	a, b := pair(t, time.Minute)
+	text := strings.Repeat(strings.Repeat("x", 100_000)+"\n", 40)
+	ended := make(chan error, 4)
+	for _, c := range []*conn{a, b} {
+		go func() {
+			_, err := c.Write([]byte(text))
+			ended <- err
+		}()
+		go func() {
+			_, err := io.ReadFull(c, make([]byte, len(text)))
+			ended <- err
+		}()
+	}
+	for range 4 {
+		select {
+		case err := <-ended:
+			require.NoError(t, err)
+		case <-time.After(20 * time.Second):
+			require.Fail(t, "both sides wait for each other")
+		}
+	}
+}
+
+func TestASideThatTakesNothingIsLeft(t *testing.T) {
+	t.Parallel()
+	a, _ := pair(t, 100*time.Millisecond)
+	_, err := a.Write(append(make([]byte, 1<<20), '\n'))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	_, err = a.Read(make([]byte, 1))
+	require.ErrorContains(t, err, "takes nothing")
 }
 
 // The program can end while a viewer comes and NATS takes nothing. The launcher must not keep the

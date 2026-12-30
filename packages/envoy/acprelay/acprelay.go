@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,17 +24,21 @@ const (
 	kind   = "Acp"
 	number = "Acp-N"
 	more   = "Acp-More"
+	taken  = "Acp-Taken"
 
 	opened  = "opened"
 	refused = "refused"
 	data    = "data"
 	closed  = "close"
 
-	pieceMost   = 256 << 10
+	pieceMost   = 32 << 10
 	lineMost    = 10 << 20
 	viewersMost = 64
-	// A side that leaves more than this unread is closed.
-	unreadMost = 32 << 20
+	// window is how much a side sends that the reader of the other one has not taken yet. All viewers of
+	// all agents share Dispatch's one connection, and NATS cuts a client for which 64 MiB wait. A piece
+	// costs its bytes and pieceCost, for what NATS and the reader need beside them.
+	window    = 2 * (pieceMost + pieceCost)
+	pieceCost = 512
 
 	answerWait = 10 * time.Second
 	aliveEvery = 10 * time.Second
@@ -144,15 +148,15 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		_, _ = io.Copy(viewer, agent)
 		_ = viewer.Close()
 	}()
-	taken := make(chan struct{})
+	emptied := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(agent, viewer)
 		_ = viewer.Close()
-		close(taken)
+		close(emptied)
 	}()
 	<-viewer.done
 	select {
-	case <-taken:
+	case <-emptied:
 	case <-time.After(restWait):
 	}
 	return nil
@@ -166,24 +170,38 @@ type conn struct {
 	to   string
 	done chan struct{}
 
-	// sending is held for a whole Write. A NATS connection that stalls can hold it long, so nothing that
-	// ends this side waits for it.
-	sending sync.Mutex
+	// patience is how long the other side may be silent, or take nothing while this one has more for it.
+	patience time.Duration
+
+	// writing is held for a whole Write.
+	writing sync.Mutex
 	line    []byte
+
+	// sending is held for one piece. A NATS connection that stalls can hold it long, so nothing that ends
+	// this side waits for it.
+	sending sync.Mutex
 	sent    uint64
 	quiet   bool
 
-	mu     sync.Mutex
-	came   *sync.Cond
-	got    net.Buffers
-	unread int
-	cause  error
+	mu    sync.Mutex
+	moved *sync.Cond // got, theirs or cause
+	got   []piece
+	cause error
+	// What this side sent and what the other one says that it took of that; what this side took of the
+	// other's, and what it said of that.
+	given, theirs, took, told int
+	due                       chan struct{}
+}
+
+type piece struct {
+	text []byte
+	cost int
 }
 
 func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) *conn {
-	c := &conn{nc: nc, in: in, to: to, done: make(chan struct{}), quiet: true}
-	c.came = sync.NewCond(&c.mu)
-	go c.receive(3 * beat)
+	c := &conn{nc: nc, in: in, to: to, done: make(chan struct{}), patience: 3 * beat, quiet: true, due: make(chan struct{}, 1)}
+	c.moved = sync.NewCond(&c.mu)
+	go c.receive()
 	go c.alive(beat / 2)
 	return c
 }
@@ -192,19 +210,30 @@ func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) 
 func (c *conn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for c.unread == 0 && c.cause == nil {
-		c.came.Wait()
+	for len(c.got) == 0 && c.cause == nil {
+		c.moved.Wait()
 	}
-	if c.unread == 0 {
+	if len(c.got) == 0 {
 		return 0, c.cause
 	}
-	n, _ := c.got.Read(p) // its error says only that nothing more is here now
-	c.unread -= n
+	first := &c.got[0]
+	n := copy(p, first.text)
+	if first.text = first.text[n:]; len(first.text) > 0 {
+		return n, nil
+	}
+	c.took += first.cost
+	c.got = slices.Delete(c.got, 0, 1)
+	if c.took-c.told >= window/4 {
+		select {
+		case c.due <- struct{}{}:
+		default:
+		}
+	}
 	return n, nil
 }
 
-func (c *conn) receive(silence time.Duration) {
-	silent := time.AfterFunc(silence, func() { c.end("silent", errors.New("acprelay: the other side is silent")) })
+func (c *conn) receive() {
+	silent := time.AfterFunc(c.patience, func() { c.end("silent", errors.New("acprelay: the other side is silent")) })
 	defer silent.Stop()
 	for want := uint64(1); ; {
 		msg, err := c.in.NextMsgWithContext(context.Background())
@@ -223,33 +252,39 @@ func (c *conn) receive(silence time.Duration) {
 			return
 		}
 		want++
-		silent.Reset(silence)
-		piece := msg.Data
-		if len(piece) > 0 && msg.Header.Get(more) == "" {
-			piece = append(piece, '\n')
+		silent.Reset(c.patience)
+		theirs, _ := strconv.Atoi(msg.Header.Get(taken))
+		text, cost := msg.Data, len(msg.Data)+pieceCost
+		if len(text) > 0 && msg.Header.Get(more) == "" {
+			text = append(text, '\n')
 		}
-		c.take(piece)
+		c.take(piece{text, cost}, theirs)
 	}
 }
 
-func (c *conn) take(piece []byte) {
+func (c *conn) take(p piece, theirs int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(piece) == 0 || c.cause != nil {
+	defer c.moved.Broadcast()
+	c.theirs = theirs
+	if len(p.text) == 0 || c.cause != nil {
 		return
 	}
-	c.got = append(c.got, piece)
-	c.unread += len(piece)
-	c.came.Signal()
-	if c.unread > unreadMost {
-		c.endLocked("lost", errors.New("acprelay: this side took too little"))
+	c.got = append(c.got, p)
+	unread := 0
+	for _, each := range c.got {
+		unread += each.cost
+	}
+	if unread > window {
+		c.endLocked("lost", errors.New("acprelay: the other side sends more than it may"))
 	}
 }
 
-// Write sends each whole line of p, and keeps the start of a line until its end comes.
+// Write sends each whole line of p, and keeps the start of a line until its end comes. It waits while
+// the other side has no room.
 func (c *conn) Write(p []byte) (int, error) {
-	c.sending.Lock()
-	defer c.sending.Unlock()
+	c.writing.Lock()
+	defer c.writing.Unlock()
 	if c.ended() {
 		return 0, io.ErrClosedPipe
 	}
@@ -264,9 +299,10 @@ func (c *conn) Write(p []byte) (int, error) {
 			break
 		}
 		for len(c.line) > 0 {
-			piece := c.line[:min(len(c.line), pieceMost)]
-			c.line = c.line[len(piece):]
-			if err := c.publish(data, piece, len(c.line) > 0); err != nil {
+			next := c.line[:min(len(c.line), pieceMost)]
+			c.line = c.line[len(next):]
+			c.awaitRoom(len(next) + pieceCost)
+			if err := c.publish(data, next, len(c.line) > 0); err != nil {
 				c.end("lost", err)
 				return 0, err
 			}
@@ -276,16 +312,37 @@ func (c *conn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// awaitRoom returns when the other side has room for a piece of that cost, or this one ended.
+func (c *conn) awaitRoom(cost int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer time.AfterFunc(c.patience, func() { c.end("lost", errors.New("acprelay: the other side takes nothing")) }).Stop()
+	for c.given-c.theirs+cost > window && c.cause == nil {
+		c.moved.Wait()
+	}
+	c.given += cost
+}
+
+// publish sends a piece, and with it how much this side took. Nothing follows the piece that closes.
 func (c *conn) publish(what string, body []byte, goesOn bool) error {
+	c.sending.Lock()
+	defer c.sending.Unlock()
+	if what != closed && c.ended() {
+		return io.ErrClosedPipe
+	}
+	c.mu.Lock()
+	c.told = c.took
+	c.mu.Unlock()
 	c.sent++
 	c.quiet = false
-	header := nats.Header{kind: {what}, number: {strconv.FormatUint(c.sent, 10)}}
+	header := nats.Header{kind: {what}, number: {strconv.FormatUint(c.sent, 10)}, taken: {strconv.Itoa(c.told)}}
 	if goesOn {
 		header.Set(more, "1")
 	}
 	return c.nc.PublishMsg(&nats.Msg{Subject: c.to, Reply: c.in.Subject, Header: header, Data: body})
 }
 
+// alive sends an empty piece when the other side needs to hear how much this one took, or that it is there.
 func (c *conn) alive(tick time.Duration) {
 	every := time.NewTicker(tick)
 	defer every.Stop()
@@ -293,14 +350,17 @@ func (c *conn) alive(tick time.Duration) {
 		select {
 		case <-c.done:
 			return
-		case <-every.C:
-		}
-		c.sending.Lock()
-		if c.quiet && !c.ended() {
+		case <-c.due:
 			_ = c.publish(data, nil, false)
+		case <-every.C:
+			c.sending.Lock()
+			quiet := c.quiet
+			c.quiet = true
+			c.sending.Unlock()
+			if quiet {
+				_ = c.publish(data, nil, false)
+			}
 		}
-		c.quiet = true
-		c.sending.Unlock()
 	}
 }
 
@@ -331,10 +391,8 @@ func (c *conn) endLocked(tell string, cause error) {
 	}
 	c.cause = cause
 	close(c.done)
-	c.came.Broadcast()
+	c.moved.Broadcast()
 	go func() {
-		c.sending.Lock()
-		defer c.sending.Unlock()
 		if tell != "" {
 			_ = c.publish(closed, []byte(tell), false)
 		}
