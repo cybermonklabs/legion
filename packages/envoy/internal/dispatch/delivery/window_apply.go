@@ -51,13 +51,9 @@ const (
 	windowRepairNotApplied    = "not_applied"
 	windowRepairMalformed     = "malformed"
 	windowRepairReadFailed    = "read_failed"
-	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set
-	owed_at = case when merge_window_repairs.reason = '` + windowRepairMergeable + `' then excluded.owed_at
-		else merge_window_repairs.owed_at + interval '1 microsecond' end,
-	reason = case when merge_window_repairs.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
+const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
 
 type streamSeqKey struct{}
 

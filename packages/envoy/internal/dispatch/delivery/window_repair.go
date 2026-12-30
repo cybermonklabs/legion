@@ -333,7 +333,7 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo) ([]int, bool, error) {
 	const statement = `
 		with due as (
-			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1 and reason <> $5
+			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1
 			union all
 			select h.number, 1, null from pull_request_heads h join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha <> h.head_sha
@@ -350,7 +350,7 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo)
 		order by min(rank), min(owed_at) nulls last, number
 		limit $4`
 	rows, err := r.pool.Query(ctx, statement, repo.full, slices.Contains(r.every, repo.full),
-		windowNames(mergewindow.UnreadState, mergewindow.UnreadStack), windowRepairReads+1, windowRepairMergeable)
+		windowNames(mergewindow.UnreadState, mergewindow.UnreadStack), windowRepairReads+1)
 	if err != nil {
 		return nil, false, err
 	}
@@ -374,8 +374,8 @@ func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, nu
 	var owed windowRepairsOwed
 	err := r.pool.QueryRow(ctx, `
 		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and reason <> $3 and ($2::int[] is null or number = any($2))`,
-		repo, numbers, windowRepairMergeable).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
+		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
 	return owed, err
 }
 
