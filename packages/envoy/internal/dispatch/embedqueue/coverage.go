@@ -502,55 +502,10 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 
 const OwnerReadsSearchCoverage store.OwnerRule = "read the search coverage counts that the server keeps over every project"
 
+var ErrCoverageNotForCaller = errors.New("the search coverage report counts the items of every project, and this caller is not an open member who may read every project")
+
 var callerReadsEveryRow = `select coalesce(current_setting('dispatch.request_role', true), '') not in ('` + store.RequestRole + `', '` + store.OpenRole + `')
-	or (public.dispatch_viewer_open() and public.dispatch_search_sees_every_project() and not public.dispatch_privacy_active())`
-
-func callerCoverageStatement(counted string) string {
-	uncounted := make([]string, 0, len(notIndexedKinds))
-	for _, kind := range notIndexedKinds {
-		items := kind.items
-		if !kind.kept {
-			items = "facts.sessions"
-		}
-		uncounted = append(uncounted, "('"+kind.kind+"', "+items+")")
-	}
-	return `
-		with facts as materialized (
-			select sessions from public.dispatch_search_coverage_facts()
-		),
-		counted as materialized (` + counted + `),
-		status as (
-			select coalesce(max(counted.delta_rows), 0)::bigint as delta_rows from counted
-		)
-		select status.delta_rows, counted.kind, true, counted.items, counted.current, counted.failed, counted.oldest
-		from status cross join counted
-		union all
-		select status.delta_rows, uncounted.kind, false, uncounted.items::bigint, 0::bigint, 0::bigint, null::bigint
-		from status cross join facts cross join lateral (values ` + strings.Join(uncounted, ", ") + `) uncounted (kind, items)`
-}
-
-var (
-	keptCallerCoverageStatement = callerCoverageStatement(`
-		select 0::bigint as delta_rows, kind, items, current, failed, oldest
-		from public.dispatch_search_coverage_viewer_kept($1::text)`)
-	upkeepCallerCoverageStatement = callerCoverageStatement(`
-		select delta_rows, kind, items, current, failed, oldest
-		from public.dispatch_search_coverage_viewer_upkeep($1::text, $2::text[])`)
-)
-
-type callerCoverageRead struct {
-	statement string
-	extra     []any
-}
-
-func (read callerCoverageRead) query(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
-	return queryCoverage(ctx, tx, read.statement, identity, read.extra...)
-}
-
-var (
-	keptCallerCoverage   = callerCoverageRead{statement: keptCallerCoverageStatement}
-	upkeepCallerCoverage = callerCoverageRead{statement: upkeepCallerCoverageStatement, extra: []any{upkeep.OwnSources}}
-)
+	or (public.dispatch_viewer_open() and public.dispatch_search_sees_every_project())`
 
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
@@ -570,60 +525,48 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
 	var report model.SearchCoverage
-	var caller *callerCoverageRead
 	if err := store.AsOwner(ctx, tx, OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error
-		report, caller, err = readKeptCoverage(ctx, tx, identity, database.Pool.IsRequest(), checkKept)
+		report, err = readKeptCoverage(ctx, tx, identity, database.Pool.IsRequest(), checkKept)
 		return err
 	}); err != nil {
 		return model.SearchCoverage{}, err
 	}
-	if caller == nil {
-		return report, nil
+	return report, nil
+}
+
+func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, request bool, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
+	if request {
+		var whole bool
+		if err := tx.QueryRow(ctx, callerReadsEveryRow).Scan(&whole); err != nil {
+			return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
+		}
+		if !whole {
+			return model.SearchCoverage{}, ErrCoverageNotForCaller
+		}
+	}
+	gate, err := upkeep.ReadGateInTx(ctx, tx)
+	if err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
+	}
+	if !gate.On && !gate.KeptTriggers {
+		return model.SearchCoverage{}, ErrCoverageNotFilled
 	}
 	if err := planCoverage(ctx, tx); err != nil {
 		return model.SearchCoverage{}, err
 	}
-	return caller.query(ctx, tx, identity)
-}
-
-func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, request bool, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, *callerCoverageRead, error) {
-	gate, err := upkeep.ReadGateInTx(ctx, tx)
-	if err != nil {
-		return model.SearchCoverage{}, nil, coverageFailed(ctx, err)
-	}
-	if !gate.On && !gate.KeptTriggers {
-		return model.SearchCoverage{}, nil, ErrCoverageNotFilled
-	}
-	whole := !request
-	if request {
-		if err := tx.QueryRow(ctx, callerReadsEveryRow).Scan(&whole); err != nil {
-			return model.SearchCoverage{}, nil, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
-		}
-	}
-	if !whole {
-		if gate.On {
-			return model.SearchCoverage{}, &upkeepCallerCoverage, nil
-		}
-		return model.SearchCoverage{}, &keptCallerCoverage, nil
-	}
-	if err := planCoverage(ctx, tx); err != nil {
-		return model.SearchCoverage{}, nil, err
-	}
 	if gate.On {
 		if err := planUpkeepCoverage(ctx, tx); err != nil {
-			return model.SearchCoverage{}, nil, coverageFailed(ctx, err)
+			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
-		report, err := queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
-		return report, nil, err
+		return queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
 	}
 	if checkKept != nil {
 		if err := checkKept(ctx, tx); err != nil {
-			return model.SearchCoverage{}, nil, err
+			return model.SearchCoverage{}, err
 		}
 	}
-	report, err := coverageRead(ctx, tx, identity)
-	return report, nil, err
+	return coverageRead(ctx, tx, identity)
 }
 
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {

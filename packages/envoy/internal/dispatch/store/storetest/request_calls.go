@@ -180,6 +180,8 @@ func readBodies(ctx context.Context, tx pgx.Tx) (map[string]catalogBody, error) 
 	return bodies, nil
 }
 
+// mayCall says that sql holds the name of a function: the parser takes milliseconds for a text. An identifier with a
+// Unicode escape can spell a name that its text does not hold.
 func (c checkCatalog) mayCall(sql string) bool {
 	text := strings.ToLower(sql)
 	if strings.Contains(text, `u&"`) {
@@ -324,6 +326,7 @@ type OwnerFunctionProof struct {
 	Rows   []string
 	Calls  []OwnerFunctionCall
 	Tables []string
+	// Unread holds the tables that the function's text names and that no call of it can read, each with the reason.
 	Unread map[string]string
 }
 
@@ -360,8 +363,6 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
-	catalogueSpecID          = "ca7a0000-0000-4000-8000-000000000008"
-	catalogueSpecVersionID   = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
 	catalogueSession = `insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`
@@ -411,18 +412,6 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueCoverageIssue = `insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
 		values ('CAT-1', true, false, 'cat-model', false, now(), '') on conflict do nothing`
-	catalogueSpec = `insert into public.artifacts (id, issue_key, slug, name, kind, is_primary, created_by, project_key)
-		values ('` + catalogueSpecID + `', 'CAT-1', 'cat-spec', 'spec.md', 'doc', true, '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueSpecVersion = `insert into public.artifact_versions (id, artifact_id, number, project_key)
-		values ('` + catalogueSpecVersionID + `', '` + catalogueSpecID + `', 1, 'CAT') on conflict do nothing`
-	catalogueSpecForm   = `insert into public.artifact_version_forms (version_id, project_key) values ('` + catalogueSpecVersionID + `', 'CAT') on conflict do nothing`
-	catalogueUpkeepMark = `insert into public.search_upkeep_marks (id, source, key, title, version_id) overriding system value
-		values (1099511627776, 'issue_text', 'CAT-1', 'catalogue parent', '` + catalogueSpecVersionID + `')`
-	catalogueUpkeepMarkText = `insert into public.search_upkeep_mark_texts (mark_id, markdown) values (1099511627776, 'catalogueword') on conflict do nothing`
-	catalogueUpkeepIssue    = `insert into public.search_upkeep_issues (key, has_text, matched, model, dead, waited_since)
-		values ('CAT-2', true, false, '', false, now()) on conflict do nothing`
-	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash, project_key)
-		values ('document_block', 'cat-window#1', 'catalogueword', 'catalogue hash', 'CAT') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
@@ -699,17 +688,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_search_coverage_facts": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},
 		Calls: ownerCalls(`select * from public.dispatch_search_coverage_facts()`),
-	},
-	"dispatch_search_coverage_viewer_kept": {
-		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage_viewer_kept('cat-model')`),
-	},
-	"dispatch_search_coverage_viewer_upkeep": {
-		Rows: []string{
-			catalogueProject, catalogueIssues, catalogueEmbedding, catalogueSpec, catalogueSpecVersion, catalogueSpecForm,
-			catalogueUpkeepMark, catalogueUpkeepMarkText, catalogueUpkeepIssue, catalogueQueuedWindow,
-		},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage_viewer_upkeep('cat-model', array['issue_text', 'issue_item', 'count', 'window'])`),
 	},
 	"dispatch_search_items": {
 		Rows:   catalogueSearched,
@@ -1196,6 +1174,7 @@ const (
 	unprovedNoRow
 )
 
+// callAnswer is what one execution of a statement read, and why Postgres refused it.
 type callAnswer struct {
 	reads   map[string]tableReads
 	refused error
@@ -1276,6 +1255,8 @@ func judgeCalls(statement requestStatement, answer statementAnswer, catalog chec
 	}
 }
 
+// asksForNoWord says that one of args is a text query that a row can meet without any of its words, such as !'red'. The
+// check keeps the arguments that a test sends first, so without this rule the order of the tests decides its verdict.
 func asksForNoWord(ctx context.Context, tx pgx.Tx, args []any) (bool, error) {
 	texts := []string{}
 	for _, arg := range args {
@@ -1291,6 +1272,7 @@ func asksForNoWord(ctx context.Context, tx pgx.Tx, args []any) (bool, error) {
 	return found, nil
 }
 
+// wholeReaderBeside says that functions holds another function than function that indexExceptions lets read table whole.
 func wholeReaderBeside(functions []string, function, table string, catalog checkCatalog) bool {
 	return slices.ContainsFunc(functions, func(beside string) bool {
 		return beside != function && slices.ContainsFunc(indexExceptions, func(exception indexException) bool {

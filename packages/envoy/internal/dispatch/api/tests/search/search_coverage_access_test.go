@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -68,33 +69,62 @@ func coverageOnRequests(t *testing.T, f testserver.AccessFixture, served *api.Se
 	return mux
 }
 
-func coverageBody(t *testing.T, handler http.Handler, path string) string {
+func coverageBody(t *testing.T, handler http.Handler, path, login string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.AccessOwner)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
 	if response.Code != http.StatusOK {
-		t.Fatalf("%s as the owner of every project: status=%d body=%s, want 200", path, response.Code, response.Body.String())
+		t.Fatalf("%s as %s: status=%d body=%s, want 200", path, login, response.Code, response.Body.String())
 	}
 	return response.Body.String()
 }
 
-func requireTheOwnersReport(t *testing.T, stage string, owners, requests http.Handler) {
+func requireTheOwnersReport(t *testing.T, stage string, owners, requests http.Handler, login string) {
 	t.Helper()
 	for _, path := range coveragePaths {
 		answered := false
 		for range 5 {
-			before := coverageBody(t, owners, path)
-			got := coverageBody(t, requests, path)
-			if after := coverageBody(t, owners, path); before != after {
+			before := coverageBody(t, owners, path, login)
+			got := coverageBody(t, requests, path, login)
+			if after := coverageBody(t, owners, path, login); before != after {
 				continue
 			}
 			answered = true
 			if got != before {
-				t.Errorf("%s, %s: the request role's report differs from the owner's:\n%s\nwant:\n%s", stage, path, got, before)
+				t.Errorf("%s, %s as %s: the request role's report differs from the owner's:\n%s\nwant:\n%s", stage, path, login, got, before)
 			}
 			break
 		}
 		if !answered {
-			t.Fatalf("%s, %s: the owner's report changed between its two reads in each of 5 tries", stage, path)
+			t.Fatalf("%s, %s as %s: the owner's report changed between its two reads in each of 5 tries", stage, path, login)
+		}
+	}
+}
+
+func requireNoReport(t *testing.T, stage string, requests http.Handler, login string) {
+	t.Helper()
+	for _, path := range coveragePaths {
+		refused := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, login)
+		if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "this credential may not read every project") {
+			t.Errorf("%s, %s as %s: status=%d body=%s, want 404 NOT_FOUND", stage, path, login, refused.Code, refused.Body.String())
+		}
+	}
+}
+
+var keptCoverageRead = regexp.MustCompile(`\bwith\s+deltas\s+as\b`)
+
+func requireTheKeptReadAlone(t *testing.T, sent *storetest.SentStatements, requests http.Handler, login string) {
+	t.Helper()
+	for _, path := range coveragePaths {
+		from := sent.StatementCount()
+		coverageBody(t, requests, path, login)
+		reads := 0
+		for _, statement := range sent.StatementsSince(from) {
+			if keptCoverageRead.MatchString(statement.SQL) {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Errorf("%s as %s sent the kept counts' read %d times, want once", path, login, reads)
 		}
 	}
 }
@@ -108,22 +138,30 @@ func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.
 	f := testserver.AccessFixture{Handler: handler, Database: database, Deps: deps}
 	f.Project(t, "SHOWN")
 	f.Project(t, "HIDDEN")
-	requestStore := storetest.Request(t, database)
+	for _, project := range []string{"SHOWN", "HIDDEN"} {
+		testserver.SeedMember(t, database, deps, apitest.AccessRestricted, "restricted", project)
+	}
+	sent := &storetest.SentStatements{}
+	requestStore := storetest.Request(t, storetest.SentStore(t, database, sent))
 	storetest.RequireRoleOf(t, requestStore, "before the coverage reads", store.RequestRole)
 	requests := coverageOnRequests(t, f, served, requestStore)
 	apitest.SeedExec(t, database, "close the report's sources to requests", closeTheCoverageSources)
 
-	requireTheOwnersReport(t, "every project public", handler, requests)
-	f.MakePrivate(t, "HIDDEN")
-	requireTheOwnersReport(t, "HIDDEN private", handler, requests)
-	for _, path := range coveragePaths {
-		refused := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, apitest.AccessFull)
-		if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "this credential may not read every project") {
-			t.Errorf("%s for a member who does not see HIDDEN: status=%d body=%s, want 404 NOT_FOUND", path, refused.Code, refused.Body.String())
-		}
+	for _, login := range []string{apitest.AccessOwner, apitest.AccessFull} {
+		requireTheOwnersReport(t, "every project public", handler, requests, login)
 	}
+	requireNoReport(t, "every project public, a restricted member who sees every project", requests, apitest.AccessRestricted)
+	f.MakePrivate(t, "HIDDEN")
+	requireTheOwnersReport(t, "HIDDEN private", handler, requests, apitest.AccessOwner)
+	requireTheKeptReadAlone(t, sent, requests, apitest.AccessOwner)
+	requireNoReport(t, "HIDDEN private, a member who does not see HIDDEN", requests, apitest.AccessFull)
+	requireNoReport(t, "HIDDEN private, a restricted member who sees every project", requests, apitest.AccessRestricted)
 
 	apitest.SeedExec(t, database, "drop the kept count triggers", kepttriggers.DropSQL)
 	apitest.ApplySearchUpkeep(t, database)
-	requireTheOwnersReport(t, "the search upkeep, HIDDEN private", handler, requests)
+	requireTheOwnersReport(t, "the search upkeep, HIDDEN private", handler, requests, apitest.AccessOwner)
+	requireNoReport(t, "the search upkeep, a restricted member who sees every project", requests, apitest.AccessRestricted)
+	f.Project(t, "LATER")
+	testserver.MakeProjectPrivate(t, database, deps, "LATER")
+	requireNoReport(t, "the search upkeep, LATER private, which the owner of SHOWN and HIDDEN does not see", requests, apitest.AccessOwner)
 }

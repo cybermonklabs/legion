@@ -217,14 +217,6 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
-	{table: "projects", function: "dispatch_search_coverage_viewer_kept", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_coverage_viewer_upkeep", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "search_coverage_issues", function: "dispatch_search_coverage_viewer_kept",
-		reason:    "counts each issue of a project that the reader sees, by the project of its coverage row: a count of every such issue, which no index narrows",
-		sizeBound: "one row per issue"},
-	{table: "search_upkeep_issues", function: "dispatch_search_coverage_viewer_upkeep",
-		reason:    "counts each issue that the search upkeep keeps, by the project of the issue: a count of every such issue, which no index narrows",
-		sizeBound: "one row per issue"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {

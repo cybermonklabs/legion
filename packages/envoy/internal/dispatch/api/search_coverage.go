@@ -12,6 +12,11 @@ import (
 
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
+func writeNoSearchCoverage(w http.ResponseWriter, r *http.Request) {
+	core.WriteError(w, r, apicode.NotFound,
+		"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+}
+
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
@@ -23,9 +28,8 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !everyProject {
-		core.WriteError(w, r, apicode.NotFound,
-			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+	if !everyProject || !(viewer.Open || viewer.All) {
+		writeNoSearchCoverage(w, r)
 		return
 	}
 	identity := ""
@@ -34,6 +38,8 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := embedqueue.Coverage(r.Context(), s.Deps.Store, identity)
 	switch {
+	case errors.Is(err, embedqueue.ErrCoverageNotForCaller):
+		writeNoSearchCoverage(w, r)
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageTimeout,
 			"the search coverage statement did not finish within its %s bound, so its counts are unknown: this is not a count of zero; try again later", embedqueue.CoverageStatementTimeout()))
