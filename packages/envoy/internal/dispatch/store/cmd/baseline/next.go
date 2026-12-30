@@ -147,7 +147,7 @@ func (c *nextCut) cut(ctx context.Context, main string, head headSet) int {
 	if _, _, err := releaseAt(ctx, c.repo, main); err != nil {
 		needs = append(needs, needsTags)
 	}
-	if need := c.serverNeed(ctx); need != "" {
+	if need := c.serverNeed(ctx, set); need != "" {
 		needs = append(needs, need)
 	}
 	databases, need := c.databases()
@@ -325,7 +325,7 @@ func namesOf(databases []deployed) string {
 	return names.String()
 }
 
-func (c *nextCut) serverNeed(ctx context.Context) string {
+func (c *nextCut) serverNeed(ctx context.Context, set []pgmigrate.Migration) string {
 	if c.server == "" {
 		return needsServer("")
 	}
@@ -339,10 +339,8 @@ func (c *nextCut) serverNeed(ctx context.Context) string {
 	defer func() { _ = conn.Close(ctx) }()
 	var major int
 	var encoding, collation, provider string
-	var extensions []string
-	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000, pg_encoding_to_char(d.encoding), d.datcollate, d.datlocprovider::text,
-			(select coalesce(array_agg(name::text), '{}') from pg_available_extensions where name in ('vector', 'pg_textsearch'))
-		from pg_database d where d.datname = $1`, c.template).Scan(&major, &encoding, &collation, &provider, &extensions); err != nil {
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000, pg_encoding_to_char(d.encoding), d.datcollate, d.datlocprovider::text
+		from pg_database d where d.datname = $1`, c.template).Scan(&major, &encoding, &collation, &provider); err != nil {
 		return needsServer(fmt.Sprintf("read what the server is: %v", err))
 	}
 	var problems []string
@@ -352,15 +350,54 @@ func (c *nextCut) serverNeed(ctx context.Context) string {
 	if encoding != "UTF8" || provider != "c" || strings.ToLower(strings.ReplaceAll(collation, "-", "")) != "en_us.utf8" {
 		problems = append(problems, fmt.Sprintf("its %s has the encoding %s and the collation %s of the provider %q, not UTF8 and en_US.utf8 of libc, and the bytes of a baseline depend on them", c.template, encoding, collation, provider))
 	}
-	for _, extension := range []string{"vector", "pg_textsearch"} {
-		if !slices.Contains(extensions, extension) {
-			problems = append(problems, "it has no extension "+extension)
-		}
-	}
+	problems = append(problems, c.extensionProblems(ctx, extensionsOf(set))...)
 	if len(problems) > 0 {
 		return needsServer(strings.Join(problems, "\n   "))
 	}
 	return ""
+}
+
+func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []string {
+	database, err := testdb.CreateScratch(ctx, c.server, c.template, "baseline_extensions")
+	if err != nil {
+		return []string{err.Error()}
+	}
+	defer func() { _ = database.Drop(ctx, c.server) }()
+	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+	if err != nil {
+		return []string{err.Error()}
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var problems []string
+	for _, extension := range extensions {
+		if _, err := conn.Exec(ctx, "create extension if not exists "+extension); err != nil {
+			problems = append(problems, fmt.Sprintf("this login cannot create the extension %s, which the migrations create: %v", extension, err))
+		}
+	}
+	return problems
+}
+
+func extensionsOf(set []pgmigrate.Migration) []string {
+	var extensions []string
+	for _, migration := range set {
+		if !strings.Contains(strings.ToLower(migration.SQL), "extension") {
+			continue
+		}
+		tokens := tokensOf(migration.SQL)
+		for i := range tokens {
+			if i+2 >= len(tokens) || !strings.EqualFold(tokens[i], "create") || !strings.EqualFold(tokens[i+1], "extension") {
+				continue
+			}
+			name := i + 2
+			if strings.EqualFold(tokens[name], "if") {
+				name += 3
+			}
+			if name < len(tokens) && !slices.Contains(extensions, tokens[name]) {
+				extensions = append(extensions, tokens[name])
+			}
+		}
+	}
+	return extensions
 }
 
 func (c *nextCut) goOn(ctx context.Context, main string, newest pgmigrate.Migration) int {

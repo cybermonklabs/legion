@@ -24,7 +24,11 @@ If the line above names a statement of a migration, the command does not know if
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
   - If it does not, add the statement to the list guards. The baseline then repeats the statement.
-The two lists are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+
+If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
+A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
+
+The lists are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
 The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
 Then run this command again.`
 )
@@ -45,11 +49,17 @@ func needsCheckoutOfMain(stale []string) string {
 
 func needsServer(problem string) string {
 	return fmt.Sprintf(`%s <URL>: a PostgreSQL 18 server with no data to keep.
-%s   The command makes databases and roles there. It replays the migrations in them.
-   In a Legion pod, use the test server of the pod:
-     %[1]s "$LEGION_TEST_PG_DSN"
-   On another machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
-     packages/envoy/scripts/dev-postgres.sh`, urlFlag, because(problem))
+%s   The command makes databases, extensions and roles there. It replays the migrations in the databases. So the login must be a superuser.
+   On a machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
+     packages/envoy/scripts/dev-postgres.sh
+   In a Legion pod, the login of the pod's test server is not a superuser. Start another server:
+     server=$(mktemp -d)
+     /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch" start
+   Then give its URL:
+     %[1]s "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
+   After the cut, stop it:
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" stop`, urlFlag, because(problem))
 }
 
 func needsRecorded(problem string) string {
@@ -132,8 +142,12 @@ Do these steps from the root of the checkout.
      git -C "$scratch" push --force origin HEAD:refs/heads/{{.branch}}
      git worktree remove --force "$scratch"
 
-3. Read the state of the run. Go to step 4 when it is "completed":
+3. Read the state and the conclusion of the run:
      gh run list --branch {{.branch}}
+   When they are "completed" and "success", go to step 4.
+   When they are "completed" and "failure", a job made no record. Find the cause:
+     gh run view --log-failed "$(gh run list --branch {{.branch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
+   If the cause is in the checkout, correct it and commit the correction. Then do step 2 again.
 
 4. Give the three records of the run to this command:
      records=$(mktemp -d)

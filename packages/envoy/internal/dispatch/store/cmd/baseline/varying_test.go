@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -251,5 +252,21 @@ func TestTheBaselineRepeatsADatabaseGuard(t *testing.T) {
 	inputs.guards = missing
 	if _, err := cutBaseline(ctx, &testLog{t: t}, inputs); err == nil || !strings.Contains(err.Error(), "select bytea_absent()") {
 		t.Errorf("a cut whose guard declares a statement its file lacks: %v; want a refusal naming it", err)
+	}
+}
+
+func TestTheRecordOfAColumnNamesItsFirstSourcesAndCountsTheRest(t *testing.T) {
+	t.Parallel()
+	sources := make([]pgmigrate.ColumnSource, shownPerTable+3)
+	for i := range sources {
+		sources[i] = pgmigrate.ColumnSource{File: fmt.Sprintf("%04d_a.up.sql", i+1), Line: 1, Text: "select now()", Calls: []string{"now"}}
+	}
+	described := describeSources(sources)
+	last, first := sources[shownPerTable-1].File, sources[shownPerTable].File
+	if !strings.Contains(described, last) || strings.Contains(described, first) || !strings.HasSuffix(described, "; and 3 more") {
+		t.Errorf("the sources read %q; want them through %s, and then a count of 3 more", described, last)
+	}
+	if whole := describeSources(sources[:shownPerTable]); strings.Contains(whole, "more") {
+		t.Errorf("%d sources read %q; want each named and no count", shownPerTable, whole)
 	}
 }

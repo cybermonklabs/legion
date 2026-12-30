@@ -405,6 +405,21 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		requireWords(t, stderr, "1. The history of main holds no release", "git fetch --tags")
 		c.requireUnchanged()
 	})
+	t.Run("a server that cannot create an extension of the migrations", func(t *testing.T) {
+		before := c.git("rev-parse", "refs/remotes/origin/main")
+		c.setMain(c.sideCommit("HEAD", c.set.with(crafted{"20261203000000_more.up.sql": "-- create extension commented;\nCREATE EXTENSION IF NOT EXISTS example_absent;\n"})))
+		code, _, stderr := c.run(append(slices.Clone(server), production...)...)
+		c.setMain(strings.TrimSpace(before))
+		c.git("branch", "-D", "side")
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, ". --database-url", "example_absent", "initdb")
+		if strings.Contains(stderr, "commented") {
+			t.Error("the run asks for an extension that only a comment names")
+		}
+		c.requireUnchanged()
+	})
 	t.Run("a checkout behind main", func(t *testing.T) {
 		c.setMain(c.sideCommit("HEAD", c.set.with(crafted{"20261203000000_more.up.sql": "select 1;\n"})))
 		code, _, stderr := c.run(append(slices.Clone(server), production...)...)

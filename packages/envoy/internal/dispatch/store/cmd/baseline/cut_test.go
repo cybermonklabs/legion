@@ -409,6 +409,43 @@ func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T)
 	}
 }
 
+func TestTheCutTakesSchemaFactsThatEachReplayNumbersInAnotherOrder(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	set := crafted{
+		"0001_facts.up.sql": graphFacts + "('attribute', 'first', 'since', 'value', '24');\n",
+		"0002_more.up.sql": "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at)\n" +
+			"select 'attribute', case when n % 2 = 0 then 'stamped-' else 'dated-' end || n, 'since', 'value', '24', case when n % 2 = 0 then now() else '2026-01-01' end\n" +
+			"from generate_series(1, 40) n order by random();\n",
+	}
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	text, err := cutOf(t, server, repo.dir, commit, commit, 2, cutVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := testDatabase(t, server)
+	if err := migrateWithTexts(t, loaded.URL(), set.with(crafted{baselineName(cutVersion): text})); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := testdb.Connect(ctx, urlFlag, loaded.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var stamped, dated int
+	if err := conn.QueryRow(ctx, `select count(*) filter (where from_id like 'stamped-%' and at = (select applied_at from schema_migrations where version = $1)),
+			count(*) filter (where from_id not like 'stamped-%' and at = '2026-01-01')
+		from graph_tuples`, cutVersion).Scan(&stamped, &dated); err != nil {
+		t.Fatal(err)
+	}
+	if stamped != 20 || dated != 21 {
+		t.Errorf("the baseline gives %d of 20 stamped facts its own time, and leaves %d of 21 dated facts at theirs", stamped, dated)
+	}
+}
+
 func equalCovers(a, b []pgmigrate.Covered) bool {
 	if len(a) != len(b) {
 		return false

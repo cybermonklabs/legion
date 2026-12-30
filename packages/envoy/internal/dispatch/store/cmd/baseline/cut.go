@@ -120,7 +120,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		}
 	}
 	_, _ = fmt.Fprintf(log, "cut: replayed the %d files of %s through version %d twice\n", len(prefix), from, in.cut)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readTables)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atKeyOfFirst)
 	if err != nil {
 		return "", err
 	}

@@ -137,9 +137,13 @@ func describeSources(sources []pgmigrate.ColumnSource) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
 	}
-	described := make([]string, len(sources))
+	var described []string
 	for i, source := range sources {
-		described[i] = fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", "))
+		if i == shownPerTable {
+			described = append(described, fmt.Sprintf("and %d more", len(sources)-shownPerTable))
+			break
+		}
+		described = append(described, fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", ")))
 	}
 	return strings.Join(described, "; ")
 }
