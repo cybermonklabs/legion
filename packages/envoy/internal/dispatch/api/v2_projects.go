@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -213,18 +214,19 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if body.ProvenSessions != nil {
+			if err := lockProvenSessions(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if body.ProvenSessions != nil {
-		if err := lockProvenSessions(r.Context(), tx, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
