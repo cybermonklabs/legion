@@ -88,6 +88,37 @@ test("a log that comes back with an older time of the list takes no life from fa
   expect((await program.page()).copies).toHaveLength(1);
 });
 
+for (const topics of [[], [B]])
+  for (const returns of [1, 2])
+    test(`a log of a new identity with an older time of the list takes no life from fan-out's row, ${topics.length === 0 ? "where that is its only list" : "also where an older list stands before it"}${returns === 2 ? ", nor where the log came back empty first" : ""}`, async () => {
+      const { service, program, store, pass } = bench();
+      const { log: empty } = service.moment();
+      const base = await program.signIn();
+      for (const topic of topics) await program.stored({ start: false, base, add: [topic] });
+      const { log } = service.moment();
+      for (const hours of [6, 66]) {
+        await pass(hours * HOUR);
+        await program.known();
+      }
+      if (returns === 2) service.restore({ log: empty }, { log: "log-2" });
+      service.restore({ log }, { log: "log-2" });
+      store(1);
+      expect((await program.page()).copies).toHaveLength(1);
+    });
+
+test("a list that a log of a new identity brings back takes no time from the later one that fan-out had read", async () => {
+  const { service, program, store, pass } = bench();
+  const base = await program.signIn();
+  const { log } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  for (const hours of [6, 66]) {
+    await pass(hours * HOUR);
+    await program.known();
+  }
+  service.restore({ log }, { log: "log-2" });
+  expect(store(1)).toBeUndefined();
+});
+
 test("a list that ended by age copies no message that was stored after its end", async () => {
   const { service, program, store, pass } = bench();
   await program.signIn();

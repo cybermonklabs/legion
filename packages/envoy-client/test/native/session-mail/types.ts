@@ -166,7 +166,7 @@ export interface SessionRecord {
   context?: string;
   first_list_open?: true;
   /** @internal The list that has to go into the log again, and the number of that log above which it has to stand. Its loss has
-   * its gap. */
+   * its gap. While that log is below the number nothing takes this off the record. */
   write_back?: { readonly write_id: string; readonly log_id: string; readonly above: bigint };
   whole_wanted?: {
     readonly log_id: string;

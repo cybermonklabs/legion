@@ -16,6 +16,12 @@ import type { Delivery, Entry, FanoutRow, Message } from "./types";
 
 const bytes = new TextEncoder();
 
+interface FanoutLoss {
+  readonly last_lost_log_seq?: bigint;
+  readonly reason: string;
+  readonly since?: number;
+}
+
 /** @internal Fan-out alone writes its own store and the mailboxes, and `send` takes each entry there to the live readers. */
 export class Fanout {
   constructor(
@@ -53,13 +59,15 @@ export class Fanout {
   /** @internal Reads the log from fan-out's place to the end: a list goes into the session's row, and a message is copied by the
    * list that stood before it, unless the mailbox holds it already. A log that was set back under its own identity is read again only
    * above the place, so fan-out goes on by a list that the log has lost until a later one comes. In a log of a new identity it
-   * takes each session's list wherever it stands, and copies what came after the restore and what it had not read before. How late
-   * it reads changes nothing: what held when a message was stored decides on it. */
+   * takes each session's list wherever it stands, and copies what came after the restore and what it had not read before. No log
+   * takes time from the list that the row names: an entry of the same write can only raise it. How late it reads changes nothing:
+   * what held when a message was stored decides on it. */
   read(): void {
     const { log, fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) return;
     const isNew = fanout.place.log_id !== log.id;
     const from = readThrough(fanout, log);
+    const before = new Map(fanout.rows);
     for (const read of log.entries) {
       const row = fanout.rows.get(read.session);
       if (read.kind === "list" && row?.write_id === read.entry.write_id)
@@ -71,13 +79,14 @@ export class Fanout {
         const { message } = read;
         if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
           this.copy(read.session, message);
-      } else if (isNew)
-        fanout.rows.set(read.session, {
-          ...structuredClone(read.entry),
-          isGapDue: row?.isGapDue === true,
-        });
-      else if (read.entry.log_seq > from)
-        fanout.rows.set(read.session, nextRow(row, read.entry, read.storedAt));
+      } else if (isNew || read.entry.log_seq > from) {
+        const own = before.get(read.session);
+        const next = isNew
+          ? { ...structuredClone(read.entry), isGapDue: row?.isGapDue === true }
+          : nextRow(row, read.entry, read.storedAt);
+        if (own?.write_id === next.write_id) next.writtenAt = own.writtenAt;
+        fanout.rows.set(read.session, next);
+      }
     }
     if (isNew || log.last > from) fanout.place = { log_id: log.id, log_seq: log.last };
   }
@@ -123,7 +132,7 @@ export class Fanout {
   #copyBy(row: FanoutRow, session: string, message: Message): Entry {
     if (row.isGapDue) {
       row.isGapDue = false;
-      this.gap(session, { reason: "list_lost" });
+      this.#gapBy(row, session, { reason: "list_lost" });
     }
     const name = {
       session,
@@ -166,17 +175,18 @@ export class Fanout {
     });
   }
 
-  gap(
+  gap(session: string, loss: FanoutLoss): Entry {
+    const row = this.ledger.state.fanout.rows.get(session);
+    if (row === undefined) throw new Error("a gap entry needs a list");
+    return this.#gapBy(row, session, loss);
+  }
+
+  #gapBy(
+    row: FanoutRow,
     session: string,
-    {
-      last_lost_log_seq,
-      reason,
-      since = this.ledger.clock.now(),
-    }: { readonly last_lost_log_seq?: bigint; readonly reason: string; readonly since?: number }
+    { last_lost_log_seq, reason, since = this.ledger.clock.now() }: FanoutLoss
   ): Entry {
     const { state, clock } = this.ledger;
-    const row = state.fanout.rows.get(session);
-    if (row === undefined) throw new Error("a gap entry needs a list");
     const before = this.ledger.entries(session).at(-1);
     return this.#append(session, {
       type: "gap",

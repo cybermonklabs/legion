@@ -228,7 +228,7 @@ export class Ledger {
     record.records_id = records.id;
     record.fanout_id = fanout.id;
     record.told.push(...untold.map(({ seq }) => seq));
-    if (view.isListLost || losses.length > 0) this.refresh(session);
+    if (losses.length > 0) this.refresh(session);
     if (current === undefined) return { gap };
     record.context = current.context;
     if (view.isLacking && !view.isLogClosed) this.#putBack(session, current);

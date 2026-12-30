@@ -1,9 +1,7 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
-import { HOUR, SESSION } from "./bench";
-import { listsIn, type Reader, renewedAt, unreadLists } from "./service-order-lists";
+import { SESSION } from "./bench";
+import { listsIn, RETAIN_MS, type Reader, renewedAt, unreadLists } from "./service-order-reader";
 import type { Message, Moment } from "./types";
-
-const RETAIN_MS = 72 * HOUR;
 
 interface Owed {
   readonly at: number;
@@ -24,15 +22,13 @@ function isWanted(moment: Moment, reader: Reader, log_seq: bigint, at: number): 
     unreadLists(reader, moment)
       .filter((entry) => entry.log_seq < log_seq)
       .at(-1) ?? reader.row;
-  return list !== undefined && !list.ended && at - renewedAt(list, moment) < RETAIN_MS;
+  return list !== undefined && !list.ended && at - renewedAt(list, moment, reader) < RETAIN_MS;
 }
 
 export class OwedMail {
   readonly #owed = new Map<string, Owed>();
   readonly #writes = new Set<string>();
-  /** @internal The lists that were there when a message was stored, and those that ever had a number. */
   readonly #listsBefore = new Map<string, ReadonlySet<string>>();
-  readonly #numbers = new Map<bigint, Set<string>>();
 
   stored(moment: Moment, reader: Reader, at: number): void {
     const { log } = moment;
@@ -81,21 +77,20 @@ export class OwedMail {
   }
 
   /** @internal The first new copy that was made by a list which is younger than its message. */
-  copiedLate(moment: Moment, copiedTo: bigint): string | undefined {
-    const copy = moment.records.lists.get(SESSION);
-    for (const { list, write_id } of [...listsIn(moment), ...(copy === undefined ? [] : [copy])]) {
-      this.#writes.add(write_id);
-      const writes = this.#numbers.get(list.list_seq) ?? new Set();
-      this.#numbers.set(list.list_seq, writes.add(write_id));
-    }
+  copiedLate(moment: Moment, copiedTo: bigint, reader: Reader): string | undefined {
+    const saved = moment.records.lists.get(SESSION);
+    for (const { list } of [...listsIn(moment), ...(saved === undefined ? [] : [saved])])
+      this.#writes.add(list.write);
     for (const entry of moment.mailboxes.entries.get(SESSION) ?? []) {
       if (entry.type !== "copy" || entry.seq <= copiedTo) continue;
       const before = this.#listsBefore.get(entry.message.id);
-      const writes = [...(this.#numbers.get(entry.copy.list_seq ?? 0n) ?? [])];
-      if (before !== undefined && writes.length > 0 && !writes.some((write) => before.has(write)))
-        return `message ${entry.log_seq} was copied by the later list ${entry.copy.list_seq}`;
+      const by =
+        unreadLists(reader, moment)
+          .filter((list) => list.log_seq < entry.log_seq)
+          .at(-1) ?? reader.row;
+      if (before !== undefined && (by === undefined || !before.has(by.list.write)))
+        return `message ${entry.log_seq} was copied by the later list ${by?.list.write}`;
     }
-    return undefined;
   }
 
   absent(): void {

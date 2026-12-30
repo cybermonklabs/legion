@@ -19,15 +19,18 @@ export interface ServiceOrderOptions {
   count: number;
   steps: number;
   mode: Mode;
+  check?: ServiceOrderFinding["check"];
 }
 export interface ServiceOrderFinding {
   check:
     | "write-floor"
+    | "pending-floor"
     | "confirmed-loss"
     | "message-loss"
     | "later-list"
     | "repeated-gap"
     | "pending-absent"
+    | "write-before"
     | "execution";
   detail: string;
 }
@@ -48,6 +51,7 @@ export interface ServiceCaller {
   whole: boolean;
   start: boolean;
   fresh: boolean;
+  nullBase: boolean;
 }
 export interface ServiceAnswer {
   readonly gives: boolean;
@@ -91,6 +95,11 @@ export async function askService(
       saved?.log_id === mail.log_id &&
       saved.list_seq === mail.list_seq &&
       saved.write === mail.list_write;
+    if (saved !== undefined && saved.log_id !== mail.log_id) {
+      caller.nullBase = true;
+      caller.start = true;
+      caller.whole = false;
+    }
     return {
       gives: mail.list_seq !== null,
       absent: mail.list_seq === null,
@@ -111,7 +120,7 @@ export async function askService(
   const added = event.kind === "add-topic" ? [event.topic] : [];
   const answer = await program.list({
     start: caller.start || whole,
-    base: saved ?? null,
+    base: caller.nullBase ? null : (saved ?? null),
     whole,
     new_session: caller.fresh,
     add: whole ? (saved?.topics ?? [A]) : added,
@@ -122,6 +131,7 @@ export async function askService(
   if (!("list" in answer)) return { gives: false, absent, waits: false };
   caller.saved = answer.list;
   caller.whole = false;
+  caller.nullBase = false;
   if (answer.status === "stored") {
     caller.start = false;
     caller.fresh = false;

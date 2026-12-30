@@ -1,33 +1,25 @@
 import { expect, test } from "bun:test";
-import { A, B, C, HOUR } from "../../test/native/session-mail/bench";
+import { A, B, C } from "../../test/native/session-mail/bench";
 import {
   opening,
   type ServiceOrderEvent,
-  type Store,
 } from "../../test/native/session-mail/service-order-events";
 import {
   replayServiceOrder,
   searchServiceOrders,
 } from "../../test/native/session-mail/service-order-search";
-
-const list = (program = 0): ServiceOrderEvent => ({ kind: "list", program });
-const beat = (): ServiceOrderEvent => ({ kind: "heartbeat", program: 0 });
-const mail = (): ServiceOrderEvent => ({ kind: "mail", program: 0 });
-const checkpoint = (id: number): ServiceOrderEvent => ({ kind: "checkpoint", id });
-const grow = (by: number): ServiceOrderEvent => ({ kind: "grow-log", by });
-const message = (id: number): ServiceOrderEvent => ({ kind: "stored-message", id });
-const time = (hours: number): ServiceOrderEvent => ({ kind: "pass-time", ms: hours * HOUR });
-const add = (topic: string, program = 0): ServiceOrderEvent => ({
-  kind: "add-topic",
-  topic,
-  program,
-});
-const restore = (
-  checkpoint: number,
-  stores: Store[],
-  fresh: Store[] = [],
-  id = 100
-): ServiceOrderEvent => ({ kind: "restore", checkpoint, stores, fresh, id });
+import {
+  add,
+  beat,
+  checkpoint,
+  grow,
+  list,
+  mail,
+  message,
+  restore,
+  second,
+  time,
+} from "../../test/native/session-mail/service-order-words";
 
 const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
   {
@@ -115,7 +107,7 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       checkpoint(10),
       add(C),
       restore(1, ["log", "records", "fanout"]),
-      { kind: "second-program" },
+      second,
       list(1),
       list(1),
       restore(10, ["fanout"]),
@@ -160,7 +152,7 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       add(B),
       checkpoint(2),
       restore(1, ["log", "records"]),
-      { kind: "second-program" },
+      second,
       list(1),
       list(1),
       { kind: "fanout-reads" },
@@ -257,7 +249,7 @@ test("a confirmed list that every store has lost is undecided until a program na
     ...opening,
     restore(1, ["log", "records", "fanout"]),
     grow(1),
-    { kind: "second-program" },
+    second,
     list(1),
     list(1),
     beat(),
@@ -273,14 +265,9 @@ test("a confirmed list that every store has lost is undecided until a program na
     });
 });
 
-test("finite orders report how many ran and how many lack decisive evidence", async () => {
-  const result = await searchServiceOrders({
-    seed: 0x9025,
-    count: 8,
-    steps: 48,
-    mode: "fanout-events",
-  });
-  expect(result.played).toBe(8);
-  expect(result.undecided).toBeGreaterThanOrEqual(0);
-  expect(result.undecided).toBeLessThanOrEqual(result.played);
-});
+test.each(["public", "fanout-events"] as const)(
+  "random orders of mode %s break no statement",
+  async (mode) => {
+    await searchServiceOrders({ seed: 0x9025, count: 8, steps: 48, mode });
+  }
+);
