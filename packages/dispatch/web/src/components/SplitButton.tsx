@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { Icon } from "@legion/design/ui";
+import { Fragment, type ReactNode, useEffect, useId, useRef } from "react";
 import { ariaKeyshortcuts, keyTokens, useKeymap, useKeymapScope } from "../features/shell/keymap";
 import {
   menuItemActiveBg,
@@ -54,9 +55,17 @@ export interface SplitButtonItem {
   shortcuts?: readonly string[];
 }
 
-function drawnShortcut(shortcut: string): string {
+interface DrawnShortcut {
+  shifted: boolean;
+  text: string;
+}
+
+// A shifted letter draws Shift as a shape, not as a sign of a font, so it shows on every system.
+function drawnShortcut(shortcut: string): DrawnShortcut {
   const letter = /^Shift\+([A-Za-z])$/.exec(shortcut.trim())?.[1];
-  return letter === undefined ? keyTokens(shortcut).join(" ") : `⇧${letter.toUpperCase()}`;
+  return letter === undefined
+    ? { shifted: false, text: keyTokens(shortcut).join(" ") }
+    : { shifted: true, text: letter.toUpperCase() };
 }
 
 // The menu names a bare letter as the unshifted key, as `drawnShortcut` draws it: `b` stays `b`,
@@ -286,7 +295,7 @@ export function SplitButton({
                   const described = !tooltips && item.refused !== undefined;
                   const shortcuts = item.shortcuts ?? [];
                   const key = {
-                    drawn: shortcuts.map(drawnShortcut).join(" / "),
+                    drawn: shortcuts.map((shortcut) => ({ shortcut, ...drawnShortcut(shortcut) })),
                     named: namedShortcuts(shortcuts),
                   };
                   return (
@@ -295,7 +304,8 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named || undefined}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the drawn Shift changes only the gap before the key
+                      className={`group flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}
@@ -304,11 +314,23 @@ export function SplitButton({
                       type="button"
                     >
                       <span {...wordsMark}>{item.label}</span>
-                      {key.drawn ? (
+                      {key.drawn.length > 0 ? (
                         <kbd
                           className={`inline-flex min-h-5 min-w-5 items-center justify-center rounded-md px-1 font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                         >
-                          {key.drawn}
+                          {key.drawn.map(({ shortcut, shifted, text }, index) => (
+                            <Fragment key={shortcut}>
+                              {index === 0 ? null : <span className="px-1">/</span>}
+                              {shifted ? (
+                                <span className="flex items-center justify-center [&>svg]:size-3">
+                                  <Icon name="shift" />
+                                  {text}
+                                </span>
+                              ) : (
+                                text
+                              )}
+                            </Fragment>
+                          ))}
                         </kbd>
                       ) : null}
                       {described ? (

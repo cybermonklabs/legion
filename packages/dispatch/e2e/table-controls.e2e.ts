@@ -2513,6 +2513,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
+  await holdReadMarks(page);
   await createProject({ key: "CORE", name: "Core" });
   const mine: { id: string; issue: string }[] = [];
   for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
