@@ -23,6 +23,7 @@ import {
   title,
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
+import { openSignOut } from "./shell";
 
 pushTest.use({ channel: "chromium" });
 
@@ -228,7 +229,7 @@ pushTest(
       try {
         const anotherPage = await second.newPage();
         await anotherPage.goto(rig.origin);
-        await anotherPage.getByRole("button", { name: "Sign out" }).click();
+        await (await openSignOut(anotherPage)).click();
         await expect(anotherPage.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       } finally {
         await second.close();
@@ -261,7 +262,7 @@ pushTest(
         }
         if (path === "/auth/logout" && request.method() === "POST") signOutRequests.push("logout");
       });
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(signOutRequests).toEqual(["delete", "logout"]);
       expect(await subscriptionCount(rig)).toBe("0");

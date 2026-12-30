@@ -8,7 +8,13 @@ import { holdFirstRequest } from "./editor";
 import { typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { reviewedRoutes } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
-import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
+import {
+  failBuildScript,
+  missEntryChunk,
+  openSignOut,
+  recordTabReloads,
+  tabReloads,
+} from "./shell";
 import { expect, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 import { reviewSessions } from "./workspace";
@@ -100,7 +106,7 @@ test("signing out revokes the session on the server and returns to the sign-in p
     });
   expect((await whoami()).status).toBe(200);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await (await openSignOut(page)).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
   expect((await whoami()).status).toBe(401);

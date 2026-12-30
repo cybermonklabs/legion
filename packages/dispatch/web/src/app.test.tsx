@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { signOutItem } from "./__tests__/account-menu";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
@@ -18,6 +19,14 @@ import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
+import {
+  actionWriteBegins,
+  endPressOnLeaving,
+  pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
+} from "./components/focus-place";
+import { heldPress } from "./components/held-press";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -120,7 +129,7 @@ test("signing out shows the sign-in page without a reload and ends the event fee
     const { sub } = socket.subscribed("events");
     expect(socket.closedWith).toBeUndefined();
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
 
     await waitFor(() => expect(logout).toHaveBeenCalled());
     await screen.findByRole("link", { name: "Sign in with Google" });
@@ -418,7 +427,7 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
     expect(asksBeforeLeaving()).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(asked).toEqual([
       "Sign out and discard 2 unsent changes?\n\n• CORE-1 set to done\n• CORE-2 set to done",
@@ -429,8 +438,9 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
 
     answer = true;
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const signOut = await signOutItem(user);
+    await waitFor(() => expect(signOut).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(signOut);
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(logout).toHaveBeenCalledTimes(1);
@@ -707,9 +717,11 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-const routerAddress = { pathname: "" };
+const routerAddress = { key: "", pathname: "" };
 function RouterAddress(): null {
-  routerAddress.pathname = useLocation().pathname;
+  const location = useLocation();
+  routerAddress.pathname = location.pathname;
+  routerAddress.key = location.key;
   return null;
 }
 
@@ -1308,7 +1320,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "/") {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1325,12 +1337,31 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     spyOn(api, "whoAmI").mockImplementation(whoAmI),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listProjectArtifacts").mockResolvedValue({
+      items: [],
+      limit: 200,
+      offset: 0,
+      total: 0,
+    }),
+    spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
+    spyOn(api, "listArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listAgentTokens").mockResolvedValue([]),
+    spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    }),
+    spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] }),
+    spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    spyOn(api, "getDeliverySettings").mockResolvedValue(null),
+    spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={[path]}>
+      <RouterAddress />
       <QueryClientProvider client={queryClient}>
         <AuthGate />
       </QueryClientProvider>
@@ -1343,6 +1374,64 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     for (const spy of spies) spy.mockRestore();
     window.matchMedia = originalMatchMedia;
   };
+}
+
+for (const held of [true, false]) {
+  test(`go shortcuts respect a ${held ? "held" : "settled"} press on the current and next route`, async () => {
+    const sockets = installFakeLiveSockets();
+    const teardown = await renderSignedIn(
+      async () => ({ event_head: "0", kind: "user", login: "alice" }),
+      "/projects/CORE/issues"
+    );
+    const user = userEvent.setup();
+    let settleWrite = () => {};
+    const action = render(
+      <button
+        type="button"
+        {...heldPress(false, () => {
+          const press = pressOfWrite();
+          actionWriteBegins(press);
+          settleWrite = pressWriteOut(press);
+        })}
+      >
+        Save draft
+      </button>
+    );
+    try {
+      const control = action.getByRole("button", { name: "Save draft" });
+      for (const [keys, path] of [
+        ["gd", "/projects/CORE/documents"],
+        ["ga", "/agents"],
+        ["gs", "/settings"],
+        ["gi", "/"],
+      ] as const) {
+        for (const same of [false, true]) {
+          expect(routerAddress.pathname === path).toBe(same);
+          const previous = routerAddress.key;
+          await user.click(control);
+          expect(pressIsArmedOwn(control)).toBe(true);
+          if (!held) {
+            settleWrite();
+            await waitFor(() => expect(pressIsArmedOwn(control)).toBe(false));
+          }
+          expect(pressIsArmedOwn(control)).toBe(held);
+          await user.keyboard(keys);
+          await waitFor(() => expect(routerAddress.key).not.toBe(previous));
+          expect(routerAddress.pathname).toBe(path);
+          expect(pressIsArmedOwn(control)).toBe(same && held);
+          if (held) {
+            settleWrite();
+            await waitFor(() => expect(pressIsArmedOwn(control)).toBe(false));
+          }
+        }
+      }
+    } finally {
+      endPressOnLeaving();
+      action.unmount();
+      teardown();
+      sockets.restore();
+    }
+  });
 }
 
 test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {

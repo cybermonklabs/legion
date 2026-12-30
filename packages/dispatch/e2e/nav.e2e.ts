@@ -55,7 +55,7 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
     }
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("3");
-    await expect(navigation.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+    await expect(navigation.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("2");
     await expect(navigation.locator('a[href="/projects/OPS"]')).toContainText("1");
     await expect(navigation.getByRole("link", { name: "Settings" })).toBeVisible();
@@ -67,7 +67,9 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   }
 });
 
-test("a project name with no break in it wraps inside its rail entry", async ({ browser }) => {
+test("a project name with no break in it is cut inside its rail entry, and its link names it whole", async ({
+  browser,
+}) => {
   const name = `Platform${"Infrastructure".repeat(5)}`;
   await createProject({ key: "LONG", name });
   const context = await asUser(browser, "alice");
@@ -76,16 +78,21 @@ test("a project name with no break in it wraps inside its rail entry", async ({ 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/");
     const navigation = page.getByRole("navigation", { name: "Navigation" });
-    const words = navigation.locator('a[href="/projects/LONG"]').getByText(name, { exact: true });
+    const link = navigation.locator('a[href="/projects/LONG"]');
+    await expect(link).toHaveAccessibleName(new RegExp(name));
+    const words = link.getByText(name, { exact: true });
     await expect(words).toBeVisible();
-    const read = await words.evaluate((element) => ({
-      fits: element.scrollWidth <= element.clientWidth + 1,
-      railFits: (() => {
-        const rail = element.closest("nav");
-        return rail !== null && rail.scrollWidth <= rail.clientWidth + 1;
-      })(),
-    }));
-    expect(read).toEqual({ fits: true, railFits: true });
+    const read = await words.evaluate((element) => {
+      const rail = element.closest("nav");
+      const row = element.closest("a");
+      if (rail === null || row === null) throw new Error("the name stands in no rail entry");
+      return {
+        cut: getComputedStyle(element).textOverflow === "ellipsis",
+        inRow: element.getBoundingClientRect().right <= row.getBoundingClientRect().right,
+        railFits: rail.scrollWidth <= rail.clientWidth + 1,
+      };
+    });
+    expect(read).toEqual({ cut: true, inRow: true, railFits: true });
   } finally {
     await context.close();
   }

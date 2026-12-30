@@ -15,6 +15,7 @@ import {
   editArtifact,
   getAsk,
   patchIssue,
+  putIssueState,
 } from "./api";
 import {
   actionBar,
@@ -83,6 +84,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     title: "Cache invalidation issue with a long descriptive title",
   });
   await createMessage(issue.key, { body: pinnedMessage }, session);
+  await putIssueState(issue.key, { pinned: true });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -96,7 +98,9 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(closeButton).toBeFocused();
       await assertTabTrapped(page, '[aria-label="Navigation"]');
 
-      const keySpan = page.getByText("CORE", { exact: true });
+      const keySpan = page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByText(issue.key, { exact: true });
       const [keyBox, lineHeight] = await Promise.all([
         keySpan.boundingBox(),
         keySpan.evaluate((element) => Number.parseFloat(getComputedStyle(element).lineHeight)),

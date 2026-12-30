@@ -203,7 +203,8 @@ export async function designFindings(
       const boxes = [...elements].filter(
         (element) => drawn(element) && !(element instanceof SVGElement)
       );
-      const height = matchMedia("(pointer: coarse)").matches ? heights.coarse : heights.fine;
+      const legacyHeight = matchMedia("(pointer: coarse)").matches ? heights.coarse : heights.fine;
+      const faceHeight = matchMedia("(min-width: 48rem)").matches ? heights.fine : heights.coarse;
       const inline = (element: Element) =>
         element.matches("a") && getComputedStyle(element).display === "inline";
       const labelled = (element: Element) =>
@@ -220,6 +221,7 @@ export async function designFindings(
         );
         if (measured.size === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of measured) {
+          const height = element.hasAttribute("data-design-focus") ? faceHeight : legacyHeight;
           const box = element.getBoundingClientRect();
           if (markInput(element)) {
             if (Math.round(box.width) !== iconSize || Math.round(box.height) !== iconSize) {

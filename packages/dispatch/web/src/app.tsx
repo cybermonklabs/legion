@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, CONTROL_GAP, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -35,8 +35,7 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
-import { heldPress } from "./components/held-press";
+import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import {
@@ -80,7 +79,6 @@ import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
-  buildPersonPath,
   buildProjectPath,
   parseIssuePath,
   parseProjectPath,
@@ -127,6 +125,7 @@ import {
 } from "./features/shell/useDialog";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
@@ -158,16 +157,12 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  railAccentHoverText,
-  railAccentText,
   railActiveBg,
   railBg,
   railBorder,
-  railDangerText,
   railFocusOverlayBg,
   railFocusOverlayText,
   railHoverBg,
-  railMutedText,
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
@@ -436,98 +431,45 @@ function NavigationContents({
   signOutPending: boolean;
   user: AuthenticatedUser;
 }): ReactNode {
-  const signOutFooter = useRef<HTMLDivElement>(null);
-  const signOutButton = useRef<HTMLButtonElement>(null);
-  const noteSignOutFocus = useFocusPlace(
-    () => signOutFooter.current,
-    () => signOutButton.current
-  );
   return (
-    <>
-      <div className="flex items-center justify-between">
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <Link className="text-lg font-semibold" onClick={onClose} to="/">
-          Dispatch
-        </Link>
-        {compact ? (
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          <button
-            aria-label="Close navigation"
-            className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-            onClick={onClose}
-            ref={closeButtonRef}
-            type="button"
-          >
-            Close
-          </button>
-        ) : null}
+    <PaletteScope name="rail">
+      <div className={`flex flex-col bg-surface text-text ${CONTROL_GAP}`} data-palette="rail">
+        <AccountMenu
+          closeButtonRef={closeButtonRef}
+          compact={compact}
+          login={user.login}
+          onClose={onClose}
+          onSignOut={onSignOut}
+          pending={signOutPending}
+          refusal={signOutError}
+        />
+        <RailButton
+          ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
+          className="mt-4"
+          label="Search"
+          onOpen={() => {
+            onClose();
+            onSearch();
+          }}
+          shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
+        />
+        <RailButton
+          ariaKeyshortcuts="C"
+          label="New issue"
+          onOpen={() => {
+            onClose();
+            onCreateIssue();
+          }}
+          shortcut="c"
+        />
+        <Sidebar
+          onHide={compact ? undefined : onHideSidebar}
+          onNavigate={onClose}
+          onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
+          user={user}
+        />
       </div>
-      {}
-      <RailButton
-        ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
-        className="mt-4"
-        label="Search"
-        onOpen={() => {
-          onClose();
-          onSearch();
-        }}
-        shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
-      />
-      {}
-      <RailButton
-        ariaKeyshortcuts="C"
-        className="mt-1"
-        label="New issue"
-        onOpen={() => {
-          onClose();
-          onCreateIssue();
-        }}
-        shortcut="c"
-      />
-      <Sidebar
-        onHide={compact ? undefined : onHideSidebar}
-        onNavigate={onClose}
-        onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
-        user={user}
-      />
-      {}
-      <div className={`mt-auto border-t pt-4 ${railBorder}`} ref={signOutFooter}>
-        {}
-        <p className={`px-2 text-sm ${railMutedText}`}>
-          Signed in as{" "}
-          <Link
-            className={`underline ${railAccentText} ${railAccentHoverText}`}
-            onClick={onClose}
-            to={buildPersonPath(user.login)}
-          >
-            {user.login}
-          </Link>
-        </p>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <button
-          className={`mt-1 px-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          {...heldPress(signOutPending, onSignOut)}
-          ref={signOutButton}
-          type="button"
-        >
-          {signOutPending ? "Signing out…" : "Sign out"}
-        </button>
-        {signOutError === undefined ? null : (
-          <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
-            {signOutError}{" "}
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <button
-              className="font-medium underline"
-              {...heldPress(signOutPending, onSignOut)}
-              onFocus={noteSignOutFocus}
-              type="button"
-            >
-              Retry
-            </button>
-          </p>
-        )}
-      </div>
-    </>
+    </PaletteScope>
   );
 }
 
@@ -1003,61 +945,57 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </div>
         {}
         {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
-          <header
-            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-              <Link className="shrink-0 text-lg font-semibold" to="/">
-                Dispatch
-              </Link>
-              <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-                {routeIsInbox(location.pathname) ? (
-                  <CompactInboxBadge onInboxPage />
-                ) : (
-                  <>
-                    {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-                    <button
-                      aria-label="Peek at the inbox without leaving this page"
-                      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
-                      onClick={() => setInboxDrawer("open")}
-                      onFocus={preloadInboxDrawer}
-                      onPointerEnter={preloadInboxDrawer}
-                      type="button"
-                    >
-                      Peek
-                    </button>
-                    <CompactInboxBadge onInboxPage={false} />
-                  </>
-                )}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center">
-              {workspace.shown ? (
-                // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                <button
-                  aria-expanded={agentSheetOpen}
-                  aria-label="Open agents"
-                  className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                  onClick={() => setAgentSheetOpen(true)}
-                  ref={agentSheetTrigger}
-                  type="button"
+          <PaletteScope name="rail">
+            <header
+              className={`flex flex-wrap items-center justify-between border-b px-3 xl:hidden [&_button]:border-0 [&_button]:px-2 ${railBorder} ${railBg} ${railText}`}
+            >
+              <div className="flex min-w-min flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
+                <Link className="shrink-0 text-lg font-semibold" to="/">
+                  Dispatch
+                </Link>
+                <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+                  {routeIsInbox(location.pathname) ? (
+                    <CompactInboxBadge onInboxPage />
+                  ) : (
+                    <>
+                      <Button
+                        aria-label="Peek at the inbox without leaving this page"
+                        onClick={() => setInboxDrawer("open")}
+                        onFocus={preloadInboxDrawer}
+                        onPointerEnter={preloadInboxDrawer}
+                        variant="ghost"
+                      >
+                        Peek
+                      </Button>
+                      <CompactInboxBadge onInboxPage={false} />
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className={`ml-auto min-h-9 shrink-0 ${CONTROL_ROW}`}>
+                {workspace.shown ? (
+                  <Button
+                    aria-expanded={agentSheetOpen}
+                    aria-label="Open agents"
+                    onClick={() => setAgentSheetOpen(true)}
+                    ref={agentSheetTrigger}
+                    variant="ghost"
+                  >
+                    ▤
+                  </Button>
+                ) : null}
+                <Button
+                  aria-expanded={navigationOpen}
+                  aria-label="Open navigation"
+                  onClick={() => setNavigationOpen(true)}
+                  variant="ghost"
                 >
-                  <span aria-hidden="true">▤</span>
-                </button>
-              ) : null}
-              {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-              <button
-                aria-expanded={navigationOpen}
-                aria-label="Open navigation"
-                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setNavigationOpen(true)}
-                type="button"
-              >
-                Menu
-              </button>
-            </div>
-          </header>
+                  Menu
+                </Button>
+              </div>
+            </header>
+          </PaletteScope>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
           <>
@@ -1096,22 +1034,20 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             />
           )
         ) : sidebarHidden ? (
-          <aside
-            aria-label="Collapsed sidebar"
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
-            data-testid="sidebar-rail"
-          >
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <button
-              aria-label="Show sidebar"
-              className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-              onClick={() => setSidebarHidden(false)}
-              type="button"
+          <PaletteScope name="rail">
+            <aside
+              aria-label="Collapsed sidebar"
+              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
+              className={`fixed inset-y-0 left-0 z-10 hidden w-14 items-center justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+              data-testid="sidebar-rail"
             >
-              <span aria-hidden="true">›</span>
-            </button>
-          </aside>
+              <IconButton
+                icon="chevron-right"
+                label="Show sidebar"
+                onClick={() => setSidebarHidden(false)}
+              />
+            </aside>
+          </PaletteScope>
         ) : (
           <aside
             aria-label="Navigation"

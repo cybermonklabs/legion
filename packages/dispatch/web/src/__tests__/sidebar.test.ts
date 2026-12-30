@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -17,6 +17,7 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { frameAndTasks } from "./frames";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -172,12 +173,17 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
-    expect(screen.getByRole("link", { name: "Inbox 2" })).toBeTruthy();
+    await screen.findByRole("link", { name: "Core 3" });
+    const inbox = screen.getByRole("link", { name: "Inbox 2" });
+    expect(inbox.querySelector('[data-slot="attention-mark"]')).toHaveTextContent("2");
+    expect(sidebar.view.container.querySelectorAll('[data-slot="attention-mark"]')).toHaveLength(1);
+    const project = screen.getByRole("link", { name: "Core 3" });
+    expect(project.querySelector('[data-slot="count"]')).toHaveTextContent("3");
     expect(screen.getByRole("heading", { name: "Pinned" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE-1.*Pinned work/ })).toHaveTextContent("1");
+    const pinnedIssue = screen.getByRole("link", { name: "CORE-1 Pinned work 1" });
+    expect(pinnedIssue.querySelector('[data-status-glyph="todo"]')).not.toBeNull();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE.*Core/ })).toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: "Core 3" })).toHaveTextContent("3");
     expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
@@ -254,7 +260,7 @@ test("sidebar marks the current project", async () => {
   const sidebar = renderSidebar("/projects/CORE/documents");
 
   try {
-    const core = await screen.findByRole("link", { name: /CORE.*Core/ });
+    const core = await screen.findByRole("link", { name: "Core 3" });
     expect(core).toHaveAttribute("aria-current", "page");
   } finally {
     sidebar.view.unmount();
@@ -269,7 +275,7 @@ test("sidebar never requests the full issue list", async () => {
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     expect(sidebar.listIssues).toHaveBeenCalledTimes(1);
     expect(sidebar.listIssues).toHaveBeenCalledWith({ pinned: true });
     expect(sidebar.getIssue).not.toHaveBeenCalled();
@@ -426,6 +432,31 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   }
 });
 
+test("Priorities shows its 0, and the Inbox, a pinned issue and a project with nothing open show no number", async () => {
+  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(0, 0), 0, 0);
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const priorities = await screen.findByRole("link", { name: /^Priorities/ });
+    await waitFor(() =>
+      expect(priorities.textContent).toBe("PrioritiesPriorities and the work under them0")
+    );
+    sidebar.listIssues.mockResolvedValue([issue({ open_asks: 0 })]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    expect(screen.getByRole("link", { name: /^CORE-1/ }).textContent).toBe("CORE-1Pinned work");
+    expect(screen.getByRole("link", { name: /^OPS/ }).textContent).toBe("OPSOperations");
+    expect(sidebar.getAsksWaitingCount).toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
 test("the rail's Priorities entry carries no number where no priority exists", async () => {
   const sidebar = renderSidebar();
 
@@ -452,7 +483,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
   );
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
@@ -466,5 +497,88 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("a refresh of Projects or Pinned that fails keeps the list and puts the error and Retry above it", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    sidebar.listIssues.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+    for (const { label, retry, row } of [
+      { label: "Projects", retry: "Retry projects", row: "Core 3" },
+      { label: "Pinned", retry: "Retry pinned", row: /CORE-1.*Pinned work/ },
+    ]) {
+      const region = screen.getByRole("region", { name: label });
+      expect(await within(region).findByRole("alert")).toHaveTextContent(
+        `Could not refresh ${label.toLowerCase()}.`
+      );
+      const again = within(region).getByRole("button", { name: retry });
+      const kept = within(region).getByRole("link", { name: row });
+      expect(again.compareDocumentPosition(kept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a Pinned list that empties while the focus is in it hands the focus to the fold button of Projects", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const pinnedIssue = await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    await act(async () => {
+      pinnedIssue.focus();
+      await frameAndTasks();
+    });
+    sidebar.listIssues.mockResolvedValue([]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a first read of Projects that fails stands in place of the list", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() =>
+      sidebar.queryClient.resetQueries({ queryKey: ["projects"] }).catch(() => undefined)
+    );
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(await within(region).findByRole("alert")).toHaveTextContent("Could not load projects.");
+    expect(within(region).queryAllByRole("link")).toEqual([]);
+    expect(document.getElementById("rail-projects")).toContainElement(
+      within(region).getByRole("button", { name: "Retry projects" })
+    );
+  } finally {
+    sidebar.view.unmount();
   }
 });

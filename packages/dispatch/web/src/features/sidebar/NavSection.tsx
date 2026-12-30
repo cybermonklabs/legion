@@ -1,0 +1,106 @@
+import { Button, Collapsible } from "@legion/design/ui";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useUserPreference } from "../shell/userPreference";
+
+const folded = (stored: string | null) => stored === "true";
+
+export interface SectionRead {
+  isPending: boolean;
+  isLoadingError: boolean;
+  isRefetchError: boolean;
+  refetch: () => Promise<unknown>;
+}
+
+export function NavSection({
+  children,
+  name,
+  label,
+  controls,
+  read,
+  empty,
+  region,
+  next,
+}: {
+  children: ReactNode;
+  name: "agents" | "projects" | "pinned";
+  label: string;
+  controls: string;
+  read: SectionRead;
+  empty?: boolean;
+  region?: RefObject<HTMLElement | null>;
+  next?: RefObject<HTMLElement | null>;
+}) {
+  const [closed, setClosed] = useUserPreference(`sidebar.fold.${name}`, folded, String);
+  const local = useRef<HTMLElement>(null);
+  const section = region ?? local;
+  const [retrying, setRetrying] = useState(false);
+  const handOn = useFocusHandOff(() =>
+    (section.current ?? next?.current)?.querySelector<HTMLButtonElement>("button[aria-expanded]")
+  );
+  if (empty && !retrying) return null;
+
+  async function retryRead() {
+    setRetrying(true);
+    try {
+      await read.refetch();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  const words = label.toLowerCase();
+  const replaces = read.isLoadingError || (retrying && read.isPending);
+  const notice =
+    retrying || read.isLoadingError || read.isRefetchError ? (
+      <div id={replaces ? controls : undefined}>
+        {retrying ? (
+          <p className="text-sm text-text-muted" role="status">
+            Loading {words}…
+          </p>
+        ) : (
+          <p className="text-sm text-danger" role="alert">
+            {read.isLoadingError ? "Could not load" : "Could not refresh"} {words}.
+          </p>
+        )}
+        <Button
+          aria-label={`Retry ${name}`}
+          onClick={retryRead}
+          pending={retrying}
+          ref={handOn}
+          variant="ghost"
+        >
+          Retry
+        </Button>
+      </div>
+    ) : null;
+
+  return (
+    <section aria-label={label} ref={section}>
+      <h2 className="sr-only">{label}</h2>
+      <Collapsible
+        controls={controls}
+        label={label}
+        onOpenChange={(next) => setClosed(!next)}
+        open={!closed}
+        variant="navigation"
+        triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
+      >
+        <div ref={handOn}>
+          {replaces ? (
+            notice
+          ) : read.isPending ? (
+            <p className="text-sm text-text-muted" id={controls}>
+              Loading {words}…
+            </p>
+          ) : (
+            <>
+              {notice}
+              {children}
+            </>
+          )}
+        </div>
+      </Collapsible>
+    </section>
+  );
+}

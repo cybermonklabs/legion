@@ -76,6 +76,7 @@ import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
@@ -199,7 +200,7 @@ async function seedIssue(title: string, spec?: string) {
 
 test("Sign out keeps keyboard focus while signing out", async ({ page }) => {
   await page.goto("/");
-  await checkPress(button(page, "Sign out"), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
+  await checkPress(await openSignOut(page), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
 });
 
 test("Architecture Refresh keeps keyboard focus while syncing", async ({ page }) => {
@@ -1116,7 +1117,7 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       });
       await held.promise;
     });
-    await button(signingOut, "Sign out").press("Enter");
+    await (await openSignOut(signingOut)).press("Enter");
     await sent.promise;
     await heldForSignOut;
     await page.bringToFront();

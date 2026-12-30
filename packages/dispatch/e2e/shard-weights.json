@@ -2720,7 +2720,7 @@
         "the unified composer offers live roles and sessions and posts canonical mention targets": 2.4
       },
       "nav.e2e.ts": {
-        "a project name with no break in it wraps inside its rail entry": 1.69,
+        "a project name with no break in it is cut inside its rail entry, and its link names it whole": 1.69,
         "sidebar shows Inbox, Pinned, one row per project with its open-ask badge, and Settings — never an issue row — on desktop and in the phone drawer @phone": 3.39
       },
       "offline-edits.e2e.ts": {
@@ -4322,7 +4322,7 @@
         "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox": 3.04,
         "a script from another origin that fails under an /assets/ path leaves the page alone": 1.93,
         "an entry chunk's reloads and a page chunk's share the tab's three": 2.72,
-        "the sidebar scrolls, so Sign out is reachable with a navigation taller than the viewport": 1.87
+        "the column scrolls, so Settings is reachable with a navigation taller than the viewport": 1.87
       },
       "smoke.stub.e2e.ts": {
         "an authenticated user sees their empty inbox": 1.26

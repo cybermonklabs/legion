@@ -20,7 +20,8 @@ export type UserPreference =
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"
-  | "shell.sidebar";
+  | "shell.sidebar"
+  | `sidebar.fold.${"agents" | "pinned" | "projects"}`;
 
 export function userPreferenceStorageKey(login: string, preference: UserPreference): string {
   return `dispatch.${preference}:${login}`;
@@ -159,7 +160,9 @@ export function useUserPreference<T>(
     (next: T) => {
       if (login !== undefined) {
         const text = write(next);
-        if (window.localStorage.getItem(key) !== text) window.localStorage.setItem(key, text);
+        try {
+          if (window.localStorage.getItem(key) !== text) window.localStorage.setItem(key, text);
+        } catch {}
       }
       publish(storeOf(key, stored), { kind: "written", value: next });
     },

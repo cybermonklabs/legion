@@ -967,14 +967,14 @@ test("closing an issue removes its asks from the inbox and pinning stays private
     await page.getByRole("button", { name: "Pin issue" }).click();
     await expect(page.getByRole("button", { name: "Unpin issue" })).toBeEnabled();
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
     const bob = await asUser(browser, "bob");
     const bobPage = await bob.newPage();
     try {
       await bobPage.goto("/?assignee=everyone");
       await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(1);
       await expect(bobPage.getByText("First ask", { exact: true })).toHaveCount(0);
-      await expect(bobPage.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+      await expect(bobPage.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
     } finally {
       await bob.close();
     }

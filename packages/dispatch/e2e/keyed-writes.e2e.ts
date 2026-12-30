@@ -42,6 +42,7 @@ import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { openSignOut } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
@@ -860,7 +861,7 @@ test("a sign-out confirmed with a write queued behind a held one sends nothing a
     const [signingOut] = tabs;
     if (signingOut === undefined) throw new Error("no tab was opened");
     await signingOut.bringToFront();
-    await signingOut.getByRole("button", { name: "Sign out" }).click();
+    await (await openSignOut(signingOut)).click();
     await expect(signingOut.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(confirmedAt).toEqual(expect.any(Number));
     for (const page of tabs) {
@@ -922,7 +923,7 @@ for (const landed of [false, true]) {
       await pickFromList(headerStatus(holding), "Backlog");
       await expect(pendingWrites(holding).getByRole("status")).toHaveText("Saving 1 change…");
       await signingOut.bringToFront();
-      await signingOut.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(signingOut)).click();
       await sent.promise;
       await expect(pendingWrites(holding)).toContainText("Waiting for a sign-out in another tab");
       if (landed) {

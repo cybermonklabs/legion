@@ -117,6 +117,9 @@ const ALICE_KEYS = {
   "project.board-edges": "dispatch.project.board-edges:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",
   "project.issue-view": "dispatch.project.issue-view:alice",
+  "sidebar.fold.agents": "dispatch.sidebar.fold.agents:alice",
+  "sidebar.fold.pinned": "dispatch.sidebar.fold.pinned:alice",
+  "sidebar.fold.projects": "dispatch.sidebar.fold.projects:alice",
 } as const;
 
 describe("a preference reaches every reader", () => {
@@ -343,6 +346,39 @@ describe("a preference reaches every reader", () => {
         held?.mockRestore();
         storage.restore();
       }
+    }
+  });
+
+  test("a write that the browser refuses to store still reaches every reader", async () => {
+    const user = userEvent.setup();
+    const storage = installCountingStorage();
+    window.localStorage.setItem = () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    };
+    const view = render(
+      <QueryClientProvider client={aliceSignedIn()}>
+        <Reader
+          name="Writer"
+          next="board"
+          preference="project.issue-view"
+          read={readView}
+          write={(value) => value}
+        />
+        <Reader
+          name="Other"
+          preference="project.issue-view"
+          read={readView}
+          write={(value) => value}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Writer" }));
+      expect([shown("Writer"), shown("Other")]).toEqual(["board", "board"]);
+      expect(window.localStorage.getItem(ALICE_KEYS["project.issue-view"])).toBeNull();
+    } finally {
+      view.unmount();
+      storage.restore();
     }
   });
 
