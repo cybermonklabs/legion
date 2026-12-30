@@ -24,7 +24,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch refuses either variable set to nothing but whitespace, a file it cannot read or that " +
 				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
 				"reason, never the path. It reads the seed once at start and hands it to the publisher, the outbox, the agent " +
-				"conversation relay and each intake, so a file rewritten after start changes nothing for the " +
+				"conversation relay, the document rooms and each intake, so a file rewritten after start changes nothing for the " +
 				"running process. When `redeliver-webhooks`, `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
 				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
@@ -47,6 +47,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
+				" The processes of a deployment coordinate their document rooms over NATS, so with it set run one Dispatch process on a database." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +

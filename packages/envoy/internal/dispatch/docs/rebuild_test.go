@@ -5,19 +5,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const rebuildUpdateItems = 100_000
@@ -255,10 +261,10 @@ type rebuildCaptureStore struct {
 	VersionedStore
 	invalid  bool
 	rebuilds int
+
+	beforeRebuild func()
 }
 
-// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
-// history's own head and generation, so the rebuild that follows judges the history that stands.
 func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	invalid := s.invalid
 	s.invalid = false
@@ -288,9 +294,12 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
+	if s.beforeRebuild != nil {
+		s.beforeRebuild()
+	}
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -516,20 +525,24 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 
 func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	pair.runRoomSync(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
 	closeDocumentRoom(t, pair.taskA, pair.artifactID)
 	corruptStoredHistory(t, pair.database, pair.artifactID)
 	head := storedHead(t, pair.database, pair.artifactID)
-	sender := pair.taskA.roomSyncSender
-	sender.turn <- struct{}{}
+	takeQueryOwner(t, pair.taskB, pair.artifactID)
+	pair.taskA.roomQueries.wait = roomQueryWait
+	if err := pair.taskA.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropSent: []roombus.Kind{roombus.KindOwner}}); err != nil {
+		t.Fatal(err)
+	}
 	_, _, err := rebuildDocument(t, pair.taskA, pair.artifactID, nil)
-	<-sender.turn
-	if !errors.Is(err, ErrServiceUnavailable) {
-		t.Errorf("a rebuild that could not ask who else holds the document = %v, want ErrServiceUnavailable", err)
+	if !errors.Is(err, ErrDocumentLive) {
+		t.Errorf("a rebuild whose owner question was lost = %v, want ErrDocumentLive", err)
 	}
 	if after := storedHead(t, pair.database, pair.artifactID); after != head {
 		t.Errorf("the refused rebuild moved the head from %d to %d", head, after)
@@ -543,14 +556,17 @@ func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *tes
 // If this test fails because it is brittle, delete it.
 func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
-	taskA.roomQueries.wait = roomWait(t)
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
+	database, artifactID := pair.database, pair.artifactID
+	taskA, taskB := pair.taskA, pair.taskB
 	seedServiceText(t, taskA, artifactID, "before\n")
-	runRoomSync(t, newRoomSync(taskA))
-	runRoomSync(t, newRoomSync(taskB))
+	if err := taskA.Evict(context.Background(), artifactID); err != nil {
+		t.Fatalf("close task A's room: %v", err)
+	}
+	takeQueryOwner(t, taskB, artifactID)
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}
@@ -565,6 +581,168 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	requireLiveRebuildRefusal(t, err, saved, "is open in another Dispatch process", "Stop. Ask a person whether to rebuild the document after two minutes")
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)
+	}
+}
+
+func TestARebuildRefusesABrowserHeardWithoutLocalOwnership(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"", uuid.NewString()} {
+		name := "no owner"
+		if owner != "" {
+			name = "gone owner"
+		}
+		t.Run(name, func(t *testing.T) {
+			pair := newBusProcessPair(t, func(pair processPair) {
+				setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+				setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+			})
+			ctx, room := testwait.Context(t), pair.artifactID
+			if err := pair.taskA.Evict(ctx, room); err != nil {
+				t.Fatalf("close task A's room: %v", err)
+			}
+			if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+				t.Fatal(err)
+			}
+			browser := pair.openReader(t, pair.serverB, "bob")
+			setAwareness(t, browser, aliceClient, cursorOf("bob", 1))
+			testwait.Eventually(t, "task A to hear task B's browser", func() bool {
+				return pair.taskA.awarenessRelay.hearsRemote(room)
+			})
+			corruptStoredHistory(t, pair.database, room)
+			if _, err := pair.database.Pool.Exec(ctx, `
+				update doc_room_state set owner = nullif($2, '')::uuid, owner_fence = owner_fence + 1
+				where artifact_id = $1
+			`, room, owner); err != nil {
+				t.Fatalf("set the document's owner: %v", err)
+			}
+			history := historyCountOf(t, pair.taskA, room)
+			versions := savedVersionsOf(t, pair.taskA, room)
+			if pair.taskA.srv.GetDoc(room) != nil {
+				t.Fatal("task A holds a room, so its local-room check would refuse the rebuild")
+			}
+
+			_, _, err := rebuildDocument(t, pair.taskA, room, nil)
+
+			requireLiveRebuildRefusal(t, err, savedVersion(t, pair.database, room), roomOpenElsewhere, askAfterTwoMinutes)
+			if after := historyCountOf(t, pair.taskA, room); after != history {
+				t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
+			}
+			if after := savedVersionsOf(t, pair.taskA, room); !maps.Equal(after, versions) {
+				t.Fatalf("the refused rebuild changed the saved versions from %v to %v", versions, after)
+			}
+		})
+	}
+}
+
+func TestARebuildRefusesWhenItsOwnerHearsABrowserElsewhere(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
+	ctx, room := testwait.Context(t), pair.artifactID
+	if err := pair.taskA.Evict(ctx, room); err != nil {
+		t.Fatalf("close the owner's room: %v", err)
+	}
+	if err := pair.taskB.roomFaults.Set(roombus.FaultSettings{
+		RereadOff:    true,
+		DropReceived: []roombus.Kind{roombus.KindAwareness},
+		DropLegacy:   []string{documentAwarenessChannel},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rooms := newBusRooms(t, pair.busServer.URL(), "process-c")
+	other := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), rooms, nil)
+	setRoomFaults(t, other, roombus.FaultSettings{RereadOff: true})
+	runRoomSync(t, newRoomSync(other))
+	if err := other.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindQuery}}); err != nil {
+		t.Fatal(err)
+	}
+	browser := pair.openReader(t, newTestServer(t, other), "carol")
+	setAwareness(t, browser, aliceClient, cursorOf("carol", 1))
+	testwait.Eventually(t, "the owner to hear the browser on task C", func() bool {
+		return pair.taskA.awarenessRelay.hearsRemote(room)
+	})
+	takeQueryOwner(t, pair.taskA, room)
+	if pair.taskA.srv.GetDoc(room) != nil || pair.taskB.awarenessRelay.hearsRemote(room) {
+		t.Fatal("the owner holds a room or the rebuilder hears the browser, so the owner's answer is not needed")
+	}
+	corruptStoredHistory(t, pair.database, room)
+	history := historyCountOf(t, pair.taskB, room)
+	versions := savedVersionsOf(t, pair.taskB, room)
+
+	_, _, err := rebuildDocument(t, pair.taskB, room, nil)
+
+	requireLiveRebuildRefusal(t, err, savedVersion(t, pair.database, room), roomOpenElsewhere, askAfterTwoMinutes)
+	if after := historyCountOf(t, pair.taskB, room); after != history {
+		t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
+	}
+	if after := savedVersionsOf(t, pair.taskB, room); !maps.Equal(after, versions) {
+		t.Fatalf("the refused rebuild changed the saved versions from %v to %v", versions, after)
+	}
+}
+
+func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
+	t.Parallel()
+	for _, moved := range []bool{true, false} {
+		name := "ownership moved"
+		if !moved {
+			name = "ownership row locked"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, room := newTestService(t)
+			ctx := testwait.Context(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, room, "before\n")
+			if err := service.Evict(ctx, room); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+				t.Fatalf("give up the document before judgement: %v", err)
+			}
+			other, _ := newTestServiceInstance(t, storetest.SecondProcess(t, service.store))
+			gate, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the ownership lock: %v", err)
+			}
+			defer gate.Rollback(ctx)
+			persist := &rebuildCaptureStore{VersionedStore: service.persistence}
+			persist.beforeRebuild = func() {
+				if moved {
+					takeQueryOwner(t, other, room)
+				} else if _, err := gate.Exec(ctx, `select 1 from doc_room_state where artifact_id = $1 for no key update`, room); err != nil {
+					t.Fatalf("lock the ownership row after judgement: %v", err)
+				}
+			}
+			service.persistence = persist
+			corruptStoredHistory(t, service.store, room)
+			if _, err := service.persistence.LoadDocument(ctx, room); !errors.Is(err, ErrDocumentUnloadable) {
+				t.Fatalf("the corrupted history loads before the rebuild: %v", err)
+			}
+			before, err := readHistoryHead(ctx, service.store.Pool, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history := historyCountOf(t, service, room)
+			versions := savedVersionsOf(t, service, room)
+
+			_, _, err = rebuildDocument(t, service, room, nil)
+
+			requireLiveRebuildRefusal(t, err, savedVersion(t, service.store, room),
+				"ownership changed or another transaction locked its ownership row", readAgainFirst)
+			if after, err := readHistoryHead(ctx, service.store.Pool, room); err != nil || after != before {
+				t.Fatalf("the refused rebuild moved the history from %+v to %+v: %v", before, after, err)
+			}
+			if after := historyCountOf(t, service, room); after != history {
+				t.Fatalf("the refused rebuild changed the history from %+v to %+v", history, after)
+			}
+			if after := savedVersionsOf(t, service, room); !maps.Equal(after, versions) {
+				t.Fatalf("the refused rebuild changed the saved versions from %v to %v", versions, after)
+			}
+			if _, err := service.persistence.LoadDocument(ctx, room); !errors.Is(err, ErrDocumentUnloadable) {
+				t.Fatalf("the refused rebuild repaired the invalid history: %v", err)
+			}
+		})
 	}
 }
 
