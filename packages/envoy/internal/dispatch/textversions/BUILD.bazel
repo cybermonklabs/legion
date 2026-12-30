@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
