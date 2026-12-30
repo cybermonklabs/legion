@@ -144,13 +144,7 @@ function Dot(): ReactNode {
   return <span className="shrink-0 whitespace-pre"> · </span>;
 }
 
-function SubagentLine({
-  children,
-  subagent,
-}: {
-  children?: ReactNode;
-  subagent: AgentStreamSubagent;
-}): ReactNode {
+function SubagentLine({ subagent }: { subagent: AgentStreamSubagent }): ReactNode {
   const open = useContext(SubagentOpener);
   const { agent, state, title, transcriptCursor } = subagent;
   const look = SUBAGENT_LOOKS[state];
@@ -192,7 +186,6 @@ function SubagentLine({
           {words}
         </button>
       )}
-      {children === undefined ? null : <span className="ml-auto shrink-0">{children}</span>}
     </div>
   );
 }
@@ -219,14 +212,17 @@ export function SubagentLines({
   const fold = useResultFold(toolCallId);
   const [only] = subagents;
   if (only !== undefined && subagents.length === 1 && omitted === 0) {
-    const told =
-      children !== undefined && (status === "failed" || only.transcriptCursor === undefined);
     return (
       <CallRoot status={status} toolCallId={toolCallId}>
-        <SubagentLine subagent={only}>
-          {told ? <ResultToggle fold={fold} /> : undefined}
-        </SubagentLine>
-        {told ? <FoldedResult fold={fold}>{children}</FoldedResult> : null}
+        <div className="flex min-w-0 items-center gap-2">
+          <SubagentLine subagent={only} />
+          {children === undefined ? null : (
+            <span className="ml-auto shrink-0">
+              <ResultToggle fold={fold} />
+            </span>
+          )}
+        </div>
+        {children === undefined ? null : <FoldedResult fold={fold}>{children}</FoldedResult>}
       </CallRoot>
     );
   }

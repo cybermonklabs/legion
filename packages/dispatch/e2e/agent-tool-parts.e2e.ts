@@ -621,29 +621,40 @@ test("in a 390 px view a subagent's line keeps its state word inside the row, an
     const line = one.getByTestId("agent-subagent-line");
     await expect(line).toHaveText(`${LONG_TITLE} · general-purpose · failed`);
     await expect(one.getByTestId("agent-tool-header")).toHaveCount(0);
-    const fit = await line.evaluate((element) => {
-      const row = element.getBoundingClientRect();
-      const title = element.querySelector<HTMLElement>(".truncate");
-      const word = [...element.querySelectorAll("span")].find(
+    const fit = await one.evaluate((call) => {
+      const row = call.getBoundingClientRect();
+      const line = call.querySelector<HTMLElement>('[data-testid="agent-subagent-line"]');
+      const title = line?.querySelector<HTMLElement>(".truncate") ?? null;
+      const word = [...(line?.querySelectorAll("span") ?? [])].find(
         (span) => span.textContent === "failed"
       );
+      const toggle = call.querySelector('[data-testid="agent-tool-result-toggle"]');
       const middle = (box: DOMRect | undefined) =>
         box === undefined ? Number.NaN : (box.top + box.bottom) / 2;
+      const titleMiddle = middle(title?.getBoundingClientRect());
       return {
         rowRight: row.right,
         rowWidth: row.width,
-        sameRow: Math.abs(
-          middle(title?.getBoundingClientRect()) - middle(word?.getBoundingClientRect())
-        ),
         titleCut: title !== null && title.scrollWidth > title.clientWidth,
-        wordRight: word?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+        toggleRight: toggle?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY,
+        toggleRow: Math.abs(titleMiddle - middle(toggle?.getBoundingClientRect())),
+        wordLeftOfToggle:
+          (word?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY) <=
+          (toggle?.getBoundingClientRect().left ?? Number.NEGATIVE_INFINITY),
+        wordRow: Math.abs(titleMiddle - middle(word?.getBoundingClientRect())),
       };
     });
     expect(fit.rowWidth, "the line is laid out in a narrow view").toBeLessThanOrEqual(390);
     expect(fit.titleCut, "the long title is cut short, not wrapped").toBe(true);
-    expect(fit.sameRow, "the title and the state word sit on one line").toBeLessThan(4);
-    expect(fit.wordRight, "the state word stays inside the row").toBeLessThanOrEqual(fit.rowRight);
+    expect(fit.wordRow, "the title and the state word sit on one line").toBeLessThan(4);
+    expect(fit.toggleRow, "the result control sits on the same line").toBeLessThan(4);
+    expect(fit.wordLeftOfToggle, "the state word stays clear of the result control").toBe(true);
+    expect(fit.toggleRight, "the result control stays inside the row").toBeLessThanOrEqual(
+      fit.rowRight
+    );
     await expect(line.getByRole("button", { name: new RegExp(LONG_TITLE) })).toBeVisible();
+    await one.getByTestId("agent-tool-result-toggle").click();
+    await expect(one.getByTestId("agent-tool-result")).toHaveText("The children finished.");
 
     await expect(several.getByTestId("agent-subagents-started")).toHaveText(
       "task · started 2 subagents"
