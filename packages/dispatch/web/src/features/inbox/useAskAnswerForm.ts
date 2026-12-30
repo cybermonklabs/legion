@@ -35,7 +35,7 @@ import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
   type MentionFieldHandle,
@@ -879,13 +879,17 @@ export function useAskAnswerForm({
   if (questionChoice && backLanded) setBackLanded(false);
   const askedBack = useRef(false);
   askedBack.current = !shown.choice && backLanded;
+  const findingsChoice =
+    findingsSend === undefined || reasonRequired
+      ? findingsSend
+      : ASK_APPROVAL_WORDS.request_changes;
   const pressFailure =
     mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method }, findingsSend);
+      : answerFailure({ error: mutation.error, method: mutation.method }, findingsChoice);
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
-      ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsSend)
+      ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsChoice)
       : null;
   const keptAnswer = mutation.kept;
   const answerMutation =
@@ -911,7 +915,7 @@ export function useAskAnswerForm({
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ error: formRefusal, method: undefined }, findingsSend)) ??
+        : answerFailure({ error: formRefusal, method: undefined }, findingsChoice)) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldRef,
     answerOut,

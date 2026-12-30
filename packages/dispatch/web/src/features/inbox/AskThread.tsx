@@ -503,7 +503,6 @@ export interface AskThreadProps {
   order: ThreadOrder;
   quote?: { readonly key: MutationKey; readonly ref: QuoteRef };
   unread?: ReadonlySet<string>;
-  repliesWhileOpen?: boolean;
   framed?: boolean;
   threadOn?: OpenAskOwner | null;
 }
@@ -520,7 +519,6 @@ export function AskThread({
   order,
   quote,
   unread,
-  repliesWhileOpen = false,
   threadOn,
   framed = false,
 }: AskThreadProps): ReactNode {
@@ -578,7 +576,7 @@ export function AskThread({
     />
   );
   const unsentReply = useUnsentReply(ask);
-  const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
+  const composer = !showComposer ? null : takesReply(ask) ? (
     <AskReplyComposer
       ask={ask}
       quoteKey={quote?.key}
@@ -589,6 +587,7 @@ export function AskThread({
     <UnsentReply text={unsentReply} />
   );
   const bare = replies.length === 0 && (held || composer === null);
+  const inFlow = held ? null : composer;
 
   return (
     <section
@@ -605,9 +604,9 @@ export function AskThread({
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {composerFirst ? (held ? null : composer) : fold}
+      {composerFirst ? inFlow : fold}
       {replyList}
-      {composerFirst ? fold : held ? null : composer}
+      {composerFirst ? fold : inFlow}
       {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </section>
   );

@@ -4,7 +4,6 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
-/** The pane's head line (`features/inbox/pane-item-nav.tsx`) stands over the column's top edge. */
 const PANE_HEAD_LINE = "[data-pane-head-line]";
 
 function stuckHeadRoom(container: HTMLElement): number {

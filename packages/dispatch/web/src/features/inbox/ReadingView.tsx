@@ -22,7 +22,7 @@ export type ReadingViewTarget =
 
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
 
-export const INBOX_REPLY_BOX = "[data-inbox-thread-body] textarea";
+export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 

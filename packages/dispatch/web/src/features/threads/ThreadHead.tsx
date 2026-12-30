@@ -58,7 +58,7 @@ export function ThreadHead({
   const showOwner = !inReadingView && owner !== null && !within;
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
-  const settled = ask === undefined || ask.state === "open" ? undefined : askSettledState(ask);
+  const settled = ask === undefined ? undefined : askSettledState(ask);
   const sessionAuthor =
     session === undefined
       ? ask === undefined

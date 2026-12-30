@@ -666,7 +666,6 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
-/** The pane's head line stands over the column's top edge, so what it covers is not at the top. */
 export function headRoom(page: Page): Promise<number> {
   return page.evaluate(() => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');

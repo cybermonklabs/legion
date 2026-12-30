@@ -76,7 +76,7 @@ function DoneAskCard({
   if (thread.isPending || (issueKey !== undefined && !issue.isFetched)) {
     return <LoadingSkeleton label={WORDS.loadingAsk} />;
   }
-  if (thread.isError) {
+  if (thread.isLoadingError) {
     return (
       <p className={`text-sm ${dangerText}`}>
         {WORDS.askFailed} {thread.error.message}
@@ -296,13 +296,21 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
   };
 }
 
+function DoneTail({ answered }: { answered: AnsweredAsk }): ReactNode {
+  return (
+    <>
+      <DoneActLine answered={answered} change={false} className="mt-3" />
+      <DoneRecord answered={answered} />
+    </>
+  );
+}
+
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const after = (
     <div className="px-4 pb-4 max-md:px-3">
-      <DoneActLine answered={answered} change={false} className="mt-3" />
-      <DoneRecord answered={answered} />
+      <DoneTail answered={answered} />
     </div>
   );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
@@ -336,12 +344,7 @@ export function AnsweredCard({
   const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  const record = (
-    <>
-      <DoneActLine answered={answered} change={false} className="mt-3" />
-      <DoneRecord answered={answered} />
-    </>
-  );
+  const record = <DoneTail answered={answered} />;
   return (
     <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
       {thread === undefined || changeOn ? (

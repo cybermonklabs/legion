@@ -6,7 +6,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { HandoffFields } from "../conversation/HandoffTurn";
 import { PaneFrame } from "../inbox/PaneDocument";
-import { PaneHead } from "../inbox/reading-view-slots";
+import { PaneCard } from "../inbox/ThreadPane";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { handoffTitle } from "./handoff-rows";
@@ -14,26 +14,27 @@ import { handoffTitle } from "./handoff-rows";
 export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode {
   const fieldsId = useId();
   return (
-    <PaneFrame
-      head={
-        <PaneHead key={handoff.id}>
-          <CopyRefButton
-            route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
-          />
-        </PaneHead>
-      }
-      label="Selected handoff"
-    >
-      <div data-issue-threads-handoff={handoff.id}>
-        <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`} data-inbox-thread-subject="">
-          {handoffTitle(handoff)}
-        </h2>
-        <p className={`mt-1 flex items-baseline gap-2 text-sm ${textMutedOnCanvas}`}>
-          <AgentName actor={handoff.author} className="font-semibold" inline />
-          <Timestamp at={handoff.created_at} />
-        </p>
-        <HandoffFields handoffId={handoff.id} id={fieldsId} />
-      </div>
+    <PaneFrame head={null} label="Selected handoff">
+      <PaneCard key={handoff.id}>
+        <div className="p-4" data-issue-threads-handoff={handoff.id}>
+          <div className="flex items-center justify-between gap-2">
+            <h2
+              className={`min-w-0 text-sm font-semibold ${textPrimaryOnCanvas}`}
+              data-inbox-thread-subject=""
+            >
+              {handoffTitle(handoff)}
+            </h2>
+            <CopyRefButton
+              route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
+            />
+          </div>
+          <p className={`mt-1 flex items-baseline gap-2 text-sm ${textMutedOnCanvas}`}>
+            <AgentName actor={handoff.author} className="font-semibold" inline />
+            <Timestamp at={handoff.created_at} />
+          </p>
+          <HandoffFields handoffId={handoff.id} id={fieldsId} />
+        </div>
+      </PaneCard>
     </PaneFrame>
   );
 }

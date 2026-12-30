@@ -124,7 +124,6 @@ async function openItem(page: Page, item: Item, path = "/"): Promise<Locator> {
 interface HeadReading {
   readonly body: number;
   readonly bottom: number;
-  /** The height of each line the head draws: its first line and, where the head takes two, its second. */
   readonly lines: number[];
   readonly top: number;
   readonly view: number;
@@ -161,8 +160,6 @@ async function readHead(view: Locator, card: Locator): Promise<HeadReading> {
   }, root);
 }
 
-/** Each line of an ask's head is no lower than the smallest control: a head of two lines can stand
- *  taller than a control while one of its lines is too low to hold the control drawn in it. */
 function expectLines(
   head: HeadReading,
   kind: Kind,
@@ -444,13 +441,8 @@ async function expectStill(
   }
 }
 
-/** How long the decision's row holds back its block's own wording: well past the document's own
- *  text, which the test stack answers in milliseconds, so the card draws before the wording lands,
- *  as it does on a slow line. Without its hold (`useBlockQuestionHeld`), the card draws the stored
- *  question and then the block's wording, and its options and state move by the difference. */
 const WORDING_HELD_MS = 1500;
 
-/** Holds back each read of a decision block's own wording (`/text?blocks=true`) by `WORDING_HELD_MS`. */
 async function holdBlockWording(page: Page): Promise<void> {
   await page.route(
     (url) =>

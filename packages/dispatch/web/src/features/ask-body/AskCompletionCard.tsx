@@ -627,12 +627,12 @@ export function AskCompletionCard({
   quoteRef,
   renderText = markdownText,
 }: AskCompletionCardProps): ReactNode {
-  if (ask.state === "resolved") {
-    if (ask.resolution === undefined) {
-      throw new Error("resolved ask is missing its resolution");
-    }
-    return (
-      <FramedAskHeaderContext.Provider value={framed}>
+  const record = (): ReactNode => {
+    if (ask.state === "resolved") {
+      if (ask.resolution === undefined) {
+        throw new Error("resolved ask is missing its resolution");
+      }
+      return (
         <ResolvedAsk
           agentNames={agentNames}
           approvalState={approvalState}
@@ -647,11 +647,9 @@ export function AskCompletionCard({
           quoteRef={quoteRef}
           renderText={renderText}
         />
-      </FramedAskHeaderContext.Provider>
-    );
-  }
-  return (
-    <FramedAskHeaderContext.Provider value={framed}>
+      );
+    }
+    return (
       <AnsweredAsk
         agentNames={agentNames}
         answers={answers}
@@ -670,6 +668,9 @@ export function AskCompletionCard({
         quoteRef={quoteRef}
         renderText={renderText}
       />
-    </FramedAskHeaderContext.Provider>
+    );
+  };
+  return (
+    <FramedAskHeaderContext.Provider value={framed}>{record()}</FramedAskHeaderContext.Provider>
   );
 }

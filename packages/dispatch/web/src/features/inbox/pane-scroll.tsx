@@ -26,8 +26,6 @@ export function usePaneScroll(): PaneScroll | null {
 
 export const PANE_FILL = "flex min-h-0 flex-1 flex-col";
 
-export const PANE_CARD_COLUMN = PANE_FILL;
-
 const CARD_SCROLLER_CORNERS =
   "rounded-t-[calc(var(--radius-lg)-1px)] [&:has(+[data-held-foot-slot]:empty)]:rounded-b-[calc(var(--radius-lg)-1px)]";
 const CARD_FOOT_CORNERS = "[&>*]:rounded-b-[calc(var(--radius-lg)-1px)]";

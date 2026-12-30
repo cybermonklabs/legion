@@ -49,15 +49,14 @@ export function PaneItemHead({
   const [line, setLine] = useState<HTMLDivElement | null>(null);
   const [wide, setWide] = useState(false);
   useLayoutEffect(() => {
-    const fits = line === null ? undefined : holdsOneLine(line);
-    if (fits !== undefined) setWide(fits);
-  });
-  useLayoutEffect(() => {
-    if (line === null || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    if (line === null) return;
+    const measure = () => {
       const fits = holdsOneLine(line);
       if (fits !== undefined) setWide(fits);
-    });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
     observer.observe(line);
     return () => observer.disconnect();
   }, [line]);

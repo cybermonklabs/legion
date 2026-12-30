@@ -48,7 +48,7 @@ export function QueryError({
       ) : (
         <p className={`break-words whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
-      {onRetry === undefined && children === undefined ? null : (
+      {onRetry === undefined && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
           {onRetry === undefined ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
