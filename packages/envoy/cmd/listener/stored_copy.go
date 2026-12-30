@@ -33,10 +33,12 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	authorization            *mailAuthorization
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
+	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
 	}
@@ -55,30 +57,39 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
+	own := s.sent(held)
 	switch {
-	case s.mayRead(held):
-		return held
+	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
+		return s.authorization.envelope(held)
+	case own && sameMessage(held, asked):
+		return s.authorization.envelope(storedAs(asked, held))
 	case s.readsKeyTaken:
-		return contracts.Envelope{
-			EventID:      held.EventID,
-			Topic:        held.Topic,
-			DedupeKey:    held.DedupeKey,
-			IssuedAt:     held.IssuedAt,
-			ExpiresAt:    held.ExpiresAt,
-			KeptAt:       held.KeptAt,
-			ExpectsReply: held.ExpectsReply,
-		}
-	default:
-		return asked
+		return storedAs(contracts.Envelope{Topic: asked.Topic, DedupeKey: held.DedupeKey}, held)
 	}
+	return s.authorization.envelope(asked)
 }
 
-func (s requestSender) mayRead(held contracts.Envelope) bool {
-	if held.EventID == s.eventID {
-		return true
-	}
+func storedAs(item, held contracts.Envelope) contracts.Envelope {
+	item.EventID, item.IssuedAt, item.ExpiresAt, item.KeptAt, item.ExpectsReply = held.EventID, held.IssuedAt, held.ExpiresAt, held.KeptAt, held.ExpectsReply
+	return item
+}
+
+func (s requestSender) sent(held contracts.Envelope) bool {
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
+}
+
+func sameMessage(held, asked contracts.Envelope) bool {
+	return sameTopic(held.Topic, asked.Topic) && held.PayloadSummary == asked.PayloadSummary && held.Payload == asked.Payload
+}
+
+func sameTopic(held, asked string) bool {
+	if held == asked {
+		return true
+	}
+	role, isRole := roleframe.RoleOfTopic(held)
+	other, _ := roleframe.RoleOfTopic(asked)
+	return isRole && role == other
 }
 
 func publishHeld(ctx context.Context, reader copyReader, subject string, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
