@@ -183,6 +183,8 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 
 func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	t.Parallel()
+	t.Run("provider requests", testLegacyPodReleaseStopsBeforeANewProviderSend)
+	t.Run("shared mint", testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds)
 	const (
 		issuer = "https://central.issuer.example"
 		roster = "engineering@example.com"
@@ -273,7 +275,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	}
 }
 
-func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
+func testLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	t.Parallel()
 	const (
 		issuer  = "https://central.issuer.example"
@@ -373,7 +375,7 @@ func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	}
 }
 
-func TestOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
+func testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
 	t.Parallel()
 	const name = "APP_KEY"
 	start := time.Now()
