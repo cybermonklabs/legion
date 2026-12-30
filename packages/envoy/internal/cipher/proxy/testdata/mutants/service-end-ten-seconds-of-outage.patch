@@ -1,0 +1,15 @@
+# service-end-ten-seconds-of-outage: a call ends when its grant could not be read for ten seconds
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_fails
+
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -77,7 +77,7 @@
+ // lostContactLimit is how long after the start of its last good reading a call is ended while its
+ // grant cannot be read, so that with watchCloseBound no call outlives that start by more than ten
+ // minutes. A database failover takes far less, and cuts nothing.
+-const lostContactLimit = 9*time.Minute + 59*time.Second
++const lostContactLimit = 9 * time.Second
+ 
+ // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
+ // generation of a grant on each pod, and the policy version that says whether what a pod holds was

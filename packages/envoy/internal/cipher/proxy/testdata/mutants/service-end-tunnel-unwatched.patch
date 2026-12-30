@@ -1,0 +1,16 @@
+# service-end-tunnel-unwatched: nothing ends an open tunnel when its grant ends
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_answers
+# must fail: TestACallThatHasNoAnswerYetIsRefusedWhenItsGrantEnds/a_tunnel
+
+--- a/packages/envoy/internal/cipher/proxy/connect.go
++++ b/packages/envoy/internal/cipher/proxy/connect.go
+@@ -226,7 +226,7 @@
+ 	defer stop(nil)
+ 	tunnel := &tunnelCut{}
+ 	joined := s.watchCarried(info.grant, admitted, admitted, &carriedCall{
+-		info: info, r: r, id: answerOf(w).ID(), message: cutMessage,
++		cut: true, info: info, r: r, id: answerOf(w).ID(), message: cutMessage,
+ 		end: func(why *cutCall) { stop(why); tunnel.end() },
+ 	})
+ 	opened := false
