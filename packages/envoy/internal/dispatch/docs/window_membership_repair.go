@@ -253,9 +253,6 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 			}
 		}
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
-		return false, err
-	}
 	return settle()
 }
 
