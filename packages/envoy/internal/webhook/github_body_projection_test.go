@@ -174,8 +174,11 @@ func TestTheRouteProjectsABranchPushWithoutChangingRawCommits(t *testing.T) {
 		"pushed_at":1700000000,"url":"unused"},"sender":{"login":"octocat","id":123}}`)
 	publisher := &bodyPublisher{}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-	if rec := serveSigned(handler, "push", uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 2 {
-		t.Fatalf("status = %d %q, published %d envelopes, want 200, the push's envelope and its body copy", rec.Code, rec.Body.String(), len(publisher.published))
+	if rec := serveSigned(handler, "push", uuid.NewString(), raw, "", ""); rec.Code != http.StatusOK || len(publisher.published) != 3 {
+		t.Fatalf("status = %d %q, published %d envelopes, want 200 and the push, cache notification and body copy", rec.Code, rec.Body.String(), len(publisher.published))
+	}
+	if got := publisher.published[2].Topic; got != "notifications.github.acme.widgets.body" {
+		t.Fatalf("last topic = %s, want the body copy", got)
 	}
 	item := publisher.published[0]
 	fields := bodyObject(t, []byte(item.GithubBody))

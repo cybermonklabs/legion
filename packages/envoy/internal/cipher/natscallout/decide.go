@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -30,14 +31,15 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
 // connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
-// refused.
+// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
+// (sessionlist.Store.Hold); without either such a session is refused.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects   func(account, issuer string) ([]string, bool)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
+	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Now              func() time.Time
 	Clock            clock.Clock
@@ -94,7 +96,7 @@ const (
 	credentialNone       = "none"
 )
 
-// Refusal is why a connection is refused. Session is set where the session's stored path refuses it,
+// Refusal is why a connection is refused. Session is set where the session's stored path or list refuses it,
 // and names the session for the log alone.
 type Refusal struct {
 	Label, Reason string
@@ -142,6 +144,7 @@ const (
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
+	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 )
 
@@ -167,6 +170,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+	case config.NATSBrokerWake:
+		return natsgrant.BrokerWake()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -257,48 +262,60 @@ func operatorNotHeldReason(user string) string {
 	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
 }
 
-func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
-	phase, err := deps.Hold.phase(ctx)
-	held := err == nil && phase == natsgrant.OperatorPhaseHeld
+func operatorDecision(entry config.NATSService, user string, layout natslayout.Layout, phase natsgrant.OperatorPhase) (decision Decision, admitted bool, err error) {
+	held := phase == natsgrant.OperatorPhaseHeld
 	var grant natsgrant.Permissions
 	var account string
 	switch user {
 	case natscred.ServiceUser:
-		switch {
-		case err != nil:
-			phase = natsgrant.OperatorPhaseReleased
-		case held && layout.Step != natslayout.StepNone:
+		if held && layout.Step != natslayout.StepNone {
 			phase = natsgrant.OperatorPhasePrepare
 		}
 		grant = natsgrant.Operator(phase)
 		if held && layout.Step == natslayout.StepNone {
 			rows, err := globalSourceRows()
 			if err != nil {
-				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+				return Decision{}, false, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
 			}
 			grant = withPublish(grant, rows)
 		}
 		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 	case natscred.HoldCensusUser:
 		if !held {
-			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+			return Decision{}, false, nil
 		}
 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
 	default:
 		store, declared := storeAccountOf(layout, user)
 		if !held || !declared {
-			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+			return Decision{}, false, nil
 		}
 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {
+		return Decision{}, false, err
+	}
+	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Account: account}, true, nil
+}
+
+func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
+	phase, holdErr := deps.Hold.phase(ctx)
+	if holdErr != nil {
+		phase = natsgrant.OperatorPhaseReleased
+	}
+	decision, admitted, err := operatorDecision(entry, user, layout, phase)
+	if err != nil {
 		return Decision{}, err
+	}
+	if !admitted {
+		return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
 	}
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
+	decision.Expires = expiry
+	return decision, nil
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
@@ -312,9 +329,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
-// deadline once more after that read, and again after its path is read, the last step of its decision
-// that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
-// the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// deadline after each later step of its decision that can wait: that read, the read of its path, and
+// on sessionpath.Native the store of its list (answerDeadline). An answer that ran out in one of them
+// admits nobody, since the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
 // account the layout step of req's server gives its occupant (requestLayout).
@@ -325,20 +342,14 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	}
 	switch credentialKind(req) {
 	case credentialSession:
-		decision, err := decideSession(ctx, deps, req)
-		if err != nil {
-			return Decision{}, err
-		}
-		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
-		return decision, nil
+		return decideSession(ctx, deps, req, layout)
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
-		decision, err := decideClickHouse(deps, req)
+		decision, err := decideClickHouse(deps, req, layout)
 		if err != nil {
 			return Decision{}, err
 		}
-		decision.Account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})
 		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
@@ -346,7 +357,12 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 
-func decideClickHouse(deps Deps, req Request) (Decision, error) {
+func clickHouseDecision(userKey string, layout natslayout.Layout) Decision {
+	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(),
+		Account: layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})}
+}
+
+func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decision, error) {
 	if deps.ClickHouseIssuer == "" {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 	}
@@ -374,12 +390,13 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
-	labels, err := deps.labels(record{"service", natscred.ClickHouseUser})
+	labels, err := deps.labels(clickHouseRecord)
 	if err != nil {
 		return Decision{}, err
 	}
-	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Expires: expires,
-		Labels: labels}, nil
+	decision := clickHouseDecision(user.Subject, layout)
+	decision.Expires, decision.Labels = expires, labels
+	return decision, nil
 }
 
 func guard(account string, d Decision) *Refusal {
@@ -417,7 +434,16 @@ func parseSessionLife(value string) time.Duration {
 	return life
 }
 
-func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
+func sessionDecision(session string, layout natslayout.Layout) (Decision, error) {
+	grant, err := natsgrant.Session(session)
+	if err != nil {
+		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+	}
+	return Decision{Name: sessionNamePrefix + session, Grant: grant,
+		Account: layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})}, nil
+}
+
+func decideSession(ctx context.Context, deps Deps, req Request, layout natslayout.Layout) (Decision, error) {
 	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
@@ -454,9 +480,9 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if answer.ExpiresAt <= 0 {
 		return Decision{}, refuse(labelNoExpiry, "token names no expiry")
 	}
-	grant, err := natsgrant.Session(caller.Session)
+	decision, err := sessionDecision(caller.Session, layout)
 	if err != nil {
-		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+		return Decision{}, err
 	}
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
@@ -478,7 +504,8 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if longest := now.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
-	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
+	decision.Expires = expires
+	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -546,7 +573,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
-	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
+	records := serviceRecords(caller.Account.Address, caller.Pod)
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 		if err != nil {
@@ -559,21 +586,18 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
+	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
 	if err != nil {
 		return Decision{}, err
 	}
-	decision.Owner, decision.Families, decision.Labels = ownerOf(*entry), familiesOf(entry.Kind), labels
-	return decision, nil
+	decision := serviceDecision(*entry, req.User, grant, layout)
+	decision.Expires, decision.Labels = caller.Expiry, labels
+	return outsideTheHold(ctx, deps, decision)
 }
 
-func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService, req Request, layout natslayout.Layout, caller identity.Caller) (Decision, error) {
-	grant, err := entryGrant(deps, entry, caller.Issuer, req.ClientName)
-	if err != nil {
-		return Decision{}, err
-	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry,
-		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
+func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind),
+		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})}
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
