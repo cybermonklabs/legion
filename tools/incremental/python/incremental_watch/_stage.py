@@ -1323,7 +1323,7 @@ def _drop_listed(seen: Seen, outs: tuple[str, ...]) -> None:
 
 def _is_declared(folder: str) -> bool:
     while folder and folder not in _dirs:
-        folder = _folder(folder)
+        folder = folder.rpartition("/")[0]
     return bool(folder)
 
 
