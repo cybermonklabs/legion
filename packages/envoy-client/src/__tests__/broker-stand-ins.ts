@@ -132,6 +132,7 @@ export function natsBrokerStandIns(prefix: string) {
     const minted: Minted[] = [];
     const state = {
       down: false,
+      held: false,
       unregistered: false,
       minted,
       revoked: new Set<string>(),
@@ -164,6 +165,16 @@ export function natsBrokerStandIns(prefix: string) {
         }
         state.trades += 1;
         if (state.down) return new Response("the broker is away", { status: 503 });
+        if (state.held) {
+          return Response.json(
+            {
+              error: "membership_held",
+              error_description:
+                "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again",
+            },
+            { status: 400 }
+          );
+        }
         if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
         let header: { readonly jwk: JsonWebKey };
         try {
