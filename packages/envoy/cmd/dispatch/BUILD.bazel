@@ -498,7 +498,10 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         args = ["-test.parallel=1"],
-        cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
+        cases = [
+            "TestMigrateExitsNonZeroWhenARequiredPassFails",
+            "TestSettingsReachTheirReaders",
+        ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
             size = "medium",
