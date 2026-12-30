@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +31,7 @@ func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
+	leases, err := callers.ForAll(fmt.Sprintf("the search upkeep a test starts after %d other callers", len(callers.Reserved())))
 	if err != nil {
 		t.Fatal(err)
 	}

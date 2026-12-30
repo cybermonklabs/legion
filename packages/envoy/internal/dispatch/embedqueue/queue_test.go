@@ -1019,7 +1019,7 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 	}
 	var dead bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select dead from embeddings where kind = 'issue' and id = 'POIS-4'`,
+		`select dead from embedding_queue where kind = 'issue' and id = 'POIS-4'`,
 	).Scan(&dead); err != nil {
 		t.Fatalf("read POIS-4: %v", err)
 	}
