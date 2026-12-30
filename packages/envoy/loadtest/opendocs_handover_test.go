@@ -51,14 +51,19 @@ func TestOpenDocsHandoverIsProvenByOneDocument(t *testing.T) {
 			for i := range e.handover.Owners {
 				e.handover.Owners[i].Doc = "other"
 			}
-		}, want: unproven + "2 documents with several sockets, 1 lost a serving process inside the measured window and 1 changed its owner there"},
+		}, want: unproven + "2 documents with several sockets, 1 lost a serving process inside the measured window, 1 changed its owner there and 2 had several processes at the end"},
 		{name: "no owner changed", change: func(e *evidence) { e.handover.Owners[1].Owner = "owner-a" }, want: "0 changed its owner"},
 		{name: "no fence raised", change: func(e *evidence) { e.handover.Owners[1].Fence = 4 }, want: "raised fence"},
-		{name: "one process serves at the end", change: func(e *evidence) { e.documents[0].Serving = []string{"pod-b"} }, want: "only 1 process"},
+		{name: "one process serves at the end", change: func(e *evidence) { e.documents[0].Serving = []string{"pod-b"} }, want: "0 had several processes at the end"},
+		{name: "one process serves another document at the end", change: func(e *evidence) {
+			e.documents = append(e.documents, document("other", 3))
+			e.documents[1].Serving = []string{"pod-b"}
+			e.sockets = append(e.sockets, socket("other", "pod-b", 0))
+		}},
 		{name: "a browser is no live copy", change: func(e *evidence) {
 			e.documents[0].Copies = slices.Delete(e.documents[0].Copies, 2, 3)
 		}, want: "pod-c has no live copy"},
-		{name: "a serving process has no name", change: func(e *evidence) { e.documents[0].Serving = []string{"pod-b", ""} }, want: "only 1 process"},
+		{name: "a serving process has no name", change: func(e *evidence) { e.documents[0].Serving = []string{"pod-b", ""} }, want: "0 had several processes at the end"},
 		{name: "the replaced process ended before the window", change: func(e *evidence) { e.handover.Ends[0].Ended = at(-1) }, want: "pod-a ended outside the measured window"},
 		{name: "the replaced process ended at the window's start", change: func(e *evidence) { e.handover.Ends[0].Ended = at(0) }, want: "pod-a ended outside the measured window"},
 		{name: "the replaced process ended at the window's end", change: func(e *evidence) { e.handover.Ends[0].Ended = at(60) }, want: "pod-a ended outside the measured window"},

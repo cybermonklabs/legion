@@ -140,6 +140,7 @@ type editorConn struct {
 	sent       []sentUpdate
 	cursors    map[*editorConn]int
 	uncleanEnd bool
+	closeCode  int
 }
 
 type ackWait struct {
@@ -225,6 +226,7 @@ func (c *editorConn) read() {
 				var ce *gws.CloseError
 				if errors.As(err, &ce) {
 					reason = strconv.Itoa(ce.Code)
+					c.closeCode = ce.Code
 				}
 				c.uncleanEnd = ce == nil || ce.Code == gws.CloseAbnormalClosure
 				c.stats.add(func(s *editorStats) { s.closes[reason]++ })

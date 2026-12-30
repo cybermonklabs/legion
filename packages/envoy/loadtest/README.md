@@ -542,6 +542,7 @@ Three measures go with `open-docs`:
   Each edit types a text of its own, and the sockets of a document spread over the Dispatch pods.
   At the end, while its pages are still open, the drive reads the copy that each serving process holds, through one more socket to that process, and the document's updates from PostgreSQL.
   Each acknowledged marker must be once in the stored text and in each copy, and all state vectors must be equal; a process that served a page and could not be read fails the run.
+  A copy that lacked an edit counts until it is read again, also when its last page has left.
   The run uses the image of its commit as production runs it.
   `loadgen open-docs -recount` counts again from the files of an earlier run; as its control, delete one acknowledged marker from a copy of `stored-text.jsonl`, and the recount names it.
   A roll lowers single readings of the open documents, so a marker run reports their lowest share and does not fail on it.

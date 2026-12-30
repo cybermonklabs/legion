@@ -48,16 +48,20 @@ func (dr *openDocsDrive) collectMarkers(ctx context.Context, sockets []*openDocs
 	g.SetLimit(openDocsSeedWorkers)
 	for d := range dr.docs {
 		g.Go(func() error {
-			var unread map[string]string
+			var before openDocsMarkersDocument
 			for {
-				document, err := dr.readCopies(gctx, d, sockets, unread)
+				document, err := dr.readCopies(gctx, d, sockets, before)
 				if err == nil && len(openDocsCopyFaults(document, dr.markers.nonce)) == 0 ||
 					!time.Now().Before(deadline) || !sleepUntil(gctx, time.Now().Add(openDocsMarkersPoll)) {
 					file.Documents[d] = document
 					return err
 				}
 				if err == nil {
-					unread = document.Unread
+					before = document
+					continue
+				}
+				for _, process := range document.Serving {
+					before.notRead(process, err)
 				}
 			}
 		})
@@ -68,10 +72,11 @@ func (dr *openDocsDrive) collectMarkers(ctx context.Context, sockets []*openDocs
 	return file, nil
 }
 
-func (dr *openDocsDrive) readCopies(ctx context.Context, d int, sockets []*openDocsDriveSocket, unread map[string]string) (openDocsMarkersDocument, error) {
+func (dr *openDocsDrive) readCopies(ctx context.Context, d int, sockets []*openDocsDriveSocket, before openDocsMarkersDocument) (openDocsMarkersDocument, error) {
 	document := dr.markers.document(d, dr.docs[d].id)
 	document.Sockets = dr.docs[d].sockets
-	document.Serving = openDocsServing(d, sockets, unread)
+	faulty := openDocsFaultyCopies(before, dr.markers.nonce)
+	document.Serving = openDocsServing(d, sockets, before.Unread, faulty)
 	at := time.Now()
 	stored, err := dr.stored(ctx, document.ID)
 	if err != nil {
@@ -83,22 +88,29 @@ func (dr *openDocsDrive) readCopies(ctx context.Context, d int, sockets []*openD
 			StateVector: openDocsStateVector(doc), Markers: openDocsMarkersIn(openDocsText(doc), dr.markers.nonce),
 		})
 	}
+	keep := func(read func(openDocsMarkerCopy) bool) bool {
+		i := slices.IndexFunc(faulty, read)
+		if i >= 0 {
+			document.Copies = append(document.Copies, faulty[i])
+		}
+		return i >= 0
+	}
 	add("stored", "", at, stored)
 	for _, process := range document.Serving {
 		at := time.Now()
 		base, live, err := dr.liveCopy(ctx, d, process, sockets)
-		if err != nil {
-			if document.Unread == nil {
-				document.Unread = map[string]string{}
-			}
-			document.Unread[process] = err.Error()
-			continue
+		switch {
+		case err == nil:
+			add("live "+base, process, at, live)
+		case errors.Is(err, errOpenDocsPageLeft) && keep(func(c openDocsMarkerCopy) bool { return c.live() && c.Process == process }):
+		default:
+			document.notRead(process, err)
 		}
-		add("live "+base, process, at, live)
 	}
 	for _, s := range sockets {
 		c := s.page(d)
 		if c == nil {
+			keep(func(c openDocsMarkerCopy) bool { return c.Source == "socket "+s.login })
 			continue
 		}
 		if why := c.ahead(); why != "" {
@@ -111,6 +123,13 @@ func (dr *openDocsDrive) readCopies(ctx context.Context, d int, sockets []*openD
 		add("socket "+s.login, c.process, time.Now(), c.ydoc)
 	}
 	return document, nil
+}
+
+func (doc *openDocsMarkersDocument) notRead(process string, why error) {
+	if doc.Unread == nil {
+		doc.Unread = map[string]string{}
+	}
+	doc.Unread[process] = why.Error()
 }
 
 func (c *editorConn) ahead() string {
@@ -130,8 +149,13 @@ func (s *openDocsDriveSocket) page(d int) *editorConn {
 	return nil
 }
 
-func openDocsServing(d int, sockets []*openDocsDriveSocket, unread map[string]string) []string {
+func openDocsServing(d int, sockets []*openDocsDriveSocket, unread map[string]string, faulty []openDocsMarkerCopy) []string {
 	serving := slices.AppendSeq([]string{}, maps.Keys(unread))
+	for _, c := range faulty {
+		if c.live() {
+			serving = append(serving, c.Process)
+		}
+	}
 	for _, s := range sockets {
 		if c := s.page(d); c != nil {
 			serving = append(serving, c.process)
@@ -141,6 +165,8 @@ func openDocsServing(d int, sockets []*openDocsDriveSocket, unread map[string]st
 	return slices.Compact(serving)
 }
 
+var errOpenDocsPageLeft = errors.New("its last page of the document left before its copy was read")
+
 func (dr *openDocsDrive) liveCopy(ctx context.Context, d int, process string, sockets []*openDocsDriveSocket) (base string, live *crdt.Doc, err error) {
 	var page *editorConn
 	at := slices.IndexFunc(sockets, func(s *openDocsDriveSocket) bool {
@@ -148,7 +174,7 @@ func (dr *openDocsDrive) liveCopy(ctx context.Context, d int, process string, so
 		return page != nil && page.process == process
 	})
 	if at < 0 {
-		return "", nil, errors.New("its last page of the document left before its copy was read")
+		return "", nil, errOpenDocsPageLeft
 	}
 	base = dr.targets.base(process)
 	reader, err := sockets[at].dial(ctx, base, &editorDoc{artifactID: dr.docs[d].id}, newEditorStats())
@@ -197,13 +223,27 @@ func openDocsCopyFaults(doc openDocsMarkersDocument, nonce int64) []string {
 		faults = append(faults, fmt.Sprintf("document %s: the state vectors of %s differ from that of %s", doc.ID, strings.Join(sources, ", "), doc.Copies[0].Source))
 	}
 	for _, c := range doc.Copies {
-		faults = append(faults, openDocsCountFaults(doc, nonce, "the copy "+c.Source, c.Markers, func(marker int64) bool {
-			acknowledged, err := time.Parse(time.RFC3339Nano, doc.AcknowledgedAt[marker])
-			read, readErr := time.Parse(time.RFC3339Nano, c.ReadAt)
-			return err != nil || readErr != nil || acknowledged.Before(read)
-		})...)
+		faults = append(faults, openDocsCopyCountFaults(doc, nonce, c)...)
 	}
 	return faults
+}
+
+func openDocsCopyCountFaults(doc openDocsMarkersDocument, nonce int64, c openDocsMarkerCopy) []string {
+	return openDocsCountFaults(doc, nonce, "the copy "+c.Source, c.Markers, func(marker int64) bool {
+		acknowledged, err := time.Parse(time.RFC3339Nano, doc.AcknowledgedAt[marker])
+		read, readErr := time.Parse(time.RFC3339Nano, c.ReadAt)
+		return err != nil || readErr != nil || acknowledged.Before(read)
+	})
+}
+
+func openDocsFaultyCopies(doc openDocsMarkersDocument, nonce int64) []openDocsMarkerCopy {
+	var faulty []openDocsMarkerCopy
+	for _, c := range doc.Copies {
+		if !maps.Equal(c.StateVector, doc.Copies[0].StateVector) || len(openDocsCopyCountFaults(doc, nonce, c)) > 0 {
+			faulty = append(faulty, c)
+		}
+	}
+	return faulty
 }
 
 func openDocsLiveFaults(doc openDocsMarkersDocument) []string {

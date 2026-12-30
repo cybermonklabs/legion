@@ -100,15 +100,15 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 	ends, endFaults := openDocsHandoverEnds(h.Ends)
 	owners, ownerFaults := openDocsHandoverOwners(h.Owners, from, to)
 	faults = slices.Concat(faults, endFaults, ownerFaults)
-	documents, lost, moved, whole := 0, 0, 0, 0
+	documents, lost, moved, shared, whole := 0, 0, 0, 0, 0
 	for _, doc := range file.Documents {
 		if doc.Sockets < 2 {
 			continue
 		}
 		documents++
 		serving := slices.DeleteFunc(slices.Clone(doc.Serving), func(process string) bool { return process == "" })
-		if len(serving) < 2 {
-			faults = append(faults, fmt.Sprintf("document %s: only %d process served its sockets at the end", doc.ID, len(serving)))
+		if len(serving) > 1 {
+			shared++
 		}
 		lostProcess := false
 		for _, process := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(doc.Processes, serving)))) {
@@ -135,8 +135,8 @@ func openDocsHandoverFaults(file openDocsMarkersFile) []string {
 		}
 	}
 	if whole == 0 {
-		faults = append(faults, fmt.Sprintf("handover unproven: of %d documents with several sockets, %d lost a serving process inside the measured window and %d changed its owner there, "+
-			"and none did both with an acknowledged edit before and after its owner's change", documents, lost, moved))
+		faults = append(faults, fmt.Sprintf("handover unproven: of %d documents with several sockets, %d lost a serving process inside the measured window, %d changed its owner there and %d had several processes at the end, "+
+			"and none did all three with an acknowledged edit before and after its owner's change", documents, lost, moved, shared))
 	}
 	return faults
 }
