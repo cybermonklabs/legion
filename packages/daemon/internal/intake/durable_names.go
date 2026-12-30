@@ -436,7 +436,7 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 type durableServer struct{ d *durableNames }
 
 func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	open, err := d.generation(physical)
+	open, err := d.on(ctx, physical)
 	if err != nil {
 		return nil, err
 	}
