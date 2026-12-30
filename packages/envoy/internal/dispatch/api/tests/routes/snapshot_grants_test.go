@@ -193,6 +193,92 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	}
 }
 
+func swapTheProjectsOfTheReader(t *testing.T, rig *testserver.PrivateProjectRig) {
+	t.Helper()
+	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+	apitest.AccessWrite(t, rig.Database, "open "+apitest.BrokerTestProject+" to the reader", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.BrokerTestProject, model.ProjectPublic,
+			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+		return err
+	})
+}
+
+func askTheReader(t *testing.T, rig *testserver.PrivateProjectRig, issue string) string {
+	t.Helper()
+	asked := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
+		"question": "Which way?", "asked_of": apitest.SnapshotReader, "actor": apitest.SessionActor(),
+	})
+	apitest.RequireTaken(t, "ask the reader", asked, http.StatusCreated)
+	return apitest.DecodeBody[model.Ask](t, asked).ID
+}
+
+func readAsTheReader(t *testing.T, rig *testserver.PrivateProjectRig, path string) string {
+	t.Helper()
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
+	return response.Body.String()
+}
+
+func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/inbox", "/api/v2/asks?include=thread"} {
+		for _, change := range []struct {
+			name         string
+			betweenTries bool
+		}{
+			{"the grants change after the request's own read of them", false},
+			{"the grants change between two tries of a read whose route look-up is refused", true},
+		} {
+			t.Run(path+"/"+change.name, func(t *testing.T) {
+				t.Parallel()
+				var rig *testserver.PrivateProjectRig
+				swap := func() { swapTheProjectsOfTheReader(t, rig) }
+				gate, firstTry := &apitest.AfterTheViewerRead{Act: swap}, &testserver.HeldSnapshot{Act: swap}
+				if change.betweenTries {
+					rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+						Tracer: firstTry, EnvoyURL: testserver.RosterListenerURL(t, &apitest.FakeRoster{}),
+					})
+				} else {
+					rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: gate})
+				}
+				apitest.SeedSnapshotReader(t, rig.Database)
+				parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the change", nil)
+				hidden := rig.Issue(t, apitest.PrivateTestProject, "Other issue of the change", nil)
+				reopened := "Dispatch reopened " + parent + " because "
+				apitest.SeedExec(t, rig.Database, "the status comment in the ask's thread",
+					`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
+					parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is open.", askTheReader(t, rig, parent))
+				if change.betweenTries {
+					apitest.RequireTaken(t, "route the other issue",
+						rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+hidden, map[string]string{"route": "role:sre"}), http.StatusOK)
+					askTheReader(t, rig, hidden)
+					apitest.SeedExec(t, rig.Database, "a stored listener answer that cannot be read",
+						`alter table route_roster rename to route_roster_unreadable`)
+				}
+				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				before := gate.Reads.Load()
+				gate.Armed.Store(!change.betweenTries)
+				firstTry.Armed.Store(change.betweenTries)
+				answer := readAsTheReader(t, rig, path)
+				if gate.Armed.Load() || firstTry.Armed.Load() {
+					t.Fatalf("%s: the grants did not change", path)
+				}
+				if want := reopened + "an issue is open."; !strings.Contains(answer, want) {
+					t.Errorf("%s does not hold %q: %s", path, want, answer)
+				}
+				if strings.Contains(answer, hidden) {
+					t.Errorf("%s names %s, of a project the reader lost before its asks were chosen: %s", path, hidden, answer)
+				}
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				if reads := gate.Reads.Load() - before; !change.betweenTries && reads != 1 {
+					t.Errorf("%s read what its caller sees in %d statements of their own, want 1", path, reads)
+				}
+			})
+		}
+	}
+}
+
 func TestMyThreadsShowAStatusCommentByTheGrantsThatChoseTheirRows(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -211,36 +297,20 @@ func TestMyThreadsShowAStatusCommentByTheGrantsThatChoseTheirRows(t *testing.T) 
 			apitest.SeedSnapshotReader(t, rig.Database)
 			parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of the change", nil)
 			hidden := rig.Issue(t, apitest.PrivateTestProject, "Other issue of the change", nil)
-			asked := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{
-				"question": "Which way?", "asked_of": apitest.SnapshotReader, "actor": apitest.SessionActor(),
-			})
-			apitest.RequireTaken(t, "ask the reader", asked, http.StatusCreated)
+			ask := askTheReader(t, rig, parent)
 			root := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Is it moving?"}, "", ""), apitest.SnapshotReader))
 			apitest.RequireTaken(t, "the reader starts a thread", root, http.StatusCreated)
 			reopened := "Dispatch reopened " + parent + " because "
 			apitest.SeedExec(t, rig.Database, "the status comment in the ask's thread",
 				`insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)`,
-				parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is open.", apitest.DecodeBody[model.Ask](t, asked).ID)
+				parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is open.", ask)
 			apitest.SeedExec(t, rig.Database, "the status comment in the reader's thread",
 				`insert into comments (issue_key, author, body, reply_to) values ($1, $2::jsonb, $3, $4::uuid)`,
 				parent, core.ParentStatusRuleActorForTest, reopened+hidden+" is waiting.", apitest.DecodeBody[model.Comment](t, root).ID)
 			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
-			hook.Act = func() {
-				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
-				apitest.AccessWrite(t, rig.Database, "open "+apitest.BrokerTestProject+" to the reader", func(tx pgx.Tx) error {
-					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.BrokerTestProject, model.ProjectPublic,
-						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
-					return err
-				})
-			}
-			read := func() string {
-				t.Helper()
-				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, route.path, nil, "", ""), apitest.SnapshotReader))
-				apitest.RequireTaken(t, "read "+route.path, response, http.StatusOK)
-				return response.Body.String()
-			}
+			hook.Act = func() { swapTheProjectsOfTheReader(t, rig) }
 			hook.Armed.Store(true)
-			answer := read()
+			answer := readAsTheReader(t, rig, route.path)
 			if !hook.Ran.Load() {
 				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", route.path)
 			}
@@ -258,7 +328,7 @@ func TestMyThreadsShowAStatusCommentByTheGrantsThatChoseTheirRows(t *testing.T) 
 			}
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			before := hook.Reads.Load()
-			read()
+			readAsTheReader(t, rig, route.path)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			if reads := hook.Reads.Load() - before; reads != route.reads {
 				t.Errorf("%s read what its caller sees in %d statements of their own, want %d", route.path, reads, route.reads)
