@@ -279,6 +279,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, err
 		}
 		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
+		lines, err := privateCodeOwnerLines(ctx, database.Pool)
+		if err != nil {
+			return nil, err
+		}
+		logger.Printf("the private repositories' code owners files hold these numbers of lines: %v", lines)
 	}
 	if opts.ImageMigrated && rec.SearchSources == nil {
 		started, err := progress.done(ctx, copyStepMaps, "", 0)
