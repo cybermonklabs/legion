@@ -257,6 +257,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.cause, func(t *testing.T) {
+			t.Parallel()
 			listener := apitest.NewStoppedAgentListener(t)
 			listener.NotAnswering.Store(!r.answering)
 			listener.WritesFalse.Store(r.writesFalse)
