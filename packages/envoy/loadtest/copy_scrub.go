@@ -162,6 +162,9 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 	}
 	switch x := v.(type) {
 	case string:
+		if slices.Contains(kept.marks, path) {
+			return copyBranchMark(kept.seed, x)
+		}
 		for _, name := range []string{path, field} {
 			if out, ok := kept.value(name, x); ok {
 				return out
@@ -278,6 +281,7 @@ type copyKept struct {
 	fields map[string]copyKeptField
 	seed   uint64
 	paths  map[string]bool
+	marks  []string
 }
 
 func (k copyKept) value(field, s string) (string, bool) {
@@ -934,6 +938,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 			if value, ok := orig.(string); ok && (types[col].udtName == "json" || types[col].udtName == "jsonb") {
 				orig = []byte(value)
 			}
+			rowKept.marks = copyMarkedBranches(table, col, kind)
 			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)

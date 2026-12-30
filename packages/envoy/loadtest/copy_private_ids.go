@@ -460,7 +460,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
 	}
-	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
+	publicBranches, err := readPublicBranches(ctx, pool, tables, byTable, privateProjects)
 	if err != nil {
 		return nil, err
 	}
