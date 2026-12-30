@@ -28,6 +28,7 @@ var bindingMoveWindows = []string{
 	"holder-never-relayed",
 	"rebind-unseen-holder",
 	"started-after-gain",
+	"machine-move-unmarked",
 	"lease-without-binding",
 	"clustered-clock-skew",
 }

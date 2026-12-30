@@ -1138,7 +1138,7 @@ The `machine` count is an estimate in two classes of windows:
 The rate of these errors has not been measured; a reading states the `machine` count as an estimate.
 
 The `binding` count is an estimate, because no listener reads a record of which process last relayed a session: such a record would add a NATS write on the delivery path at each consumer's first relay.
-It is wrong in nine windows:
+It is wrong in ten windows:
 
 <!-- binding-move-windows:begin -->
 
@@ -1156,6 +1156,8 @@ It is wrong in nine windows:
   Where a lease decides which process receives, a holder that it never saw needs a lease record that the process never read, as when the bucket that holds it was lost, a process of this build whose NATS grant lacks that bucket, which no lease record names and whose subscription reads as this process's own earlier one, or a subscriber without a lease that bound and left between two of the reads that judge the bind.
 
 - `started-after-gain`: it misses a move where another process of the machine relayed the session and this process's relay of it starts only after the gain's pass, since only a relay that the gain starts is judged by the bind: the session was `unresponsive` when the relay loop listed the sessions, or this process's session cache did not hold it yet.
+
+- `machine-move-unmarked`: it counts a `binding` move where a `machine` move was due, for a session whose last relay ran in a process of another machine, when this process's first bind finds no holder and this process holds no `machine` mark of the session that still counts, as when its session cache first loaded the session with no previous entry, or when, after the mark was stamped, its take replaced another process's lease record or a bind that it did not finish read another holder.
 
 - `lease-without-binding`: it counts a false move for a session where another process took the lease and never bound, as while its NATS grant refuses it the durable or the durable fails it (`cmd/listener/README.md`, "A holder that cannot use the durable"), and this process, which had relayed the session, took the lease back; the lease record does not tell a process that never bound from one that released its binding.
 
@@ -1674,7 +1676,7 @@ It forgets what it last found:
 
 - when it binds again, unless the bind finds no other holder (branch `same`);
 
-- when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest two to three consumer sweep intervals after that end, on a timer of the process's own (`startEndedSessionPrune`), which runs also where this listener makes no delete or holds no lease and leaves a session whose delete is in the batch under way to its next pass.
+- when the session's record ends, except for its own delete of the consumer and the repair after that delete, and at the latest two to three consumer sweep intervals after that end, on a timer of the process's own (`startEndedSessionPrune`), which runs also where this listener makes no delete or holds no lease and leaves a session whose delete is under way, or waits in a batch of deletes tried again, to its next pass.
 
 Each relay keeps its own creates and the `consumer_recreated` records that it owes (`relayLooks`).
 It writes those records at its next start or its end, also where the session's next relay has begun by then, so a record has the boundary of the relay that owed it.
@@ -1868,10 +1870,10 @@ So a `run_replaced` can come before its relay's `relay_start`, and a relay that 
 A relay end's `cause` is the one whose decision the run recorded first: the run's own lookup of its session, or a stop of the run by the relay loop or by the listener's stop, so a stop that comes after that decision records nothing and does not change it.
 A run that replaces one whose end was decided for a cause that ends its relay, as a registration of a new epoch heard after that decision does, starts a relay of its own, which writes `relay_start` rather than `run_replaced`.
 
-A bind's branch is `holder` where the bind's read of the durable or of the lease found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
+A bind's branch is `holder` where the bind's read of the durable, or of the lease at a bind that is not the process's first, found another process holding the binding, otherwise `same` where this process held the binding before, and otherwise `none`, a first bind that found no holder.
 The `binding` series and the record take the same judgment.
 The holder fields are what the durable's info answer says: that it is push-bound, its deliver subject and the durable's creation time.
-Where only the lease record named the other holder, they are that lease record's: its deliver subject, and that the durable was not push-bound, with no creation time.
+Where only the lease record named the other holder, at a bind that is not the process's first, they are that lease record's: its deliver subject, and that the durable was not push-bound, with no creation time.
 `read_at` is then the time the server stamped on this process's own lease record, which replaced it.
 The answer names no process, so the record names no holder process: a reader matches the evidence to a process by its own knowledge, such as the `deliver_subject` another process's bind record names.
 
