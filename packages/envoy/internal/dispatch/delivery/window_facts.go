@@ -993,7 +993,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
-		left join merge_window_repositories w on w.repo = f.repo
+		left join merge_window_repositories w on w.repo = $1
 		cross join ci_lane_serving mode
 		left join window_ci_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha

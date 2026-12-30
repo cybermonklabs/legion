@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge window's read of the open pull requests finds the repository's row by the repository it reads, not through each pull request's window facts. Before, PostgreSQL 18.6 read the window facts of all open pull requests again for each one. In the merge window's 30-second verdict test with no column statistics and 57 open pull requests, the read handled 9,576 more rows on PostgreSQL 18.6 than on PostgreSQL 18.7, and the test failed. Now the read handles 9,576 fewer rows on PostgreSQL 18.6 in that test, and the test passes on both versions.
+time: 2026-12-30T16:39:13Z
+custom:
+  Issue: INFRA-7964
