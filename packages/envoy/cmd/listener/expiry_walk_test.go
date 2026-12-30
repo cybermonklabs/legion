@@ -364,6 +364,16 @@ func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
 	})
 }
 
+func (r *expiryRig) awaitAnswerJudged(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the judgement after the session's last answer to old mail to end", func() bool {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		_, judging := r.relays.judgingAnswers[r.sessionID]
+		return !judging
+	})
+}
+
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
 	t.Helper()
 	told := make([]bool, 0, len(want))
