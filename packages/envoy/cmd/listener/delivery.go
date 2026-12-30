@@ -342,7 +342,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
+			if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix+"!") {
 				endPrivateEvent(cfg, message, msg.Subject)
 				return
 			}
@@ -574,7 +574,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
-		case strings.HasPrefix(item.Topic, contracts.PrivatePrefix):
+		case strings.HasPrefix(item.Topic, contracts.PrivatePrefix+"!"):
 			endPrivateEvent(cfg, message, item.Topic)
 		default:
 			fanoutDelivery(cfg, message, item)
