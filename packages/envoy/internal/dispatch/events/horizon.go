@@ -1260,7 +1260,6 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	if err == nil && current && observation.log != h.logID {
 		if h.logID != "" {
 			h.forgetLocked()
-			flight.generation = h.generation
 		}
 		h.logID = observation.log
 	}
