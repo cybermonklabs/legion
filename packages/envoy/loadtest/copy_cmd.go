@@ -822,9 +822,10 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    source's session titles and origin directories; after it, count them in every
                    column, and stop before the first replica at a column holding one, unless
                    -title-check-accept names it. The HNSW indexes of embeddings and, at a
-                   multiple above 1, the secondary indexes of graph_tuples are dropped before the
-                   shift and built after the last replica, one at a time, from the definitions
-                   the drop recorded; the copy refuses to end where one differs. Log each
+                   multiple above 1, those of the partitions of meaning_vectors and the secondary
+                   indexes of graph_tuples are dropped before the shift and built after the last
+                   replica, one at a time, from the definitions the drop recorded; the copy
+                   refuses to end where one differs or is not valid. Log each
                    replica's time and each index build's; with -end-by, stop before the next
                    replica once the replicas left, each as long as the last, and
                    -index-allowance would end the multiply after that time, and before the next
@@ -918,12 +919,12 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	fs.StringVar(&cfg.titleCheckAccept, "title-check-accept", "", "comma-separated table.column or schema.table.column entries, each a column the title check named, holding a person's own public text, that the copy then goes on past; no pattern is taken")
 	fs.StringVar(&cfg.endBy, "end-by", "", "RFC3339 UTC time the multiply must end by: after each replica, the copy stops before the next one when the replicas left, each as long as that one, and -index-allowance would end it later, and before the next index build when the builds left, each as long as the longest of this run, would (default: no bound)")
-	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the work after the last replica, the rebuild of the keys that hold a row's number, the index builds of embeddings and graph_tuples, the display trees, the write of search_items with its indexes and the vacuum of the large tables, may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
+	fs.DurationVar(&cfg.indexAllowance, "index-allowance", 0, "time the work after the last replica, the rebuild of the keys that hold a row's number, the index builds of embeddings, meaning_vectors and graph_tuples, the display trees, the write of search_items with its indexes and the vacuum of the large tables, may take together, a Go duration, which -end-by's check after each replica adds to the replicas left until every index is built (default 0: none stated, and the log says the index builds are not in the forecast)")
 	fs.IntVar(&cfg.tupleIndexMemory, "tuple-index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds graph_tuples' secondary indexes, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.writeWorkers, "write-connections", copyWriteWorkers, "how many connections write one table's shards at once, 1 to "+strconv.Itoa(copyWriteWorkers))
 	fs.StringVar(&cfg.serverCommit, "server-commit", "", "full commit id of the server the copy is for, which the Legion facts then name as the build that computed them; without it, a server of another build than the clone's reads every project whole again (default: the clone's)")
 	fs.IntVar(&cfg.tupleIndexWorkers, "tuple-index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
-	fs.IntVar(&cfg.vectorIndexMemory, "vector-index-memory-gib", copyDefaultVectorIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds embeddings' HNSW indexes, one that holds the largest index whole; that session takes no parallel worker, whose memory would come from /dev/shm; 1 to 2047")
+	fs.IntVar(&cfg.vectorIndexMemory, "vector-index-memory-gib", copyDefaultVectorIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the HNSW indexes of embeddings and of the partitions of meaning_vectors, one that holds the largest index whole; that session takes no parallel worker, whose memory would come from /dev/shm; 1 to 2047")
 	return fs
 }
 

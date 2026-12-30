@@ -452,10 +452,48 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    packages/envoy/loadtest/stack.sh loadgen mix-fetch \
      -from "$day_start" -to "$day_end" -out "$mix_dir" \
      -view "$request_log_view" -project "$cloud_project" \
-     -sessions-query "$sessions_query" -prometheus-api "$prometheus_api"
+     -sessions-query "$sessions_query" -requests-selector "$requests_selector" -prometheus-api "$prometheus_api"
    ```
 
+   It compares the lines of each sampled minute with the request counter, `-requests-selector`, and marks the mix incomplete when they are far apart; no command reads an incomplete mix.
+   Too many lines are no fault in a minute in which a server started or stopped, since the counter misses requests there.
+
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
+
+   For a load set by agents, fetch each whole UTC day of a week, then let `loadgen mix-week` decide which days and hours count.
+   It reads the request counter, the connected agents and the downtime from Managed Prometheus, and names the peak hour: the counted hour whose agents' requests have the most estimated database time for each connected agent.
+   It writes `mix-week-<first day>-<last day>.json` and a table of every hour, `MIX-WEEK-<first day>-<last day>.md` (`mix-week -h`).
+   Both also name the hours in which the agents write most and search most, for a step after the judged hour (`mix-agents -h`).
+
+   ```bash
+   packages/envoy/loadtest/stack.sh loadgen mix-week \
+     -capture "$mix_dir/mix-$first_day.json" -capture "$mix_dir/mix-$next_day.json" -out "$mix_dir" \
+     -prometheus-api "$prometheus_api" -requests-selector "$requests_selector" -connected-query "$connected_query" \
+     -dispatch-down-query "$dispatch_down_query" -listener-down-query "$listener_down_query" \
+     -few-agents-under "$few_agents" -once "$counted_once" -leave-out "$day $record_link $reason"
+   ```
+
+   Then read the week's peak hour whole, and make the run's mix from the week's file, that hour and its day's capture:
+
+   ```bash
+   packages/envoy/loadtest/stack.sh loadgen mix-fetch -whole-hour "$peak_hour" -week "$week_file" -out "$mix_dir" \
+     -view "$request_log_view" -requests-selector "$requests_selector" -prometheus-api "$prometheus_api"
+   packages/envoy/loadtest/stack.sh loadgen mix-agents -week "$week_file" -hour-count "$hour_file" -schedule "$schedule_file" \
+     -capture "$capture_file" -target "$agents" -registered "$registered" -once "$counted_once" -judged-route "$method $route" \
+     -rules-version "$rules_version" -rates-version "$rates_version" -closes "$closes_file" -out "$mix_dir"
+   ```
+
+   `closes_file` holds the closes of issues in each hour of the last three weeks: the one JSON value that the statement in `mix-agents -h` gives on production's database, read only.
+   A rehearsal gives `-close-share 0.08` in its place; one of the two is required ([below](#the-closes-of-issues)).
+
+   Read the hour 36 hours after its end or later: a socket's line is written when it closes, and the sockets open in the hour come from the lines of those hours.
+   *mix-agents-<day>T<HH>.json* names its multiple M, `-target` over the hour's connected agents: agents' requests come M times, browsers' ten times and a `-once` client's once (`mix-agents -h`).
+   The replay, `replay-plan` and `webhooks` refuse any other multiple or hour with it, and the first two any other schedule.
+   All three take `-share S`, more than 0 and at most 1, to send that part of each planned rate, for a run that checks the setup; live and registered sessions, open sockets and the schedule's factors stay whole. Such a run decides nothing about the whole load, and a capture takes no share but 1.
+
+   A step above that load needs a file of its own: run `mix-agents` again with the same inputs and `-target` times the step's factor, and give it to `shape`, or in a campaign's `-replay-args`, as `--headroom-mix 1.2=FILE`.
+   The file holds no merges, so the step publishes the factor times `--merges-per-day`; the sessions that follow pull requests stay as in the measured hour.
+   The steps after the measured hour have no schedule and send the hour's mean rate (`run -mean-rate`), and their reports say so.
 
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
    Pin Job, Dispatch, listener and any `--nats-image` images by digest.
@@ -466,19 +504,22 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    `<up's flags>` here stand for up's flags and the stub embedder's:
    `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
-   Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.
-   The judge checks `load.rate_multiple`; `cluster.sh tenfold --help` gives the flags.
+   With a mix of `mix-agents`, set the rate and the session multiple to its `agents.multiple` and give its schedule; the mix sets the registered sessions, so leave `--registered-session-multiple` out.
+   A phase before the window refuses that mix: `--phase-mix FILE` gives it a day's capture.
+   `--share S` sends the share S, at most 1, of that mix's requests and webhooks in the window.
+   A run at ten times takes no day's capture as its mix; for one at another multiple, `loadgen replay-plan -source mix` plans the rate.
+   `cluster.sh tenfold --help` gives the flags.
    `-schedule FILE -schedule-start-minute N` (`--schedule` in `cluster.sh`) runs minute k of the window at `factor[N + k]` times the hour's mean (`loadgen run -h`).
 
    ```bash
-   rate_multiple=$(packages/envoy/loadtest/stack.sh loadgen replay-plan -source mix -mix "$mix_file" -copy "$copy_record" -mix-hour peak -duration 1m | jq .tenfold.rate_multiple)
+   multiple=$(jq .agents.multiple "$mix_file")
    packages/envoy/loadtest/cluster/cluster.sh run-job \
      --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
      --active-deadline-seconds "$deadline_seconds" -- \
      tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects none --public-projects public-projects.json \
-     --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
+     --mix "$mix_file" --rate-multiple "$multiple" --session-multiple "$multiple" --mix-hour peak --schedule "$schedule_file" --duration 1h \
      --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
    ```
@@ -508,6 +549,10 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `-counts` is JSON with `calls: [[{"method":"GET","route":"/api/v1/search"},{"20":3111.06}]]`.
      These are server request-counter counts, not request-log counts.
      An output name ending in `.gz` compresses the file for the run's ConfigMap.
+
+   - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.
+     The numbers come from the run's own plan.
+     The database time of all issue changes in an hour bounds what the changes that are not sent would cost: divide it by 3,600 times the database's vCPUs for its share. A mix without `db_ms` gives no such bound.
 
    - `--search-profile FILE` (`loadgen run` and `replay-plan`: `-search-profile FILE`) supplies aggregate search-text distributions from a dated production observation.
      Plans, summaries and reports pin the file's SHA-256, version, interval, population and exclusions.
@@ -592,7 +637,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
 
    ```bash
-   packages/envoy/loadtest/stack.sh loadgen judge -floors tenfold \
+   packages/envoy/loadtest/stack.sh loadgen judge -floors tenfold -mix "$mix_file" \
      -step "$step_dir" -job "$job_name" -namespace dispatch-scratch \
      -project "$cloud_project" -run "$run_id" -from "$job_start" -to "$job_end"
    ```
@@ -684,7 +729,8 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    ```
 
    Under `LOADTEST_CLUSTER_ROOT` the run keeps its files in *steps/failover/failover*.
-   Before it takes anything down, it also writes these files to the Job's log: *failover.md*, *failover.json*, *failover.log* (what the failover's command printed), *operation.txt* (the tool's line of Google's operation), *acknowledged.jsonl.gz*, *unacknowledged.jsonl.gz* and *failover-run.log.gz*.
+   Before it takes anything down, it also writes these files to the Job's log: *failover.md*, *failover.json*, *failover.log* (what the failover's command printed), *operation.txt* (the tool's line of Google's operation), *acknowledged.jsonl.gz*, *unacknowledged.jsonl.gz*, *people.jsonl.gz* and *failover-run.log.gz*.
+   The journals name each person *person-N*: *people.jsonl* holds a salted digest of each login, by which a match finds the login in the database, so none of these files holds one.
    A run whose load or match fails writes those of them that it has.
    `loadgen job-files-fetch` gets them back from there.
    They hold no credential.
@@ -799,6 +845,52 @@ bazel test //packages/envoy/loadtest:loadtest_failover_schedule_idle_test
 bazel test //packages/envoy/loadtest:loadtest_failover_schedule_later_test
 ```
 
+### The closes of issues
+
+With a mix of `mix-agents`, the replay closes issues: each close is a `PATCH /api/v1/issues/{key}` that sets the status `done`.
+The route keeps its planned rate and the closes take their share of it: the larger of their share in the hour that is sent and their share over all the days that count.
+The file's `agents.closes` holds the share, its source and both counts.
+Where the mix has `PUT /api/v2/issues/{key}/state` too, each of the two routes gets that share.
+
+Before the window, the run chooses the issue of each close.
+It draws an issue that closed in the last full week before the copy's snapshot, and takes the open issue with the nearest number of documents and files, and with an open question where the drawn one had one when it closed.
+It leaves out an issue with an open child or an open pull request, and then sends a dry run of each close, which writes nothing: an issue whose close Dispatch refuses is replaced by the next nearest.
+Each issue is closed once, and no other write of the replay names an issue held for a close, a document of it, or a question, comment, result or workflow row on it.
+Reads can still name one.
+A copy with too few such issues stops the run before the window, and the message gives both numbers.
+
+*summary.json*'s `mix.closes` holds each close with its number of documents, its answer, its time and its count of `issue.closed` events.
+*REPORT.md*'s "The closes of issues" gives the lines below, and each close over 2 s with its documents and its calls to GitHub.
+Those calls are the field `github_calls` of the close's request line in the Dispatch pods' logs.
+Production's share of such closes stands beside them when `mix-agents` was given it by `-closes-github-share`.
+
+### One project's creates and board moves
+
+Two added lines show whether creates, each of which holds its project's rank lock while it prepares the issue's text, make board moves in the same project slow:
+
+```bash
+-mix-change 'add POST /api/v1/issues like POST /api/v1/issues one-project per-hour=2570' \
+-mix-change 'add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} callers=user one-project per-hour=2020'
+```
+
+`like` names the route whose callers the line takes, and `callers=user` keeps the people among them, as a person's drag on the board sends no `actor`.
+Both lines go to the project with the most creates in *copy.json*'s `write_targets`; of two with equal counts, to the first by key.
+`one-project=KEY` names another, and a run takes one project.
+`-share` multiplies `per-hour=N`, and `-rate-multiple` does not; a line takes `share=F` in place of `per-hour=N`, and then has that share of its source's rate, multiples included.
+The lines draw from a random stream of their own, so the mix's own requests stay the same for a seed, with the lines and without them.
+
+A create of the line carries `force`, since a create that the near-copy check refuses never takes the rank lock.
+A board move sends `rank` with one neighbour, `before`, and no title.
+The moved issue and the neighbour are two open issues of the project, and the neighbour is the first of its rank when the run starts.
+With one neighbour, moves that run at the same time cannot make the server answer that the neighbours are not ordered.
+A move is still refused with 409 `RANK_CONTENDED` when the issues around its place change in each of its three attempts.
+Such a refusal counts as answered, is timed with the rest, and is no 5xx answer; `replay.<entry>.refused` reports how many there were, by code.
+A board move has no marker in its event, so the run's check for lost and doubled events leaves it out.
+
+*summary.json*'s `mix.entries` names the lines `POST /api/v1/issues one-project` and `PATCH /api/v1/issues/{key} board-move`, each with its `project`.
+`replay-plan` and *report.json*'s `run.one_project` give the project, how it was chosen and its open issues.
+A run with such a line passes no load at ten times (`load.one_project`).
+
 ## The GitHub fake and the results check
 
 `loadgen github-fake` answers Dispatch's REST calls and GraphQL queries at sampled GitHub delays or immediately.
@@ -847,8 +939,8 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | Measures | Limit |
 | --- | --- |
 | `family.<family>.<kind>.p95`, `family.<family>.<kind>.p99` | For each family and kind (reads or writes) the run's plan sent: at most 1 s and 2.5 s for search, 0.3 s and 1 s for a read, and 0.5 s and 2 s for a write, gated; unmeasured with no request in the window. |
-| `family.<family>.<kind>.5xx_rate` | At most 1 answer in 1,000 a 5xx, for each family and kind the run's plan sent, gated. |
-| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day of the named day, gated; reported where the hour the run replays holds no request of it. |
+| `family.<family>.<kind>.5xx_rate` | At most 1 answer in 1,000 a 5xx, for each family and kind the run's plan sent, gated. A `POST /api/v2/rum/forward` answered 503 `RUM_DISABLED`, as a server without RUM settings answers, is no failure here or in the two rows below; `replay.<entry>.rum_disabled` reports how many. |
+| `route.<method> <pattern>.p95`, `route.<method> <pattern>.p99`, `route.<method> <pattern>.5xx_rate` | The limits of the route's family and kind and at most 1 answer in 1,000 a 5xx, alone, for each route but `GET /api/v1/projects/{key}/artifacts` the run's plan sends over 1,000 times a day, and for each route that a `--mix-change` adds to or moves to, whatever its count, gated; the day is the named one, or the mean day of a load by agents; reported where the hour the run replays holds no request of it. |
 | `errors.all.5xx_rate` | At most 1 answer in 2,000 a 5xx over every request the server timed, gated. |
 | `live.<path>.p99` | At most 1 s from an event's commit to its delivery on each path the server times (`events.DeliveryPaths`: a live socket's fresh frame, `socket`, and Envoy's bus acknowledging its publish, `bus`), gated; unmeasured with no delivery in the window. Where the scrapes hold no such series, as from a build without the harness's own, the run times each path itself, from the event's `created_at`, never later than its commit: `socket` to the arrival at the driver's live sockets, `bus` to the event row's `published_at`, an event still unpublished at the run's end counting as over the limit. |
 | `results.p95`, `results.p99`, `results.5xx_rate` | At most 0.3 s, 1 s and 1 answer in 1,000 a 5xx over the results family (`GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` together), gated; unmeasured under 1,000 requests; each route's p95 and p99 are reported. |
@@ -856,14 +948,26 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit, gated; the busiest hour at most 80%, gated for a window of one hour and reported for any other; at most 40% (f349), reported; the App's own calls an hour, reported with no limit. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, not just in the window. Gated in a run that names the fake; unmeasured without its counts at both window ends. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
-| `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of the lines the replay offers reaches 3,340 requests a second, rounded up to one decimal (`loadgen replay-plan -source mix` prints it as `tenfold`), gated under `-floors tenfold`. |
-| `load.peak_offered_rps`, `load.day_rps`, `load.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the sessions' `listener` alone supplies `envoy_active_sessions`, less `pr-subscribers` sessions. The judge does not add `dispatch-listener`'s view of the same registry. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
+| `load.plan` | The mix file that `loadgen judge -mix` names (default: the step's one *mix-<day>.json*) holds a load by agents (schema 2), and its SHA-256 is the one that the run recorded. *REPORT.md*'s "The planned load" gives the versions of its rules, its days and hours with their reasons, each group's share and the routes left out. Gated under `-floors tenfold`. |
+| `load.rate_multiple` | The run's rate multiple and session multiple are both the mix file's own. Gated under `-floors tenfold`. |
+| `load.share` | The share of the load that the run sent (`-share`), 1 when it names none. Under 1 the line has no verdict, so the run passes no load, and each other line keeps its value and limit. It fails when the webhooks were sent at another share than the requests. Gated in both cases, and under `-floors tenfold`. |
+| `load.one_project` | Only for a run with a `one-project` line. The line has no verdict and names the project, so the run passes no load at ten times, and each other line keeps its value and limit. Gated with `-floors tenfold` and without it. |
+| `replay.<entry>.p50`, `.p95`, `.p99`, `.refused` | Only for a `one-project` line, beside each entry's reported `.offered`, `.sent`, `.answered`, `.dropped` and `.5xx`: the times that the replay measured for that line alone, p95 at most 0.5 s and p99 at most 2 s, both gated, and its 4xx answers by code, reported. Unmeasured when the replay sent under 95% of the line's offer. |
+| `closes.count` | For a mix of `mix-agents`: the closes that answered 200 and wrote `issue.closed` are at least their planned count N less 4 × √N. A run whose closes became other changes of an issue fails here. A mix file that names no share fails, and one with the share 0 has no verdict. Gated with `-floors tenfold` and without it. |
+| `closes.p95`, `.p99`, `.5xx_rate`, `.without_event` | Over those closes alone, timed at the replay: p95 at most 0.5 s and p99 at most 2 s; at most 1 request to close in 1,000 with a 5xx answer or none; and none that answered 200 and wrote no `issue.closed`. The p99's reason names the number of closes it rests on. Gated with `-floors tenfold` and without it. |
+| `closes.p50`, `.slowest`, `.refused`, `.github_reads` | The closes' median and slowest time, the refused ones by code, and how many called GitHub, beside production's share where the mix file has it. Reported. |
+| `load.peak_hour` | The database time for each connected agent in the mix file's peak hour is at least that of each other hour that counts, and the peak hour counts. Gated under `-floors tenfold`. |
+| `load.route.<method> <route>` | The requests sent in the window are at least the planned count N less 4 × √N. The line fails too when the planned rate is under the required rate, or when the run holds no entry of a planned route. A route that the replay left out, with at most 100 requests on the mean day, has no verdict. Gated under `-floors tenfold`. |
+| `route.<method> <pattern>.*`, `load.route.<method> <route>`: `pass, not yet explained: lighter than production` | The state in place of a pass where the run's `db_calls` or answer bytes of that route are under 80% of production's, or where production has a median and the run has none (not logged, or no request with success), until `loadgen judge -explained` (`loadgen judge -h`) gives the reason. `load.route_calls` is the number of routes compared, unmeasured with none and gated under `-floors tenfold`. |
+| `load.open_sockets.GET <route>`, `load.socket_opens.GET <route>` | The mean number of sockets open in the window on `/ws/live` and on `/ws/doc/{room}` is within 5% of the number that the mix file says must be open, gated under `-floors tenfold`. The opens of either route against their planned count, where the plan holds one, are reported. |
+| `load.live_sessions` | At least 22,890 mix sessions: the sessions' `listener` alone supplies `envoy_active_sessions`, less `pr-subscribers` sessions. The judge does not add `dispatch-listener`'s view of the same registry. Gated under `-floors tenfold`; unmeasured if either count is missing. |
 | `load.sent_over_offered`, `load.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
 | `load.registered_sessions`, `load.registered_sessions_over_scheduled` | A run that registers fewer sessions than it schedules uses these instead of `load.live_sessions_over_scheduled`. The listener holds at least 2,289 mix sessions and at least 0.95 of the scheduled registrations. `load.live_sessions` uses the fewest sessions Dispatch's `GET /api/v1/agents` listed in the window, read once a minute, less pull-request subscribers. The listed count is unmeasured after two consecutive failed reads or more than one failed read in ten. Missing subscriber evidence leaves it unmeasured too. Gated under `-floors tenfold`. |
 | `load.session_senders_planned_but_silent`, `load.session_requests_under_another_id` | At most zero planned session ids that sent nothing and zero requests sent under a different id. The record separates registered and added sessions and reports their planned-over-listed counts. |
 | `load.unregistered_session_writes` | At most zero writes from added or unknown session senders, or to unregistered session addressees. Item authors retain their identities. |
 | `load.added_session_read_plan_share`, `load.daemon_writes` | The added ids' share of distinct ids planned for session-naming reads, and daemon writes, reported without gates. A daemon id is its credential, not a listener session. Modelled read clients are recorded separately from ids named in requests. |
 | `db.cpu.p95_1m`, `db.cpu.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and the highest at most 0.85, from *db-cpu.json* (the Postgres pod's samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file, no sample, or a minute of the window with no sample, except that a sampled minute over the highest-minute limit still fails that line. |
+| `search.costs`, `search.<kind>.cores` | For each kind of search statement, the processor time of one, its rate and the two multiplied, beside the p95 of the requests that ran it. Processor time is execution time less I/O time and lock waits (*pg-statements.json*), and leaves out parallel workers. `search.costs` fails with the reason when a statement searches and is of no known kind, when `track_io_timing` is off, or when the processor time would be negative. Reported. |
 | `deploy.write.p95`, `deploy.write.p99` | At most 0.5 s and 2 s over `POST /api/v1/deploys` and `POST /api/v2/deploys` together, gated; unmeasured under 100 writes. |
 | `deploy.open_checks.ratio` | The copy's open issues with a live production or graph result over the source's, at least the copy's multiple, gated. |
 | `deploy.lock_wait.max` | At most 2 s: the larger of consecutive sampled waits and `pg_locks.waitstart` age. Gated; unmeasured if over 5% of reads failed, the interval is unknown, or adding one interval could cross the limit. |
@@ -935,6 +1039,9 @@ Reports show each replay or neighbour minute above 105% of its schedule as a dia
 `request_lines.dropped`, `.failed` and `.abandoned` report what the servers themselves counted of all their lines, a second reading that decides nothing, unmeasured for a build that counts none.
 
 A reader that finds no request line in its window fails or leaves its reading unmeasured, and names the log.
+
+The load acts as the people and sessions of the copy, so a request line of a scratch server can name a real person.
+Such a line is made-up work: it says nothing about what that person did.
 
 ### Search slots
 

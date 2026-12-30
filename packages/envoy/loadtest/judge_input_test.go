@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -52,7 +54,7 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.LockWaits == nil || *j.LockWaits != 3 {
 		t.Errorf("lock_waits = %v, want the 3 groups the file held", shown(j.LockWaits))
 	}
-	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
+	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Method: issueReadPlanned.Method, Route: issueReadPlanned.Route, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
 	}
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
@@ -66,6 +68,38 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// judge-input's entries carry each entry's method and route, which the judge maps to the route's
+// family, and count the answers 503 RUM_DISABLED of the RUM route alone, by summary.json's codes.
+func TestJudgeInputCarriesEachReplayEntrysRouteAndItsRUMDisabledAnswers(t *testing.T) {
+	t.Parallel()
+	s := mixTestSetup(t, mixReplayOptions{only: "GET /api/v1/issues/{key}/events", hour: "22"})
+	entry := s.entries[0]
+	rum, rumByGet := *entry, *entry
+	rum.Name, rum.Method, rum.Route = "POST /api/v2/rum/forward?ddforward={target}", http.MethodPost, "/api/v2/rum/forward"
+	rumByGet.Name, rumByGet.Route = "GET /api/v2/rum/forward", rum.Route
+	s.entries = append(s.entries, &rum, &rumByGet)
+	var recs []reqRec
+	for _, e := range s.entries {
+		for _, answer := range []struct {
+			status int
+			code   string
+		}{{http.StatusOK, ""}, {http.StatusServiceUnavailable, "RUM_DISABLED"}, {http.StatusServiceUnavailable, "OVERLOADED"},
+			{http.StatusBadGateway, "RUM_DISABLED"}, {http.StatusNotFound, ""}, {0, ""}} {
+			recs = append(recs, reqRec{route: e.Name, status: answer.status, code: answer.code, transport: answer.status == 0})
+		}
+	}
+	got := replayEntries(summary{Mix: newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}),
+		Requests: summarizeRequests(recs, 0, nil, 0, 0)})
+	want := []replayEntryCounts{
+		{Entry: entry.Name, Method: entry.Method, Route: entry.Route, Answered: 5},
+		{Entry: rum.Name, Method: rum.Method, Route: rum.Route, Answered: 5, RUMDisabled: 1},
+		{Entry: rumByGet.Name, Method: rumByGet.Method, Route: rumByGet.Route, Answered: 5},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("judge-input's entries = %+v, want %+v", got, want)
 	}
 }
 

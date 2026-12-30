@@ -749,17 +749,20 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	tupleIndexes, vectorIndexes := copyIndexSets(opts)
+	partitionIndexes := copyPartitionIndexSet(opts)
 	if err := mp.dropIndexes(ctx, vectorIndexes); err != nil {
 		return err
 	}
 	if mp.rec.Multiple > 1 {
-		written, err := progress.done(ctx, copyStepReplicate, tupleIndexes.table, mp.rec.Multiple-1)
-		if err != nil {
-			return err
-		}
-		if !written {
-			if err := mp.dropIndexes(ctx, tupleIndexes); err != nil {
+		for _, set := range []copyIndexSet{tupleIndexes, partitionIndexes} {
+			written, err := progress.done(ctx, copyStepReplicate, set.table, mp.rec.Multiple-1)
+			if err != nil {
 				return err
+			}
+			if !written {
+				if err := mp.dropIndexes(ctx, set); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -835,7 +838,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		if err := mp.rebuildNumberKeys(ctx, logger, tupleIndexes); err != nil {
 			return err
 		}
-		if err := mp.buildIndexes(ctx, logger, opts.EndBy, tupleIndexes, vectorIndexes); err != nil {
+		if err := mp.buildIndexes(ctx, logger, opts.EndBy, tupleIndexes, vectorIndexes, partitionIndexes); err != nil {
 			return err
 		}
 	}

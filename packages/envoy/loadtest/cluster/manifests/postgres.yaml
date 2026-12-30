@@ -101,7 +101,7 @@ spec:
               containerPort: 5432
           readinessProbe:
             exec:
-              command: [pg_isready, -U, dispatch, -d, dispatch, -h, 127.0.0.1]
+              command: [pg_isready, -U, dispatch, -d, postgres, -h, 127.0.0.1]
             periodSeconds: 5
             timeoutSeconds: 3
           resources:

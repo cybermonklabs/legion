@@ -20,13 +20,6 @@ var copySearchCoverageKinds = append([]string{"issue"}, copySearchWindowKinds...
 
 func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTargetsFrom, writeTargetsTo time.Time, targetInfo copyTargetInfo) (*copyRecord, error) {
 	recoveryPoint = recoveryPoint.UTC()
-	if writeTargetsTo.IsZero() && writeTargetsFrom.IsZero() {
-		writeTargetsTo = recoveryPoint
-		writeTargetsFrom = recoveryPoint.Add(-24 * time.Hour)
-	} else {
-		writeTargetsFrom = writeTargetsFrom.UTC()
-		writeTargetsTo = writeTargetsTo.UTC()
-	}
 
 	kinds, err := countCopyKinds(ctx, pool)
 	if err != nil {
@@ -52,7 +45,7 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 	if err != nil {
 		return nil, err
 	}
-	writeTargets, err := countWriteTargets(ctx, pool, writeTargetsFrom, writeTargetsTo)
+	writeTargets, err := censusWriteTargets(ctx, pool, recoveryPoint, writeTargetsFrom, writeTargetsTo, targetInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -386,6 +379,42 @@ func measureIssueAgeBands(ctx context.Context, pool *store.Pool, recoveryPoint t
 	return bands, rows.Err()
 }
 
+func lastFullDay(recoveryPoint time.Time) (from, to time.Time) {
+	to = recoveryPoint.UTC().Truncate(mixDay)
+	return to.Add(-mixDay), to
+}
+
+func censusWriteTargets(ctx context.Context, pool *store.Pool, recoveryPoint, from, to time.Time, targetInfo copyTargetInfo) (copyWriteTargets, error) {
+	if from.IsZero() && to.IsZero() {
+		return countWriteTargets(ctx, pool, recoveryPoint.Add(-mixDay), recoveryPoint)
+	}
+	asked := reportWindow{From: from.UTC(), To: to.UTC()}
+	if to.After(recoveryPoint) {
+		production, err := censusOfProduction(ctx, pool, targetInfo)
+		if err != nil {
+			return copyWriteTargets{}, err
+		}
+		// A seed is written in the minutes before its recovery point, so its last full day is empty.
+		if production {
+			from, to = lastFullDay(recoveryPoint)
+		}
+	}
+	out, err := countWriteTargets(ctx, pool, from, to)
+	out.Asked = &asked
+	return out, err
+}
+
+func censusOfProduction(ctx context.Context, pool *store.Pool, targetInfo copyTargetInfo) (bool, error) {
+	restore, restored, err := readRestoreSource(ctx, pool)
+	if err != nil {
+		return false, err
+	}
+	if restored {
+		return restore.Kind == copySourceDump, nil
+	}
+	return targetInfo.Tier == "cloudsql", nil
+}
+
 func countWriteTargets(ctx context.Context, pool *store.Pool, from, to time.Time) (copyWriteTargets, error) {
 	rows, err := pool.Query(ctx, `
 		select e.type,
@@ -473,6 +502,10 @@ func renderCensusMarkdown(rec *copyRecord) string {
 	fmt.Fprintf(&b, "Window: `%s` to `%s` (half-open).\n\n",
 		rec.WriteTargets.From.UTC().Format(time.RFC3339),
 		rec.WriteTargets.To.UTC().Format(time.RFC3339))
+	if asked := rec.WriteTargets.Asked; asked != nil && *asked != (reportWindow{From: rec.WriteTargets.From, To: rec.WriteTargets.To}) {
+		fmt.Fprintf(&b, "The window asked for, `%s` to `%s`, ends after the recovery point, so the window used is the last full UTC day before it.\n\n",
+			asked.From.Format(time.RFC3339), asked.To.Format(time.RFC3339))
+	}
 	b.WriteString("| Event Type | Project | Count |\n| --- | --- | ---: |\n")
 	for _, wt := range rec.WriteTargets.Targets {
 		fmt.Fprintf(&b, "| `%s` | `%s` | %d |\n", wt.EventType, wt.Project, wt.Count)
