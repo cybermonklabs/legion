@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"maps"
+	"math/rand/v2"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1351,4 +1355,407 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		compareCopyReferenceWidths(t, fmt.Sprintf("version %d of the private verification", number), sourceText[number], mustReadContextVersion(t, database, verification, number).Text)
 	}
 	compareCopyReferenceWidths(t, "the private plan tasks", sourceTasks, mustReadContextVersion(t, database, tasks, 1).Text)
+}
+
+type copyStoredForm struct{ name, text string }
+
+// TestPrivateStoredTagAttributesLoseTheirWords stores a private document whose comment, suggestion
+// and ask tags hold a planted word in each form a hand can write: in a value of each quoting, in a
+// character reference, in a name, across lines and containers. Each form stands beside a paragraph
+// that holds the word, since PostgreSQL's text search reads no word of a tag. After the scrub no form
+// holds it, and the server's parser reads the same nodes and marks.
+func TestPrivateStoredTagAttributesLoseTheirWords(t *testing.T) {
+	t.Parallel()
+	var forms []copyStoredForm
+	for _, row := range []copyStoredForm{
+		{"double quotes", `title="Quokka words"`},
+		{"single quotes", `title='Quokka words'`},
+		{"no quotes", `title=Quokka`},
+		{"spaces around the equals sign", `title = 'Quokka words'`},
+		{"an upper-case name", `TITLE="Quokka words"`},
+		{"a mixed-case name in single quotes", `TiTlE='Quokka words'`},
+		{"a character reference", `title="&#81;uokka words"`},
+		{"a character reference in single quotes", `title='&#x51;uokka words'`},
+		{"a character reference with no quotes", `title=&#81;uokka`},
+		{"a name the server does not know", `data-note='Quokka words'`},
+		{"a word as a name", `quokka="1"`},
+		{"a word as a name with no value", `quokka`},
+		{"a word before a colon in a name", `quokka:data-id="c2"`},
+		{"a kind that is no kind", `data-kind="Quokka words"`},
+		{"a dispatch value that is none", `data-dispatch="Quokka words"`},
+		{"a name written twice", `title="first" title='Quokka words'`},
+		{"an angle bracket in the value", `title='Quokka > words'`},
+		{"an attribute inside a value", `title='Quokka data-note="words" quokka'`},
+		{"an id inside a value", `title='data-by="actor" Quokka'`},
+		{"a line break in single quotes", "title='Quokka\nQuokka words'"},
+		{"a line break in double quotes", "title=\"Quokka\nQuokka words\""},
+		{"a line break in an id", "data-id=\"Quokka\nQuokka words\""},
+		{"a CR LF line break", "title='Quokka\r\nQuokka words'"},
+		{"a slash at the end", `title='Quokka'/`},
+	} {
+		forms = append(forms, copyStoredForm{row.name, `Before <span data-proof="comment" data-id="c1" data-by="actor" ` + row.text + `>marked text</span> after.`})
+	}
+	forms = append(forms,
+		copyStoredForm{"an id and an author", `Before <span data-proof="comment" data-id="quokka-7" data-by="Quokka">marked text</span> after.`},
+		copyStoredForm{"a value alone on its lines", "Before <span data-proof=\"comment\"\ntitle='Quokka\nQuokka words'\ndata-id=\"c1\">marked text</span> after."},
+		copyStoredForm{"a value before the ids", `Before <span title='Quokka words' data-proof="comment" data-id="c1">marked text</span> after.`},
+		copyStoredForm{"a word in the tag's name", `Before <spanQuokka data-proof="comment" data-id="c1">marked text</span> after.`},
+		copyStoredForm{"an earlier value the reader drops", `Before <span data-proof="Quokka words" data-proof="comment" data-id="c1">marked text</span> after.`},
+		copyStoredForm{"a suggestion", `Before <span data-proof="suggestion" data-id="s1" data-kind="insert" title=Quokka>marked text</span> after.`},
+		copyStoredForm{"a suggestion of no kind", `Before <span data-proof="suggestion" data-id="s1" data-kind="Quokka words">marked text</span> after.`},
+		copyStoredForm{"an ask", `Before <span data-dispatch="ask" data-id="a1" title='Quokka words'>marked text</span> after.`},
+		copyStoredForm{"a tag that is no mark inside one that is", `Before <span data-proof="comment" data-id="c1">marked <span class='Quokka'>text</span> after</span>.`},
+		copyStoredForm{"a quote", "> Before <span data-proof=\"comment\" data-id=\"c1\" title='Quokka\n> Quokka words'>marked text</span> after."},
+		copyStoredForm{"double quotes across a quote's lines", "> Before <span data-proof=\"comment\" data-id=\"c1\" title=\"Quokka\n> Quokka words\">marked text</span> after."},
+		copyStoredForm{"a list item", "- Before <span data-proof=\"comment\" data-id=\"c1\"\n  title='Quokka words'>marked text</span> after."},
+		copyStoredForm{"a heading", `## Before <span data-proof="comment" data-id="c1" title='Quokka words'>marked text</span> after`},
+		copyStoredForm{"a table cell", "| Before <span data-proof=\"comment\" data-id=\"c1\" title='Quokka words'>marked text</span> | b |\n|---|---|\n| c | d |"},
+	)
+	var stored, written strings.Builder
+	for index, form := range forms {
+		fmt.Fprintf(&stored, ":::callout{#form%d kind=\"note\"}\nQuokka words.\n\n%s\n\n:::\n\n", index, form.text)
+		fmt.Fprintf(&written, ":::callout{#form%d kind=\"note\"}\nQuokka body.\n:::\n\n", index)
+	}
+	after := scrubStoredDocument(t, written.String(), stored.String())
+	copied, err := pmdoc.VersionSourceSpans(after)
+	if err != nil || len(copied.Typed) != len(forms) {
+		t.Fatalf("the scrubbed forms read as %d callouts (%v), want %d", len(copied.Typed), err, len(forms))
+	}
+	for index, form := range forms {
+		source := copied.Typed[index].Block.Typed
+		if text := after[source.From:source.To]; holdsPlantedWord(text) {
+			t.Errorf("%s: the scrubbed version keeps the private word: %q", form.name, text)
+		}
+	}
+	if want, got := storedMarkStructure(t, stored.String()), storedMarkStructure(t, after); got != want {
+		t.Errorf("the scrub changed what the server's parser reads:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestPrivateStoredFootnoteLabelsLoseTheirWords stores a private document whose footnotes hold a
+// planted word in each label, called from each kind of line a reference can stand in. After the scrub
+// no place holds the word, each definition is still one of its own, and the text holds no label
+// that no definition has.
+func TestPrivateStoredFootnoteLabelsLoseTheirWords(t *testing.T) {
+	t.Parallel()
+	const references = 14
+	labels := []string{"QuokkaPlain", "&#81;uokkaCoded", "QuokkaEmphasis", "QuokkaHeading", "QuokkaItem", "QuokkaCell", "QuokkaRow", "QuokkaIndent", "QuokkaAlone"}
+	stored := "Before[^QuokkaPlain] and again[^QuokkaPlain], in another case[^QUOKKAPLAIN], coded[^&#81;uokkaCoded], *emphasised[^QuokkaEmphasis]*.\n\n" +
+		"## Heading[^QuokkaHeading] words\n\n" +
+		"- Item[^QuokkaItem] words\n- Other item\n\n" +
+		"| Cell[^QuokkaCell] | b |\n| --- | --- |\n| c | d[^QuokkaRow] |\n\n" +
+		"> Quote[^QuokkaQuote].\n>\n> [^QuokkaQuote]: Note text[^QuokkaPlain].\n\n" +
+		"- Holder[^QuokkaHeld].\n\n  [^QuokkaHeld]: Note text.\n\n" +
+		":::callout{#note kind=\"note\"}\nBody[^QuokkaCallout].\n\n[^QuokkaCallout]: Note text.\n:::\n\n" +
+		"Last[^QuokkaIndent].\r\n\r\n"
+	for index, label := range labels {
+		stored += strings.Repeat(" ", index%4) + "[^" + label + "]: Note text.\n\n"
+	}
+	definitions := len(labels) + 3
+	source := parseStoredForms(t, stored)
+	if got := []int{countStoredNodes(source, "footnote_definition"), countStoredNodes(source, "footnote_reference")}; got[0] != definitions || got[1] != references {
+		t.Fatalf("the planted document reads as %d definitions and %d references, want %d and %d", got[0], got[1], definitions, references)
+	}
+	after := scrubStoredDocument(t, ":::callout{#note kind=\"note\"}\nQuokka body.\n:::\n", stored)
+	copied := parseStoredForms(t, after)
+	defined := pmdoc.FootnoteDefinitionLabels(copied)
+	if got := countStoredNodes(copied, "footnote_definition"); got != definitions || len(defined) != definitions {
+		t.Errorf("the scrubbed document holds %d definitions of %d labels, want %d of as many", got, len(defined), definitions)
+	}
+	keys := pmdoc.KeyFootnoteLabels(defined)
+	for _, label := range regexp.MustCompile(`\[\^[^\]\n]*\]`).FindAllString(after, -1) {
+		if len(keys.Written(label)) == 0 {
+			t.Errorf("the scrubbed document holds the label %s, which no definition has", label)
+		}
+	}
+}
+
+// TestPrivateStoredSyntaxLosesItsWords gives the scrub a planted word in each other part of a
+// markdown source that the stored-version reader takes, and in each that it refuses: no copied text
+// holds the word, and a refused text has no copy.
+func TestPrivateStoredSyntaxLosesItsWords(t *testing.T) {
+	t.Parallel()
+	read := []copyStoredForm{
+		{"front matter", "---\ntitle: Quokka\n\ntags: [Quokka, b]\n--- \n\nText.\n"},
+		{"front matter alone", "---\nQuokka: a\n---"},
+		{"front matter with no end", "---\ntitle: Quokka\n\n- Quokka\n"},
+		{"a heading with a closing run", "## Quokka words ##\n"},
+		{"an underlined heading", "Quokka words\nQuokka\n=====\n"},
+		{"a link", "[Quokka](https://quokka.example/Quokka \"Quokka title\") b\n"},
+		{"a link's other titles", "[a](/b 'Quokka') [a](/b (Quokka)) [a](<Quokka words>)\n"},
+		{"a link over lines", "[a\nQuokka](/b\n\"Quokka\ntitle\")\n"},
+		{"an image", "![Quokka alternative](/quokka.png \"Quokka title\")\n"},
+		{"a comment's tag in an image", "![a <span data-proof=\"comment\" title='Quokka'>b</span>](/c.png)\n"},
+		{"addresses alone", "<https://quokka.example> https://quokka.example/Quokka <quokka@example.com>\n"},
+		{"a reference that nothing defines", "[Quokka][Quokka label] [Quokka][] [^Quokka] ![^Quokka]\n"},
+		{"a comment in a line", "Before <!-- Quokka note\nQuokka --> after.\n"},
+		{"other markup in a line", "Before <?Quokka?> <!QUOKKA x> <![CDATA[Quokka]]> <a href='Quokka' title=Quokka>b</a> </quokka>.\n"},
+		{"a span that is no mark", "Before <span class=\"Quokka\" data-id='Quokka'>Quokka</span> after.\n"},
+		{"code in a line", "`Quokka` ``Quokka ` words``\n"},
+		{"emphasis and references to characters", "**Quokka** ~~Quokka~~ &#81;uokka \\\nQuokka\n"},
+		{"a code block's info string", "```Quokka title=\"Quokka words\" {Quokka}\nQuokka\n```\n"},
+		{"a tilde block's info string", "~~~ Quokka `Quokka`\nQuokka\n\n~~~\n"},
+		{"a code block with no end in a quote", ">\t```quokka\n>\tQuokka\n"},
+		{"indented code", "    Quokka words\n\n\tQuokka\n"},
+		{"a table", "Quokka words\n| Quokka | b |\n|:--|--:|\n| `Quokka \\| c` | d \\| Quokka |\n| Quokka |\n"},
+		{"lists", "1. Quokka\n2. Quokka\n   - [x] Quokka\n   - [ ] <!-- Quokka -->\n"},
+		{"a footnote in a quote after a tab", "a[^QuokkaTab]\n\n>\t[^QuokkaTab]: Quokka\n"},
+		{"a footnote in an item after a tab", "a[^QuokkaTab]\n\n-\t[^QuokkaTab]: Quokka\n\n\tQuokka\n"},
+		{"a footnote with an escape", "a[^Quokka\\]b]\n\n[^Quokka\\]b]: Quokka\n    Quokka\n"},
+		{"a typed block after a tab", ">\t:::callout{#a kind=\"note\" title=\"Quokka &quot;words&quot;\"}\n>\tQuokka\n>\t:::\n"},
+		{"a typed block in an item", "- a\n\n  :::callout{ title=\"Quokka\"  #a }  \n  Quokka\n  :::\n"},
+		{"a typed block with a list of strings", ":::plan_task{#a skills=\"[&quot;Quokka&quot;,&quot;b&quot;]\"}\nQuokka\n:::\n"},
+	}
+	refused := []copyStoredForm{
+		{"a link's definition", "a\n\n[Quokka]: /quokka \"Quokka\"\n"},
+		{"a comment that is a block", "<!-- Quokka -->\n"},
+		{"markup that is a block", "<div title='Quokka'>\nQuokka\n</div>\n"},
+		{"a row past its table's width", "| a |\n|---|\n| b | Quokka |\n"},
+		{"a footnote's label of two words", "a[^Quokka words]\n\n[^Quokka words]: b\n"},
+		{"a code block's language with a reference", "```&#81;uokka\na\n```\n"},
+		{"a typed block of no known type", ":::quokka{#a}\nb\n:::\n"},
+		{"a typed block's class", ":::callout{#a .quokka}\nb\n:::\n"},
+		{"an attribute its type does not declare", ":::callout{#a quokka=\"1\"}\nb\n:::\n"},
+		{"a choice its attribute does not have", ":::callout{#a kind=\"quokka\"}\nb\n:::\n"},
+	}
+	for _, ending := range []string{"\n", "\r\n", "\r"} {
+		scrub := func(form copyStoredForm) (stored, copied string, err error) {
+			stored = strings.ReplaceAll(form.text, "\n", ending)
+			if !holdsPlantedWord(stored) {
+				t.Fatalf("%s holds no planted word: %q", form.name, stored)
+			}
+			copied, err = newCopyDocumentText(copyVersionMaps{seed: 7}, "document", true).version(stored)
+			return stored, copied, err
+		}
+		for _, form := range read {
+			stored, copied, err := scrub(form)
+			switch {
+			case err != nil:
+				t.Errorf("%s: the scrub of %q: %v", form.name, stored, err)
+			case holdsPlantedWord(copied):
+				t.Errorf("%s: the scrub of %q keeps the private word: %q", form.name, stored, copied)
+			case len(copied) != len(stored) || strings.Count(copied, ending) != strings.Count(stored, ending):
+				t.Errorf("%s: the scrub of %q changed its bytes or lines: %q", form.name, stored, copied)
+			}
+		}
+		for _, form := range refused {
+			if stored, copied, err := scrub(form); err == nil || copied != "" {
+				t.Errorf("%s: the scrub of %q = %q, %v, want a refusal", form.name, stored, copied, err)
+			}
+		}
+	}
+}
+
+// TestARefusedPrivateDocumentsErrorQuotesNoneOfIt gives the copy a document whose refusal by the
+// stored-version reader quotes a planted word, and reads the refusal of each step that parses it.
+func TestARefusedPrivateDocumentsErrorQuotesNoneOfIt(t *testing.T) {
+	t.Parallel()
+	const refused = "Before[^&Dagger;Quokka].\n\n[^&dagger;Quokka]: Note text.\n"
+	if _, err := pmdoc.VersionSource(refused); err == nil || !holdsPlantedWord(err.Error()) {
+		t.Fatalf("the stored-version reader's refusal = %v, want one that quotes the document", err)
+	}
+	_, version := newCopyDocumentText(copyVersionMaps{seed: 7}, "document", true).version(refused)
+	for step, err := range map[string]error{
+		"the read of its words": copyVersionMaps{seed: 7, words: func(string) {}}.collect(refused),
+		"the rewrite":           version,
+		"the check of its copy": verifyCopiedVersion(pmdoc.VersionSpans{}, nil, refused),
+	} {
+		if err == nil || holdsPlantedWord(err.Error()) {
+			t.Errorf("%s = %v, want a refusal that quotes none of the document", step, err)
+		}
+	}
+}
+
+func holdsPlantedWord(text string) bool {
+	return strings.Contains(strings.ToLower(html.UnescapeString(text)), "quokka")
+}
+
+// scrubStoredDocument has a server write a document to a private and to a public project, gives the
+// version and the recorded block texts of both the text stored, scrubs, and returns the private
+// version's text. Each place that held the planted word before the scrub then holds it no more, the
+// private version has as many bytes and lines as before, and the public version is byte for byte as
+// it was.
+func scrubStoredDocument(t *testing.T, written, stored string) string {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	documents := map[string]string{"FORMPR": "", "FORMPU": ""}
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		for project := range documents {
+			copyTestPost(t, handler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Stored forms"}`, project))
+			copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"Stored forms","spec":%q}`, project, written))
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	spans, err := pmdoc.VersionSourceSpans(stored)
+	if err != nil {
+		t.Fatalf("the stored-version reader refuses the planted document: %v", err)
+	}
+	for project := range documents {
+		documents[project] = copySpecOf(t, ctx, database.Pool, project+"-1")
+		setCopyTestVersion(t, ctx, database, documents[project], 1, stored)
+		for _, typed := range spans.Typed {
+			source := typed.Block.Typed
+			if tag, err := database.Pool.Exec(ctx, `update document_block_texts set text = $3 where artifact_id = $1::uuid and block_id = $2`,
+				documents[project], typed.Block.SavedID, stored[source.From:source.To]); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the text of block %s: %d rows (%v)", typed.Block.SavedID, tag.RowsAffected(), err)
+			}
+		}
+	}
+	private := documents["FORMPR"]
+	read := func(place, query string) string {
+		var text string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(held.text, e'\n'), '') from (`+query+`) held (text)`, private).Scan(&text); err != nil || text == "" {
+			t.Fatalf("read %s: %q (%v)", place, text, err)
+		}
+		return text
+	}
+	places := map[string]string{
+		"a stored version":          `select coalesce(markdown, '') || coalesce(encode(content, 'escape'), '') from artifact_versions where artifact_id = $1::uuid`,
+		"a version's search words":  `select search::text from artifact_versions where artifact_id = $1::uuid`,
+		"a document's search words": `select search::text from document_search where artifact_id = $1::uuid`,
+		"its issue's search words":  `select i.search::text from issues i join artifacts a on a.issue_key = i.key where a.id = $1::uuid`,
+		"a recorded block text":     `select text from document_block_texts where artifact_id = $1::uuid`,
+		"the room": `select encode(update, 'escape') from doc_updates where artifact_id = $1::uuid
+			union all select encode(state, 'escape') from doc_snapshots where artifact_id = $1::uuid
+			union all select encode(state, 'escape') from doc_checkpoints where artifact_id = $1::uuid`,
+	}
+	for place, query := range places {
+		if text := read(place, query); !holdsPlantedWord(text) {
+			t.Fatalf("before the scrub %s does not hold the planted word: %q", place, text)
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'FORMPR'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := scrubPrivateData(ctx, database, nil, 7, nil); err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	for place, query := range places {
+		if text := read(place, query); holdsPlantedWord(text) {
+			t.Errorf("%s keeps the private word: %q", place, text)
+		}
+	}
+	after := mustReadContextVersion(t, database, private, 1).Text
+	if len(after) != len(stored) || strings.Count(after, "\n") != strings.Count(stored, "\n") {
+		t.Errorf("the scrubbed version holds %d bytes in %d lines, want %d in %d", len(after), strings.Count(after, "\n"), len(stored), strings.Count(stored, "\n"))
+	}
+	if got := mustReadContextVersion(t, database, documents["FORMPU"], 1).Text; got != stored {
+		t.Errorf("the public document reads %q after the scrub, want it as it was", got)
+	}
+	return after
+}
+
+func parseStoredForms(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	doc, err := pmdoc.ParseRendering(pmdoc.LineFeeds(markdown))
+	if err != nil {
+		t.Fatalf("the server's parser refuses the stored forms: %v", err)
+	}
+	return doc
+}
+
+func countStoredNodes(doc *pmdoc.Node, nodeType string) int {
+	count := 0
+	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
+		if node.Type == nodeType {
+			count++
+		}
+		return true
+	})
+	return count
+}
+
+func storedMarkStructure(t *testing.T, markdown string) string {
+	t.Helper()
+	var out strings.Builder
+	var walk func(node *pmdoc.Node, depth int)
+	walk = func(node *pmdoc.Node, depth int) {
+		fmt.Fprintf(&out, "%s%s", strings.Repeat(" ", depth), node.Type)
+		for _, mark := range node.Marks {
+			fmt.Fprintf(&out, " %s id=%t by=%t", mark.Type, mark.Attrs.ID().Value() != "", mark.Attrs.By().Value() != "")
+			if suggestion, ok := mark.Attrs.Core.(pmdoc.SuggestionMarkAttrs); ok && slices.Contains([]string{"insert", "delete", "replace"}, suggestion.Kind.Value()) {
+				out.WriteString(" " + suggestion.Kind.Value())
+			}
+		}
+		out.WriteByte('\n')
+		for _, child := range node.Children {
+			walk(child, depth+1)
+		}
+	}
+	walk(parseStoredForms(t, markdown), 0)
+	return out.String()
+}
+
+func TestExploreUncoveredSyntax(t *testing.T) {
+	t.Parallel()
+	pieces := []string{
+		"Quokka", "Quokka", "Quokka", " ", " ", "  ", "    ", "\n", "\n", "\n", "\n\n", "\n\n", "\t", "\r\n", "\r", "> ", ">", "- ", "-\t", "1. ", "+ ", "# ", "## ", " ##", "```", "~~~", "`", "``",
+		"|", " | ", "| a | b |\n|---|:-:|\n", "---", "---\n", "===\n", ":", "[^", "[^Quokka]", "[^Quokka]: ", "[^&#81;uokka]: ", "]", "]:", "[", "](", "](/a ", "(", ")", "!", "![",
+		`<span data-proof="comment" data-id="c1"`, `<span data-proof="comment" data-id="c1">`, `<span data-dispatch="ask">`, `<span data-proof="suggestion" data-kind="insert" title='`, `<span`, " title='Quokka'", ` title="Quokka"`, " quokka", " title=Quokka", ` data-by="b"`, "'", `"`, ">", "/>", "</span>", "</span >", "</SPAN>",
+		"<!--", "-->", "<?", "?>", "<a href='Quokka'>", "</a>", "<https://quokka.example>", "https://quokka.example/Quokka",
+		":::callout{#a kind=\"note\"}\n", ":::callout{#a kind=\"note\" title=\"Quokka\"}\n", ":::callout\n", "::::callout{title=\"Quokka &amp; b\" #b}\n", ":::check{#k run=\"Quokka\" surface=\"cli\"}\n", ":::\n", "::::\n", ":::", "}", "{",
+		"\\", "&#81;uokka", "&amp;", "*", "**", "~~", "é", "\u00a0", "\ufeff", "- [x] ", "    Quokka", "\\|",
+	}
+	deadline := time.Now().Add(28 * time.Second)
+	rng := rand.New(rand.NewPCG(7, 9502))
+	try := func(parts []string) (string, string, error) {
+		stored := strings.Join(parts, "")
+		copied, err := newCopyDocumentText(copyVersionMaps{seed: 7}, "document", true).version(stored)
+		return stored, copied, err
+	}
+	kind := func(parts []string) string {
+		stored, copied, err := try(parts)
+		switch {
+		case errors.Is(err, errPrivateDocumentUnread):
+			return "refused"
+		case err != nil:
+			return "stopped: " + regexp.MustCompile(`[0-9.]+|"[^"]*"`).ReplaceAllString(err.Error(), "N")
+		case holdsPlantedWord(copied):
+			return "LEAK"
+		case len(copied) != len(stored) || strings.Count(copied, "\n") != strings.Count(stored, "\n"):
+			return "other size"
+		}
+		return ""
+	}
+	counts, examples := map[string]int{}, map[string][]string{}
+	total := 0
+	for time.Now().Before(deadline) {
+		total++
+		parts := make([]string, 2+rng.IntN(14))
+		for index := range parts {
+			parts[index] = pieces[rng.IntN(len(pieces))]
+		}
+		if rng.IntN(12) == 0 {
+			parts = append([]string{"---\n", "title: Quokka\n", "---\n"}, parts...)
+		}
+		found := kind(parts)
+		counts[found]++
+		if found == "" || found == "refused" || len(examples[found]) >= 12 {
+			continue
+		}
+		for again := true; again; {
+			again = false
+			for index := range parts {
+				if fewer := slices.Delete(slices.Clone(parts), index, index+1); kind(fewer) == found {
+					parts, again = fewer, true
+					break
+				}
+			}
+		}
+		stored, copied, _ := try(parts)
+		if example := fmt.Sprintf("%q -> %q", stored, copied); !slices.Contains(examples[found], example) {
+			examples[found] = append(examples[found], example)
+		}
+	}
+	t.Errorf("EXPLORE %d texts: %v", total, counts)
+	for found, held := range examples {
+		for _, example := range held {
+			t.Errorf("EXPLORE %s: %s", found, example)
+		}
+	}
 }
