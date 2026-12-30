@@ -134,7 +134,7 @@ func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallReq
 func goingGitHubPath(path, query string) (string, string, string, *agentwire.Error) {
 	path, query = strings.TrimSpace(path), strings.TrimSpace(query)
 	parsed, err := url.Parse(path)
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
+	if path == "" || err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
 		return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no path of the GitHub API", path)
 	}
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
