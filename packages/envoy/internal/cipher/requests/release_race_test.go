@@ -183,6 +183,8 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 
 func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	t.Parallel()
+	t.Run("provider requests", testLegacyPodReleaseStopsBeforeANewProviderSend)
+	t.Run("shared mint", testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds)
 	const (
 		issuer = "https://central.issuer.example"
 		roster = "engineering@example.com"
@@ -273,7 +275,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 	}
 }
 
-func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
+func testLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	t.Parallel()
 	const (
 		issuer  = "https://central.issuer.example"
@@ -373,7 +375,7 @@ func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
 	}
 }
 
-func TestOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
+func testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
 	t.Parallel()
 	const name = "APP_KEY"
 	start := time.Now()
@@ -383,7 +385,13 @@ func TestOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
 	m.Clock = fixed
 	m.Persons.Persons = &podperson.Persons{Now: fixed.Now}
 	legacy := withLegacyOwnerDeadline(t.Context(), hardEnd)
-	stand := newGitHubStand(t, map[string]int64{"acme": 41})
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41}})
+	service.AnswerWith(stand.Answer)
 	stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce})
 	waitingToRetry, continueRetry := make(chan struct{}), make(chan struct{})
 	retry := secrets.NewRetry(metrics.New())
@@ -396,7 +404,7 @@ func TestOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	app := secrets.GitHubApp{Base: stand.service.URL(), Retry: retry}
+	app := secrets.GitHubApp{Base: service.URL(), Retry: retry}
 	scope := &secrets.GitHubScope{Value: "token", Accounts: []string{"acme"}, Permissions: map[string]string{"metadata": "read"}}
 	request := secrets.MintRequest{Type: policy.TypeGitHubApp, Name: name, Source: name, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: scope}
 	key, ok := scopeKeyOf(request.Type, request.Source, request.Value, scope)
