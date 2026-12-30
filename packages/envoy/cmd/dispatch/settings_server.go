@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,18 +42,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
-		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no", Integer: positiveInteger,
-			Description: "Most socket connections to document rooms the server holds at once. A positive integer." +
-				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
-				"connections and connections reserved by pending sockets. One more document socket opens and closes at " +
-				"once with 4503 `DOC_BUSY`: the page says that Dispatch is busy, and connects by itself once a " +
-				"connection leaves. A page over the limit on the memory of open documents gets the same answer. " +
-				fmt.Sprintf("That limit has no setting: it is 1/%d of the process's memory limit, or %g GiB where no memory limit is known. ",
-					docs.OpenDocumentsShare, docs.OpenDocumentsUnknownMemory/float64(1<<30)) +
-				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, `max_doc_connections` " +
-				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
-				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
-					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 32,
+	Settings: []setting{
 		{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 			Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
 		{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",
