@@ -52,11 +52,12 @@ func TestSearchLatencyOnCorpus(t *testing.T) {
 	measureCorpusSearch(t, handler, true)
 }
 
-// The evaluation job explicitly supplies a disposable restored copy for the relative latency gate.
+// DISPATCH_BENCH_DATABASE_URL supplies a disposable corpus database restored from production data
+// for the relative latency comparison of scripts/search-latency-compare.sh.
 func BenchmarkSearchLatencyOnRestoredCorpus(b *testing.B) {
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
-		b.Fatal("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
+		b.Fatal("DISPATCH_BENCH_DATABASE_URL must point at a disposable corpus database restored from production data")
 	}
 	handler := newRestoredCorpusSearchHandler(b, databaseURL)
 	for range b.N {

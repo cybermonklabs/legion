@@ -2,8 +2,8 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<copy> %s <base-checkout>\n' "$0"
-  printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus copy.\n'
+  printf 'usage: DISPATCH_BENCH_DATABASE_URL=<database> %s <base-checkout>\n' "$0"
+  printf 'Compares the shared buffers that a full search'"'"'s two statements read, base checkout against this one, on one corpus database.\n'
   printf 'Both builds run this checkout'"'"'s TestSearchReadsOnCorpus, but a base that keeps its API tests in the api package runs its own.\n'
   printf 'It prints numbers, query classes and salted query hashes only.\n'
   printf 'Exit 1 when this checkout reads more blocks than the base for any statement and query, or the two read different queries.\n'
@@ -16,7 +16,7 @@ if (($# != 1)); then
   usage >&2
   exit 2
 fi
-: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a corpus copy (corpus-copy.sh)}"
+: "${DISPATCH_BENCH_DATABASE_URL:?DISPATCH_BENCH_DATABASE_URL must name a disposable corpus database, seeded (cmd/dispatch-seed) or restored}"
 readonly base_envoy="$1/packages/envoy"
 head_envoy="$(cd "$(dirname "$0")/.." && pwd)"
 readonly head_envoy
