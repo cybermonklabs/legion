@@ -108,41 +108,123 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	}
 }
 
-func cloneColdReadArtifact(t *testing.T, memory *memoryHarness, sourceID string, number int) string {
+// coldReadShapeName names the admitted shape whose copies fill the cold-read cache in
+// TestColdReadCacheEvictionPlateaus. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
+// uploads the same shape and checks the copies against that upload (requireSeededCopyIsTheUpload).
+const coldReadShapeName = "headings"
+
+// storeColdReadCopies stores count new documents in memory's issue, each holding update as its
+// whole stored history, in one statement, and answers their ids. An upload of a new document
+// stores that: one doc_updates row, version 1, content changed, holding the seed's encoding
+// (docs.SeededUpdateForTest), in a non-primary artifact of kind doc that the session memory-test
+// created. requireSeededCopyIsTheUpload checks every column of such a copy against an upload.
+func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, count int) []string {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := memory.database.Pool.Begin(ctx)
+	rows, err := memory.database.Pool.Query(context.Background(), `
+		with created as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select issues.key, issues.project_key, copy.slug, copy.slug || '.md', 'doc', false,
+				jsonb_build_object('kind', 'session', 'id', 'memory-test')
+			from issues, lateral (
+				select format('cold-cache-%s', lpad(n::text, 3, '0')) as slug
+				from generate_series(0, $2::integer - 1) n
+			) copy
+			where issues.key = $1
+			returning id
+		), stored as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select id, 1, $3, true from created
+		)
+		select id::text from created
+	`, memory.issue, count, update)
 	if err != nil {
-		t.Fatalf("begin clone %d: %v", number, err)
+		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
 	}
-	defer tx.Rollback(ctx)
-	slug := fmt.Sprintf("cold-cache-%03d", number)
-	var artifactID string
-	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		select issue_key, project_key, $2, $2 || '.md', kind, false, created_by
-		from artifacts where id = $1
-		returning id::text
-	`, sourceID, slug).Scan(&artifactID); err != nil {
-		t.Fatalf("clone artifact %d: %v", number, err)
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("read the id of a stored copy: %v", err)
+		}
+		ids = append(ids, id)
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into doc_updates (artifact_id, version, update, content_changed)
-		select $1, version, update, content_changed
-		from doc_updates where artifact_id = $2
-	`, artifactID, sourceID); err != nil {
-		t.Fatalf("clone updates %d: %v", number, err)
+	if err := rows.Err(); err != nil {
+		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit clone %d: %v", number, err)
+	if len(ids) != count {
+		t.Fatalf("stored %d copies of the cache-fill document, want %d", len(ids), count)
 	}
-	return artifactID
+	return ids
+}
+
+// requireSeededCopyIsTheUpload checks that a copy storeColdReadCopies stores of markdown's seed
+// (docs.SeededUpdateForTest) is what the upload of markdown stored as uploadedID. Both documents
+// hold one doc_updates row, equal in every column but the document it belongs to, the time it was
+// written and the update. A seed draws its client id and its blocks' ids at random, so the update
+// is checked byte for byte against the seed drawn as the upload's was
+// (docs.SeededUpdateAsStoredForTest), and the copy's own update is checked the same way against
+// itself. The copy's artifact row equals the upload's in every column but its id, its slug, its
+// name, its reference key, the time it was created and the count of its events (last_seq), which a
+// copy with no events has at zero. TestColdReadCacheEvictionPlateaus reads only such copies, so
+// this keeps its seed the product's.
+func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedID, markdown string) {
+	t.Helper()
+	update, err := docs.SeededUpdateForTest(markdown)
+	if err != nil {
+		t.Fatalf("encode the seed of the cold-read document: %v", err)
+	}
+	seededID := storeColdReadCopies(t, memory, update, 1)[0]
+	type storedDocument struct {
+		rows              int
+		columns, artifact string
+		update            []byte
+	}
+	read := func(artifactID string) storedDocument {
+		t.Helper()
+		var stored storedDocument
+		if err := memory.database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from doc_updates where artifact_id = $1),
+				coalesce((select (to_jsonb(u) - 'artifact_id' - 'created_at' - 'update')::text from doc_updates u where artifact_id = $1 limit 1), ''),
+				coalesce((select update from doc_updates where artifact_id = $1 limit 1), ''::bytea),
+				coalesce((select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at' - 'last_seq')::text from artifacts a where id = $1), '')
+		`, artifactID).Scan(&stored.rows, &stored.columns, &stored.update, &stored.artifact); err != nil {
+			t.Fatalf("read the stored row of document %s: %v", artifactID, err)
+		}
+		return stored
+	}
+	uploaded, seeded := read(uploadedID), read(seededID)
+	if uploaded.rows != 1 || seeded.rows != 1 {
+		t.Fatalf("the upload of the cold-read document stored %d doc_updates rows and its seeded copy %d, want one each", uploaded.rows, seeded.rows)
+	}
+	if seeded.columns != uploaded.columns {
+		t.Errorf("the seeded copy of the cold-read document stores the row %s, want the upload's %s", seeded.columns, uploaded.columns)
+	}
+	if seeded.artifact != uploaded.artifact {
+		t.Errorf("the seeded copy of the cold-read document is the artifact %s, want the upload's %s", seeded.artifact, uploaded.artifact)
+	}
+	if !bytes.Equal(seeded.update, update) {
+		t.Errorf("the seeded copy of the cold-read document stores a %d-byte update, want the %d bytes its seed encoded", len(seeded.update), len(update))
+	}
+	for _, stored := range []struct {
+		name   string
+		update []byte
+	}{{"upload", uploaded.update}, {"seeded copy", seeded.update}} {
+		redrawn, err := docs.SeededUpdateAsStoredForTest(markdown, stored.update)
+		if err != nil {
+			t.Fatalf("draw the seed of the cold-read document as its %s's was drawn: %v", stored.name, err)
+		}
+		if !bytes.Equal(redrawn, stored.update) {
+			t.Errorf("the seed of the cold-read document, drawn as its %s's was, encodes %d bytes, want the %d bytes the %s stored, byte for byte", stored.name, len(redrawn), len(stored.update), stored.name)
+		}
+	}
 }
 
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
-	shape := admittedShape{name: "headings", markdown: heaviestAdmittedNamed(t, "headings")}
+	shape := admittedShape{name: coldReadShapeName, markdown: heaviestAdmittedNamed(t, coldReadShapeName)}
 	markdown := withSentinelWord(t, shape.markdown)
+	requireStoredCopyWeight(t, shape, markdown)
 	weight, err := docs.DocumentReadWeightForTest(markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
@@ -151,12 +233,15 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		t.Fatalf("cache-fill document weighs %d MiB, want at most docs.ColdReadBudgetDefault/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
 	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
-	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
-
-	artifactIDs := make([]string, perFill*2)
-	for index := range artifactIDs {
-		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
+	// The case reads copies of one document, never the document itself, so it stores the copies
+	// as an upload of a new document stores it (storeColdReadCopies) rather than uploading the
+	// document and copying its row: the upload's settlement and block index read nothing here.
+	update, err := docs.SeededUpdateForTest(markdown)
+	if err != nil {
+		t.Fatalf("encode the seed of the cache-fill document: %v", err)
 	}
+	memory := newMemoryHarness(t)
+	artifactIDs := storeColdReadCopies(t, memory, update, perFill*2)
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
 	memory.env = nil
@@ -199,8 +284,8 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
 	second := cache()
 	reader.kill(t)
-	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
-		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
+	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d bytes, peak %d MiB above idle; second fill: %d entries of %d bytes, peak %d MiB above idle",
+		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes, firstPeak>>20, second.Entries, second.Bytes, secondPeak>>20)
 	for _, fill := range []struct {
 		name  string
 		cache docs.ReadCacheFigures
@@ -209,8 +294,11 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		if held.Budget != documentReadBudgetForTest {
 			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
 		}
-		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
-			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
+		// Production's put (read_cache.go) evicts the oldest entry only while the cache holds
+		// more than its budget, and every entry here is a copy of one document, so a full cache
+		// holds more than its budget less one entry.
+		if held.Entries == 0 || held.Bytes <= held.Budget-held.Bytes/int64(held.Entries) {
+			t.Errorf("after the %s fill the cache holds %d entries of %d bytes, want more than its %d-byte budget less one entry, so that neither a cache that stores nothing nor one that evicts before it reaches its budget passes", fill.name, held.Entries, held.Bytes, held.Budget)
 		}
 		if held.Bytes > held.Budget {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, past its %d MiB budget", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
@@ -728,21 +816,24 @@ const (
 	fullMarginOther              fullMarginPart = "other"
 	fullMarginLast               fullMarginPart = "last"
 	fullMarginDelimiters         fullMarginPart = "delimiters"
-	fullMarginTablesAndLinks     fullMarginPart = "tables and links"
+	fullMarginFourColumnTable    fullMarginPart = "four-column table"
+	fullMarginAutolinks          fullMarginPart = "autolinks"
 	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
 )
 
 func fullMarginPartOf(name string) fullMarginPart {
 	switch name {
 	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "empty list items", "empty footnote definitions":
+		"HTML spans", "images", "linked images", "empty list items", "empty footnote definitions":
 		return fullMarginHeaviest
 	case "list items":
 		return fullMarginOther
 	case "a_b*":
 		return fullMarginDelimiters
-	case "a four-column table", "autolinks":
-		return fullMarginTablesAndLinks
+	case "a four-column table":
+		return fullMarginFourColumnTable
+	case "autolinks":
+		return fullMarginAutolinks
 	case "hard breaks of a backslash", "footnote references":
 		return fullMarginBreaksAndFootnotes
 	case "empty quotes":
@@ -754,7 +845,7 @@ func fullMarginPartOf(name string) fullMarginPart {
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
+	requireFullMarginMemoryBound(t, fullMarginHeaviest, 9)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
@@ -772,9 +863,14 @@ func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
 }
 
-func TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+func TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTablesAndLinks, 2)
+	requireFullMarginMemoryBound(t, fullMarginFourColumnTable, 1)
+}
+
+func TestAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, fullMarginAutolinks, 1)
 }
 
 func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {

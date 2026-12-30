@@ -8,7 +8,7 @@ This package has no `AGENTS.md`.
 
 ## Parts
 
-- `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the stacking layers of popups, modals and notices, and shared line height and spacing.
+- `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the Inter font and its fallbacks, the stacking layers of popups, modals and notices, and shared line height and spacing.
   A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
@@ -17,7 +17,9 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
-  They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name, and the caller keeps the focus, the keys, the position and the layer.
+  They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name.
+  A button stops a repeated Enter itself, as the React `Button` does, so Enter held down presses it once.
+  The caller keeps the focus, every other key, the position and the layer.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
@@ -41,7 +43,7 @@ This package has no `AGENTS.md`.
 
 - A colour names a theme role so that each scheme can set its own values for those roles.
   The Biome plugins and the raw-colour check flag palette colours and literal values where roles belong.
-  Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, where it keeps its own roles.
+  Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, which holds its class lists and its palette.
   This package applies the same check to the consumer page's sources and leaves its library `src/` outside the check.
 
 - A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
@@ -51,12 +53,22 @@ This package has no `AGENTS.md`.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
+  A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+
+- While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
+  The list of open modals and the Tab ring are in `src/ui/modals.ts`.
+  Tab goes from the modal's last control to the parts that stand above it and back, and stops only where the browser itself would stop.
+  Escape closes the part that holds the focus, after a preview of something inside that part.
+  The modal hands a letter to the page, so a page that listens for letters asks `innermostModal()` before it answers one.
+  A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
+  When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
+  So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, check boxes, radio buttons, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
@@ -82,7 +94,7 @@ The `:consumer_browser_shard_*` targets run Playwright tests of the built consum
 
 - `src/ui/index.ts` exports the controls consumers may import.
 
-- `src/theme.css` defines the colour roles and the layers.
+- `src/theme.css` defines the colour roles, the Inter font and its fallbacks, the focus rules, and the layers.
 
 - `checks/index.ts` exports the checks that consumers run in their tests.
 

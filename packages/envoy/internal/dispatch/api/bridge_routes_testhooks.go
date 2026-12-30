@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -74,6 +76,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -92,7 +96,7 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
+var MeOfForTest = meOf
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -112,7 +116,11 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -135,6 +143,8 @@ type ReadWritesForTest = readWrites
 type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -161,6 +171,8 @@ type RouteLayerFieldsForTest struct {
 }
 
 type RouteLayerForTest = routeLayer
+
+var RouteRefusalPolicyForTest = routeRefusalPolicy
 
 var ServeAtCutForTest = serveAtCut
 
@@ -198,8 +210,6 @@ var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
-var ServerReadEventRowsForTest = (*server).ReadEventRows
-
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
@@ -207,6 +217,8 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
@@ -220,6 +232,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -227,6 +241,8 @@ const SessionAnswersOldestForTest = sessionAnswersOldest
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 
@@ -236,8 +252,14 @@ var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
+var WithMountForTest = withMount
+
+var WithinHandlerScopeForTest = withinHandlerScope
+
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

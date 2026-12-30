@@ -84,7 +84,7 @@ import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -1069,32 +1069,40 @@ async function expectThePagesColours(
     "data-palette",
     "page"
   );
-  const { drawn, page: own } = await button.evaluate((element) => {
-    const probe = document.createElement("span");
-    probe.style.cssText =
-      "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
-    document.body.append(probe);
-    const look = (one: Element) => {
-      const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
-      return { backgroundColor, borderTopColor, color };
-    };
-    const looks = { drawn: look(element), page: look(probe) };
-    probe.remove();
-    return looks;
-  });
-  expect(drawn, `a button without the page's colours in ${colorScheme}`).toEqual(own);
+  const looks = () =>
+    button.evaluate((element) => {
+      const probe = document.createElement("span");
+      probe.style.cssText =
+        "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+      document.body.append(probe);
+      const look = (one: Element) => {
+        const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
+        return { backgroundColor, borderTopColor, color };
+      };
+      const read = { drawn: look(element), page: look(probe) };
+      probe.remove();
+      return read;
+    });
+  const { page: own } = await looks();
+  await expect
+    .poll(
+      async () => (await looks()).drawn,
+      `a button without the page's colours in ${colorScheme}`
+    )
+    .toEqual(own);
 }
 
-test("on a phone Open navigation is the shared small button, in the page's colours and the size of the button beside it", async ({
+// SLOW(>=2s): seeds an issue, loads its page once, reads both colour schemes and opens the navigation.
+test("on a phone Open navigation is the shared small button, in the page's colours and the size of the button beside it @phone", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
     await page.setViewportSize(IPHONE_13);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
     const button = issueHeader(page).getByRole("button", { exact: true, name: "Open navigation" });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
       await expectThePagesColours(button, colorScheme);
     }
     const actions = issueHeader(page).getByRole("button", {
@@ -1770,8 +1778,11 @@ test("the labels' count names every label the line does not draw whole after the
         .toEqual(["loading"]);
 
       await holdLabelsAtTheirChips(swapping);
-      await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
+      const labelsOnceDrawn = async () => {
+        await framesDrawn(swapping, 4);
+        return labelsAgainstTheCount(swapping);
+      };
+      const inTheFallback = await settledValue("the labels in the fallback", labelsOnceDrawn);
       expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
       expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
       expect(
@@ -1785,8 +1796,7 @@ test("the labels' count names every label the line does not draw whole after the
           message: `the ${TYPEFACE} face did not load once its file was let go`,
         })
         .toEqual(["loaded"]);
-      await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
+      const inTheFace = await settledValue("the labels in the loaded face", labelsOnceDrawn);
       expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
       expect(
         inTheFace.whole + inTheFace.left,

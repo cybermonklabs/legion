@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-const maxRows = 50
+// MaxRows is the most changes one plan holds.
+const MaxRows = 50
 
 // Holder identifies the holder of the issue's claim as shown to the person.
 type Holder struct {
@@ -35,7 +36,9 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs.
+// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
+// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
+// only a read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -43,18 +46,21 @@ type Row struct {
 	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
+	Created   string                `json:"created,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
 	Observation
 }
 
 // Plan is the persisted, person-visible review and execution state of one proposal.
 type Plan struct {
-	Run     string `json:"run"`
-	Number  int    `json:"plan"`
-	Mode    string `json:"mode" enum:"ask,auto_review"`
-	State   string `json:"state" enum:"waiting,approved,done,rejected"`
-	Summary string `json:"summary"`
-	Rows    []Row  `json:"rows"`
-	Version string `json:"version"`
+	Run     string            `json:"run"`
+	Number  int               `json:"plan"`
+	Mode    string            `json:"mode" enum:"ask,auto_review"`
+	State   string            `json:"state" enum:"waiting,approved,done,rejected"`
+	Summary string            `json:"summary"`
+	Rows    []Row             `json:"rows"`
+	Version string            `json:"version"`
+	Titles  map[string]string `json:"titles,omitempty"`
 }
 
 // Backend is bound to the authenticated person for the run. None of its methods
@@ -114,8 +120,8 @@ var registeredWrites = func() map[string]goingtools.Tool {
 // separate rows, and checks the person's permission for each resulting operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
-	if count := len(proposal.Changes); count < 1 || count > maxRows {
-		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
+	if count := len(proposal.Changes); count < 1 || count > MaxRows {
+		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", MaxRows, count)
 	}
 	if backend == nil {
 		return Plan{}, errors.New("plan building needs a person-bound backend")
@@ -180,7 +186,7 @@ func changeError(index int, tool string, err error) error {
 
 type proposalInput struct {
 	tool string
-	args map[string]any
+	args arguments
 	need []int
 }
 
