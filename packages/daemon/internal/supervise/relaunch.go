@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -121,6 +122,16 @@ func TaskByCommand(c Claim, configured, ordered bool) bool {
 		return false
 	}
 	return configured
+}
+
+// ErrTaskByCommand refuses a typed task for a process that reads its tasks from Dispatch.
+var ErrTaskByCommand = errors.New("this process gets tasks by command; send a message to its session or role instead")
+
+// TakesTasksByCommand reports how the living process, or its next start, gets work.
+func (m *Machine) TakesTasksByCommand() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim)
 }
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {

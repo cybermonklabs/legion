@@ -277,6 +277,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
 			"project", cfg.Project, "releases", ended)
 	}
+	if err := prepareAgentRuns(boot, cfg, &plan, st, log); err != nil {
+		abandonStart()
+		return err
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}

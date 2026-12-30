@@ -62,12 +62,13 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	defer release()
 	cfg := config.Config{}
 	cfg.Runtime.Name = "kubernetes"
-	registry := agentRunsOf(cfg, quietLogger())
+	p := plan{project: r.project}
+	if err := prepareAgentRuns(ctx, cfg, &p, st, quietLogger()); err != nil {
+		t.Fatal(err)
+	}
+	registry := p.agentRegistry
 	if registry == nil {
 		t.Fatal("boot with the setting off allocated no registry for its recorded living runs")
-	}
-	if err := restoreAgentRuns(ctx, st, []supervise.Claim{c}, cfg, registry); err != nil {
-		t.Fatal(err)
 	}
 	if run, held := registry.AgentRun(worker); !held || run.Generation != c.Generation {
 		t.Errorf("boot lost living run with setting off: %+v held=%t", run, held)

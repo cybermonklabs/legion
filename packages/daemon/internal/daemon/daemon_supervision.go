@@ -116,11 +116,36 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // agentRunsOf holds the runs the launcher speaks to, including living runs whose role left the setting.
 // It is made before the runtime, so that no launcher can connect before the daemon can answer it.
 func agentRunsOf(cfg config.Config, log *slog.Logger) *taskway.Registry {
-	if len(cfg.ACPRoles) == 0 && cfg.Runtime.Name != "kubernetes" {
+	if len(cfg.ACPRoles) == 0 {
 		return nil
 	}
 	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
 	return taskway.NewRegistry()
+}
+
+func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, log *slog.Logger) error {
+	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	claims, err := st.LiveClaims(ctx, p.project)
+	if err != nil {
+		return err
+	}
+	registry := taskway.NewRegistry()
+	if err := restoreAgentRuns(ctx, st, claims, cfg, registry); err != nil {
+		return err
+	}
+	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
+		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
+		p.agentProgramRole = func(role claim.Role) bool {
+			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
+		}
+		if len(cfg.ACPRoles) > 0 {
+			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+		}
+	}
+	if p.setAgentRuns != nil {
+		p.setAgentRuns(p.agentRuns)
+	}
+	return nil
 }
 
 // checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
@@ -193,13 +218,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if cached == nil {
 		cached = func() []ghrepo.Repository { return nil }
 	}
-	agentRuns := agentRunsOf(cfg, log)
+	agentRuns := p.agentRegistry
 	if agentRuns != nil {
-		if err := restoreAgentRuns(boot, st, claims, cfg, agentRuns); err != nil {
-			cancel()
-			endDrain()
-			return nil, err
-		}
 		if p.agentRuns != nil {
 			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
 		}

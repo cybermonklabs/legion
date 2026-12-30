@@ -189,6 +189,7 @@ go_test(
         "launcher_agent_record_test.go",
         "launcher_agent_report_test.go",
         "launcher_agent_test.go",
+        "launcher_optional_agent_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
         "launcher_start_golden_test.go",
