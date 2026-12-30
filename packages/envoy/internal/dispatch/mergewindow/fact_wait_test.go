@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func factWaitRig(t *testing.T) *verdictRig {
@@ -152,6 +153,86 @@ func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 		r.later(time.Minute)
 		r.requireRun(t, "with the worker back", low, "failure", "Held by #1")
 	})
+}
+
+func TestABaseConflictWithAnUnreadPeerWaitsForTheFactBound(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.RequireChecks("ci-ok")
+	h.GitHub.ServePullReads()
+	base := h.Origin.SHA("main")
+	lower := h.Commit(base, "lower edits s", map[string]string{"s.txt": "lower\n"})
+	subject := h.Commit(lower, "upper adds m", map[string]string{"m.txt": "upper\n"})
+	peer := h.Commit(base, "peer edits s", map[string]string{"s.txt": "peer\n"})
+	other := h.Commit(base, "another pull request", map[string]string{"r.txt": "other\n"})
+	h.PushMain(base, h.Commit(base, "main adds m", map[string]string{"m.txt": "main\n"}))
+	h.Issue("ACME-0", "ACME", 0, "0010")
+	h.Issue("ACME-1", "ACME", 1, "0020")
+	h.Issue("ACME-2", "ACME", 2, "0030")
+	h.Issue("ACME-3", "ACME", 3, "0040")
+	h.Open(1, "ACME-1", lower, "l1", "main")
+	h.Deliver(map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": lower, "head_ref": "l1", "base_ref": "main", "draft": "false",
+		"issue_key": "ACME-1", "title": "feat: pull request 1", "head_repo": mergewindowtest.Repo, "stack_read": "true"})
+	h.Open(2, "ACME-2", subject, "l2", "l1")
+	h.Stack(2, 5, "main")
+	h.OpenLinked(3, "ACME-3", peer, "b3", "main")
+	h.Open(4, "ACME-0", other, "b4", "main")
+	for i, head := range []string{lower, subject, peer, other} {
+		h.Approve(i+1, head)
+		h.Settle(i+1, head)
+	}
+	var evaluated mergewindow.Evaluation
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
+		evaluated = e
+	}
+	w := &writes{h: h}
+	h.Pass()
+	old, present := h.GitHub.LatestCheckRun(subject)
+	if !present || old.Conclusion != "success" {
+		t.Fatalf("the advisory base conflict's starting verdict: %+v (present %t), want success", old, present)
+	}
+	_, oldVerdict := verdictOf(t, evaluated.Heads, 2)
+	if oldVerdict.Kind != mergewindow.ConflictsWithBase {
+		t.Fatalf("the fixture did not produce a base conflict for #2: %+v", oldVerdict)
+	}
+	w.since()
+	h.Clock = clocktest.New(h.Clock.Now().UTC().Truncate(time.Microsecond))
+	h.Evaluator.Clock = h.Clock
+	h.Clock.Advance(time.Second)
+	start := h.Clock.Now()
+	h.Exec(`insert into pull_request_link_reads (repo, number, generation, due_at)
+		values (lower($1), 3, nextval('pull_request_link_read_generations'), clock_timestamp())`, mergewindowtest.Repo)
+	h.Pass()
+	head, subjectVerdict := verdictOf(t, evaluated.Heads, 2)
+	if head.Conclusion != "action_required" || subjectVerdict.Kind != mergewindow.ConflictsWithBase {
+		t.Fatalf("the missing peer fact did not make the overlay unread: head %+v, pull %+v", head, subjectVerdict)
+	}
+	if got := writesAt(w.since(), subject); len(got) != 0 {
+		t.Fatalf("an unread peer changed the check as soon as its link read was owed: %+v", got)
+	}
+
+	const bound = 15 * time.Minute
+	h.Clock.Set(start.Add(bound - time.Second))
+	if n := h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`,
+		mergewindowtest.Repo, h.Clock.Now()).RowsAffected(); n != 1 {
+		t.Fatalf("updated %d repository observation times, want one", n)
+	}
+	if due := h.Pass(); due.IsZero() || due.After(start.Add(bound)) {
+		t.Fatalf("the last pass before the bound returned %s, want to wake by %s", due, start.Add(bound))
+	}
+	if got := writesAt(w.since(), subject); len(got) != 0 {
+		t.Fatalf("the base-conflict check changed before the peer fact reached the bound: %+v", got)
+	}
+	h.Clock.Advance(time.Second)
+	h.Pass()
+	got := writesAt(w.since(), subject)
+	if len(got) != 1 || got[0].Method != http.MethodPost || got[0].Conclusion != "action_required" || got[0].ID <= old.ID {
+		t.Fatalf("at the bound, expected one newer action_required on the subject %s: %+v", subject, got)
+	}
+	if got[0].Title != old.Title {
+		t.Fatalf("the unread check lost the known base conflict: old title %q, new title %q", old.Title, got[0].Title)
+	}
 }
 
 func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {

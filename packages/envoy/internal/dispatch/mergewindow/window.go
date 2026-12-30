@@ -133,6 +133,7 @@ type PullRequestVerdict struct {
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
 	judgedNotJudged bool
+	judgedUnread    []string
 }
 
 func (v PullRequestVerdict) hasConfirmedHold() bool {
@@ -1462,7 +1463,10 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		}
 		p := &verdict.PullRequests[k]
 		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes, Asked: j.asked, Wait: j.wait, LowerLayer: j.lowerLayer}
-		p.judgedNotJudged = published
+		if published {
+			p.judgedNotJudged = true
+			p.judgedUnread = h.judged[k].unread.names
+		}
 		p.peerReadOnly = j.peerReadOnly
 		p.ConflictReadPending = j.conflictReadOnly
 		switch {
