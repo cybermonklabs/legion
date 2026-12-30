@@ -51,7 +51,9 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `//packages/dispatch:e2e_going_page_parts` runs them so in CI. `e2e/going-history.e2e.ts` needs the same switches: the command bar's History of a conversation and a waiting plan opened and approved from the Inbox. `//packages/dispatch:e2e_going_history` runs it in CI.
 
-`e2e/going-first-line.e2e.ts` needs both switches as well: it types four sets of words, reads what `POST /api/v2/going-lines` answers for each, and expects the row on top to follow that answer. `//packages/dispatch:e2e_going_first_line` runs it in CI.
+`e2e/going-first-line.e2e.ts` needs both switches as well: it types four sets of words, reads what `POST /api/v2/going-lines` answers for each, and expects the row on top to follow that answer. Its last row makes the stand-in decision model answer 5 s late (`lateMs` in `setDecisions`) and reads its calls with `deciderRequests`. `//packages/dispatch:e2e_going_first_line` runs it in CI.
+
+`e2e/going-agent-place.e2e.ts` needs both switches: the card's Open in panel, the panel beside the page, and the context of a follow-up asked after a link in the answer opened its item. `//packages/dispatch:e2e_going_agent_place` runs it in CI. The panel rows of `e2e/going-agent-answer.e2e.ts` run in `//packages/dispatch:e2e_going_agent`.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 

@@ -3,44 +3,12 @@
  *  the stand-in decision model. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { setModelRules } from "./fake-model-helpers";
+import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
-import { expect, type Locator, type Page, test } from "./test";
-
-const CARD_ASKED = "You answer one question from the items";
-
-const WRITER_ASKED = "You answer a person's question about the work in Dispatch";
-
-interface RunBody {
-  readonly context?: { readonly issue?: string; readonly path?: string; readonly project?: string };
-  readonly line?: string;
-  readonly words?: string;
-}
-
-function panel(page: Page): Locator {
-  return page.getByTestId("going-side-panel");
-}
-
-function startedRuns(page: Page): RunBody[] {
-  const bodies: RunBody[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs") {
-      bodies.push(request.postDataJSON() as RunBody);
-    }
-  });
-  return bodies;
-}
-
-async function writerCalls(words: string): Promise<string[]> {
-  return (await modelRequests())
-    .filter(
-      (request) =>
-        request.text.includes(WRITER_ASKED) && request.text.includes(`Question: ${words}\n`)
-    )
-    .map((request) => request.text);
-}
+import { expect, test } from "./test";
 
 test("Open in panel on the card hands its question to the panel beside the usable page, and a link in the answer is the next question's item", async ({
   page,
@@ -53,12 +21,7 @@ test("Open in panel on the card hands its question to the panel beside the usabl
   await searchable(asked, "issue", quasar);
   await setDecisions({ picks: {}, yes: ["asks"] });
   await setModelRules([
-    {
-      contains: CARD_ASKED,
-      reply: {
-        text: JSON.stringify({ answer: "The log holds the sightings.", block: { kind: "none" } }),
-      },
-    },
+    { contains: CARD_ASKED, reply: { text: cardReply("The log holds the sightings.") } },
     { contains: `Question: ${asked}\n`, reply: { text: `[${quasar}](1) holds the sightings.` } },
     { contains: `Question: ${next}\n`, reply: { text: "It needs a telescope." } },
   ]);

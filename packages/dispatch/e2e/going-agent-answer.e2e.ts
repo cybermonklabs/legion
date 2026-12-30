@@ -1,9 +1,116 @@
-/** @stack real The bar searches a real Dispatch; these rows supply fixed answer frames at the HTTP boundary. */
-import { createIssue, createProject } from "./api";
+/** @stack real The bar searches a real Dispatch. The card rows supply fixed answer frames at the
+ *  HTTP boundary; the panel rows run the server's agent with the stand-in models. */
+import { createIssue, createProject, patchIssue } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
+import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
+import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
+
+async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter on Ask") {
+  await openBar(page);
+  await box(page).fill(words);
+  if (how === "Open in panel") {
+    const card = bar(page).getByTestId("going-answer");
+    await expect(card, "the card's answer").toHaveAttribute("data-state", "ended", {
+      timeout: 8000,
+    });
+    await card.getByRole("button", { name: "Open in panel" }).click();
+  } else {
+    await expect(bar(page).getByRole("option").first(), "the Ask row on top").toHaveId(
+      "search-option-ask"
+    );
+    await page.keyboard.press("Enter");
+  }
+  await expect(bar(page), `the bar after ${how}`).toBeHidden();
+  await expect(panel(page), "the conversation at the side").toBeVisible();
+}
+
+for (const how of ["Open in panel", "Enter on Ask"] as const) {
+  test(`${how} starts one run in the panel, whose steps show while it works and whose long answer links what it read and ends whole`, async ({
+    page,
+  }) => {
+    needsStandIns();
+    await createProject({ key: "CORE", name: "Core" });
+    const quasar = (await createIssue({ project: "CORE", title: "Quasar sightings log" })).key;
+    const words = "quasar sightings";
+    await searchable(words, "issue", quasar);
+    await setDecisions({ picks: {}, yes: ["asks"] });
+    await setModelRules([
+      { contains: CARD_ASKED, reply: { text: cardReply("The log holds the sightings.") } },
+      {
+        contains: `Question: ${words}\n`,
+        reply: {
+          held: true,
+          text: `${"The quasar log is ready. ".repeat(24)}[${quasar}](1) holds the final entry.`,
+        },
+      },
+    ]);
+    const started = startedRuns(page);
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByRole("link", { name: /Quasar sightings log/u })).toBeVisible();
+
+    await toPanel(page, words, how);
+    const run = panel(page).getByTestId("plan-run");
+    await expect(run, "a step of the run while it works").toContainText(
+      `Searched Dispatch for “${words}”`
+    );
+    await expect(run, "the run before its writer answers").not.toContainText(
+      "holds the final entry"
+    );
+    expect(await releaseModelCalls(), "the writer's calls the row let go").toBe(1);
+    await expect(run, "the end of the long answer").toContainText(
+      `${quasar} holds the final entry.`
+    );
+    await expect(
+      run.getByRole("link", { name: new RegExp(quasar, "u") }).first(),
+      "the link to the item the answer read"
+    ).toBeVisible();
+    await expect(bar(page), "the bar after the answer").toBeHidden();
+    expect(started, "the runs the bar started").toHaveLength(1);
+    expect(started[0], "the run's line and words").toMatchObject({ line: "ask", words });
+    expect(await writerCalls(words), "the writer's calls for the answer").toHaveLength(1);
+  });
+}
+
+test("a chart of issues closed each week draws the server's counts, not the number the writer wrote", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  for (const title of ["Hull plating survey", "Sextant calibration"]) {
+    await patchIssue((await createIssue({ project: "CORE", title })).key, { status: "done" });
+  }
+  await createIssue({ project: "CORE", title: "Rigging inspection" });
+  const words = "chart the issues closed each week";
+  await setDecisions({
+    picks: { group: "closed_week", shape: "chart", span: "none", status: "done", when: "closed" },
+    yes: ["asks", "chart"],
+  });
+  await setModelRules([
+    { contains: CARD_ASKED, reply: { text: cardReply("Issues were closed this week.") } },
+    { contains: `Question: ${words}\n`, reply: { text: "The chart shows 9 issues closed." } },
+  ]);
+  const started = startedRuns(page);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Rigging inspection/u })).toBeVisible();
+
+  await toPanel(page, words, "Enter on Ask");
+  const run = panel(page).getByTestId("plan-run");
+  const chart = run.locator('[data-testid="going-block"][data-kind="chart"]');
+  await expect(chart, "the chart the server drew").toBeVisible();
+  const marks = chart.getByTestId("going-block-chart-mark");
+  await expect(marks, "one week with closed issues").toHaveCount(1);
+  await expect(marks.first(), "the server's count for the week").toHaveAttribute(
+    "aria-label",
+    /: 2$/u
+  );
+  await expect(run, "the run's words after the server's check").not.toContainText("9 issues");
+  expect(started, "the runs the bar started").toHaveLength(1);
+});
 
 for (const [name, text] of [
   ["brief", "The quasar log is ready."],
