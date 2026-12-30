@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"testing"
@@ -150,6 +152,89 @@ func TestSpliceDeclineKeepsTheCallersWholeRender(t *testing.T) {
 				t.Fatalf("caller's fallback differs from the whole render: %v", err)
 			}
 		})
+	}
+}
+
+func TestSpliceOfGeneratedNestedLiteralsEqualsTheWholeRender(t *testing.T) {
+	t.Parallel()
+	const seed, documents = uint64(743003), 256
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	probes := literalProbes()
+	tally := newSpliceTally()
+	for generated := range documents {
+		probe := probes[rng.IntN(len(probes))]
+		switch rng.IntN(5) {
+		case 0:
+			probe = &Node{Type: "blockquote", Children: []*Node{probe}}
+		case 1:
+			probe = bulletList(false, listItem(false, paragraph("item"), probe))
+		case 2:
+			probe = footnoteDefinition("n", probe)
+		case 3:
+			probe = &Node{Type: "callout", Attrs: Attrs{BlockID: Some(fmt.Sprintf("generated-%d", generated)), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{probe}}
+		}
+		doc := &Node{Type: "doc", Children: []*Node{paragraph("intro"), probe, paragraph("follower")}}
+		if rng.IntN(2) == 0 {
+			doc.Children = append(doc.Children, footnoteDefinition("n", paragraph("note")))
+		}
+		markdown, offsets, layout, err := RenderWithLayout(doc)
+		if err != nil {
+			t.Fatalf("generated %d: render: %v", generated, err)
+		}
+		tally.countDocument()
+		for index, block := range doc.Children {
+			changed := edited(block)
+			if changed == nil {
+				continue
+			}
+			name := fmt.Sprintf("generated %d block %d", generated, index)
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
+			tally.count("changed", false, ok)
+			if !ok {
+				t.Errorf("%s: Splice declined", name)
+			}
+		}
+	}
+	tally.log(t, fmt.Sprintf("generated nested literals, seed %d", seed))
+}
+
+func literalProbes() []*Node {
+	inline := func(node *Node) *Node {
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Before "}, node, {Type: "text", Text: " after."}}}
+	}
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	code := func(value string) *Node {
+		return inline(&Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}})
+	}
+	link := func(title string) *Node {
+		return inline(&Node{Type: "text", Text: "link", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com"), Title: Some(title)}}}}})
+	}
+	fence := func(language string) *Node {
+		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some(language)}}, Children: []*Node{{Type: "text", Text: "x := 1"}}}
+	}
+	return []*Node{
+		inline(html("<span>")),
+		inline(html("</span>")),
+		inline(html("<br/>")),
+		inline(html("<!-- c -->")),
+		inline(html("<span title=\"a\nb\">")),
+		code("a\nb"),
+		link("a\nb"),
+		link("~note"),
+		fence("~x"),
+		fence("`\n~~~"),
+		inline(html("<!--")),
+		inline(html("<span\n\ntitle>")),
+		inline(html("word")),
+		inline(html("~~~")),
+		{Type: "paragraph", Children: []*Node{html("<span>")}},
+		fence("~`"),
+		code("a\n~~~\nb"),
+		code("a\n- one"),
+		code("a\n\nb"),
+		link("a\n~~~\nb"),
 	}
 }
 

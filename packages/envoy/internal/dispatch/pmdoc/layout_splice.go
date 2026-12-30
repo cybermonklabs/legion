@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"unsafe"
@@ -141,6 +142,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next.compactStructure()
 	written := s.r.b.Bytes()
+	if cap(written) > 2*len(written) {
+		written = bytes.Clone(written)
+	}
 	return &splicedRendering{
 		markdown: unsafe.String(unsafe.SliceData(written), len(written)),
 		offsets:  answered, layout: next,
