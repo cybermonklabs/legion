@@ -10,6 +10,7 @@
  */
 
 import { designFindings, expectDesignAudits } from "./design-audits";
+import { expectTimeout } from "./expect-timeout";
 import { nextFrames } from "./frames";
 import {
   boxOf,
@@ -47,54 +48,69 @@ const PANE_AT_LEAST = 480;
 const BAND_AT_MOST = 64;
 
 /**
- * The layout the Inbox draws at one instant, after two frames: `side` where the list and the
- * reading pane are both shown and neither covers the other, `phone` where the phone layout's bar
- * stands over the list and the opened item is its phone reading view under its one strip.
- * Anything else is named as found, for the failure.
+ * The layout the Inbox draws at the window's width now, once two reads agree: `side` where the
+ * list and the reading pane are both shown and neither covers the other, `phone` where the phone
+ * layout's bar stands over the list and the opened item is its phone reading view under its one
+ * strip. Anything else is named as found, for the failure. Each read waits two frames of its own,
+ * so the reads follow one another with no gap. The page makes the reads in one call, which ends at
+ * the first two that agree, or after `expectTimeout` as a poll of them would: the layout read at
+ * 337 widths spent one more round trip to the page per width when each read was its own call.
  */
-function drawnLayout(page: Page): Promise<string> {
-  return page.evaluate(async () => {
-    const frames = Promise.withResolvers<void>();
-    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-    await frames.promise;
+async function layoutNow(page: Page): Promise<string> {
+  const width = page.viewportSize()?.width;
+  const { agreed, layout } = await page.evaluate(async (timeout) => {
+    const twoFrames = () => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      return frames.promise;
+    };
     const shown = (element: Element | null) =>
       element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
-    const list = document.querySelector('[data-testid="inbox-list"]');
-    const pane = document.querySelector('[data-testid="inbox-pane"]');
-    const view = document.querySelector('[data-testid="inbox-reading-view"]');
-    const bar = document.querySelector("[data-inbox-phone-bar]");
-    if (view !== null) {
-      if (view.querySelector("[data-inbox-reading-bar]") === null) {
-        return "main's ReadingView (a reading view with no strip) in place of the list";
+    const read = (): string => {
+      const list = document.querySelector('[data-testid="inbox-list"]');
+      const pane = document.querySelector('[data-testid="inbox-pane"]');
+      const view = document.querySelector('[data-testid="inbox-reading-view"]');
+      const bar = document.querySelector("[data-inbox-phone-bar]");
+      if (view !== null) {
+        if (view.querySelector("[data-inbox-reading-bar]") === null) {
+          return "main's ReadingView (a reading view with no strip) in place of the list";
+        }
+        if (bar === null || list === null)
+          return "a phone reading view with no phone bar over a list";
+        if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+          return "a phone reading view whose phone bar does not stand over the list";
+        }
+        if (shown(list)) return "a phone reading view beside a shown list";
+        return shown(view) ? "phone" : "a phone reading view that is not shown";
       }
-      if (bar === null || list === null)
-        return "a phone reading view with no phone bar over a list";
-      if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-        return "a phone reading view whose phone bar does not stand over the list";
+      if (shown(list) && shown(pane) && list !== null && pane !== null) {
+        if (bar !== null) return "the list and the pane under the phone bar";
+        const left = list.getBoundingClientRect();
+        const right = pane.getBoundingClientRect();
+        if (left.right > right.left + 0.5) {
+          return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
+        }
+        return "side";
       }
-      if (shown(list)) return "a phone reading view beside a shown list";
-      return shown(view) ? "phone" : "a phone reading view that is not shown";
+      return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
+    };
+    const end = performance.now() + timeout;
+    await twoFrames();
+    let last = read();
+    while (performance.now() < end) {
+      await twoFrames();
+      const now = read();
+      if (now === last) return { agreed: true, layout: now };
+      last = now;
     }
-    if (shown(list) && shown(pane) && list !== null && pane !== null) {
-      if (bar !== null) return "the list and the pane under the phone bar";
-      const left = list.getBoundingClientRect();
-      const right = pane.getBoundingClientRect();
-      if (left.right > right.left + 0.5) {
-        return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
-      }
-      return "side";
-    }
-    return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
-  });
-}
-
-/** The layout the Inbox draws at the window's width now, once two reads agree. Each read waits
- *  two frames of its own, so the reads follow one another with no gap of the poll's. */
-function layoutNow(page: Page): Promise<string> {
-  const width = page.viewportSize()?.width;
-  return settledValue(`the layout at ${width}x${HEIGHT}`, () => drawnLayout(page), {
-    intervals: [0],
-  });
+    return { agreed: false, layout: last };
+  }, expectTimeout);
+  if (!agreed) {
+    throw new Error(
+      `the layout at ${width}x${HEIGHT}: two reads two frames apart never agreed; the last read ${layout}`
+    );
+  }
+  return layout;
 }
 
 /**
@@ -144,26 +160,60 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
   );
 }
 
+/** How many pages read the layout sweep at once. A read waits four frames, and the page draws a
+ *  frame on the display's clock, not as fast as it can, so the pages' waits overlap. */
+const SWEEP_PAGES = 3;
+
+/**
+ * Reads `layoutNow` at each of `widths` in `pages`, each page over every `pages.length`-th width
+ * in turn, upward, so each page crosses the split width once, as one page reading every width
+ * does. Returns each width's layout in the order of `widths`.
+ */
+async function layoutsAcross(
+  pages: readonly Page[],
+  widths: readonly number[]
+): Promise<Map<number, string>> {
+  const read = new Map<number, string>();
+  const sweeps = await Promise.allSettled(
+    pages.map(async (sweeper, index) => {
+      for (const width of widths.filter((_, at) => at % pages.length === index)) {
+        await sweeper.setViewportSize({ height: HEIGHT, width });
+        read.set(width, await layoutNow(sweeper));
+      }
+    })
+  );
+  const failed = sweeps.find((sweep) => sweep.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
+  return new Map(widths.map((width) => [width, read.get(width) ?? "not read"]));
+}
+
 // R7: one split width W of at most 1100 px: side by side at every width from W up, the phone
 // layout below it, read every 2 px from 768 px to 1440 px, 1146x900 - a third of an ultrawide -
 // among them. At W - 2 px, W, 1146, 1278 and 1280 px the sidebar is a drawer below 1280 px and
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
-// SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
-// places.
-async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
+// SLOW(>=2s): the layout read at 337 widths in `SWEEP_PAGES` pages, five loads read for the
+// sidebar, and six divider places.
+async function twoLayouts(
+  page: Page,
+  stubPage: () => Promise<Page>,
+  testInfo: TestInfo
+): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
-    await openInbox(page, 1440, LAYOUT_ITEMS);
-    const third = (await drawnIds(page))[2] ?? "";
-    await selectRow(page, third);
+    const extra = await Promise.all(Array.from({ length: SWEEP_PAGES - 1 }, () => stubPage()));
+    const opened = async (sweeper: Page, third?: string) => {
+      await openInbox(sweeper, 1440, LAYOUT_ITEMS);
+      const picked = third ?? (await drawnIds(sweeper))[2] ?? "";
+      await selectRow(sweeper, picked);
+      return picked;
+    };
+    const third = await opened(page);
+    for (const sweeper of extra) await opened(sweeper, third);
 
     const widths = Array.from({ length: 337 }, (_, index) => 768 + 2 * index);
-    const layouts = new Map<number, string>();
-    for (const width of widths) {
-      await page.setViewportSize({ height: HEIGHT, width });
-      layouts.set(width, await layoutNow(page));
-    }
+    const layouts = await layoutsAcross([page, ...extra], widths);
+    for (const sweeper of extra) await sweeper.close();
     await page.setViewportSize({ height: HEIGHT, width: 1146 });
     layouts.set(1146, await layoutNow(page));
     // The owner's own width, a third of an ultrawide, is named on its own: the list below names
@@ -711,8 +761,10 @@ type Press = "click" | "tap";
  * its owner link nor a control, as a reader opens it. From the split width the column picks a
  * row by itself once the list has drawn, and a press before that pick can land on the pane it
  * opens (`selectRow`), so the press waits for that pick where a column is drawn. `main` draws no
- * column in these windows: the wait there ends with no column, and the press reads its middle
- * view. Returns the pressed row's id.
+ * column in the side-by-side windows: the wait there ends with no column after 5 s, and the press
+ * reads its middle view. Below the split width the phone layout draws no column, so the press
+ * waits for none: a column drawn there anyway fails the row's phone layout check. Returns the
+ * pressed row's id.
  */
 async function openThird(
   page: Page,
@@ -723,12 +775,14 @@ async function openThird(
   await page.goto("/");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(LAYOUT_ITEMS);
   const third = (await drawnIds(page))[2] ?? "";
-  const column = await inboxPane(page)
-    .waitFor({ state: "visible", timeout: 5_000 })
-    .then(
-      () => true,
-      () => false
-    );
+  const column =
+    size.width >= SPLIT_WIDTH &&
+    (await inboxPane(page)
+      .waitFor({ state: "visible", timeout: 5_000 })
+      .then(
+        () => true,
+        () => false
+      ));
   if (column) await expect(selectedRow(page)).toHaveCount(1);
   const age = inboxRow(page, third).locator("time").first();
   await (press === "tap" ? age.tap() : age.click());
@@ -909,12 +963,14 @@ function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   }, askId);
 }
 
-/** Opens `ask` at each of `CARD_WIDTHS` in turn and hands `read` the card's parts there. */
-async function readCardAtEachWidth(
-  page: Page,
-  ask: string,
-  read: (at: string, parts: CardParts) => void
-): Promise<void> {
+/** The card's parts at one of `CARD_WIDTHS`, named by that width. */
+type CardAt = readonly [at: string, parts: CardParts];
+
+/** Opens `ask` at each of `CARD_WIDTHS` in turn and reads the card's parts there once it stands
+ *  still. Rows 9 and 10 read the same card from the same load at each width, so one read serves
+ *  both: a load of its own for each row read the same parts twice. */
+async function cardAtEachWidth(page: Page, ask: string): Promise<CardAt[]> {
+  const cards: CardAt[] = [];
   for (const width of CARD_WIDTHS) {
     if (test.info().project.name === "stub-phone" && width !== 390) continue;
     await page.setViewportSize({ height: HEIGHT, width });
@@ -925,15 +981,16 @@ async function readCardAtEachWidth(
     const at = `at ${width} px`;
     const parts = await settledValue(`the card ${at}`, () => cardParts(page, ask));
     if (parts === null) throw new Error(`${at}: the card or its pane is not drawn`);
-    read(at, parts);
+    cards.push([at, parts]);
   }
+  return cards;
 }
 
 // c-fixes row 9: at each Inbox width the opened question keeps at least half the card's width,
 // and the asker's line stands above it.
 // A step of the merged card row below.
-async function row9Card(page: Page, scene: LayoutItems): Promise<void> {
-  await readCardAtEachWidth(page, scene.asks[0], (at, parts) => {
+function row9Card(cards: readonly CardAt[]): void {
+  for (const [at, parts] of cards) {
     expect
       .soft(parts.question?.width ?? 0, `${at}: the question's width against half the card's`)
       .toBeGreaterThanOrEqual(parts.card.width / 2);
@@ -945,14 +1002,14 @@ async function row9Card(page: Page, scene: LayoutItems): Promise<void> {
         `${at}: the asker's line stands above the question`
       )
       .toBe(true);
-  });
+  }
 }
 
 // c-fixes row 10: at each Inbox width, and at 1440 px with the divider dragged to each end, the
 // opened question's card takes the whole width of the pane it stands in: its edges stand within
-// 1 px of the pane's content box.
+// 1 px of the pane's content box. At each width it reads the parts row 9 read (`cardAtEachWidth`).
 // A step of the merged card row below.
-async function row10Card(page: Page, scene: LayoutItems): Promise<void> {
+async function row10Card(page: Page, scene: LayoutItems, cards: readonly CardAt[]): Promise<void> {
   const ask = scene.asks[0];
   const edges = (at: string, parts: CardParts) => {
     expect
@@ -968,7 +1025,8 @@ async function row10Card(page: Page, scene: LayoutItems): Promise<void> {
       )
       .toBeLessThanOrEqual(1);
   };
-  await readCardAtEachWidth(page, ask, edges);
+  expect(cards.length, "the card was read at each width before row 10").toBeGreaterThan(0);
+  for (const [at, parts] of cards) edges(at, parts);
   if (test.info().project.name === "stub-phone") return;
   await page.setViewportSize({ height: HEIGHT, width: 1440 });
   await page.goto(`/?item=${ask}`);
@@ -1124,14 +1182,15 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// SLOW(>=2s): the layout at 337 widths, five sidebar loads, divider drags at the split and docked
-// widths, and a selected item widened from the phone layout.
+// SLOW(>=2s): the layout at 337 widths in three pages, five sidebar loads, divider drags at the
+// split and docked widths, and a selected item widened from the phone layout.
 test("with a mouse: the Inbox switches layouts once and keeps both columns usable @pr", async ({
   page,
   scene,
+  stubPage,
 }, testInfo) => {
   await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
-    twoLayouts(page, testInfo));
+    twoLayouts(page, stubPage, testInfo));
   await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
     dividerLimitsAfterWidening(page, scene));
 });
@@ -1163,10 +1222,13 @@ test("with a mouse: Inbox headings and cards stay readable across widths @pr", a
     row8WithMouse(page, testInfo));
   await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
     row9HeadingWithMouse(page, testInfo));
-  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", () =>
-    row9Card(page, scene));
+  let cards: CardAt[] = [];
+  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", async () => {
+    cards = await cardAtEachWidth(page, scene.asks[0]);
+    row9Card(cards);
+  });
   await test.step("c-fixes row 10: the card takes the whole width of the column it stands in", () =>
-    row10Card(page, scene));
+    row10Card(page, scene, cards));
   await test.step("c-fixes row 30: the hover card at the middle width draws its title whole", () =>
     hoverCardsHoldOneColumn(page, scene.asks[1], "with a mouse"));
 });
@@ -1191,16 +1253,19 @@ test.describe("with touch", () => {
   });
 });
 
-// SLOW(>=2s): the card read at seven widths twice, and one audited load of the list.
+// SLOW(>=2s): the card read once at 390 px for both card rows, and one audited load of the list.
 test("on a phone: card widths and design audits at 390 px @phone @phone-only @pr", async ({
   page,
   scene,
 }) => {
   test.setTimeout(180_000);
-  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", () =>
-    row9Card(page, scene));
+  let cards: CardAt[] = [];
+  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", async () => {
+    cards = await cardAtEachWidth(page, scene.asks[0]);
+    row9Card(cards);
+  });
   await test.step("c-fixes row 10: the card takes the whole width of the column it stands in", () =>
-    row10Card(page, scene));
+    row10Card(page, scene, cards));
   await test.step("row 7: the Inbox head and layouts pass the design audits with a finger at 390 px", () =>
     auditsOnPhone(page));
 });

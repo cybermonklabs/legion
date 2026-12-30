@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page, type Route } from "@playwright/test";
+import { test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
 import {
@@ -57,10 +57,16 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
+  // How `scene` answers a page of its context: the replay's routes, or the recorder's capture.
+  const answerers = new WeakMap<BrowserContext, (page: Page) => Promise<void>>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;
     deadRecordingGuard: undefined;
+    /** Opens another page in the row's context, answered as `page` is: from the row's recording,
+     *  or, while recording, captured into it. A row that waits on time in one page can do that
+     *  waiting in several pages at once. */
+    stubPage: () => Promise<Page>;
   }>({
     abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
@@ -105,7 +111,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargetedHar,
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
-        await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
         const refuse = (route: Route) => {
           const request = route.request();
@@ -116,48 +121,53 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           });
           return route.abort();
         };
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
-          return refuse(route);
-        });
-        await page.routeFromHAR(retargetedHar, {
-          notFound: "fallback",
-          update: false,
-          url: REPLAYED_ROUTES,
-        });
-        await answerTheBuildPoll(page);
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
-        await page.route(
-          (url) => url.pathname === READS_ROUTE,
-          (route) => {
-            const answer = readsBatchedAnotherWay(
-              replayed,
-              route.request().method(),
-              route.request().url()
-            );
-            if (answer === undefined) return route.fallback();
+        const replayOn = async (target: Page) => {
+          await answerTheLiveSocket(target);
+          await target.route(REPLAYED_ROUTES, (route) => {
+            const request = route.request();
+            if (!recordable(request.method(), request.url())) return route.continue();
+            return refuse(route);
+          });
+          await target.routeFromHAR(retargetedHar, {
+            notFound: "fallback",
+            update: false,
+            url: REPLAYED_ROUTES,
+          });
+          await answerTheBuildPoll(target);
+          await target.route(
+            (url) => url.pathname === READS_ROUTE,
+            (route) => {
+              const answer = readsBatchedAnotherWay(
+                replayed,
+                route.request().method(),
+                route.request().url()
+              );
+              if (answer === undefined) return route.fallback();
+              return route.fulfill({
+                body: answer.body,
+                headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
+                status: answer.status,
+              });
+            }
+          );
+          await target.route(REPLAYED_ROUTES, (route) => {
+            const request = route.request();
+            const method = request.method();
+            if (method === "GET" || method === "POST" || !recordable(method, request.url())) {
+              return route.fallback();
+            }
+            const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
+            if (answer === undefined) return refuse(route);
             return route.fulfill({
               body: answer.body,
               headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
               status: answer.status,
             });
-          }
-        );
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          const method = request.method();
-          if (method === "GET" || method === "POST" || !recordable(method, request.url())) {
-            return route.fallback();
-          }
-          const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
-          if (answer === undefined) return refuse(route);
-          return route.fulfill({
-            body: answer.body,
-            headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-            status: answer.status,
           });
-        });
+        };
+        await replayOn(page);
+        answerers.set(context, replayOn);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
@@ -185,6 +195,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
+      answerers.set(context, async (target) => {
+        await answerTheLiveSocket(target);
+        await captureReads(target, recorded);
+      });
       await use(value);
       await context.close();
       if (test.status === "skipped") {
@@ -196,6 +210,16 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))
       );
+    },
+    stubPage: async ({ context, scene }, use) => {
+      void scene;
+      await use(async () => {
+        const answer = answerers.get(context);
+        if (answer === undefined) throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const opened = await context.newPage();
+        await answer(opened);
+        return opened;
+      });
     },
   });
 }
