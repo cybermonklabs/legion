@@ -1340,10 +1340,10 @@ proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-o
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
 or the test binary itself, with its exit status. A `requests-*.patch`, and a
-`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch` or `nats-daemon-projects-*.patch`, need the
-Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
-names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
-caught one.
+`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch`, `nats-daemon-projects-*.patch` or
+`service-end-*.patch`, need the Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not
+run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that reads the exit
+never takes a mutant nobody ran for a caught one.
 `--skip-database-mutants` leaves those mutants out on purpose: each prints `SKIPPED:`, the summary
 lists them, and they alone do not make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*`
 mutant's named tests run first on an unpatched copy and must pass there, a proxy mutant's in both
@@ -1371,10 +1371,11 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
-A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
-script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
+A `nats-*.patch` or a `service-end-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of
+one of the packages the script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
 `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`,
-`internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipher/proxy`,
+`internal/cipher/store/serviceends`, `internal/cipherclient`, `natscred`, `internal/bus`,
 `infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
@@ -1411,7 +1412,7 @@ a hole and fails the run; one that gives no verdict, or a package or `calloutd` 
 build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
 tool that applied it, and a copy that is not the original again fails the mutant, whatever its
 tests said. Two runs would share those two copies, and each run's exit removes them, so a run
-with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+with a NATS mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
 exit; while another process holds it, the run exits 2 naming the lock, having built and removed
 nothing.
 
@@ -1436,10 +1437,10 @@ With no name it runs every mutant; a name is a patch's file name with or without
 NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`policy-*`, `requests-*` and NATS mutants, `diff` and `flock` for the NATS mutants, and
 `lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
-`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
-header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a NATS mutant's
+header, or when another process holds the lock of the NATS mutants. `airlock-check.sh k15`
 runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
 this repository.
 
