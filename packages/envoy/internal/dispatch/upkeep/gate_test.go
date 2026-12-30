@@ -263,8 +263,8 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	exec(t, client, `select 1`)
 	exec(t, autovacuum, `select 1`)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
-			case when pid = %[2]d then 'autovacuum worker' else backend_type end as backend_type
-		from pg_catalog.pg_stat_activity where pid in (%[1]d, %[2]d))`, txPID(t, client), txPID(t, autovacuum)))
+			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity)`, txPID(t, autovacuum)))
 
 	activation := async(func() error { return w.Activate(t.Context()) })
 	waits := testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {

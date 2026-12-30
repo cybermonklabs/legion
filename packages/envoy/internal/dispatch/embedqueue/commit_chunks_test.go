@@ -25,12 +25,12 @@ func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 	if err != nil || len(pending) != rows {
 		t.Fatalf("scanPending = %d rows, %v; want %d rows", len(pending), err, rows)
 	}
-	stored := witnessVectorRowsOfEachTransaction(t, database)
+	storetest.WitnessVectorWrites(t, database)
 	succeeded, permanent, err := commitEmbeddings(ctx, deps, pending, fakeVectors(len(pending)))
 	if err != nil || len(permanent) != 0 || succeeded != rows {
 		t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d stored", succeeded, len(permanent), err, rows)
 	}
-	if got, want := stored(), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
 		t.Fatalf("the store's transactions stored %v vectors each, want %v", got, want)
 	}
 	if n := pendingCount(t, database); n != 0 {
@@ -53,11 +53,11 @@ func TestSettlingAQueuedTextRestoresAtMostAChunkPerTransaction(t *testing.T) {
 		from generate_series(1, $1::int) n`, rows)
 	model := newPlaceEmbedder(configuredIdentity)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
-	restored := witnessVectorRowsOfEachTransaction(t, database)
+	storetest.WitnessVectorWrites(t, database)
 	if n, failed, blocked, _, err := ProcessBatch(t.Context(), deps); err != nil || n != rows || failed != 0 || blocked || len(model.calls) != 0 {
 		t.Fatalf("the take settled %d, failed %d, blocked %t in %d model calls: %v; want all %d settled in none", n, failed, blocked, len(model.calls), err, rows)
 	}
-	if got, want := restored(), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
 		t.Fatalf("the settling transactions restored %v vector rows each, want %v", got, want)
 	}
 	if n := pendingCount(t, database); n != 0 {
@@ -79,11 +79,11 @@ func TestTheRecountRestoresAtMostAChunkOfWindowsPerTransaction(t *testing.T) {
 		mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
 			values ('document_block', $1, 'The stored text', `+contentHash("'The stored text'")+`, array['new-block'])`, id)
 	}
-	restored := witnessVectorRowsOfEachTransaction(t, database)
+	storetest.WitnessVectorWrites(t, database)
 	if active, err := (CountsDeps{Store: database}).recountUpkeep(t.Context()); err != nil || !active {
 		t.Fatalf("recount: active %t, %v", active, err)
 	}
-	if got, want := restored(), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
+	if got, want := vectorRowsOfEachTransaction(t, database), []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(got, want) {
 		t.Fatalf("the recount's transactions restored %v vector rows each, want %v", got, want)
 	}
 	if n := pendingCount(t, database); n != 0 {
@@ -91,26 +91,16 @@ func TestTheRecountRestoresAtMostAChunkOfWindowsPerTransaction(t *testing.T) {
 	}
 }
 
-func witnessVectorRowsOfEachTransaction(t *testing.T, database *store.Store) (written func() []int) {
+func vectorRowsOfEachTransaction(t *testing.T, database *store.Store) []int {
 	t.Helper()
-	mustExec(t, database.Pool, `create table written_vector_rows (at bigint generated always as identity, xid xid8 not null);
-		create function witness_written_vector_row() returns trigger language plpgsql as $$
-		begin
-		  insert into written_vector_rows (xid) values (pg_current_xact_id());
-		  return null;
-		end $$;
-		create trigger witness_written_vector_row after insert or update on embeddings
-		for each row when (new.embedding is not null) execute function witness_written_vector_row()`)
-	return func() []int {
-		t.Helper()
-		found, err := database.Pool.Query(t.Context(), `select count(*)::int from written_vector_rows group by xid order by min(at)`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows, err := pgx.CollectRows(found, pgx.RowTo[int])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
+	found, err := database.Pool.Query(t.Context(), `select count(*)::int from vector_writes where embedded
+		group by transaction order by min(at)`)
+	if err != nil {
+		t.Fatal(err)
 	}
+	rows, err := pgx.CollectRows(found, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }

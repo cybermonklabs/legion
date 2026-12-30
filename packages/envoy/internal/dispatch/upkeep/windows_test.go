@@ -472,8 +472,9 @@ func TestTheAgeFillLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
 	must(t, upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", heldWindow)))
 	w, _ := f.worker(t)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
-		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, pass)))
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
+			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+		from pg_catalog.pg_stat_activity)`, txPID(t, pass)))
 	must(t, testwait.Receive(t, "the activation to finish while "+held.Key+"'s pass holds its document",
 		async(func() error { return w.Activate(ctx) })))
 	aged := func(window string) int {

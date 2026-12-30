@@ -15,6 +15,49 @@ import (
 // WindowMembershipRepairKinds is the seed order of the release-specific membership repair.
 var WindowMembershipRepairKinds = [...]string{"document", "comment", "message", "ask"}
 
+// WindowMembershipBarrier holds the transactions that the repair waits for until its drain commits.
+// A restart reads them again, since elapsed time cannot say that an earlier function body returned.
+type WindowMembershipBarrier struct {
+	writers  []string
+	captured bool
+}
+
+// DrainWindowMembershipWriters answers whether the repair can go on: search upkeep is active, and every
+// transaction open at the barrier's first read, which can still run an earlier window function, ended.
+// Before the activation, a waiting window can have its retries in embeddings alone, and a write of
+// its owner's windows would start them again. It runs after the migrations commit and never waits.
+func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier *WindowMembershipBarrier) (bool, error) {
+	tx, err := pool.BeginTx(ctx, membershipTransaction)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var active, drained bool
+	if err := tx.QueryRow(ctx, `select coalesce((select marking and activated_at is not null from search_upkeep_state where id), false),
+		writers_drained_at is not null from embedding_window_membership_repair where id for update`).Scan(&active, &drained); err != nil {
+		return false, err
+	}
+	if !active || drained {
+		return active, tx.Commit(ctx)
+	}
+	if !barrier.captured {
+		if barrier.writers, err = store.OpenWriters(ctx, tx, ""); err != nil {
+			return false, err
+		}
+		barrier.captured = true
+	}
+	if drained, err = store.WritersEnded(ctx, tx, barrier.writers); err != nil || !drained {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `update embedding_window_membership_repair
+		set writers_drained_at = clock_timestamp() where id`); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+var membershipTransaction = pgx.TxOptions{BeginQuery: `begin isolation level read committed; set local lock_timeout = '100ms'`}
+
 // WindowMembershipSeedBatch describes one committed keyset page, not owner reconciliation.
 type WindowMembershipSeedBatch struct {
 	Read                  int
@@ -30,14 +73,11 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 	}
 	started := time.Now()
 	var batch WindowMembershipSeedBatch
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginTx(ctx, membershipTransaction)
 	if err != nil {
 		return batch, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-		return batch, err
-	}
 	var kind int
 	var after *string
 	var drained, done bool
@@ -145,14 +185,11 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 // CompleteWindowMembership proves seeded ranges, writer drain and no owner without a stored refusal under
 // the seed lock.
 func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginTx(ctx, membershipTransaction)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-		return false, err
-	}
 	var ready, done bool
 	if err := tx.QueryRow(ctx, `select writers_drained_at is not null and seed_kind = 4,
 		completed_at is not null from embedding_window_membership_repair where id for update`).Scan(&ready, &done); err != nil {

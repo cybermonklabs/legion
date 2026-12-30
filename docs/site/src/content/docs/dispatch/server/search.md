@@ -206,17 +206,16 @@ Deploy the queue-aware block reader and the repairs that restore current issue a
 Every serving process and the oldest permitted rollback release must hold those changes.
 Confirm completed activation and refill before recording historical activation.
 
-`20261230112000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
-It preserves retry state when only block membership changes and leaves unchanged rows untouched.
-While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
-The function replacement repairs later writes; it does not revisit windows whose ordinary debt and version stamp already agree with their source.
-`20261230112200_embedding_window_membership_repair` creates separate database-local repair progress and owner debt without scanning source rows in the migration.
-After earlier transactions drain, the block-index worker seeds every artifact with a document version, comment, message and ask in committed primary-key pages.
-It rebuilds each owner's membership from source blocks under the owner lock, then clears that owner's repair debt in the same transaction.
-A text that an earlier renderer wrote counts as the live text where ordinary indexing accepts it so; the index then has to hold the same block IDs and types, not the same text sums.
-An unready index keeps its repair debt and requests only that owner's ordinary indexing.
-Newer content, a lock that is not free, an error of the store and any other disagreement with the index keep the debt too, and the log names the owner.
-The worker tries these owners again, every 30 seconds while it settles none.
+`20261230112000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
+It repairs later writes alone.
+The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230112200_embedding_window_membership_repair` creates.
+That repair starts when search upkeep is active and every transaction that was open after the migration has ended.
+It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
+Ordinary indexing goes first in each round, so new edits never wait for the repair.
+A window whose text is unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
+
+An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a lock is not free, a read fails, or its content is of a newer build.
+The worker tries it again, every 30 seconds while it settles none.
 Five causes never go away by themselves, so the repair stores each as the owner's `reason`, leaves its windows as they are and does not try it again:
 
 - the live text is not the latest version, and no settlement is pending
@@ -230,32 +229,22 @@ Five causes never go away by themselves, so the repair stores each as the owner'
 - the retired document has blocks and no indexed version
 
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again; its text and its vectors are right.
-An unloadable, outside-schema or absent-state document can settle with no blocks only when its supported latest version already has a current zero-row index under the owner lock.
-Retired documents use their latest stored version without changing their held index; a never-indexed retired document settles without reading its text or rewriting historical windows.
-No other failure to read or rebuild a document leaves it with empty windows.
-The pass runs after ordinary indexing and windows, so new edits continue while inherited rows are repaired.
-Repair completion requires the writer drain, all four seeded ranges and no owner without a stored reason; a cleared ordinary marker alone proves none of these.
-The pass preserves retry, dead and age fields when text is unchanged, and a vector already current for the reconstructed text needs no embedding call.
-`20261230112100_search_upkeep_switched` records completed activation in the activation's own transaction and backfills an already active database.
-The older trigger functions and compatibility probe keep their preceding behavior.
-The permanent record alone does not stop their work.
 
-Do not delete the record during a reset or image rollback.
-Its presence says that an older embedding or coverage shape can have missed later writes.
-The switch-record and window-writer down files refuse once it exists; rolling back an application image needs no schema downgrade.
-Before the switch, undo the record migration before the writer repair.
-Remove membership-repair schema only after every consumer of that schema has stopped.
+`20261230112100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
+Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+The older trigger functions and their probe still behave as before; the record alone does not stop them.
 
-Before a later deployment changes the compatibility probe, record the applied writer-repair version and database time after its commit.
-From a fresh authorized connection, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
-An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
-The inherited-data pass captures virtual transaction IDs after migration and commits its drain before seeding.
-It treats activity it cannot inspect as a possible writer and waits for current-database prepared transactions too.
-A restart before that drain commits captures the possible writers again.
-An older application image normally invokes the replaced SQL function on its next call; an invocation already running can still finish its earlier body.
-Do not replace the separate deployment writer-drain proof with a migration timestamp or a completed ordinary window marker.
+A rollback of the application image needs no schema downgrade.
+The down files of the record and of the window writer refuse once the record exists.
+Before the activation, undo the record's migration before the window writer's.
+Remove the repair's tables only after every process that uses them has stopped.
 
-Before qualifying inherited membership, confirm `completed_at is not null` in `embedding_window_membership_repair`, which the schema allows only after the writer drain and all four seeded ranges.
+Before a later deployment changes the probe, record the version of the window writer's migration and the database time after its commit.
+From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
+A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
+
+Before a deployment that needs correct block IDs, confirm `completed_at is not null` in `embedding_window_membership_repair`.
+The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
 Then judge the owners that kept their old block IDs, by reason:
 
 ```sql
@@ -266,8 +255,6 @@ order by count(*) desc;
 ```
 
 A row with no reason is an owner that the repair still tries.
-The repair does not reset search-upkeep activation or change project labels.
-Browser reset preserves the singleton but deletes all source owners and their repair debt together; later scenarios use the repaired writer and ordinary indexing.
 
 ### Waiting for the query embedding
 

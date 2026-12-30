@@ -1,7 +1,6 @@
 package embedqueue
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -16,20 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func openPreparedWindowDatabase(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, "embedqueue: window restoration and switch record preparation", func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261230112300)
-	})
-}
 
 func seedPreparedWindowDocument(t *testing.T, database *store.Store, projectKey, projectName, slug, name, owner string) func(secondID, paragraph string) {
 	t.Helper()
@@ -69,7 +54,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			database := openPreparedWindowDatabase(t)
+			database := storetest.OpenThrough(t, 20261230112300)
 			write := seedPreparedWindowDocument(t, database, "MODW", "Model windows", "prepared-notes", "Prepared notes", owner)
 			write("old", "The stored current paragraph.")
 			activateTestQueue(t, database)
@@ -153,7 +138,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openPreparedWindowDatabase(t)
+	database := storetest.OpenThrough(t, 20261230112300)
 	const (
 		owner       = "710b2864-541b-42a2-9b25-874f1f1af52a"
 		windowID    = owner + "#first"

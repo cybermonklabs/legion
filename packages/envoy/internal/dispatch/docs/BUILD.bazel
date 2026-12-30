@@ -144,6 +144,7 @@ go_library(
         "version_task_identities.go",
         "websocket.go",
         "window_membership_repair.go",
+        "window_source.go",
         "write_pauses.go",
         "write_queue.go",
         "yjs_state_testhook.go",

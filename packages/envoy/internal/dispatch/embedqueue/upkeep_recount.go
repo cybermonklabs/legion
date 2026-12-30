@@ -131,12 +131,9 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 }
 
 const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-const upkeepRecountInputs = `lock table ` + upkeep.InputTables + ` in access share mode`
-
-const upkeepRecountInputsNoWait = upkeepRecountInputs + ` nowait`
 
 func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, upkeepRecountInputs)
+	return store.ExecLockWait(ctx, tx, upkeep.LockInputs)
 }
 
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
@@ -193,10 +190,10 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			return active, fmt.Errorf("repair issue coverage state: %w", err)
 		}
 	}
-	repairWindows := func(windows []upkeep.WindowKey, rows int) error {
+	repairWindows := func(windows []upkeep.WindowKey, rows int, repair func(context.Context, pgx.Tx, []upkeep.WindowKey, time.Time) error) error {
 		for keys := range slices.Chunk(windows, rows) {
 			if err := countsTransaction(ctx, c, deadline, d.Store, false, func(tx pgx.Tx) error {
-				return repairUpkeepWindowAges(ctx, tx, keys, measured.activatedAt)
+				return repair(ctx, tx, keys, measured.activatedAt)
 			}); err != nil {
 				return fmt.Errorf("repair stored window ages: %w", err)
 			}
@@ -211,10 +208,10 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			aged = append(aged, window)
 		}
 	}
-	if err := repairWindows(queued, commitChunkRows); err != nil {
+	if err := repairWindows(queued, commitChunkRows, settleQueuedWindows); err != nil {
 		return active, err
 	}
-	if err := repairWindows(aged, coverageStatementRows); err != nil {
+	if err := repairWindows(aged, coverageStatementRows, refreshWindowAges); err != nil {
 		return active, err
 	}
 	d.log().Info("dispatch embedqueue: upkeep recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
@@ -248,7 +245,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, upkeepRecountInputsNoWait); err != nil {
+	if _, err := tx.Exec(ctx, upkeep.LockInputs+` nowait`); err != nil {
 		return measured, err
 	}
 	if d.measuring != nil {
@@ -348,9 +345,44 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	return upkeep.RepairIssueClasses(ctx, tx, keys)
 }
 
-func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
-	if err := lockRecountInputs(ctx, tx); err != nil {
+func refreshWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
+	kinds, ids, err := lockRecountedWindows(ctx, tx, keys, at)
+	if err != nil || len(ids) == 0 {
 		return err
+	}
+	_, err = tx.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids)
+	return err
+}
+
+func settleQueuedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) error {
+	kinds, ids, err := lockRecountedWindows(ctx, tx, keys, at)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	for _, statement := range []string{
+		`update embeddings e
+		set text_snapshot = q.text_snapshot, content_hash = q.content_hash, covers = q.covers,
+			project_key = q.project_key, pending_since = q.pending_since
+		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
+		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
+		and e.embedding is not null and e.embedded_hash = q.content_hash
+		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`,
+		`delete from embedding_queue q using embeddings e,
+		unnest($1::text[], $2::text[]) k(kind, id)
+		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
+		and e.embedding is not null and e.embedded_hash = q.content_hash`,
+		upkeep.RefreshWindowAges,
+	} {
+		if _, err := tx.Exec(ctx, statement, kinds, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func lockRecountedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKey, at time.Time) (kinds, ids []string, err error) {
+	if err := lockRecountInputs(ctx, tx); err != nil {
+		return nil, nil, err
 	}
 	rows := make([]pendingRow, len(keys))
 	for i, key := range keys {
@@ -358,40 +390,24 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 	}
 	kept, err := takeItemOwners(ctx, tx, rows)
 	if err != nil || len(kept) == 0 {
-		return err
+		return nil, nil, err
 	}
-	kinds, ids, slots := make([]string, len(kept)), make([]string, len(kept)), make([]upkeep.Slot, len(kept))
+	slots := make([]upkeep.Slot, len(kept))
 	for i, k := range kept {
-		kinds[i], ids[i], slots[i] = rows[k].kind, rows[k].id, upkeep.ItemSlot(rows[k].kind, rows[k].id)
+		kinds, ids = append(kinds, rows[k].kind), append(ids, rows[k].id)
+		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
 	}
 	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
-		return err
+		return nil, nil, err
 	}
-	same, err := sameUpkeepActivation(ctx, tx, at)
-	if err != nil || !same {
-		return err
+	if same, err := sameUpkeepActivation(ctx, tx, at); err != nil || !same {
+		return nil, nil, err
 	}
 	if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
-		return err
+		return nil, nil, err
 	}
-	if _, err := tx.Exec(ctx, `update embeddings e
-		set text_snapshot = q.text_snapshot, content_hash = q.content_hash, covers = q.covers,
-			project_key = q.project_key, pending_since = q.pending_since
-		from embedding_queue q, unnest($1::text[], $2::text[]) k(kind, id)
-		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash
-		and (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)`, kinds, ids); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from embedding_queue q using embeddings e,
-		unnest($1::text[], $2::text[]) k(kind, id)
-		where q.kind = k.kind and q.id = k.id and e.kind = k.kind and e.id = k.id
-		and e.embedding is not null and e.embedded_hash = q.content_hash`, kinds, ids); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, upkeep.RefreshWindowAges, kinds, ids)
-	return err
+	return kinds, ids, nil
 }

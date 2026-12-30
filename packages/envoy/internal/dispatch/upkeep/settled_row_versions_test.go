@@ -1,15 +1,10 @@
 package upkeep_test
 
-import "testing"
+import (
+	"testing"
 
-func noteVectorWrites(t *testing.T, f *fixture) {
-	t.Helper()
-	exec(t, f.Pool, `create table noted_vector_writes (item text not null)`)
-	exec(t, f.Pool, `create function note_vector_write() returns trigger language plpgsql as $$
-		begin insert into public.noted_vector_writes values (new.kind || '/' || new.id); return null; end $$`)
-	exec(t, f.Pool, `create trigger note_vector_write after insert or update on embeddings
-		for each row execute function note_vector_write()`)
-}
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
 
 func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 	for _, c := range []struct {
@@ -55,7 +50,7 @@ func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 				t.Fatal("the vector's row does not hold the text that the issue went back to before the drain, so the case shows nothing")
 			}
 			const version = `select ctid::text || ' ' || xmin::text from embeddings where kind = 'issue' and id = $1`
-			noteVectorWrites(t, f)
+			storetest.WitnessVectorWrites(t, f.Store)
 			before := textAt(t, f, version, issue.Key)
 			drain(t, w, f)
 			after := textAt(t, f, version, issue.Key)
@@ -67,7 +62,7 @@ func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 			if number(t, f, holdsText, issue.Key, original, hash(original)) != 1 {
 				t.Error("the vector's row does not hold the final text and hash beside its first vector")
 			}
-			if n := number(t, f, `select count(*) from noted_vector_writes where item = 'issue/' || $1`, issue.Key); n != c.wantWrites {
+			if n := number(t, f, `select count(*) from vector_writes where kind = 'issue' and id = $1`, issue.Key); n != c.wantWrites {
 				t.Errorf("the settled issue's vector row was written %d times, want %d", n, c.wantWrites)
 			}
 			if (before == after) != (c.wantWrites == 0) {

@@ -304,8 +304,9 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 			defer service.Shutdown(ctx)
+			var repair docs.WindowMembershipRepair
 			testwait.Eventually(t, "the real resumable membership consumer to commit completion", func() bool {
-				if _, err := service.ReconcileWindowMembership(ctx); err != nil {
+				if _, err := service.ReconcileWindowMembership(ctx, &repair); err != nil {
 					t.Fatalf("reconcile inherited membership: %v", err)
 				}
 				var done bool

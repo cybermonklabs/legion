@@ -634,6 +634,11 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	var left int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_proc
+		where proname in ('embedding_queue_windows', 'embedding_queue_drop_windows')`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the seed left %d of the functions that it made for itself, which the next migration would refuse: %v", left, err)
+	}
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {

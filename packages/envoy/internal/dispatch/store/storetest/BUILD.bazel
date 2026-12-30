@@ -45,6 +45,7 @@ go_library(
         "text_tree_partitions.go",
         "traced.go",
         "upkeep_clock.go",
+        "vector_writes.go",
         "version_form.go",
     ],
     embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

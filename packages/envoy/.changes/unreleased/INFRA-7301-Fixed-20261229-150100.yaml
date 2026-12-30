@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   Waiting embedding windows keep incoming block membership through search upkeep activation and vector storage, without resetting unchanged retries, dead state or pending age.
-  A resumable block-index pass also repairs inherited membership without another source edit.
-  It waits for earlier window writers, records independent owner debt and completes only after all owners settle.
+  The block-index worker also repairs, once, the windows that were stale before, without another edit of their source.
+  It completes when each document, comment, message and ask is repaired or listed with the reason why it cannot be.
 time: 2026-12-29T15:01:00Z
 custom:
   Issue: INFRA-7301

@@ -112,7 +112,7 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 	queueTestWindow(t, db, "takeover#1", "late success")
 	queueTestWindow(t, db, "takeover#2", "late failure")
 	queueTestWindow(t, db, "takeover#3", "not yet taken")
-	witnessEmbedStores(t, db)
+	storetest.WitnessVectorWrites(t, db)
 	started := make(chan string, 3)
 	finish := make(chan struct{})
 	former := &oneTextEmbedder{call: func(text string) ([][]float32, error) {
@@ -160,7 +160,7 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 		var stores, repeated int
 		var repeatedItems []string
 		if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*)-count(distinct id),
-			array(select id from embed_stores group by id having count(*) > 1 order by id) from embed_stores`).
+			array(select id from vector_writes where embedded group by id having count(*) > 1 order by id) from vector_writes where embedded`).
 			Scan(&stores, &repeated, &repeatedItems); err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 	}
 	if !successorFirst {
 		var stores, attempts int
-		if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
+		if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from vector_writes where embedded),
 			(select coalesce(sum(attempt_count),0) from embedding_queue)`).Scan(&stores, &attempts); err != nil || stores != 0 || attempts != 0 || pendingCount(t, db) != 3 {
 			t.Fatalf("former holder left %d stores and %d attempts: %v", stores, attempts, err)
 		}
@@ -194,15 +194,6 @@ func takeoverStoresEachResultOnce(t *testing.T, schema string, successorFirst bo
 	if err := db.Pool.QueryRow(t.Context(), `select coalesce(sum(attempt_count),0) from embedding_queue`).Scan(&attempts); err != nil || attempts != 0 || pendingCount(t, db) != 0 {
 		t.Fatalf("takeover left %d attempts and %d still queued: %v", attempts, pendingCount(t, db), err)
 	}
-}
-
-func witnessEmbedStores(t *testing.T, db *store.Store) {
-	t.Helper()
-	mustExec(t, db.Pool, `create table embed_stores(id text);
-		create function witness_embed_store() returns trigger language plpgsql as $$
-		begin insert into embed_stores values (new.id); return new; end $$;
-		create trigger witness_embed_store after insert or update on embeddings
-		for each row when (new.embedding is not null) execute function witness_embed_store()`)
 }
 
 func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
@@ -250,7 +241,7 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					mustExec(t, db.Pool, `update embedding_queue set covers = array['new-block']
 						where kind = 'document_block' and id = $1`, window)
 				}
-				witnessEmbedStores(t, db)
+				storetest.WitnessVectorWrites(t, db)
 				before := vectorVersions(t, db)
 				model := newPlaceEmbedder(configuredIdentity)
 				deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model})
@@ -261,8 +252,8 @@ func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 					t.Fatalf("the take left %d queue rows, want none", queued)
 				}
 				var stores, items, current int
-				if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from embed_stores),
-					(select count(distinct id) from embed_stores),
+				if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from vector_writes where embedded),
+					(select count(distinct id) from vector_writes where embedded),
 					(select count(*) from embeddings e where e.embedding is not null and e.model = $1
 						and e.embedded_hash = e.content_hash and (e.kind = 'issue' and e.id = 'SETL-1'
 							and e.embedded_hash = (select `+issueTextHash+` from issues i where i.key = e.id)

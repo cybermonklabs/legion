@@ -523,20 +523,6 @@ func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
 	}
 }
 
-func openPreparedWindowDatabase(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, "refs: window restoration and switch record preparation", func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261230112300)
-	})
-}
-
 func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -545,7 +531,7 @@ func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.
 	for _, legacy := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
 			t.Parallel()
-			database := openPreparedWindowDatabase(t)
+			database := storetest.OpenThrough(t, 20261230112300)
 			windows := []itemblocks.Window{
 				{IDSuffix: "returned", Text: currentText, Covers: []string{"returned", "old"}},
 				{IDSuffix: "stored-blocks", Text: currentText, Covers: []string{"stored-blocks", "old"}},

@@ -246,38 +246,57 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	return withBlockHistory(ctx, database, func() error {
+	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
 
-// withBlockHistory runs fill on a database that holds document_block_history, which the block index
-// reads and a schema from before 20261228084004 has not. It makes the view from that migration's
-// own file and drops it after fill, whatever fill answers: the migration would refuse a database
-// that holds it already.
-func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
-	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
-	if err != nil {
-		return err
-	}
-	if held {
-		return fill()
-	}
-	view, err := store.MigrationText(20261228084004)
-	if err != nil {
-		return err
-	}
-	if _, err := database.Pool.Exec(ctx, view); err != nil {
-		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
-	}
-	defer func() {
-		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
-			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
+var laterObjects = []struct {
+	name, held, drop string
+	migration        int
+}{
+	{
+		name: "the view document_block_history", migration: 20261228084004,
+		held: `select to_regclass('public.document_block_history') is not null`,
+		drop: `drop view public.document_block_history`,
+	},
+	{
+		name: "the functions of an owner's queued windows", migration: 20261230112300,
+		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
+		drop: `drop function public.embedding_queue_drop_windows(text, text, text[]);
+			drop function public.embedding_queue_windows(text, text)`,
+	},
+}
+
+// withLaterObjects runs fill on a database that holds what the block index and the writer of windows
+// use and an older schema has not. It makes each such object from its migration's own file and
+// drops it after fill, whatever fill answers: the migration would refuse a database that holds it
+// already.
+func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	for _, later := range laterObjects {
+		var held bool
+		if err := database.Pool.QueryRow(ctx, later.held).Scan(&held); err != nil {
+			return fmt.Errorf("look for %s: %w", later.name, err)
 		}
-	}()
+		if held {
+			continue
+		}
+		made, readErr := store.MigrationText(later.migration)
+		if readErr != nil {
+			return readErr
+		}
+		if _, err := database.Pool.Exec(ctx, made); err != nil {
+			return fmt.Errorf("make %s for the seed: %w", later.name, err)
+		}
+		defer func() {
+			dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if _, dropErr := database.Pool.Exec(dropping, later.drop); dropErr != nil {
+				err = errors.Join(err, fmt.Errorf("drop the seed's own copy of %s: %w", later.name, dropErr))
+			}
+		}()
+	}
 	return fill()
 }
 

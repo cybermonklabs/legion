@@ -39,10 +39,26 @@ func membershipDone(t *testing.T, database *store.Store) bool {
 	return done
 }
 
+func activeMembershipService(t *testing.T) (*store.Store, *Service) {
+	t.Helper()
+	database, service := blockIndexService(t)
+	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
+	return database, service
+}
+
+func drainMembershipWriters(t *testing.T, database *store.Store) {
+	t.Helper()
+	var barrier refs.WindowMembershipBarrier
+	if drained, err := refs.DrainWindowMembershipWriters(t.Context(), database.Pool, &barrier); err != nil || !drained {
+		t.Fatalf("drain the earlier window writers: %t, %v", drained, err)
+	}
+}
+
 func finishMembership(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
+	var repair WindowMembershipRepair
 	testwait.Eventually(t, "committed window membership repair completion", func() bool {
-		if _, err := service.ReconcileWindowMembership(t.Context()); err != nil {
+		if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
 			t.Fatal(err)
 		}
 		return membershipDone(t, database)
@@ -51,7 +67,7 @@ func finishMembership(t *testing.T, database *store.Store, service *Service) {
 
 func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := activeMembershipService(t)
 	ctx := t.Context()
 	document := createOwedDocument(t, database, service, "CORE-1", "", "membership", "First paragraph.\n\nSecond paragraph.\n", "")
 	settle(t, database, document)
@@ -74,10 +90,7 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
 		update embedding_queue set covers = array['obsolete']
 		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`)
-	var barrier store.WindowMembershipBarrier
-	if drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier); err != nil || !drained {
-		t.Fatalf("drain writers: %t, %v", drained, err)
-	}
+	drainMembershipWriters(t, database)
 	for {
 		batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 1)
 		if err != nil {
@@ -111,21 +124,18 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 			t.Errorf("%s windows = %v, want %v", kind, got, want[kind])
 		}
 	}
-	if _, err := resumed.ReconcileWindowMembership(ctx); err != nil || !membershipDone(t, database) {
+	if _, err := resumed.ReconcileWindowMembership(ctx, new(WindowMembershipRepair)); err != nil || !membershipDone(t, database) {
 		t.Fatalf("completed repeat: %v", err)
 	}
 }
 
 func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := activeMembershipService(t)
 	ctx := t.Context()
 	comment, message, _ := seedItemsWithBlocks(t, database)
 	membershipExec(t, database, `update comments set body = '' where id = $1`, comment)
-	var barrier store.WindowMembershipBarrier
-	if drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier); err != nil || !drained {
-		t.Fatalf("drain: %t, %v", drained, err)
-	}
+	drainMembershipWriters(t, database)
 	for {
 		batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 1)
 		if err != nil {
@@ -167,7 +177,7 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 
 func TestWindowMembershipRepairDefersNewerContentAndUsesStoredVersion(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := activeMembershipService(t)
 	ctx := t.Context()
 	document := createOwedDocument(t, database, service, "CORE-1", "", "stored-membership", "Stored paragraph.\n", "")
 	settle(t, database, document)
@@ -176,10 +186,7 @@ func TestWindowMembershipRepairDefersNewerContentAndUsesStoredVersion(t *testing
 	if _, err := joinedReplaceText(service, document, "Stored paragraph.\n\nLive paragraph.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	var barrier store.WindowMembershipBarrier
-	if drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier); err != nil || !drained {
-		t.Fatalf("drain: %t, %v", drained, err)
-	}
+	drainMembershipWriters(t, database)
 	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
 	membershipExec(t, database, `insert into artifact_version_forms (version_id, schema_version)
 		select id, $2 from artifact_versions where artifact_id = $1
@@ -787,7 +794,7 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 	}{{"control: every document has its index", false}, {"one document's text is not its latest version", true}} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			database, service := blockIndexService(t)
+			database, service := activeMembershipService(t)
 			good := createOwedDocument(t, database, service, "CORE-1", "", "good", "First paragraph.\n\nSecond paragraph.\n", "")
 			settle(t, database, good)
 			want := map[string]string{}
@@ -797,10 +804,11 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 				settle(t, database, stuck)
 				want[stuck] = refusedLiveText
 			}
+			var repair WindowMembershipRepair
 			complete := false
 			for passes := 0; passes < 100 && !complete; passes++ {
 				reconcileBlockIndex(t, service, "")
-				if _, err := service.ReconcileWindowMembership(t.Context()); err != nil {
+				if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
 					t.Fatal(err)
 				}
 				if err := database.Pool.QueryRow(t.Context(), `select completed_at is not null
@@ -873,17 +881,18 @@ func TestWindowMembershipRepairReadsATextOfAnEarlierRendererAsOrdinaryIndexingDo
 // whose index is not ready, and only ordinary indexing can help them.
 func TestWindowMembershipRepairWaitsAfterAFullPageThatSettlesNothing(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	database, service := activeMembershipService(t)
 	membershipExec(t, database, `insert into comments (issue_key, author, body)
 		select 'CORE-1', '{"kind":"user","id":"alice"}', 'Comment ' || n from generate_series(1, $1::int) n`, blockIndexItemBatch)
+	var repair WindowMembershipRepair
 	testwait.Eventually(t, "every owner to be listed", func() bool {
-		if _, err := service.ReconcileWindowMembership(t.Context()); err != nil {
+		if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
 			t.Fatal(err)
 		}
-		return service.windowMembership.seeded
+		return repair.seeded
 	})
 	for range 3 {
-		again, err := service.ReconcileWindowMembership(t.Context())
+		again, err := service.ReconcileWindowMembership(t.Context(), &repair)
 		if err != nil || again {
 			t.Fatalf("a step that settled nothing asks for the next at once: %t, %v", again, err)
 		}
@@ -893,4 +902,95 @@ func TestWindowMembershipRepairWaitsAfterAFullPageThatSettlesNothing(t *testing.
 	}
 	reconcileBlockIndex(t, service, "")
 	finishMembership(t, database, service)
+}
+
+// TestWindowMembershipRepairWaitsForTheActivation: before it, a waiting window can have its retries and its
+// age in embeddings alone, and a write of its owner's windows starts them again in the queue.
+func TestWindowMembershipRepairWaitsForTheActivation(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	document := writeIndexedDocument(t, database, service, "waiting-before-activation", "A waiting paragraph.\n")
+	settle(t, database, document)
+	if windowed, err := service.windowDocument(t.Context(), document); err != nil || !windowed {
+		t.Fatalf("initial windows = %t, %v", windowed, err)
+	}
+	membershipExec(t, database, `delete from embedding_queue`)
+	membershipExec(t, database, `update embeddings set attempt_count = 3, pending_since = '2026-01-01' where kind = $1`, refs.DocumentWindowKind)
+	before := membershipWindowsOf(t, database, document)
+	if len(before.rows) == 0 || len(before.queue) != 0 {
+		t.Fatalf("the fixture has %+v, want a waiting window in embeddings alone", before)
+	}
+	var repair WindowMembershipRepair
+	for range 5 {
+		if again, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil || again {
+			t.Fatalf("a step before the activation asks for the next at once: %t, %v", again, err)
+		}
+	}
+	if after := membershipWindowsOf(t, database, document); !reflect.DeepEqual(after, before) || len(membershipReasons(t, database)) != 0 {
+		t.Errorf("before the activation the repair changed the windows from %+v to %+v or listed an owner", before, after)
+	}
+	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
+	testwait.Eventually(t, "the repair to complete once search upkeep is active", func() bool {
+		if _, err := service.ReconcileWindowMembership(t.Context(), &repair); err != nil {
+			t.Fatal(err)
+		}
+		return membershipDone(t, database)
+	})
+}
+
+// TestWindowMembershipRepairGivesEqualParagraphsTheirOwnBlocks: the index alone says which of two equal
+// paragraphs has which ID, where the document has no live state.
+func TestWindowMembershipRepairGivesEqualParagraphsTheirOwnBlocks(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "equal-paragraphs", "## First part\n\nThe same paragraph.\n\n## Second part\n\nThe same paragraph.\n")
+	settle(t, database, document)
+	membershipExec(t, database, `with places as (select block_id, row_number() over (order by position) as place from document_blocks
+			where artifact_id = $1 and type = 'paragraph')
+		update document_blocks b set block_id = (array['z', 'a'])[p.place] from places p where b.artifact_id = $1 and b.block_id = p.block_id`, document)
+	if err := NewPgVersioned(database).Delete(t.Context(), document); err != nil {
+		t.Fatal(err)
+	}
+	reader := blockIndexProcess(t, database, "equal-paragraphs-reader")
+	membershipRequireSource(t, reader, document, "no state")
+	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+	if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
+		t.Fatalf("the repair answered %t, %v", settled, err)
+	}
+	covers, texts := windowsOf(t, database, refs.DocumentWindowKind, document), windowTextsOf(t, database, refs.DocumentWindowKind, document)
+	for id, text := range texts {
+		for part, block := range map[string]string{"First part": "z", "Second part": "a"} {
+			if strings.Contains(text, part) != slices.Contains(covers[id], block) {
+				t.Errorf("the window %q covers %v; want the paragraph %s of %q and no other", text, covers[id], block, part)
+			}
+		}
+	}
+	if len(texts) != 2 {
+		t.Errorf("the document has %d windows, want one for each part", len(texts))
+	}
+}
+
+func TestWindowMembershipRepairStoresWhyARetiredDocumentsIndexCannotHelp(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	for _, test := range []struct{ name, index string }{
+		{"no indexed version", `update document_block_versions set version = null where artifact_id = $1`},
+		{"no row of the index", `delete from document_block_versions where artifact_id = $1`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := writeIndexedDocument(t, database, writer, "retired-"+strings.ReplaceAll(test.name, " ", "-"), "An indexed paragraph.\n")
+			settle(t, database, document)
+			membershipExec(t, database, `update artifact_versions set markdown = 'A later paragraph.' where artifact_id = $1`, document)
+			membershipUnreadableSource(t, database, writer, document, "no state")
+			retireCommitted(t, database, document)
+			membershipExec(t, database, test.index, document)
+			reader := blockIndexProcess(t, database, "retired-index-reader")
+			membershipRequireSource(t, reader, document, "no state")
+			settled, err := reader.repairWindowOwner(t.Context(), "document", document)
+			var refusal lastingRefusal
+			if settled || !errors.As(err, &refusal) || refusal != refusedRetiredIndex {
+				t.Errorf("the repair answered %t, %v, want the lasting refusal %q", settled, err, refusedRetiredIndex)
+			}
+		})
+	}
 }

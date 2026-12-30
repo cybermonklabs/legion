@@ -1,8 +1,11 @@
 package embedqueue
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -10,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-func noteVectorWrites(t *testing.T, db *store.Store) {
-	t.Helper()
-	mustExec(t, db.Pool, `create table noted_vector_writes (item text not null);
-		create function note_vector_write() returns trigger language plpgsql as $$
-		begin insert into public.noted_vector_writes values (new.kind || '/' || new.id); return null; end $$;
-		create trigger note_vector_write after insert or update on embeddings
-		for each row execute function note_vector_write()`)
-}
-
 func requireSettledRow(t *testing.T, db *store.Store, before map[string][2]string, item, text string, wantWrites int) {
 	t.Helper()
 	var writes, queued int
 	var holds bool
 	if err := db.Pool.QueryRow(t.Context(), `select
-		(select count(*) from noted_vector_writes where item = $1),
+		(select count(*) from vector_writes where kind || '/' || id = $1),
 		(select count(*) from embedding_queue where kind || '/' || id = $1),
 		coalesce((select embedding is not null and text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
 			and embedded_hash = content_hash from embeddings where kind || '/' || id = $1), false)`,
@@ -63,7 +57,7 @@ func TestARepairedIssueThatIsStoredWritesItsVectorRowOnlyWhereItDiffers(t *testi
 			clearFixtureIssueMarks(t, db)
 			model := newPlaceEmbedder(foreignIdentity)
 			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model})
-			noteVectorWrites(t, db)
+			storetest.WitnessVectorWrites(t, db)
 			before := vectorVersions(t, db)
 			if err := Cover(t.Context(), deps); err != nil {
 				t.Fatal(err)
@@ -105,14 +99,14 @@ func TestTheRecountWritesASettledWindowsVectorRowOnlyWhereItDiffers(t *testing.T
 			if err := db.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
 				t.Fatal(err)
 			}
-			noteVectorWrites(t, db)
+			storetest.WitnessVectorWrites(t, db)
 			before := vectorVersions(t, db)
 			tx, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if err := repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: same}, {Kind: "document_block", ID: changed}}, activated); err != nil {
+			if err := settleQueuedWindows(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: same}, {Kind: "document_block", ID: changed}}, activated); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -121,6 +115,45 @@ func TestTheRecountWritesASettledWindowsVectorRowOnlyWhereItDiffers(t *testing.T
 			requireSettledRow(t, db, before, "document_block/"+same, "The text of "+same, 0)
 			requireSettledRow(t, db, before, "document_block/"+changed, "The text of "+changed, 1)
 		})
+	}
+}
+
+// TestTheRecountsAgeListLeavesAWindowThatWasQueuedAfterTheMeasurement: the list of wrong ages goes 500 at a time,
+// so it restores no vector row, which a transaction does for at most three.
+func TestTheRecountsAgeListLeavesAWindowThatWasQueuedAfterTheMeasurement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	mustExec(t, db.Pool, kepttriggers.DropSQL)
+	activateTestQueue(t, db)
+	const queued, aged = "queued-later#b1", "aged#b1"
+	for _, window := range []string{queued, aged} {
+		headWindowVector(t, db.Pool, window, configuredIdentity, "The stored text", "2025-01-01")
+	}
+	mustExec(t, db.Pool, `insert into search_upkeep_window_ages (kind, id, model, written_at) values ('document_block', $1, 'another model', now())
+		on conflict (kind, id) do update set model = excluded.model`, queued)
+	mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers)
+		values ('document_block', $1, 'The stored text', `+contentHash("'The stored text'")+`, array['new-block'])`, queued)
+	storetest.WitnessVectorWrites(t, db)
+	var activated time.Time
+	if err := db.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		return refreshWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: queued}, {Kind: "document_block", ID: aged}}, activated)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	var waits bool
+	var ages []string
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from vector_writes),
+		exists (select from embedding_queue where id = $1), array(select id from search_upkeep_window_ages order by id)`,
+		queued).Scan(&writes, &waits, &ages); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 || !waits || !slices.Equal(ages, []string{aged}) {
+		t.Fatalf("the age list wrote %d vector rows, left the queued window waiting %t and the ages of %v; want none, true and [%s]", writes, waits, ages, aged)
 	}
 }
 
@@ -173,7 +206,7 @@ func TestAModelChangeEmbedsASettledWindowsCurrentText(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer func() { _ = tx.Rollback(ctx) }()
-					if err := repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: window}}, activated); err != nil {
+					if err := settleQueuedWindows(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: window}}, activated); err != nil {
 						t.Fatal(err)
 					}
 					if err := tx.Commit(ctx); err != nil {

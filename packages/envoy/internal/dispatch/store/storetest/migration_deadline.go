@@ -1,6 +1,8 @@
 package storetest
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -46,4 +48,19 @@ func MigrationBefore(t testing.TB, version int) int {
 		t.Fatalf("no embedded migration stands before %d", version)
 	}
 	return migrations[at-1].Version
+}
+
+// OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
+func OpenThrough(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return OpenFrom(t, fmt.Sprintf("this tree's runner through %d", version), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, version)
+	})
 }

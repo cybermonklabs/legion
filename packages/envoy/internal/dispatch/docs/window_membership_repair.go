@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -21,8 +20,9 @@ const (
 	windowMembershipSeedBatchMost = 5000
 )
 
-type windowMembershipRepair struct {
-	barrier store.WindowMembershipBarrier
+// WindowMembershipRepair is what one caller of ReconcileWindowMembership keeps between its steps.
+type WindowMembershipRepair struct {
+	barrier refs.WindowMembershipBarrier
 	size    int
 	seeded  bool
 	done    bool
@@ -38,6 +38,8 @@ const (
 	refusedRetiredIndex = "the retired document has blocks and no indexed version"
 )
 
+var membershipTransaction = pgx.TxOptions{BeginQuery: `begin isolation level read committed; set local lock_timeout = '100ms'`}
+
 type lastingRefusal string
 
 func (r lastingRefusal) Error() string { return string(r) }
@@ -46,13 +48,12 @@ func (r lastingRefusal) Error() string { return string(r) }
 // It runs after ordinary indexing and windows, so repair cannot hold back newly written text.
 // It answers true where the next step should follow at once: owners are still to be listed, or this
 // step settled one or stored why it never can be.
-func (s *Service) ReconcileWindowMembership(ctx context.Context) (bool, error) {
-	state := &s.windowMembership
+func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMembershipRepair) (bool, error) {
 	if state.done {
 		return false, nil
 	}
 	started := time.Now()
-	drained, err := store.DrainWindowMembershipWriters(ctx, s.store.Pool, &state.barrier)
+	drained, err := refs.DrainWindowMembershipWriters(ctx, s.store.Pool, &state.barrier)
 	if err != nil || !drained {
 		return false, err
 	}
@@ -126,14 +127,11 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 	if kind == "document" {
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := s.store.Pool.BeginTx(ctx, membershipTransaction)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-		return false, err
-	}
 	settled, err := refs.RepairItemWindowMembership(ctx, tx, refs.ItemKind(kind), id)
 	if err != nil {
 		return false, err
@@ -142,88 +140,45 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 }
 
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
-	switch retired, err := documentRetired(ctx, s.store.Pool, id); {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return false, err
-	case retired:
-		if settled, err := s.settleRetiredUnindexedWindowMembership(ctx, id); err != nil || settled {
-			return settled, err
-		}
-	}
-	read, live, liveBlocks, hasState, readErr := s.stampedText(ctx, id)
-	if ctx.Err() != nil {
-		return false, ctx.Err()
-	}
-	unreadable := errors.Is(readErr, ErrDocumentUnloadable) || errors.Is(readErr, ErrDocOutsideSchema)
-	if readErr != nil && !unreadable {
-		return false, readErr
-	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	source, err := s.lockWindowSource(ctx, id, membershipTransaction)
 	if err != nil {
 		return false, err
 	}
+	tx := source.tx
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-		return false, err
-	}
-	owner, _, err := lockArtifactOwner(ctx, tx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if err := refs.SettleWindowMembership(ctx, tx, "document", id); err != nil {
-			return false, err
-		}
-		return true, tx.Commit(ctx)
-	}
-	if err != nil {
-		return false, err
-	}
 	settle := func() (bool, error) {
 		if err := refs.SettleWindowMembership(ctx, tx, "document", id); err != nil {
 			return false, err
 		}
 		return true, tx.Commit(ctx)
 	}
-	if owner.Retired {
-		unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, id)
-		if err != nil {
-			return false, err
-		}
-		if unindexed {
-			return settle()
-		}
+	if source.windowless {
+		return settle()
 	}
-	var stored string
-	var stamp *int
-	var number, declared int
-	var settling bool
-	if err := tx.QueryRow(ctx, `select `+versions.TextOf("v")+`, v.number, v.renderer_version,
-		coalesce(`+versions.SchemaVersionOf("v")+`, 0),
-		exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id) from artifact_versions v
-		where v.artifact_id = $1::uuid and `+versions.IsDocument("v")+`
-		order by v.number desc limit 1`, id).Scan(&stored, &number, &stamp, &declared, &settling); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return settle()
-		}
-		return false, err
-	}
-	if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
+	if err := pmdoc.AdmitDeclared(source.declared, source.stored); err != nil {
 		return false, newerContent(err)
 	}
-	readable := readErr == nil && hasState
-	otherRendering := readable && live != stored && holdsRendering(stored, stamp, declared, live)
-	stranded := readable && live != stored && !otherRendering && !settling
+	if source.replaced {
+		return false, nil
+	}
+	var indexed *int
+	var known, settling bool
+	if err := tx.QueryRow(ctx, `select b.version, b.artifact_id is not null,
+		exists (select from doc_settlements_pending p where p.artifact_id = a.id)
+		from artifacts a left join document_block_versions b on b.artifact_id = a.id
+		where a.id = $1::uuid`, id).Scan(&indexed, &known, &settling); err != nil {
+		return false, err
+	}
+	differs := source.readable && source.live != source.stored
+	otherRendering := differs && holdsRendering(source.stored, source.renderer, source.declared, source.live)
+	stranded := differs && !otherRendering && !settling
 	if stranded {
-		if replaced, err := documentReplaced(ctx, tx, id, read); err != nil || replaced {
+		if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
 			return false, err
 		}
 	}
-	var indexed *int
-	err = tx.QueryRow(ctx, `select version from document_block_versions where artifact_id = $1::uuid`, id).Scan(&indexed)
-	unknown := errors.Is(err, pgx.ErrNoRows)
-	if err != nil && !unknown {
-		return false, err
-	}
-	if !owner.Retired && (indexed == nil || *indexed != number) {
+	current := indexed != nil && *indexed == source.number
+	if !source.owner.Retired && !current {
 		if err := oweDocumentIndex(ctx, tx, id, s.markingRule); err != nil {
 			return false, err
 		}
@@ -236,63 +191,39 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	if err != nil {
 		return false, err
 	}
-	if unknown {
-		if len(rows) == 0 {
-			return settle()
-		}
+	markdown, blocks := source.live, source.liveBlocks
+	switch {
+	case !known && len(rows) == 0:
+		return settle()
+	case !known:
 		return false, lastingRefusal(refusedRetiredIndex)
-	}
-	if unreadable || !hasState {
-		if replaced, err := documentReplaced(ctx, tx, id, read); err != nil || replaced {
+	case !source.readable && current && len(rows) == 0:
+		markdown, blocks = source.stored, nil
+	case source.readErr != nil && len(rows) > 0:
+		return false, lastingRefusal(refusedLoad)
+	case source.readErr != nil:
+		return false, source.readErr
+	case source.live != source.stored && !otherRendering:
+		markdown, blocks, err = closedVersionBlocks(source.stored, source.live, source.liveBlocks, rows)
+		if err = documentSchemaError(err); errors.Is(err, ErrDocNewerContent) {
 			return false, err
 		}
-	}
-	markdown, blocks := live, liveBlocks
-	if (unreadable || !hasState) && indexed != nil && *indexed == number && len(rows) == 0 {
-		markdown, blocks = stored, nil
-	} else {
-		if unreadable && len(rows) > 0 {
-			return false, lastingRefusal(refusedLoad)
-		}
-		if readErr != nil {
-			return false, readErr
-		}
-		if live != stored && !otherRendering {
-			markdown, blocks, err = closedVersionBlocks(stored, live, liveBlocks, rows)
-		}
 		if err != nil {
-			if err = documentSchemaError(err); errors.Is(err, ErrDocNewerContent) {
-				return false, err
-			}
 			return false, lastingRefusal(refusedParse)
 		}
-		if !owner.Retired || !hasState || indexed != nil && *indexed == number {
-			byID := make(map[string]indexedBlock, len(rows))
-			for _, row := range rows {
-				byID[row.id] = row
-			}
-			seen := make(map[string]bool, len(blocks))
-			matched := 0
-			for _, block := range blocks {
-				if seen[block.ID] || block.ID == "" || !text.Storable(block.ID) || len(block.ID) > text.MaxBlockIDBytes {
-					continue
-				}
-				seen[block.ID] = true
-				if row, held := byID[block.ID]; held && row.typ == block.Type &&
-					(otherRendering || row.sum == refs.BlockTextSum(markdown[block.From:block.To])) {
-					matched++
-				}
-			}
-			switch {
-			case !otherRendering && strings.TrimSpace(markdown) != strings.TrimSpace(stored) &&
-				!holdsRendering(stored, stamp, declared, markdown):
-				return false, lastingRefusal(refusedRendering)
-			case matched == len(rows) && len(seen) == len(rows):
-			case stranded:
-				return false, lastingRefusal(refusedLiveText)
-			default:
-				return false, fmt.Errorf("document %s window membership could not be reconstructed at version %d", id, number)
-			}
+	}
+	if current || !source.readable {
+		switch {
+		case !otherRendering && strings.TrimSpace(markdown) != strings.TrimSpace(source.stored) &&
+			!holdsRendering(source.stored, source.renderer, source.declared, markdown):
+			return false, lastingRefusal(refusedRendering)
+		case indexHolds(rows, markdown, blocks, otherRendering):
+		case stranded:
+			return false, lastingRefusal(refusedLiveText)
+		case !current:
+			return false, lastingRefusal(refusedRetiredIndex)
+		default:
+			return false, fmt.Errorf("document %s window membership could not be reconstructed at version %d", id, source.number)
 		}
 	}
 	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
@@ -301,30 +232,21 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	return settle()
 }
 
-func (s *Service) settleRetiredUnindexedWindowMembership(ctx context.Context, id string) (bool, error) {
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, err
+func indexHolds(rows []indexedBlock, markdown string, blocks []pmdoc.BlockOffset, otherRendering bool) bool {
+	held := make(map[string]indexedBlock, len(rows))
+	for _, row := range rows {
+		held[row.id] = row
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-		return false, err
-	}
-	owner, _, err := lockArtifactOwner(ctx, tx, id)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	if err == nil {
-		if !owner.Retired {
-			return false, nil
+	seen := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		if seen[block.ID] || block.ID == "" || !text.Storable(block.ID) || len(block.ID) > text.MaxBlockIDBytes {
+			continue
 		}
-		unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, id)
-		if err != nil || !unindexed {
-			return false, err
+		seen[block.ID] = true
+		row, found := held[block.ID]
+		if !found || row.typ != block.Type || !otherRendering && row.sum != refs.BlockTextSum(markdown[block.From:block.To]) {
+			return false
 		}
 	}
-	if err := refs.SettleWindowMembership(ctx, tx, "document", id); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return len(seen) == len(rows)
 }

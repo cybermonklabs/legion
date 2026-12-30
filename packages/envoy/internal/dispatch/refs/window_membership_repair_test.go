@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -41,10 +40,38 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	if _, err := SeedWindowMembershipBatch(ctx, database.Pool, 1); err == nil {
 		t.Fatal("seed ran before writer drain")
 	}
-	var barrier store.WindowMembershipBarrier
-	if drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier); err != nil || !drained {
-		t.Fatalf("drain: %t, %v", drained, err)
+	var barrier WindowMembershipBarrier
+	drain := func(when string, want bool) {
+		t.Helper()
+		drained, err := DrainWindowMembershipWriters(ctx, database.Pool, &barrier)
+		var recorded bool
+		if readErr := database.Pool.QueryRow(ctx, `select writers_drained_at is not null
+			from embedding_window_membership_repair where id`).Scan(&recorded); readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err != nil || drained != want || recorded != want {
+			t.Fatalf("%s: drained %t, recorded %t, %v; want %t", when, drained, recorded, err, want)
+		}
 	}
+	drain("before search upkeep is active", false)
+	write(`update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	drain("beside an earlier transaction", false)
+	barrier = WindowMembershipBarrier{}
+	drain("after a restart beside the earlier transaction", false)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	drain("after the earlier transaction", true)
+	barrier = WindowMembershipBarrier{}
+	drain("after a restart that follows the drain", true)
 	batch, err := SeedWindowMembershipBatch(ctx, database.Pool, 1)
 	if err != nil || batch.Read != 1 || batch.Seeded {
 		t.Fatalf("first page: %+v, %v", batch, err)

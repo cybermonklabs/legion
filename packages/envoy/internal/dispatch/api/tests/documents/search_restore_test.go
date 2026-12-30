@@ -32,7 +32,6 @@ type upkeepStage struct {
 	name     string
 	first    int
 	complete func(*testing.T, *store.Store, *docs.Service)
-	retire   func(*testing.T, *store.Store)
 }
 
 var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230112000, complete: completeSchemaPreparation}}
@@ -40,8 +39,9 @@ var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230112
 func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Service) {
 	t.Helper()
 	apitest.ApplySearchUpkeep(t, db)
+	var repair docs.WindowMembershipRepair
 	testwait.Eventually(t, "the window membership repair to complete", func() bool {
-		if _, err := documents.ReconcileWindowMembership(t.Context()); err != nil {
+		if _, err := documents.ReconcileWindowMembership(t.Context(), &repair); err != nil {
 			t.Fatal(err)
 		}
 		var complete bool
@@ -61,7 +61,6 @@ type upkeepSource struct {
 	name     string
 	open     func(*testing.T) *store.Store
 	complete func(*testing.T, *store.Store, *docs.Service)
-	retire   func(*testing.T, *store.Store)
 }
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
@@ -104,7 +103,7 @@ func upkeepSources() []upkeepSource {
 			after = openBefore(upkeepStages[i+1].first)
 		}
 		sources = append(sources,
-			upkeepSource{name: stage.name + "/before", open: openBefore(stage.first), retire: stage.retire},
+			upkeepSource{name: stage.name + "/before", open: openBefore(stage.first)},
 			upkeepSource{name: stage.name + "/after", open: after, complete: stage.complete})
 	}
 	return sources
@@ -124,9 +123,6 @@ func (s upkeepSource) migrateCopy(t *testing.T, restored *store.Store) {
 	t.Helper()
 	if err := restored.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the restored copy: %v", err)
-	}
-	if s.retire != nil {
-		s.retire(t, restored)
 	}
 }
 

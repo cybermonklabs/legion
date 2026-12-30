@@ -499,7 +499,7 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 		go func() {
 			tx, err := db.Pool.Begin(ctx)
 			if err == nil {
-				err = repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: free}, {Kind: "document_block", ID: held}}, activated)
+				err = settleQueuedWindows(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: free}, {Kind: "document_block", ID: held}}, activated)
 				if err == nil {
 					err = tx.Commit(ctx)
 				} else {
