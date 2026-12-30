@@ -156,6 +156,22 @@ export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
     : undefined;
 }
 
+export function earlierWriteNote(
+  ending: unknown,
+  method: WriteMethod = "POST"
+): string | undefined {
+  if (
+    !(ending instanceof Error) ||
+    ending instanceof SendStoppedError ||
+    !unseenBefore.has(ending)
+  ) {
+    return undefined;
+  }
+  return method === "PUT"
+    ? "An earlier save may have gone through."
+    : "An earlier send may have been posted.";
+}
+
 export function refusedByDispatch(refusal: unknown): boolean {
   return refusal instanceof ApiError && !endedWithoutVerdict(refusal);
 }

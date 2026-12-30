@@ -40,8 +40,8 @@ func goneNotPermitted(target stateTarget) error {
 }
 
 func itemBlockRefusal(target stateTarget, asked string) error {
-	item, _, _, isItemBlock := refs.ParseItemBlockNode(target.end.Id)
-	if !isItemBlock || item.BlockKind() != target.end.Kind {
+	_, _, _, isItemBlock := refs.ParseItemBlockNode(target.end.Id)
+	if !isItemBlock || !refs.IsItemBlockKind(target.end.Kind) {
 		return nil
 	}
 	return core.Errorf(apicode.NodeStateNotWritable,

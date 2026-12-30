@@ -4,8 +4,6 @@ package apitest
 
 import (
 	"encoding/json"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 )

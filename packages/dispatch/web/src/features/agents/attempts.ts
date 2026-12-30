@@ -2,6 +2,7 @@ import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 
 import type { CommentDelivery, MessageDeliveryMode } from "../../api/types";
 import {
+  attemptsAsMade,
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
@@ -18,12 +19,8 @@ export function withdrawnFromSession(
   deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): boolean {
-  if (deliveries == null) return false;
-  for (let index = deliveries.length - 1; index >= 0; index -= 1) {
-    const attempt = deliveries[index];
-    if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
-  }
-  return false;
+  const newest = attemptsAsMade(deliveries).findLast((attempt) => attempt.session_id === sessionId);
+  return newest?.withdrawn_at != null;
 }
 
 type StoredAttempt = Pick<

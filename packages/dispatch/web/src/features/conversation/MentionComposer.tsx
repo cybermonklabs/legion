@@ -82,6 +82,7 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  earlierWriteNote,
   endedWithoutVerdict,
   mayStandUnderAnotherKey,
   retriesUnderItsKey,
@@ -298,12 +299,15 @@ function refusalMessage(
       stopped: refusal,
     });
   }
-  return anchorMissing ||
+  const reason =
+    anchorMissing ||
     refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
-    ? refusal.message
-    : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
+      ? refusal.message
+      : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
+  const earlier = earlierWriteNote(refusal, request === undefined ? "POST" : sendMethod(request));
+  return earlier === undefined ? reason : `${reason}. ${earlier}`;
 }
 
 export const OUTLINE_REFUSAL_CODES = [

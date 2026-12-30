@@ -5,6 +5,7 @@ import type { AgentComment, CommentDelivery } from "../../api/types";
 import {
   acceptedAttemptFailure,
   acceptedParts,
+  attemptsAsMade,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
@@ -29,7 +30,7 @@ export interface SendStatusContext {
 }
 
 function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery | undefined {
-  const attempts = source.deliveries ?? [];
+  const attempts = attemptsAsMade(source.deliveries);
   const targets = new Set(
     attempts
       .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)

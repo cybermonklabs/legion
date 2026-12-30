@@ -87,6 +87,12 @@ const movedDocument = `case when f.node_kind = 'artifact' and bool_or(f.address)
 
 var itemBlockTargets = KindsOf(ItemAsk.BlockKind(), ItemComment.BlockKind(), ItemMessage.BlockKind())
 
+// IsItemBlockKind reports whether kind is the graph's kind of a block of an ask, a comment or a
+// message.
+func IsItemBlockKind(kind string) bool {
+	return slices.Contains(itemBlockTargets.kinds, kind)
+}
+
 const closureSeen = "$2"
 
 const closureLinkKinds = "$3"

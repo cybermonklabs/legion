@@ -46,6 +46,7 @@ import {
   acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
+  attemptsAsMade,
   noDeliveryLine,
 } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
@@ -612,9 +613,10 @@ function AgentThreadBody({
   const replies = read?.replies ?? NO_REPLIES;
   const turn = (post: AgentComment): ThreadTurn => {
     const withdrawn = withdrawnFromSession(post.deliveries, sessionId);
-    const taken = post.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
-    const accepted = taken !== undefined && taken.length > 0;
-    const latest = taken?.at(-1);
+    const latest = attemptsAsMade(post.deliveries).findLast(
+      (attempt) => attempt.accepted_as === "user_turn"
+    );
+    const accepted = latest !== undefined;
     const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
     const answered =
       post.deliveries?.some((attempt) => attempt.reply_id !== null) === true ||

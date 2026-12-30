@@ -286,3 +286,9 @@ test("a Send that also went to a role keeps this session's own line, and a later
     sendStatus: QUEUED,
   });
 });
+
+test("the newest attempt is the last one made, whatever order Dispatch lists the recipients in", () => {
+  const older = attempt({ ...accepted, created_at: "2026-09-27T21:16:10.100Z" });
+  const newer = { ...keptForReviewer, attempt: 1 };
+  expect(line([newer, older], ended)).toEqual(line([older, newer], ended));
+});

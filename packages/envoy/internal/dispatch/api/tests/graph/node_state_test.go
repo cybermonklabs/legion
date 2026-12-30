@@ -500,6 +500,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	comment := apitest.CreateThreadComment(t, rig.Handler, rig.Issue, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice")
 	node := "comment/" + comment.ID + "#b1"
 	block := "dispatch://" + rig.Issue + "/comment/" + comment.ID + "#b-b1"
+	underMessage := "dispatch://" + rig.Issue + "/message/" + comment.ID + "#b-b1"
 	stored := func() (rows, tuples int) {
 		t.Helper()
 		if err := rig.Database.Pool.QueryRow(ctx, `
@@ -515,8 +516,14 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	}
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
-		apitest.RequireRefusedNaming(t, state+" on the comment's block", apitest.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice"),
-			http.StatusConflict, api.CodeStateNotWritableForTest, refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
+		for _, address := range []string{block, underMessage} {
+			refused := apitest.WriteStateAs(t, rig.Handler, rig.Issue, address, state, "alice")
+			apitest.RequireRefusedNaming(t, state+" on the comment's block as "+address, refused,
+				http.StatusConflict, api.CodeStateNotWritableForTest, refs.BlockNodeKind, address, graphstore.StateLive, state, graphstore.KindComment)
+			if strings.Contains(refused.Body.String(), "backfill-graph-store") {
+				t.Errorf("%s on the comment's block as %s is refused with a command that writes no row of it: %s", state, address, refused.Body.String())
+			}
+		}
 	}
 	if afterRows, afterTuples := stored(); afterRows != rows || afterTuples != tuples {
 		t.Fatalf("the refused writes moved the comment's block from %d rows and %d tuples to %d and %d", rows, tuples, afterRows, afterTuples)
