@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -337,17 +340,26 @@ func TestAConstraintThatAnErrorNamesIsNotPrinted(t *testing.T) {
 
 func TestNoErrorTextReachesTheLogOfTheScratchServer(t *testing.T) {
 	t.Parallel()
-	s := scratchServer(t)
-	store := seededStore(t)
-	alter(t, store, openCheck)
-	alter(t, store, queueRow, "check_look", `{"look":1,"openedAt":"`+planted+`"}`)
-	alter(t, store, `update outbox set payload = payload || '{"body":"`+planted+`"}' where id = 1001`)
-	requireRefused(t, checkStore(t, store, options{dsn: s.dsn}), "diff", "hold (outbox.check_look-open)")
-	stopped := losing(`select (payload->>'body')::integer from outbox where id = 1001;`)
-	stopped.dsn = s.dsn
-	requireRefused(t, checkStore(t, store, stopped), "migrate", "SQLSTATE 22P02")
-	if log, err := os.ReadFile(s.log); err != nil || strings.Contains(string(log), "PLANTED") {
-		t.Errorf("the scratch server logged a stored value (error %v)", err)
+	for name, c := range map[string]struct {
+		o          options
+		step, says string
+	}{
+		"a value in a condition": {options{}, "diff", "hold (outbox.check_look-open)"},
+		"a value in a migration": {losing(`select (payload->>'body')::integer from outbox where id = 1001;`), "migrate", "SQLSTATE 22P02"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := scratchServer(t)
+			store := seededStore(t)
+			alter(t, store, openCheck)
+			alter(t, store, queueRow, "check_look", `{"look":1,"openedAt":"`+planted+`"}`)
+			alter(t, store, `update outbox set payload = payload || '{"body":"`+planted+`"}' where id = 1001`)
+			c.o.dsn = s.dsn
+			requireRefused(t, checkStore(t, store, c.o), c.step, c.says)
+			if log, err := os.ReadFile(s.log); err != nil || strings.Contains(string(log), "PLANTED") {
+				t.Errorf("the scratch server logged a stored value (error %v)", err)
+			}
+		})
 	}
 }
 
@@ -359,5 +371,16 @@ func TestAStoreWithoutItsProjectsEndsWithAReport(t *testing.T) {
 	requireUnknown(t, o)
 	if o.stderr != "" || !strings.Contains(o.markdown, "UNKNOWN: the store does not say which project it is") {
 		t.Errorf("stderr %q; want a report that says why the check could not run", o.stderr)
+	}
+}
+
+func TestALostConnectionIsNotBlamedOnAValue(t *testing.T) {
+	t.Parallel()
+	for name, lost := range map[string]error{
+		"the server ends it": io.ErrUnexpectedEOF, "it is reset": syscall.ECONNRESET, "it is closed already": errors.New("conn closed"),
+	} {
+		if said := new(names).cause(fmt.Errorf("read a table: %w", lost)); said != "no connection to the scratch server" {
+			t.Errorf("%s: the check says %q", name, said)
+		}
 	}
 }

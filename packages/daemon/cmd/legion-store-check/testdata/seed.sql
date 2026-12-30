@@ -48,8 +48,6 @@ insert into run_retros (issue, generation, tree, started_at) values ('FIX-1', 1,
 insert into project_pauses (id, project, began_at, by_kind, by_session, reason) values (1, 'FIX', '2026-12-22 00:00:00+00', 'operator', '', 'the move');
 insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at) values
   (1, 'FIX', 'legion-fix-fix-5-reviewer', 'FIX-5', 'reviewer', '2026-12-22 00:00:00+00');
-insert into pod_resumes (project, issue, role, kind, at, clock_at, claim, closed_at) values
-  ('fix', 'FIX-1', 'implementer', 'message', '2026-12-20 00:00:00+00', '2026-12-20 00:00:00+00', 'legion-fix-fix-1-implementer', '2026-12-20 01:00:00+00');
 insert into pod_wake_backstops (project, issue, role, due_at, claim, fired) values
   ('fix', 'FIX-1', 'tester', '2026-12-20 00:00:00+00', 'legion-fix-fix-1-tester', true);
 insert into listener_reports (project, ready_at) values ('fix', '2026-12-20 00:00:00+00');
@@ -71,7 +69,6 @@ insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) val
   (1003, 'agent_message', 'FIX-1', '{"role":"implementer","session":"session-1","text":"a queued agent message"}', 0, '2026-12-23 00:00:00+00', ''),
   (1004, 'supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"implementer","generation":1}', 0, '2026-12-23 00:00:00+00', ''),
   (1005, 'supervise', 'FIX-1', '{"op":"suspend","tree":"FIX-1","role":"tester","generation":1}', 0, '2026-12-23 00:00:00+00', ''),
-  (1006, 'supervise', 'FIX-1', '{"op":"release","tree":"FIX-1","role":"tester","generation":1}', 0, '2026-12-23 00:00:00+00', ''),
   (1007, 'controller_notice', 'FIX-1', '{"kind":"provider-errors","reason":"a run of errors"}', 0, '2026-12-23 00:00:00+00', ''),
   (1008, 'core_point', 'FIX-1', '{"core":"workflow","project":"FIX","id":1,"due":2,"obligation":{"kind":"step","subject":"FIX-1/default/2/implementer/1","episode":1},"point":"work"}', 0, '2026-12-23 00:00:00+00', ''),
   (1009, 'claim_release', 'FIX-1', '{"session":"session-1"}', 0, '2026-12-23 00:00:00+00', '');

@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"maps"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -47,9 +46,9 @@ func kindOfEntry(entry string) (kind, rest string) {
 	return kind, rest
 }
 
-func (c *check) readDump(ctx context.Context, arguments ...string) (string, error) {
-	command := exec.CommandContext(ctx, "pg_restore", append(arguments, handedFile)...)
-	command.Env, command.ExtraFiles = c.copies.environment(), []*os.File{c.dumpFile}
+func (c *check) readDump(ctx context.Context, dump *privateDump, arguments ...string) (string, error) {
+	command := exec.CommandContext(ctx, "pg_restore", append(arguments, dump.path)...)
+	command.Env = c.copies.environment()
 	var says bytes.Buffer
 	command.Stdout = &says
 	if err := command.Run(); err != nil {
@@ -61,10 +60,10 @@ func (c *check) readDump(ctx context.Context, arguments ...string) (string, erro
 	return says.String(), nil
 }
 
-func (c *check) dump(ctx context.Context) (word, error) {
-	list, err := c.readDump(ctx, "--list")
+func (c *check) passDump(ctx context.Context, dump *privateDump) (*passedDump, word, error) {
+	list, err := c.readDump(ctx, dump, "--list")
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	var entries []string
 	for line := range strings.Lines(list) {
@@ -78,14 +77,17 @@ func (c *check) dump(ctx context.Context) (word, error) {
 			foreign[cmp.Or(word(kind), "of a kind that this check does not know")]++
 		}
 	}
-	if err := c.readDumpedVersions(ctx); err != nil {
-		return "", cmp.Or(refuseForeign(foreign), err)
+	dumped, err := c.readDumpedVersions(ctx, dump)
+	if err != nil {
+		return nil, "", cmp.Or(refuseForeign(foreign), err)
 	}
-	if c.should, err = c.referenceObjects(ctx, slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE public "+outcomesTable+" ") })); err != nil {
-		return "", err
+	baseReads := slices.ContainsFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "TABLE public "+outcomesTable+" ") })
+	should, err := c.referenceObjects(ctx, dumped, baseReads)
+	if err != nil {
+		return nil, "", cmp.Or(refuseForeign(foreign), err)
 	}
 	made := map[[3]string]bool{}
-	for _, o := range c.should {
+	for _, o := range should {
 		c.report.names.builds(o.schema, o.relation, o.name)
 		made[[3]string{o.kind, o.relation, o.name}] = true
 	}
@@ -97,7 +99,11 @@ func (c *check) dump(ctx context.Context) (word, error) {
 			}
 		}
 	}
-	return say("%d entries, each of a kind and with code that the build makes for its %d versions", len(entries), len(c.dumped)), refuseForeign(foreign)
+	if err := refuseForeign(foreign); err != nil {
+		return nil, "", err
+	}
+	return &passedDump{path: dump.path, versions: dumped, objects: should},
+		say("%d entries, each of a kind and with code that the build makes for its %d versions", len(entries), len(dumped)), nil
 }
 
 func refuseForeign(foreign map[word]int64) error {
@@ -113,10 +119,10 @@ func refuseForeign(foreign map[word]int64) error {
 
 var versionsHeader = regexp.MustCompile(`^COPY public\.schema_version \((.*)\) FROM stdin;$`)
 
-func (c *check) readDumpedVersions(ctx context.Context) error {
-	text, err := c.readDump(ctx, "--data-only", "--table=schema_version", "--file=-")
+func (c *check) readDumpedVersions(ctx context.Context, dump *privateDump) (versions []int64, err error) {
+	text, err := c.readDump(ctx, dump, "--data-only", "--table=schema_version", "--file=-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	at := -1
 	for line := range strings.Lines(text) {
@@ -134,14 +140,14 @@ func (c *check) readDumpedVersions(ctx context.Context) error {
 		fields := strings.Split(line, "\t")
 		version, err := strconv.ParseInt(fields[min(at, len(fields)-1)], 10, 64)
 		if err != nil {
-			return unknown("the dump does not say which schema versions it holds")
+			return nil, unknown("the dump does not say which schema versions it holds")
 		}
-		c.dumped = append(c.dumped, version)
+		versions = append(versions, version)
 	}
-	if len(c.dumped) == 0 {
-		return unknown("the dump is of no Legion store: it holds no schema versions")
+	if len(versions) == 0 {
+		return nil, unknown("the dump is of no Legion store: it holds no schema versions")
 	}
-	return nil
+	return versions, nil
 }
 
 type object struct {
@@ -244,23 +250,23 @@ const baseReadsSchema = `create table base_merge_read_outcomes (
   primary key (outbox_id, repo, number)
 )`
 
-func (c *check) schema(ctx context.Context) (word, error) {
+func (c *check) schema(ctx context.Context, passed *passedDump) (none, word, error) {
 	stored, err := c.copies.connect(ctx, untouched)
 	if err != nil {
-		return "", err
+		return none{}, "", err
 	}
 	defer hangUp(ctx, stored)
 	is, err := objectsOf(ctx, stored)
 	if err != nil {
-		return "", err
+		return none{}, "", err
 	}
-	if code := c.compareObjects(c.should, is); code > 0 {
-		return "", unknown("the restored store holds objects that the build does not make, and %d of them hold code. Nothing of the build was run on it", code)
+	if code := c.compareObjects(passed.objects, is); code > 0 {
+		return none{}, "", unknown("the restored store holds objects that the build does not make, and %d of them hold code. Nothing of the build was run on it", code)
 	}
-	return say("%d objects compared with those that %d of the build's migrations make", len(is), len(c.build)-len(c.pending)), nil
+	return none{}, say("%d objects compared with those that %d of the build's migrations make", len(is), len(c.build)-len(c.pending)), nil
 }
 
-func (c *check) referenceObjects(ctx context.Context, baseReads bool) ([]object, error) {
+func (c *check) referenceObjects(ctx context.Context, dumped []int64, baseReads bool) ([]object, error) {
 	if err := c.copies.create(ctx, reference, ""); err != nil {
 		return nil, err
 	}
@@ -269,7 +275,7 @@ func (c *check) referenceObjects(ctx context.Context, baseReads bool) ([]object,
 	if err != nil {
 		return nil, err
 	}
-	_, err = st.PG().Migrate(booting, slices.DeleteFunc(slices.Clone(c.build), func(m migrations.Migration) bool { return !slices.Contains(c.dumped, int64(m.Version)) }))
+	_, err = st.PG().Migrate(booting, slices.DeleteFunc(slices.Clone(c.build), func(m migrations.Migration) bool { return !slices.Contains(dumped, int64(m.Version)) }))
 	st.Close()
 	if err != nil {
 		return nil, err

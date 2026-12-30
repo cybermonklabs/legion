@@ -39,6 +39,7 @@ type readFindings struct {
 	unattempted issues
 	unjoined    issues
 	restarted   issues
+	stranded    issues
 	calls       int
 	broken      error
 }
@@ -169,7 +170,7 @@ func (c *check) read(ctx context.Context) (word, error) {
 		return "", err
 	}
 	defer st.Close()
-	r := &reader{ctx: reading, st: st, records: record.NewStore(), found: &readFindings{refused: map[word]*refusedRead{}, unattempted: issues{}, unjoined: issues{}, restarted: issues{}},
+	r := &reader{ctx: reading, st: st, records: record.NewStore(), found: &readFindings{refused: map[word]*refusedRead{}, unattempted: issues{}, unjoined: issues{}, restarted: issues{}, stranded: issues{}},
 		names: &c.report.names, stopped: c.stopped}
 	tables, rows, err := r.tables(ctx, c.copies)
 	if err != nil {
@@ -198,6 +199,9 @@ func (c *check) read(ctx context.Context) (word, error) {
 	}
 	if len(r.found.unattempted) > 0 {
 		c.report.find(r.found.unattempted.sorted(), "the import gives a running step no attempt, so the new daemon does not carry it on")
+	}
+	if len(r.found.stranded) > 0 {
+		c.report.find(r.found.stranded.sorted(), "a run that an agent works on, or that waits for one, has no task that the new daemon works on, so nobody takes its report")
 	}
 	if len(r.found.restarted) > 0 {
 		c.report.find(r.found.restarted.sorted(), "an agent that a person or the controller had stopped is live for the new daemon, which can start it")
@@ -552,6 +556,20 @@ func (r *reader) issues(read *storedKeys) {
 	})
 }
 
+func unstarted(source store.LegacyTaskSource, generation int64) bool {
+	for _, task := range source.Tasks {
+		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" || task.StepWait == string(record.StepWaitJoin) {
+			continue
+		}
+		if !slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool {
+			return run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == task.Position && run.State == "open" && run.Counted()
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func lacksInputs(plan *record.StoredPlan) bool {
 	return slices.ContainsFunc(plan.Tasks, func(task record.PlanTask) bool {
 		if task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep || task.StepWait != record.StepWaitJoin {
@@ -658,7 +676,7 @@ func (r *reader) imports(read *storedKeys) {
 			if err != nil {
 				return err
 			}
-			if len(missed) > 0 {
+			if len(missed) > 0 || unstarted(opened, stage.Generation) {
 				r.found.Lock()
 				r.found.unattempted.add(issue)
 				r.found.Unlock()
@@ -678,10 +696,21 @@ func (r *reader) imports(read *storedKeys) {
 			for _, run := range opened.Runs {
 				id := run.ID(issue)
 				_, serves := live[id]
-				if _, waits := queued[id]; run.Kind == "step" && (serves || waits) {
-					if _, _, err := opened.SelectedTaskForRun(issue, stage.Tasks, stage.Generation, run); err != nil {
+				if _, waits := queued[id]; !serves && !waits {
+					continue
+				}
+				taken := run.Generation == stage.Generation && slices.Contains([]string{"step", "retro", "merge"}, run.Kind)
+				if taken && run.Kind == "step" {
+					_, stopped, err := opened.SelectedTaskForRun(issue, stage.Tasks, stage.Generation, run)
+					if err != nil {
 						return err
 					}
+					taken = !stopped
+				}
+				if !taken {
+					r.found.Lock()
+					r.found.stranded.add(issue)
+					r.found.Unlock()
 				}
 			}
 			return got(opened.WithEndedReports(issue))

@@ -23,6 +23,14 @@ const (
 
 const neededBeforeTheMove word = "Needed before the move: "
 
+type basis string
+
+const (
+	byRows     basis = "rows"
+	byDecision basis = "decision"
+	bySource   basis = "source"
+)
+
 type difference string
 
 const (
@@ -77,7 +85,48 @@ type change struct {
 	Cause      string         `json:"migration"`
 	Reason     word           `json:"reason"`
 	Verdict    verdict        `json:"verdict"`
+	Basis      basis          `json:"basis,omitempty"`
+	Cites      word           `json:"cites,omitempty"`
 	Evidence   word           `json:"evidence,omitempty"`
+}
+
+func (e *change) unproven() *change {
+	held := *e
+	held.Verdict, held.Basis, held.Cites = verdictHold, "", ""
+	held.Reason = "The rows do not prove what this entry says of them, so it does not let them go. It says: " + e.Reason
+	held.Evidence = "the coordinator's decision on each of these rows."
+	return &held
+}
+
+func (e *change) founded() error {
+	proves := e.Before+e.After != ""
+	switch {
+	case e.Verdict == verdictHold && (e.Basis != "" || e.Cites != ""):
+		return fmt.Errorf("entry %s holds its rows, so it rests on nothing", e.ID)
+	case e.Verdict == verdictHold:
+		return nil
+	case e.Basis == byRows && (!proves || e.Cites != ""):
+		return fmt.Errorf("entry %s rests on the rows, and must have a condition that they meet and nothing else", e.ID)
+	case (e.Basis == byDecision || e.Basis == bySource) && e.Cites == "":
+		return fmt.Errorf("entry %s must cite the %s on which it rests", e.ID, e.Basis)
+	case !slices.Contains([]basis{byRows, byDecision, bySource}, e.Basis):
+		return fmt.Errorf("entry %s lets its rows go and rests on nothing", e.ID)
+	}
+	return nil
+}
+
+func (m *manifest) counts() (proven, cited, held int) {
+	for _, entry := range m.Changes {
+		switch {
+		case entry.Verdict == verdictHold:
+			held++
+		case entry.Basis == byRows:
+			proven++
+		default:
+			cited++
+		}
+	}
+	return proven, cited, held + len(m.Unread)
 }
 
 type unreadRule struct {
@@ -140,7 +189,7 @@ func (m *manifest) validate() error {
 			fault("change id %q is empty or used twice", entry.ID)
 		}
 		byID[string(entry.ID)] = entry
-		faults = append(faults, judged(entry.ID, entry.Verdict, entry.Reason, entry.Evidence))
+		faults = append(faults, judged(entry.ID, entry.Verdict, entry.Reason, entry.Evidence), entry.founded())
 		if !slices.Contains([]difference{rowsDeleted, rowsChanged, columnDropped, tableDropped}, entry.Difference) || entry.Table == "" {
 			fault("change %s names no table or an unknown difference", entry.ID)
 		}
@@ -182,6 +231,9 @@ func (m *manifest) validate() error {
 			fault("an unread entry has no name")
 		}
 		faults = append(faults, judged(rule.Name, rule.Verdict, rule.Reason, rule.Evidence))
+		if rule.Verdict != verdictHold {
+			fault("the unread entry %s does not hold", rule.Name)
+		}
 	}
 	return errors.Join(faults...)
 }

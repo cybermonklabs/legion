@@ -132,7 +132,7 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 func (g *group) said() string {
 	said := ""
 	for _, review := range g.Reviews {
-		said += " " + string(review.ID)
+		said += " " + string(review.ID) + "=" + string(review.Verdict)
 	}
 	return said + "|" + string(joined(g.Unreviewed, " "))
 }
@@ -431,7 +431,7 @@ func changedFields(before, after string) []string {
 }
 
 func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) error {
-	explained := make([][]*change, len(losses))
+	explained, unproven := make([][]*change, len(losses)), make([][]*change, len(losses))
 	for i := range c.manifest.Changes {
 		entry := &c.manifest.Changes[i]
 		if entry.Table != t.label || !c.causes(entry.Cause) {
@@ -443,12 +443,16 @@ func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) e
 				at = append(at, n)
 			}
 		}
-		at, err := c.hold(ctx, entry, losses, at)
+		held, err := c.hold(ctx, entry, losses, at)
 		if err != nil {
 			return err
 		}
 		for _, n := range at {
-			explained[n] = append(explained[n], entry)
+			if _, proven := slices.BinarySearch(held, n); proven {
+				explained[n] = append(explained[n], entry)
+			} else if entry.Verdict != verdictHold {
+				unproven[n] = append(unproven[n], entry)
+			}
 		}
 	}
 	for n, one := range losses {
@@ -463,10 +467,17 @@ func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) e
 			if holds := slices.DeleteFunc(slices.Clone(covering), func(e *change) bool { return e.Verdict != verdictHold }); len(holds) > 0 {
 				covering = holds
 			}
-			if len(covering) == 0 {
+			if len(covering) > 0 {
+				if !slices.Contains(entries, covering[0]) {
+					entries = append(entries, covering[0])
+				}
+				continue
+			}
+			failed := slices.IndexFunc(unproven[n], func(e *change) bool { return e.covers(column) })
+			if failed < 0 {
 				unreviewed = append(unreviewed, column)
-			} else if !slices.Contains(entries, covering[0]) {
-				entries = append(entries, covering[0])
+			} else if entry := unproven[n][failed]; !slices.ContainsFunc(entries, func(e *change) bool { return e.ID == entry.ID }) {
+				entries = append(entries, entry.unproven())
 			}
 		}
 		c.add(t, one, entries, unreviewed, 1)
@@ -521,7 +532,7 @@ func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed
 		}
 	}
 	for _, entry := range entries {
-		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(entry.Cause), entry.Verdict, entry.Reason, entry.Evidence})
+		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(entry.Cause), entry.Verdict, entry.Reason, entry.Basis, entry.Cites, entry.Evidence})
 	}
 	for _, column := range unreviewed {
 		if column == "" {

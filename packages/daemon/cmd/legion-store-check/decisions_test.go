@@ -293,30 +293,38 @@ func TestAnOutageItemThatDispatchMayHoldKeepsItsEnd(t *testing.T) {
 	}
 }
 
+const alertText = "Obligation step FIX-1/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
+
 func TestTheOldDaemonsOwnMessageOnAnObligationIsKnownWhole(t *testing.T) {
 	t.Parallel()
-	const own = "Obligation step FIX-1/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
 	for name, c := range map[string]struct {
 		payload string
 		ok      bool
+		kept    string
 	}{
-		"its own sentence":                 {`{"body":"` + own + `"}`, true},
-		"with the error of the start":      {`{"body":"` + own + ` Its start failed: the pod did not answer."}`, true},
-		"with a document beside it":        {`{"body":"` + own + `","artifact":{"name":"notes","content":"work"}}`, false},
-		"with more text behind it":         {`{"body":"` + own + ` Please look at the review."}`, false},
-		"a text that begins and goes on":   {`{"body":"Obligation step FIX-1 episode 1 remains open at its alert point; no agent carries it. Who takes it?"}`, false},
-		"a text that quotes it further on": {`{"body":"Seen: ` + own + `"}`, true},
+		"its own sentence":                             {`{"body":"` + alertText + `"}`, true, ""},
+		"with an error that the store still holds":     {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, true, "1, 'the pod did not answer.'"},
+		"with an error that the store no longer holds": {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, ""},
+		"with an error that the store holds otherwise": {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, "1, 'the image is missing.'"},
+		"with an error of another start":               {`{"body":"` + alertText + ` Its start failed: the pod did not answer."}`, false, "2, 'the pod did not answer.'"},
+		"with a document beside it":                    {`{"body":"` + alertText + `","artifact":{"name":"notes","content":"work"}}`, false, ""},
+		"with more text behind it":                     {`{"body":"` + alertText + ` Please look at the review."}`, false, ""},
+		"a text that begins and goes on":               {`{"body":"Obligation step FIX-1 episode 1 remains open at its alert point; no agent carries it. Who takes it?"}`, false, ""},
+		"a text that quotes it further on":             {`{"body":"Seen: ` + alertText + `"}`, true, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, queueRow, "dispatch_message", c.payload)
+			if c.kept != "" {
+				alter(t, store, "insert into core_start_errors (project, issue, generation, owed_effect, last_error) values ('FIX', 'FIX-1', 1, "+c.kept+")")
+			}
 			o := rehearse(t, store, options{}, "diff")
 			if c.ok {
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "diff", "outbox deleted kind=dispatch_message", "FIX-1", "no reviewed change explains it")
+			requireRefused(t, o, "diff", "outbox deleted kind=dispatch_message", "FIX-1", "hold (outbox.obligation-message)")
 		})
 	}
 }
@@ -325,7 +333,7 @@ func TestAMessageOnAKeptPodWithMoreThanItsTextStays(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
 	alter(t, store, queueRow, "role_message", `{"role":"legion-fix-fix-1-architect","body":"`+keptPod+`","conflict":{"generation":1,"phase":"implementing","repo":"acme/widgets","number":101,"head":"h"}}`)
-	requireRefused(t, rehearse(t, store, options{}, "boot"), "boot", "outbox deleted kind=role_message kept_pod=true", "FIX-1", "no reviewed change explains it")
+	requireRefused(t, rehearse(t, store, options{}, "boot"), "boot", "outbox deleted kind=role_message kept_pod=true", "FIX-1", "hold (boot.outbox.kept-pod-message)")
 }
 
 func TestAPersonsStopIsExcusedOnlyWhereTheNewDaemonLeavesTheAgentAlone(t *testing.T) {
@@ -353,13 +361,13 @@ func TestAPersonsStopIsExcusedOnlyWhereTheNewDaemonLeavesTheAgentAlone(t *testin
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "diff", "claims column dropped", c.issue, "no reviewed change explains")
+			requireRefused(t, o, "diff", "claims column dropped", c.issue, "hold (claims.")
 			requireRefused(t, o, "read", "an agent that a person or the controller had stopped is live for the new daemon, which can start it", c.issue)
 		})
 	}
 }
 
-func TestABundleThatTheBootTurnsIntoNoCloseNeedsThePassOverLeftPods(t *testing.T) {
+func TestAPodsCheckIsExcusedOnlyWhereTheCloseOfThatPodIsQueued(t *testing.T) {
 	t.Parallel()
 	const child = `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, repo, github_repo) values
 			('FIX-21', 'FIX-1', 'FIX-1', 'FIX', 'a finished child', 'done', 1, 'done', 'z', 21, 'done', 'acme/widgets', 'acme/widgets');
@@ -367,25 +375,60 @@ func TestABundleThatTheBootTurnsIntoNoCloseNeedsThePassOverLeftPods(t *testing.T
 			values ('legion-fix-fix-21-implementer', 'fix', 'FIX-1', 'FIX-21', 'implementer', 1, 'session-21', 'file-21', 'retired', 0, 0, 0, 0);
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 			('issue_bundle', 'FIX-21', '{"tree":"FIX-1","generation":1,"treeGeneration":1,"role":"implementer","close":true}', 0, now(), '');`
-	for name, c := range map[string]struct {
-		sql string
-		ok  bool
-	}{
-		"a finished child of a tree that runs": {child, true},
-		"the root of its tree":                 {`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"role":"implementer","close":true}', 0, now(), '');`, false},
+	const check = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('issue_bundle', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":1,"role":"implementer","close":true,"podUid":"pod-b","turnStart":"2026-12-20T00:00:00Z"}', 0, now(), '');`
+	const resumed = `update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = '';`
+	closing := func(pod, treeGeneration, turn string) string {
+		return `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('issue_suspend', 'FIX-2', '{"tree":"FIX-2","generation":1,"treeGeneration":` +
+			treeGeneration + `,"podUid":"` + pod + `","turnStart":"` + turn + `"}', 0, now(), '');`
+	}
+	const turn = "2026-12-20T00:00:00Z"
+	for name, c := range map[string]struct{ sql, held string }{
+		"the boot queues that close":                          {resumed + check, ""},
+		"that close is queued already":                        {closing("pod-b", "1", turn) + check, ""},
+		"the close of another pod is queued":                  {closing("pod-a", "1", turn) + check, "FIX-2"},
+		"the close of another generation of the tree":         {closing("pod-b", "2", turn) + check, "FIX-2"},
+		"the close of another turn is queued":                 {closing("pod-b", "1", "2026-12-21T00:00:00Z") + check, "FIX-2"},
+		"a pause keeps the boot from queueing a close":        {check, "FIX-2"},
+		"a pause does so for a finished child of a live tree": {child, "FIX-21"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := seededStore(t)
 			alter(t, store, c.sql)
 			o := rehearse(t, store, options{}, "boot")
-			if c.ok {
+			if c.held == "" {
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "boot", "outbox deleted kind=issue_bundle", "FIX-2", "no reviewed change explains it")
+			requireRefused(t, o, "boot", "outbox deleted kind=issue_bundle", c.held, "hold (boot.outbox.issue_bundle)")
 		})
 	}
+}
+
+func TestANoticeOfAWaitingRoleIsHeldWhateverItSays(t *testing.T) {
+	t.Parallel()
+	const obsolete = "implementer of FIX-1 cannot start. The pod p-1 of FIX-1 was made for tester. The last read of its workspace that did not fail found work that no branch or tag on origin holds. " +
+		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it."
+	for name, reason := range map[string]string{
+		"it names work in the workspace alone": obsolete,
+		"it names another cause too":           obsolete + " The image of the pod cannot be pulled.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, queueRow, "controller_notice", `{"kind":"pod-wait-held","role":"implementer","reason":"`+reason+`"}`)
+			requireRefused(t, rehearse(t, store, options{}, "boot"), "boot", "outbox deleted kind=controller_notice notice=pod-wait-held", "FIX-1", "hold (boot.outbox.pod-wait-held)")
+		})
+	}
+}
+
+func TestAProvenRowDoesNotHideAnUnprovenOneOfItsKind(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	alter(t, store, queueRow, "dispatch_message", `{"body":"`+alertText+`"}`)
+	alter(t, store, queueRow, "dispatch_message", `{"body":"`+alertText+` Please look at the review."}`)
+	requireRefused(t, rehearse(t, store, options{}, "diff"), "diff", "outbox deleted kind=dispatch_message", "1 row(s) (FIX-1)", "hold (outbox.obligation-message)")
 }
 
 func TestTheEndOfAnOpenedOutageItemMustStay(t *testing.T) {
@@ -408,6 +451,6 @@ func TestTheEndOfAnOpenedOutageItemMustStay(t *testing.T) {
 	t.Run("an opened item keeps its end", func(t *testing.T) {
 		t.Parallel()
 		o := rehearse(t, seed(t), losing(`delete from outbox where kind = 'core_outage';`), "diff")
-		requireRefused(t, o, "diff", "outbox deleted", "action=end", "FIX-1", "no reviewed change explains")
+		requireRefused(t, o, "diff", "outbox deleted", "action=end", "FIX-1", "hold (outbox.core_outage)")
 	})
 }

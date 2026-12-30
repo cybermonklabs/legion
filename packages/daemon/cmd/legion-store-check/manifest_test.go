@@ -124,7 +124,18 @@ func TestAnIncompleteManifestDoesNotLoad(t *testing.T) {
 			"from which value to which value"},
 		"a row kept nowhere": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"kept elsewhere"}]}`,
 			"not where the store then holds it"},
-		"an unknown field": {`{"migration":[]}`, "unknown field"},
+		"an entry that rests on nothing": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"no longer needed"}]}`,
+			"lets its rows go and rests on nothing"},
+		"an entry that rests on rows without a condition": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"no longer needed","basis":"rows"}]}`,
+			"must have a condition that they meet"},
+		"an entry that cites no decision": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"no longer needed","basis":"decision"}]}`,
+			"must cite the decision on which it rests"},
+		"an entry that cites no source": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"no longer needed","basis":"source"}]}`,
+			"must cite the source on which it rests"},
+		"a hold that rests on a decision": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"hold","evidence":"e","basis":"decision","cites":"c"}]}`,
+			"holds its rows, so it rests on nothing"},
+		"an unread kind that does not hold": {`{"unread":[{"name":"k","reason":"r","verdict":"no longer needed"}]}`, "the unread entry k does not hold"},
+		"an unknown field":                  {`{"migration":[]}`, "unknown field"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

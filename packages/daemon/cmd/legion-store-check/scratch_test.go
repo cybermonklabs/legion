@@ -238,12 +238,8 @@ func TestEveryConnectionKeepsToTheAddressOfTheFirst(t *testing.T) {
 	}
 	defer c.dropAll(t.Context())
 	c.admin.Host, c.worker.Host = "scratch.invalid", "scratch.invalid"
-	check := &check{in: inputs{dump: dump}, report: c.report, copies: c}
-	if err := check.openDump(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = check.dumpFile.Close() }()
-	if err := c.restore(t.Context(), untouched, check.dumpFile); err != nil {
+	check := &check{report: c.report, copies: c}
+	if err := c.restore(t.Context(), untouched, &passedDump{path: dump}); err != nil {
 		t.Fatalf("pg_restore asks again where the server is: %v", err)
 	}
 	st, err := check.openCopy(t.Context(), untouched)

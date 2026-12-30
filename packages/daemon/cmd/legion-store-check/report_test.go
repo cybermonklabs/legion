@@ -96,4 +96,4 @@ func TestOnlyTheFileOfNamesTurnsStoredTextIntoAWord(t *testing.T) {
 }
 
 var ownWords = []string{`""`, `"an unknown one"`, "name", "digest", "class.migration", "obsoleteHolds", "migrationName(c.pending[applied])", "condition", "kind", "at[0]", "outcomesTable",
-	"held.name", "role", "c.database(role)", "c.worker.User", "c.dumpHash", "setting.name", "err.Error()", "d.Column", "cmp.Or(d.Expr, d.Column)", "entry.Cause"}
+	"held.name", "role", "c.database(role)", "c.worker.User", "dump.sha256", "setting.name", "err.Error()", "d.Column", "cmp.Or(d.Expr, d.Column)", "entry.Cause"}

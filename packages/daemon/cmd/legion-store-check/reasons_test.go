@@ -94,11 +94,12 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &check{in: inputs{dump: dumpOf(t, store)}, manifest: m, report: &report{out: io.Discard}}
-	if err := c.openDump(); err != nil {
+	c := &check{manifest: m, report: &report{out: io.Discard}}
+	dump, err := copyDump(dumpOf(t, store))
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.dumpFile.Close() }()
+	defer dump.remove()
 	if c.build, err = buildMigrations(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +107,15 @@ func TestEachReasonForAChangeLetsGoOfAnotherValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.copies.dropAll(context.Background()) })
-	for _, step := range []func(context.Context) (word, error){c.dump, c.versions, c.migrate} {
-		if _, err := step(ctx); err != nil {
-			t.Fatal(err)
-		}
+	passed, _, err := c.passDump(ctx, dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.versions(ctx, passed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.migrate(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if !c.migrated {
 		t.Fatalf("the store was not migrated: %v", c.report.Findings)

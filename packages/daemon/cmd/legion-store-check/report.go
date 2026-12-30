@@ -53,6 +53,8 @@ type groupReview struct {
 	Cause    word    `json:"migration"`
 	Verdict  verdict `json:"verdict"`
 	Reason   word    `json:"reason"`
+	Basis    basis   `json:"basis,omitempty"`
+	Cites    word    `json:"cites,omitempty"`
 	Evidence word    `json:"evidence,omitempty"`
 }
 
@@ -242,7 +244,12 @@ func (r *report) markdown() string {
 		}
 		for _, review := range g.Reviews {
 			reason := review.Reason
-			if review.Evidence != "" {
+			switch review.Basis {
+			case byRows:
+				reason += " Proven by the rows."
+			case byDecision, bySource:
+				reason += " Rests on: " + review.Cites
+			default:
 				reason += " " + neededBeforeTheMove + review.Evidence
 			}
 			row(word(review.Verdict), review.Cause, reason)

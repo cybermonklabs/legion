@@ -2,13 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -41,8 +37,6 @@ type snapshotRecord struct {
 
 type check struct {
 	in       inputs
-	dumpFile *os.File
-	dumpHash string
 	manifest *manifest
 	report   *report
 	copies   *copies
@@ -50,8 +44,6 @@ type check struct {
 	record   *snapshotRecord
 	project  word
 	build    []migrations.Migration
-	dumped   []int64
-	should   []object
 	pending  []migrations.Migration
 	projects []word
 	prints   map[string]fingerprint
@@ -63,14 +55,15 @@ type check struct {
 }
 
 func (c *check) run(ctx context.Context) error {
-	if err := c.openDump(); err != nil {
+	dump, err := copyDump(c.in.dump)
+	if err != nil {
 		return err
 	}
-	defer func() { _ = c.dumpFile.Close() }()
-	if err := c.readRecord(); err != nil {
+	defer dump.remove()
+	c.report.Dump = word(dump.sha256)
+	if err := c.readRecord(dump); err != nil {
 		return err
 	}
-	var err error
 	if c.copies, err = openCopies(ctx, c.in.dsn, c.report); err != nil {
 		return err
 	}
@@ -78,13 +71,20 @@ func (c *check) run(ctx context.Context) error {
 	if c.build, err = buildMigrations(); err != nil {
 		return unknown("the build's migrations do not load")
 	}
+	passed, err := must(ctx, c, "dump", func() (*passedDump, word, error) { return c.passDump(ctx, dump) })
+	if err != nil {
+		return err
+	}
+	if _, err := must(ctx, c, "versions", func() (none, word, error) { return c.versions(ctx, passed) }); err != nil {
+		return err
+	}
+	if _, err := must(ctx, c, "schema", func() (none, word, error) { return c.schema(ctx, passed) }); err != nil {
+		return err
+	}
 	steps := []struct {
 		name word
 		run  func(context.Context) (word, error)
 	}{
-		{"dump", c.dump},
-		{"versions", c.versions},
-		{"schema", c.schema},
 		{"reviewed", c.reviewed},
 		{"stops", c.stops},
 		{"migrate", c.migrate},
@@ -93,7 +93,7 @@ func (c *check) run(ctx context.Context) error {
 		{"boot again", c.bootAgain},
 		{"base reads", c.judgeBaseReads},
 		{"read", c.read},
-		{"way back", c.wayBack},
+		{"way back", func(ctx context.Context) (word, error) { return c.wayBack(ctx, passed) }},
 	}
 	for _, step := range steps {
 		if err := c.report.run(step.name, func() (word, error) { return step.run(ctx) }); err != nil {
@@ -104,25 +104,41 @@ func (c *check) run(ctx context.Context) error {
 		}
 		if !c.copies.sameServer(ctx) {
 			c.report.broken = true
-			c.report.note("after the step %s the scratch server no longer answers as the one on which the check began", step.name)
+			c.report.note("%s", otherServer(step.name))
 			return nil
 		}
 	}
 	return nil
 }
 
-func (c *check) openDump() (err error) {
-	if c.dumpFile, err = os.Open(c.in.dump); err != nil {
-		return unknown("SNAPSHOT_DUMP cannot be read")
-	}
-	if c.dumpHash, err = hashOf(c.dumpFile); err != nil {
-		return unknown("SNAPSHOT_DUMP cannot be read")
-	}
-	c.report.Dump = word(c.dumpHash)
-	return nil
+func otherServer(step word) word {
+	return say("after the step %s the scratch server no longer answers as the one on which the check began", step)
 }
 
-func (c *check) readRecord() error {
+type none struct{}
+
+func must[T any](ctx context.Context, c *check, name word, step func() (T, word, error)) (T, error) {
+	var value T
+	var failed error
+	if err := c.report.run(name, func() (summary word, err error) {
+		value, summary, err = step()
+		failed = err
+		return summary, err
+	}); err != nil {
+		return value, err
+	}
+	switch {
+	case ctx.Err() != nil:
+		return value, ctx.Err()
+	case failed != nil:
+		return value, unknown("the step %s could not finish, so nothing after it was run: %s", name, c.report.names.cause(failed))
+	case !c.copies.sameServer(ctx):
+		return value, unknown("%s", otherServer(name))
+	}
+	return value, nil
+}
+
+func (c *check) readRecord(dump *privateDump) error {
 	if c.in.record == "" {
 		c.report.note("SNAPSHOT_RECORD is not set: the dump was not compared with its record")
 		return nil
@@ -140,24 +156,21 @@ func (c *check) readRecord() error {
 		return unknown("SNAPSHOT_RECORD names a project that is no project key")
 	}
 	c.record, c.project, c.report.Project = &record, project, project
-	if c.dumpHash != record.SHA256 {
+	if dump.sha256 != record.SHA256 {
 		return unknown("the dump is not the one that SNAPSHOT_RECORD describes: its sha256 is another")
 	}
 	return nil
 }
 
-func hashOf(file *os.File) (string, error) {
-	digest := sha256.New()
-	if _, err := io.Copy(digest, io.NewSectionReader(file, 0, math.MaxInt64)); err != nil {
-		return "", err
+func (c *check) versions(ctx context.Context, passed *passedDump) (none, word, error) {
+	if err := c.copies.restore(ctx, untouched, passed); err != nil {
+		return none{}, "", err
 	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
+	summary, err := c.readStore(ctx, passed.versions)
+	return none{}, summary, err
 }
 
-func (c *check) versions(ctx context.Context) (word, error) {
-	if err := c.copies.restore(ctx, untouched, c.dumpFile); err != nil {
-		return "", err
-	}
+func (c *check) readStore(ctx context.Context, dumped []int64) (word, error) {
 	if err := c.copies.noteSize(ctx, untouched); err != nil {
 		return "", err
 	}
@@ -177,7 +190,7 @@ func (c *check) versions(ctx context.Context) (word, error) {
 	if err != nil {
 		return "", unknown("the restored database is no Legion store: %s", c.report.names.cause(err))
 	}
-	if !slices.Equal(stored, slices.Sorted(slices.Values(c.dumped))) {
+	if !slices.Equal(stored, slices.Sorted(slices.Values(dumped))) {
 		return "", unknown("the restored store holds other schema versions than its dump says")
 	}
 	known := map[int64]bool{}
@@ -267,7 +280,8 @@ func (c *check) reviewed(context.Context) (word, error) {
 			c.report.find(nil, "the migration %s (version %d) changed since its review: its sha256 is now %s", word(name), migration.Version, word(digest))
 		}
 	}
-	return say("%d migrations compared with the manifest", len(c.pending)), nil
+	proven, cited, held := c.manifest.counts()
+	return say("%d migrations compared with the review list; of its %d entries %d pass only a row that proves it, %d rest on a decision or a cited fact, and %d hold", len(c.pending), proven+cited+held, proven, cited, held), nil
 }
 
 func (c *check) pendingNamed(name string) bool {
@@ -419,7 +433,7 @@ func (c *check) migrationDiff(ctx context.Context) (word, error) {
 	return c.compare(ctx, "migration", untouched, migrated, true, func(cause string) bool { return applied[cause] })
 }
 
-func (c *check) wayBack(ctx context.Context) (word, error) {
+func (c *check) wayBack(ctx context.Context, passed *passedDump) (word, error) {
 	for _, role := range []string{migrated, booted, rebooted} {
 		if err := c.copies.drop(ctx, role); err != nil {
 			return "", err
@@ -428,10 +442,7 @@ func (c *check) wayBack(ctx context.Context) (word, error) {
 	if err := c.releaseUntouched(ctx); err != nil {
 		return "", err
 	}
-	if now, err := hashOf(c.dumpFile); err != nil || now != c.dumpHash {
-		return "", unknown("SNAPSHOT_DUMP is no longer the file that the check first read")
-	}
-	if err := c.copies.restore(ctx, again, c.dumpFile); err != nil {
+	if err := c.copies.restore(ctx, again, passed); err != nil {
 		return "", err
 	}
 	if err := c.copies.noteSize(ctx, again); err != nil {

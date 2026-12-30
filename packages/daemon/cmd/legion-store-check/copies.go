@@ -276,12 +276,12 @@ func (c *copies) environment() []string {
 	return set
 }
 
-func (c *copies) restore(ctx context.Context, role string, dump *os.File) error {
+func (c *copies) restore(ctx context.Context, role string, dump *passedDump) error {
 	if err := c.create(ctx, role, ""); err != nil {
 		return unknown("the scratch server makes no database: %s", c.report.names.cause(err))
 	}
-	command := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--dbname="+c.database(role), handedFile)
-	command.Env, command.ExtraFiles = c.environment(), []*os.File{dump}
+	command := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error", "--dbname="+c.database(role), dump.path)
+	command.Env = c.environment()
 	var says bytes.Buffer
 	command.Stderr = &says
 	if err := command.Run(); err != nil {
@@ -298,8 +298,6 @@ func (c *copies) restore(ctx context.Context, role string, dump *os.File) error 
 	}
 	return c.analyze(ctx, role)
 }
-
-const handedFile = "/dev/fd/3"
 
 func (c *copies) analyze(ctx context.Context, role string) error {
 	conn, err := c.connect(ctx, role)

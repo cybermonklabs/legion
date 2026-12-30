@@ -91,7 +91,7 @@ func TestATaskThatWaitsForItsSavedInputsIsRefusedWhereTheyAreLost(t *testing.T) 
 				requireOK(t, o)
 				return
 			}
-			requireRefused(t, o, "diff", "kind=task_branch", "FIX-6", "no reviewed change explains it")
+			requireRefused(t, o, "diff", "kind=task_branch", "FIX-6", "hold (outbox.task_branch)")
 			requireRefused(t, o, "read", "the import refuses a task that waits for its joined inputs", "FIX-6")
 		})
 	}
@@ -102,6 +102,73 @@ func TestARunningStepThatWasNeverStartedIsRefused(t *testing.T) {
 	store := seededStore(t)
 	alter(t, store, "delete from step_starts where issue = 'FIX-5'; delete from phases where issue = 'FIX-5'")
 	requireRefused(t, rehearse(t, store, options{}, "read"), "read", "the import gives a running step no attempt, so the new daemon does not carry it on", "FIX-5")
+}
+
+func TestAnEarlierGenerationsRunDoesNotStandForARunningStep(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	alter(t, store, `update issues set generation = 2 where key = 'FIX-5';
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) select issue, 2, version, source, artifact_id, given_by, given_at from issue_plans where issue = 'FIX-5';
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, steps_by_default)
+			select issue, 2, task, plan_version, block_text, state, running_kind, position, steps_by_default from plan_tasks where issue = 'FIX-5';
+		insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) select issue, 2, task, position, role, type, agent_key, agent from plan_steps where issue = 'FIX-5';
+		delete from issue_plans where issue = 'FIX-5' and generation = 1;
+		update step_starts set run = 'ended' where issue = 'FIX-5';
+		delete from phases where issue = 'FIX-5'`)
+	requireRefused(t, rehearse(t, store, options{}, "read"), "read", "the import gives a running step no attempt, so the new daemon does not carry it on", "FIX-5")
+}
+
+func TestARunOfAStoppedTaskIsRefused(t *testing.T) {
+	t.Parallel()
+	const sibling = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, block_id, needs, steps_by_default) values ('FIX-1', 1, 'other', 1, 'another task', 'stopped', 'block-2', '{default}', true);
+		insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) select issue, generation, 'other', position, role, type, agent_key, agent from plan_steps where issue = 'FIX-1' and task = 'default';
+		update plan_tasks set block_id = 'block-1' where issue = 'FIX-1' and task = 'default';
+		update step_starts set block_id = '%RUN%' where issue = 'FIX-1' and run = 'open';`
+	for name, c := range map[string]struct {
+		run string
+		ok  bool
+	}{
+		"the run is of the task that works":   {"block-1", true},
+		"the run is of its stopped neighbour": {"block-2", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, strings.ReplaceAll(sibling, "%RUN%", c.run))
+			o := rehearse(t, store, options{}, "read")
+			if c.ok {
+				requireOK(t, o)
+				return
+			}
+			requireRefused(t, o, "read", "has no task that the new daemon works on, so nobody takes its report", "FIX-1")
+		})
+	}
+}
+
+func TestATimedWakeIsExcusedOnlyWhereItsAgentHasAnOpenRun(t *testing.T) {
+	t.Parallel()
+	const armed = `insert into pod_wake_backstops (project, issue, role, due_at, claim, fired) values ('fix', 'FIX-1', '%ROLE%', now(), '%CLAIM%', false);`
+	const queued = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'FIX-1', '{"op":"start","tree":"FIX-1","role":"%ROLE%","generation":1,"wakeKind":"backstop"}', 0, now(), '');`
+	for name, c := range map[string]struct{ sql, role, claim, held string }{
+		"armed, and the agent works":           {armed, "implementer", "legion-fix-fix-1-implementer", ""},
+		"armed, and the agent has no run":      {armed, "tester", "legion-fix-fix-1-tester", "hold (pod_wake_backstops.armed)"},
+		"armed, and the row names no agent":    {armed, "implementer", "", "hold (pod_wake_backstops.armed)"},
+		"queued, and the agent works":          {queued, "implementer", "", ""},
+		"queued, and the agent has no run":     {queued, "tester", "", "hold (outbox.backstop-start)"},
+		"queued, for a role that has no agent": {queued, "merger", "", "hold (outbox.backstop-start)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := seededStore(t)
+			alter(t, store, strings.NewReplacer("%ROLE%", c.role, "%CLAIM%", c.claim).Replace(c.sql))
+			o := rehearse(t, store, options{}, "diff")
+			if c.held == "" {
+				requireOK(t, o)
+				return
+			}
+			requireRefused(t, o, "diff", c.held, "1 row(s) (FIX-1)")
+		})
+	}
 }
 
 func TestARunningStepWhoseReportFindsNoTaskIsRefused(t *testing.T) {
@@ -140,19 +207,19 @@ func TestAValueThatNoReasonExplainsIsRefused(t *testing.T) {
 		"a column goes whose rows all hold its default": {`alter table claims drop column launch_failures;`,
 			[]string{"claims column dropped [launch_failures]", "no reviewed change explains the column(s) launch_failures"}},
 		"every obligation goes": {`update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]');`,
-			[]string{"core_obligation_tables changed [state.Table]", "no reviewed change explains the column(s) state.Table"}},
+			[]string{"core_obligation_tables changed [state.Table]", "hold (core_obligation_tables.owed)"}},
 		"an obligation gets another owner": {`update core_obligation_tables set state = jsonb_set(state, '{Table,Entries,0,Owner}', '"x"');`,
-			[]string{"core_obligation_tables changed [state.Table]", "no reviewed change explains"}},
+			[]string{"core_obligation_tables changed [state.Table]", "hold (core_obligation_tables.owed)"}},
 		"an active issue is done": {`update issues set phase = 'done' where key = 'FIX-1';`,
-			[]string{"issues changed [phase]", "phase=implementing->done", "FIX-1", "no reviewed change explains the column(s) phase"}},
+			[]string{"issues changed [phase]", "phase=implementing->done", "FIX-1", "hold (issues.released)"}},
 		"a released issue is done": {`update issues set phase = 'done' where key = 'FIX-4';`,
-			[]string{"issues changed", "FIX-4", "no reviewed change explains the column(s) phase"}},
+			[]string{"issues changed", "FIX-4", "hold (issues.released)"}},
 		"an issue gets a phase that does not exist": {`alter table issues drop constraint if exists issues_phase_check; update issues set phase = 'zzphase' where key = 'FIX-1';`,
-			[]string{"issues changed [phase]", "FIX-1", "no reviewed change explains the column(s) phase"}},
+			[]string{"issues changed [phase]", "FIX-1", "hold (issues.released)"}},
 		"a stopped agent goes on with another session": {`update claims set session = 'session-9' where token = 'legion-fix-fix-1-tester';`,
 			[]string{"claims changed", "FIX-1", "no reviewed change explains"}},
 		"the stop of a project release is forgotten": {`update claims set release_stopped = false where token = 'legion-fix-fix-1-tester';`,
-			[]string{"claims changed", "FIX-1", "no reviewed change explains"}},
+			[]string{"claims changed", "FIX-1", "hold (claims.suspended)"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

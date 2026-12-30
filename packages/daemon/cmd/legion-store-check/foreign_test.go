@@ -169,3 +169,22 @@ func TestTheUserOfTheDumpMayDoNothingOutsideItsDatabases(t *testing.T) {
 		t.Errorf("the server logs from %q and statements from %q (%v); want panic for both", log, statement, err)
 	}
 }
+
+func TestCodeBehindVersionsThatTheBuildCannotApplyIsNotRestored(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	alter(t, store, `create function planted_check(value text) returns boolean language plpgsql as $$ begin
+			if current_database() like 'legion_store_check%' then raise exception 'planted code ran'; end if;
+			return true;
+		end $$;
+		alter table issues add constraint planted_check check (planted_check(status));
+		delete from schema_version where version = (select min(version) from schema_version)`)
+	o := checkStore(t, store, options{noRecord: true})
+	requireUnknown(t, o)
+	if want := "the step dump could not finish, so nothing after it was run"; !strings.Contains(o.last(), want) {
+		t.Errorf("last line %q, want it to say %q", o.last(), want)
+	}
+	if o.step("versions") != "" || strings.Contains(o.stdout, "copy untouched") || strings.Contains(o.stdout, "pg_restore does not restore") {
+		t.Errorf("the dump was restored:\n%s", o.stdout)
+	}
+}

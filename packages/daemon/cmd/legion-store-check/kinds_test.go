@@ -27,6 +27,7 @@ var rowsOfOldBuilds = []queuedRow{
 	{"close_wait_publish", "FIX-2", `{"generation":1}`},
 	{"conflict_confirm", "FIX-1", `{"number":101,"head":"` + head + `","firstReadAt":"2026-12-20T00:00:00Z"}`},
 	{"controller_notice", "FIX-1", `{"kind":"triage","reason":"new"}`},
+	{"controller_notice", "FIX-1", `{"kind":"pod-wait-held","role":"implementer","reason":"The last read of its workspace failed."}`},
 	{"controller_notice", "FIX-1", `{"kind":"closed-check-failed","reason":"a fail"}`},
 	{"controller_notice", "FIX-1", `{"kind":"tree-stalled","reason":"a stall"}`},
 	{"controller_notice", "FIX-1", `{"kind":"provider-errors","role":"architect","reason":"errors"}`},
@@ -81,6 +82,7 @@ var rowsOfOldBuilds = []queuedRow{
 	{"state_change", "FIX-1", `{"project":"FIX","run":"r","issue":"FIX-1","changes":[{"field":"phase","old":null,"new":"implementing"}]}`},
 	{"step_record", "FIX-1", `{"id":"` + uuidA + `","task":"default","step":2,"kind":"step","role":"implementer","type":"implementation","agent":"implementer","generation":1}`},
 	{"supervise", "FIX-1", `{"op":"start","tree":"FIX-1","role":"implementer","generation":1}`},
+	{"supervise", "FIX-1", `{"op":"release","tree":"FIX-1","role":"tester","generation":1}`},
 	{"supervise", "FIX-1", `{"op":"start","tree":"FIX-1","role":"tester","generation":1,"wakeKind":"backstop"}`},
 	{"task_branch", "FIX-1", `{"generation":1,"task":"default","attempt":1}`},
 	{"task_branch", "FIX-1", `{"generation":1,"task":"default","attempt":1,"readAttestations":true}`},
@@ -100,10 +102,13 @@ var oldBuildKinds = strings.Fields(`agent_message attestation_record cap_prompt 
 	role_message state_admission state_boot state_change step_record supervise task_branch task_copy_remove task_pull_requests_close
 	update_ask wait_due worker_event workspace_remove`)
 
-var holdsOfOldBuilds = strings.Fields(`boot.outbox.merge_forward boot.outbox.merge_forward-astray boot.pull_requests.merge_forward-current outbox.base-merged
-	outbox.check_look-open outbox.close_read outbox.closed-check-failed outbox.conflict_confirm outbox.forward_merge_read-outstanding outbox.merge_queue_read
-	outbox.merge_queue_removal outbox.merge_read outbox.provider-errors-architect outbox.pull_request_branch_read outbox.pull_request_link_read
-	outbox.retro_bound-open outbox.status-next-change-todo outbox.task_branch-attests outbox.task_pull_requests_close`)
+var holdsOfOldBuilds = strings.Fields(`boot.outbox.issue_bundle boot.outbox.merge_forward boot.outbox.merge_forward-astray boot.outbox.pod-wait-held
+	boot.pull_requests.merge_forward-current outbox.backstop-start outbox.base-merged outbox.branch-refused outbox.check_look-open outbox.close_read
+	outbox.close_wait_publish outbox.closed-check-failed outbox.conflict_confirm outbox.forward_merge_read-outstanding outbox.issue_branch
+	outbox.issue_release-idle outbox.merge_queue_read outbox.merge_queue_removal outbox.merge_read outbox.provider-errors-architect
+	outbox.pull_request_branch_read outbox.pull_request_link_read outbox.release-stop outbox.retro_bound-open outbox.status-next-change-todo
+	outbox.status-reassert outbox.task-join-failed outbox.task_branch-attests outbox.task_pull_requests_close outbox.tree-stalled
+	outbox.workspace-check-idle`)
 
 func TestEveryKindThatTheOldBuildsQueueIsReviewedOrDecoded(t *testing.T) {
 	t.Parallel()

@@ -540,24 +540,27 @@ The same worker stages supply the distribution image's binaries, plugins, and ru
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.
-Each lost or changed row needs an entry in `reviewed.json`.
-An entry that says where a row's work went, or which value a row changes to, holds a condition on the row, and a row that does not meet it is a finding.
-An entry with the verdict `hold` refuses the store and names the evidence that the move needs first.
+Each lost or changed row needs an entry in `reviewed.json`, and an entry lets a row go only on what it names: the rows themselves (`rows`, a condition that proves it), a recorded decision (`decision`) or a fact in the source (`source`).
+Everything else holds: an entry that has none of the three, and each row that does not meet the condition of its entry.
+A hold refuses the store with the entry, the number of rows and the evidence that the move needs, and the coordinator of the move decides on it.
+So an entry for a new migration starts as a hold, and a condition is written only where it is short and proves the case.
 Exit 0 means that no loss was found, 3 that there are findings, and 2 that the check could not run or could not finish.
 It refuses a store that lacks a migration which `reviewed.json` does not hold, so a build with a new migration needs that review before a rehearsal can pass.
 
 A dump is code: its triggers and functions run during a migration.
-So the check reads the list of the dump first, and refuses an object that no migration of the build makes.
+So the check first copies the dump into a directory that only it can write to, hashes that copy, and uses nothing else.
+It reads the list of the copy, and refuses an object that no migration of the build makes.
+Only a list that passed gives the value that a restore takes (`passedDump`), and nothing of the build runs before the restored schema was compared: where one of these first steps does not finish, the run ends.
 A user without special rights then restores the dump and runs everything on it, and the superuser of `SCRATCH_DSN` makes only that user and the empty databases.
 After the restore, the schema must be the one that the build's migrations make for the versions that the store holds.
 The check does not start on a server that holds a database beside those of a fresh one.
-It ends with exit 2 when the file of the dump changes under it, or when the server restarts or another one takes its place.
+It ends with exit 2 when the server restarts or another one takes its place.
 It cannot close the network around that server: whoever starts the check must do that.
 
 Of the stored values it prints only project keys, issue keys, and the words that the migrations or `reviewed.json` name.
 Any other word or name of the store appears as a number, with the query that finds it.
 
-These losses it cannot see: a row that a migration adds wrongly, a new column with a wrong value, an entry whose condition holds and whose reason is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
+These losses it cannot see: a row that a migration adds wrongly, a new column with a wrong value, an entry whose condition, decision or cited fact is wrong, and work that stands only in Dispatch, in GitHub or in a runtime.
 The [store check image workflow](../../.github/workflows/store-check-image.yaml) builds its image, and publishes it from `main` alone.
 
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).

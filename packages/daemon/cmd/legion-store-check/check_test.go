@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -79,12 +81,18 @@ func TestADumpWithAnotherDigestThanItsRecordIsUnknown(t *testing.T) {
 
 func TestTheRecordsOwnTextsAreNotPrinted(t *testing.T) {
 	t.Parallel()
-	o := checkStore(t, seededStore(t), options{record: func(record map[string]any) { record["name"] = planted }})
-	requireOK(t, o)
-	requireNothingPlanted(t, o)
-	o = checkStore(t, emptyStore(t), options{record: func(record map[string]any) { record["project"] = planted }})
-	requireUnknown(t, o)
-	requireNothingPlanted(t, o)
+	t.Run("name", func(t *testing.T) {
+		t.Parallel()
+		o := checkStore(t, seededStore(t), options{record: func(record map[string]any) { record["name"] = planted }})
+		requireOK(t, o)
+		requireNothingPlanted(t, o)
+	})
+	t.Run("project", func(t *testing.T) {
+		t.Parallel()
+		o := checkStore(t, emptyStore(t), options{record: func(record map[string]any) { record["project"] = planted }})
+		requireUnknown(t, o)
+		requireNothingPlanted(t, o)
+	})
 }
 
 func TestALockThatIsNotGivenInTimeIsNoRefusal(t *testing.T) {
@@ -92,35 +100,107 @@ func TestALockThatIsNotGivenInTimeIsNoRefusal(t *testing.T) {
 	requireUnknown(t, rehearse(t, seededStore(t), losing(`do $$ begin raise exception 'x' using errcode = 'lock_not_available'; end $$;`), "migrate"))
 }
 
-func TestTheDumpThatIsReadStaysTheDumpThatWasHashed(t *testing.T) {
+func TestWhatIsRestoredIsWhatWasHashed(t *testing.T) {
 	t.Parallel()
+	losingStore := seededStore(t)
+	alter(t, losingStore, queueRow, "close_read", `{"generation":1}`)
+	clean, loses := dumpOf(t, seededStore(t)), dumpOf(t, losingStore)
+	overwrite := func(dump, with string) error {
+		content, err := os.ReadFile(with)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dump, content, 0o600)
+	}
 	for name, c := range map[string]struct {
-		change func(t *testing.T, dump, other string) error
-		code   int
+		hashed, later, after, back string
+		change                     func(dump, with string) error
+		code                       int
 	}{
-		"another file takes its name": {func(_ *testing.T, dump, other string) error { return os.Rename(other, dump) }, exitOK},
-		"its bytes change": {func(t *testing.T, dump, other string) error {
-			content, err := os.ReadFile(other)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return os.WriteFile(dump, content, 0o600)
-		}, exitUnknown},
+		"a store that loses work, and the clean one put back": {clean, loses, "step dump: ", "step read: ", overwrite, exitOK},
+		"a clean store, and the one that loses work put back": {loses, clean, "step dump: ", "step read: ", overwrite, exitRefused},
+		"a store that loses work, after the restore":          {clean, loses, "step read: ", "", overwrite, exitOK},
+		"another file under the same name":                    {clean, loses, "step dump: ", "", func(dump, with string) error { return errors.Join(os.Remove(dump), overwrite(dump, with)) }, exitOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			another := seededStore(t)
-			alter(t, another, "delete from outbox where id = 1001")
-			dump, other := dumpOf(t, seededStore(t)), dumpOf(t, another)
-			out := &killer{after: "step read: ", kill: func() {
-				if err := c.change(t, dump, other); err != nil {
+			dump := filepath.Join(t.TempDir(), "store.dump")
+			if err := overwrite(dump, c.hashed); err != nil {
+				t.Fatal(err)
+			}
+			changed := &killer{after: c.after, kill: func() {
+				if err := c.change(dump, c.later); err != nil {
 					t.Error(err)
 				}
 			}}
-			if code := run(t.Context(), inputs{dump: dump, dsn: scratchServer(t).dsn, artifacts: t.TempDir()}, reviewedNow(t), out); code != c.code {
-				t.Errorf("exit %d, want %d:\n%s", code, c.code, out.text.String())
+			out := []io.Writer{changed}
+			if c.back != "" {
+				out = append(out, &killer{after: c.back, kill: func() {
+					if err := overwrite(dump, c.hashed); err != nil {
+						t.Error(err)
+					}
+				}})
+			}
+			code := run(t.Context(), inputs{dump: dump, dsn: scratchServer(t).dsn, artifacts: t.TempDir()}, reviewedNow(t), io.MultiWriter(out...))
+			said := changed.text.String()
+			if code != c.code {
+				t.Errorf("exit %d, want %d:\n%s", code, c.code, said)
+			}
+			if lost := strings.Contains(said, "kind=close_read"); lost != (c.hashed == loses) {
+				t.Errorf("the report names the lost read: %v, and the dump that was hashed loses it: %v", lost, c.hashed == loses)
 			}
 		})
+	}
+}
+
+func TestTheChecksCopyOfTheDumpIsItsOwnAndGoes(t *testing.T) {
+	t.Parallel()
+	source := filepath.Join(t.TempDir(), "store.dump")
+	if err := os.WriteFile(source, []byte("a dump"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dump, err := copyDump(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{dump.dir: 0o700, dump.path: 0o600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: mode %v, error %v; want %v", path, info, err, want)
+		}
+	}
+	dump.remove()
+	if _, err := os.Stat(dump.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy stays: %v", err)
+	}
+	if _, err := copyDump(filepath.Dir(source)); err == nil {
+		t.Error("a directory passes for a dump")
+	}
+	for name, sql := range map[string]string{"a run that ends": "select 1", "a dump that is refused": "create view planted_view as select 1 as one"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, dir := seededStore(t), t.TempDir()
+			alter(t, store, sql)
+			checkStore(t, store, options{environment: []string{"TMPDIR=" + dir}})
+			if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+				t.Errorf("the check leaves %v behind (error %v)", left, err)
+			}
+		})
+	}
+}
+
+func TestAFirstCheckThatDoesNotFinishGivesNothingToTheNext(t *testing.T) {
+	t.Parallel()
+	for name, fault := range map[string]error{
+		"a statement that fails": &pgconn.PgError{Code: "42P01"}, "a server that fails": &pgconn.PgError{Code: "53100"}, "an error of its own": unknown("no"),
+	} {
+		c := &check{report: &report{out: io.Discard}}
+		_, err := must(t.Context(), c, "dump", func() (*passedDump, word, error) { return nil, "", fault })
+		if err == nil {
+			t.Errorf("%s: the run goes on", name)
+		}
+		if code := c.report.end("", err); code != exitUnknown {
+			t.Errorf("%s: exit %d, want 2", name, code)
+		}
 	}
 }
 
@@ -292,6 +372,8 @@ func TestAHoldThatTheStoreMeetsIsRefusedWithTheEvidenceItNeeds(t *testing.T) {
 		for _, entry := range manifest["changes"].([]any) {
 			if entry := entry.(map[string]any); entry["id"] == "claims.retired" {
 				entry["verdict"], entry["reason"], entry["evidence"] = "hold", "It retires an agent.", "proof that the agent ended."
+				delete(entry, "basis")
+				delete(entry, "cites")
 			}
 		}
 	}}, "diff")

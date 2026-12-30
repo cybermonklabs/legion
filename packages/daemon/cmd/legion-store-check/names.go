@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -284,17 +283,15 @@ func (n *names) cause(err error) word {
 		}
 		return text
 	}
-	var connection *pgconn.ConnectError
-	var network net.Error
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "the check was stopped"
-	case errors.As(err, &connection), errors.As(err, &network):
-		return "no connection to the scratch server"
 	case errors.Is(err, store.ErrRetainedTaskInput):
 		return word(store.ErrRetainedTaskInput.Error())
 	case errors.Is(err, errNotBegun):
 		return word(errNotBegun.Error())
+	case serverFault(err):
+		return "no connection to the scratch server"
 	case errors.Is(err, errPanicked):
 		return word(errPanicked.Error())
 	}
