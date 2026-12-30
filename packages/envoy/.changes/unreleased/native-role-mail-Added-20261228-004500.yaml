@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Package `nativeclient` lets a Go program hold roles and get their mail over NATS, as a session of an
+  agent does. `Start` keeps the session present, claims the roles that the host names, gives the host
+  their messages in stored order, up to 16 of a role at one time, and confirms each one once the host
+  has recorded it. It goes on by itself after a lost connection, a change of the session's rights or a
+  loss of the leases. `Session.Status` says for each role why it gets no mail at the moment. The
+  package's documentation says what a host has to do. No program contains it yet.
+time: 2026-12-28T00:45:00Z
+custom:
+  Issue: INFRA-9024

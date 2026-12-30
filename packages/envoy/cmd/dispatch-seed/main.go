@@ -23,8 +23,10 @@
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index
-// and the recount of the coverage counts. None of them writes a document_search or search table row.
+// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
+// the recount of the coverage counts and the activation of the search upkeep, whose state the seed
+// returns to inactive before its first write. None of them writes a document_search or search table
+// row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -45,8 +47,13 @@
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
+//	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
+// --stored-questions reads asks from stdin and writes each one's question, with its event, the
+// event's keyword version, its parts and their windows, and nothing else (StoreQuestions), for
+// loadgen seed-asks, which seeds through Dispatch's routes questions the create's cap would refuse.
+// --database-url-file names a file that holds the database's URL, in place of --database-url.
 package main
 
 import (
@@ -85,6 +92,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
+	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
+	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version, its parts and their windows, as an ask written before the cap holds it; nothing else is written")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
@@ -102,10 +111,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
+	urlFlag := "--database-url"
+	if *databaseURLFile != "" {
+		if *databaseURL != "" {
+			_, _ = fmt.Fprintln(stderr, "dispatch-seed: give the database as --database-url or --database-url-file, not both")
+			return 2
+		}
+		read, err := os.ReadFile(*databaseURLFile)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "dispatch-seed: --database-url-file names no file this command can read; the value is not printed, since it can be a database URL and its password")
+			return 2
+		}
+		*databaseURL, urlFlag = strings.TrimSpace(string(read)), "--database-url-file"
+	}
+	if *storedQuestions {
+		return runStoredQuestions(ctx, flags, urlFlag, *databaseURL, stdout, stderr)
+	}
 	if *plan {
 		forbidden := false
 		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "database-url" || f.Name == "no-migrate" {
+			if f.Name == "database-url" || f.Name == "database-url-file" || f.Name == "no-migrate" {
 				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
 				forbidden = true
 			}
@@ -113,7 +138,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if forbidden {
 			return 2
 		}
-	} else if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
+	} else if err := pgdsnflag.CheckFlag(urlFlag, *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
@@ -130,9 +155,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
 		return 2
 	}
+	sizes := seedSizes(*profile, *scale, login)
 	if *plan {
-		sizes := seedSizes(*profile, *scale)
-		sizes.inboxReader = model.CanonicalLogin(login)
 		counts, err := planSearch(ctx, sizes)
 		if err == nil {
 			err = json.NewEncoder(stdout).Encode(counts)
@@ -143,23 +167,46 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+func runStoredQuestions(ctx context.Context, flags *flag.FlagSet, urlFlag, databaseURL string, stdout, stderr io.Writer) int {
+	refused := false
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "database-url", "database-url-file", "stored-questions":
+		default:
+			_, _ = fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --stored-questions\n", f.Name)
+			refused = true
+		}
+	})
+	if refused {
+		return 2
+	}
+	if err := pgdsnflag.CheckFlag(urlFlag, databaseURL); err != nil {
+		_, _ = fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		return 2
+	}
+	stored, err := StoreQuestions(ctx, databaseURL, os.Stdin)
+	_, _ = fmt.Fprintf(stdout, "stored %d questions over the create's cap\n", stored)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// Options are one run of the seed: the database it fills, how much it writes (Sizes), whether it
+// brings the database to the current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL string
-	Profile     string
-	Scale       float64
+	Sizes       sizes
 	Migrate     bool
 	Out         io.Writer
-	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -176,13 +223,6 @@ type Options struct {
 // release's schema changes to somebody else's database, and a refusal afterwards does not take
 // that back.
 func Seed(ctx context.Context, options Options) error {
-	if !validProfile(options.Profile) {
-		return errors.New("profile must be empty or expert-press")
-	}
-	s := seedSizes(options.Profile, options.Scale)
-	if s.expertPress {
-		s.inboxReader = model.CanonicalLogin(options.InboxReader)
-	}
 	out := options.Out
 	if out == nil {
 		out = io.Discard
@@ -207,7 +247,7 @@ func Seed(ctx context.Context, options Options) error {
 		}
 	}
 	return withBlockHistory(ctx, database, func() error {
-		_, err := seed(ctx, database, s, out)
+		_, err := seed(ctx, database, options.Sizes, out)
 		return err
 	})
 }
@@ -241,9 +281,11 @@ func withBlockHistory(ctx context.Context, database *store.Store, fill func() er
 	return fill()
 }
 
-func seedSizes(profile string, scale float64) sizes {
+func seedSizes(profile string, scale float64, inboxReader string) sizes {
 	if profile == expertPressProfile {
-		return newExpertPressSizes(scale)
+		s := newExpertPressSizes(scale)
+		s.reader = heavyInboxReader(model.CanonicalLogin(inboxReader))
+		return s
 	}
 	return newSizes(scale)
 }

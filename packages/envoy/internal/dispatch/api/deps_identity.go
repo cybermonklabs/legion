@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -22,7 +21,6 @@ type IdentityDepsInput struct {
 	AgentSecretsTokenFile string
 	Standing              identity.StandingReader
 	People                core.PeopleLocks
-	BrokerTokenAdmitted   func(ctx context.Context)
 }
 
 func newIdentityDeps(input IdentityDepsInput) core.IdentityDeps {
@@ -32,6 +30,6 @@ func newIdentityDeps(input IdentityDepsInput) core.IdentityDeps {
 	}
 	return core.IdentityDeps{
 		OIDC: input.OIDC, BrokerTokens: input.BrokerTokens, AgentSecrets: agentSecretsClient,
-		Standing: input.Standing, People: input.People, BrokerTokenAdmitted: input.BrokerTokenAdmitted,
+		Standing: input.Standing, People: input.People,
 	}
 }

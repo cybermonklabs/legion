@@ -295,6 +295,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, nil); boot.RedeliveryHook != "" {
 			t.Errorf("unset: RedeliveryHook = %q, want the App hook's empty name", boot.RedeliveryHook)
 		}
