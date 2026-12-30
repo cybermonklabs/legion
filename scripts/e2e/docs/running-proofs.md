@@ -5,7 +5,7 @@
 Use the [daemon Go build Job](daemon-go-job.md) for a named test on the build cluster:
 
 ```sh
-scripts/e2e/daemon-go-job.sh --ref HEAD \
+TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
   --step 'packages/daemon:./internal/execfile:TestAScriptWrittenBesideForksAlwaysRuns' \
   --out /path/to/evidence
 ```

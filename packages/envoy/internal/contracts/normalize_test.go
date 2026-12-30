@@ -2370,7 +2370,7 @@ func TestGithubPayloadFields(t *testing.T) {
 						"sha": "head-sha", "ref": "feature/payloads",
 						"repo": map[string]any{"full_name": "example-org/example-repo"},
 					},
-					"base":             map[string]any{"ref": "main"},
+					"base":             map[string]any{"ref": "main", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
 					"merge_commit_sha": "merge-sha",
 					"merged_by":        map[string]any{"login": "merger"},
 					"updated_at":       "2026-09-07T10:01:00Z",
@@ -2378,6 +2378,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 			want: map[string]string{
 				"head_sha": "head-sha", "head_ref": "feature/payloads", "base_ref": "main", "merged": "true",
+				"base_sha":         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 				"head_repo":        "example-org/example-repo",
 				"merge_commit_sha": "merge-sha", "merged_by": "merger", "updated_at": "2026-09-07T10:01:00Z",
 			},
@@ -2397,7 +2398,8 @@ func TestGithubPayloadFields(t *testing.T) {
 					"base": map[string]any{"ref": "main"},
 				},
 			},
-			want: map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
+			want:    map[string]string{"head_repo": "stranger/example-repo", "head_sha": "fork-sha"},
+			omitted: []string{"base_sha"},
 		},
 		{
 			name:  "a pull request labeled after it closed unmerged carries its closed state",
@@ -3720,6 +3722,28 @@ func TestOneLineSummarySkipsLeadingBlankLinesAndCapsRunes(t *testing.T) {
 	}
 	if got := OneLineSummary(long); got != strings.Repeat("界", 159)+"…" {
 		t.Fatalf("rune-safe summary = %q", got)
+	}
+}
+
+func TestGitHubPullEnvelopeCarriesEachObservedProviderID(t *testing.T) {
+	t.Parallel()
+	base := map[string]any{"id": json.Number("31"), "full_name": "acme/widgets"}
+	pull := map[string]any{"id": json.Number("618"), "number": 7, "base": map[string]any{"repo": base}}
+	body := map[string]any{"action": "closed", "repository": base, "pull_request": pull}
+	proof := decodePayload(t, githubPayload("pull_request", body))
+	if proof["pull_repository_id"] != "31" || proof["pull_request_id"] != "618" {
+		t.Fatalf("pull identity = (%q, %q), want (31, 618)", proof["pull_repository_id"], proof["pull_request_id"])
+	}
+	delete(pull, "id")
+	partial := decodePayload(t, githubPayload("pull_request", body))
+	if partial["pull_repository_id"] != "31" || partial["pull_request_id"] != "" {
+		t.Fatalf("repository-only observation = (%q, %q), want (31, absent)", partial["pull_repository_id"], partial["pull_request_id"])
+	}
+	pull["id"] = json.Number("618")
+	delete(base, "id")
+	partial = decodePayload(t, githubPayload("pull_request", body))
+	if partial["pull_repository_id"] != "" || partial["pull_request_id"] != "618" {
+		t.Fatalf("pull-only observation = (%q, %q), want (absent, 618)", partial["pull_repository_id"], partial["pull_request_id"])
 	}
 }
 

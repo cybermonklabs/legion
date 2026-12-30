@@ -2,15 +2,13 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -18,27 +16,46 @@ type serverSearchState struct {
 	searchLogKey           []byte
 	searchPipeline         string
 	searchRecordFailures   *metrics.Counter
+	searchDegraded         *metrics.Counter
+	hedgeFailing           atomic.Bool
 	beforeSearchAskStates  func(ctx context.Context) error
 	searchScanned          func(displaymodel.SearchResponse)
 	meaningSlots           meaningSlots
 	meaningSlotsOnce       sync.Once
-	adviceQueryHook        func(context.Context, pgx.Tx, string) error
 	suggestionTimeout      time.Duration
 	beforeCrossProjectRead func(ctx context.Context) error
-	betweenPersonPageReads func()
 	crossProjectWait       time.Duration
 	meaningBound           time.Duration
+	writeSearchBudget      time.Duration
 	keepLosingKeywordRead  bool
-	duplicateBound         time.Duration
-	beforeDuplicateRead    func(ctx context.Context) error
-	nearCopyRowID          func() string
-	referencesBound        time.Duration
 	searchFallbackBudget   time.Duration
 	slotWait               time.Duration
 	searchBound            time.Duration
+	embedBudget            time.Duration
 	searchCutKeywordBudget time.Duration
 	cutStatementBound      time.Duration
-	termStats              singleflight.Group
-	readWorkers            *duty.Work
+	meaningStatementBound  time.Duration
 	relatedRecordRetrying  atomic.Int32
+	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
+	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
+	// at run time, and a process that ranks with BM25 or that will never rank with it changes no
+	// ranker, so no later search reads the catalog again.
+	searchReadSettled atomic.Pointer[store.SearchRead]
+}
+
+func registerSearchState(s *server, deps Deps) {
+	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
+	// ends the process when the system's source fails.
+	s.searchLogKey = make([]byte, 32)
+	_, _ = rand.Read(s.searchLogKey)
+	// Every input of the search pipeline's version is fixed for the process's life, so it is
+	// computed once here; it reads the build's commit, the identities of the embedder and of the
+	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
+	// and nothing else of Deps (searchPipelineInputsOf).
+	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+}
+
+func registerSearchMetrics(s *server, deps Deps) {
+	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.searchDegraded = registerSearchDegraded(deps.Metrics)
 }

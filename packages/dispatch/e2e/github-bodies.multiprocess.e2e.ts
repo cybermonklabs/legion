@@ -1,13 +1,13 @@
 /** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
- *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection,
- *  and each of those deliveries is stored once more on its repository's body subject. A
- *  projection that does not fit goes as an omission marker. With the setting off, these
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection.
+ *  A projection that does not fit goes as an omission marker. With the setting off, these
  *  deliveries carry no github_* fields.
  *
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
 import { randomBytes } from "node:crypto";
-import type { NatsConnection } from "nats";
+import { githubSubject } from "@legion/contracts";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 import {
   deliveryEnvelopes,
@@ -71,7 +71,7 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
 
 function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
   const over = repositoryOverrides(fullName);
-  const rows: [GithubEvent, string, boolean][] = [
+  const rows: [GithubEvent, string, boolean, Record<string, unknown>?][] = [
     ["pull_request", "recorded/pull_request-opened.json", true],
     ["pull_request", "recorded/pull_request-synchronize.json", true],
     ["pull_request", "pull_request.edited.mutated.json", true],
@@ -88,14 +88,15 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
     ["issues", "recorded/issues-opened.json", true],
     ["push", "recorded/push.json", true],
     ["push", "push.commits.mutated.json", true],
+    ["push", "recorded/push.json", true, { ref: "refs/tags/body" }],
     ["merge_group", "recorded/merge_group-checks_requested.json", true],
     ["repository", "repository.privatized.provider-example.json", true],
     ["installation_repositories", "installation_repositories.removed.provider-example.json", false],
     ["installation", "installation.deleted.provider-example.json", false],
     ["github_app_authorization", "github_app_authorization.revoked.provider-example.json", false],
   ];
-  return rows.map(([event, example, repository]) => ({
-    delivery: githubDelivery(event, example, repository ? over : {}),
+  return rows.map(([event, example, repository, more = {}]) => ({
+    delivery: githubDelivery(event, example, { ...(repository ? over : {}), ...more }),
     repository,
   }));
 }
@@ -103,12 +104,14 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
 test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
+  const [owner = "", name = ""] = fullName.split("/");
+  const bodySubject = githubSubject(owner, name, "body");
   const nc = await stackBusConnection();
   try {
     for (const { delivery, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
-        const copies = stored.filter((copy) => copy.subject.endsWith(".body"));
+        const copies = stored.filter((copy) => copy.subject === bodySubject);
         const carries =
           githubBodiesRun &&
           ["pull_request", "pull_request_review", "push"].includes(delivery.event);

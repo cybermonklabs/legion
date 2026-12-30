@@ -83,15 +83,25 @@ func (s *invalidLoadOnceStore) takeInvalid(room string) bool {
 	return invalid
 }
 
-func (s *invalidLoadOnceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.takeInvalid(room) {
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route and every reader that builds a room
+// loads through it (docs.StoredLoad), and the stored history's own head and generation come back
+// with the undecodable bytes, so the rebuild that follows judges the history that stands.
+func (s *invalidLoadOnceStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
+	invalid := s.takeInvalid(room)
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *invalidLoadOnceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
@@ -214,42 +224,6 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+supplied.ID+"/text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":""`) {
 		t.Fatalf("read supplied empty rebuild: status=%d body=%s", text.Code, text.Body.String())
-	}
-}
-
-func TestClosedIssueRebuildRefusesBeforeChangingTheDocument(t *testing.T) {
-	t.Parallel()
-	var broken *invalidLoadOnceStore
-	handler, database, deps := newTestServer(t, testServerOptions{
-		settle: time.Hour,
-		persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
-			return broken
-		},
-	})
-	documentService := deps.Docs.(*docs.Service)
-	runDocumentRoomSync(t, database, documentService)
-	issue := createArtifactIssue(t, handler)
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "closed.md", "content": "before\n",
-	}, "alice")
-	artifact := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact
-	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
-	}
-	if err := documentService.Evict(t.Context(), artifact.ID); err != nil {
-		t.Fatalf("unload the closed issue's document before its cold rebuild: %v", err)
-	}
-	broken.failNextLoad(artifact.ID)
-	rebuilt := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", map[string]any{"markdown": "changed\n"}, "alice")
-	if rebuilt.Code != http.StatusConflict || !strings.Contains(rebuilt.Body.String(), `"code":"ISSUE_CLOSED"`) {
-		t.Fatalf("closed issue rebuild: status=%d body=%s, want 409 ISSUE_CLOSED", rebuilt.Code, rebuilt.Body.String())
-	}
-	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"before\n"`) {
-		t.Fatalf("closed document after refused rebuild: status=%d body=%s, want unchanged before text", text.Code, text.Body.String())
 	}
 }
 

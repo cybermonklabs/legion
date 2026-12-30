@@ -3,7 +3,7 @@ import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {

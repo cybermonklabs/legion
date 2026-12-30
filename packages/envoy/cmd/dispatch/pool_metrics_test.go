@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -10,11 +11,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
@@ -193,5 +198,76 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	_, after := scrape()
 	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {
 		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool="requests"} = %d, want 0`, after["dispatch_db_pool_in_use_conns"]["requests"])
+	}
+}
+
+func TestOnlyTheTestsOwnSessionsSitIdleWithoutALimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	own := storetest.Open(t)
+	url := own.Pool.Config().ConnString()
+	server, err := openServerStore(ctx, bootConfig{DatabaseURL: url, Roles: roles.All, PoolBudget: serverPoolBudget(t, url)},
+		store.NewLeaseCallers(roles.All), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Pool.Close)
+	for _, session := range []struct {
+		name, want string
+		store      *store.Store
+	}{{"the test's own", "0", own}, {"a server's, from the same connection string", "15s", server}} {
+		var limit string
+		if err := session.store.Pool.QueryRow(ctx, `show idle_in_transaction_session_timeout`).Scan(&limit); err != nil {
+			t.Fatal(err)
+		}
+		if limit != session.want {
+			t.Errorf("%s session can sit idle in a transaction for %s, want %s", session.name, limit, session.want)
+		}
+	}
+}
+
+func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	watcher := storetest.Open(t)
+	registry, logs := metrics.New(), &storetest.LockedLog{}
+	database, err := openServerStore(ctx, bootConfig{DatabaseURL: watcher.Pool.Config().ConnString(), Roles: roles.All, PoolBudget: serverPoolBudget(t, watcher.Pool.Config().ConnString())},
+		store.NewLeaseCallers(roles.All),
+		registerIdleSessionMetric(registry, slog.New(slog.NewTextHandler(logs, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Pool.Close)
+	requireCount := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if line := "dispatch_db_idle_transaction_sessions_ended_total " + want + "\n"; !strings.Contains(rec.Body.String(), line) {
+			t.Fatalf("/metrics holds no line %q:\n%s", line, rec.Body.String())
+		}
+	}
+	requireCount("0")
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	pid := tx.Conn().PgConn().PID()
+	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 100`); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the idle session to be ended", func() bool {
+		backend := storetest.ReadBackend(watcher, pid)
+		return backend.Err == nil && !backend.There
+	})
+	if _, err := tx.Exec(ctx, `select 1`); !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+		t.Fatalf("the idle session's next statement = %v, want %s", err, pgerrcode.IdleInTransactionSessionTimeout)
+	}
+	requireCount("1")
+	line := logs.String()
+	for _, part := range []string{"sat idle in a transaction", "pool=shared ", "backend_pid=" + strconv.FormatUint(uint64(pid), 10) + " ", "TestTheServerCountsAndLogsASessionEndedForSittingIdle (pool_metrics_test.go:"} {
+		if !strings.Contains(line, part) {
+			t.Errorf("the log of the ended session is %q, want it to hold %q", line, part)
+		}
 	}
 }

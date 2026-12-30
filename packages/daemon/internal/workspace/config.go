@@ -185,66 +185,14 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
-	if !filepath.IsAbs(command.Dir) {
-		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
-	}
 	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
 	defer cancelDeadline()
-
-	executable, ok := r.tools[command.Argv[0]]
-	if !ok {
-		return Result{}, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
-	}
-	args := command.Argv[1:]
-	if command.Argv[0] == "jj" {
-		root := jjWorkspaceRoot(command)
-		if root == "" {
-			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
-				return Result{}, err
-			}
-		}
-		guarded, err := guardWorkspace(root, command.Clone, true)
-		if err != nil {
-			return Result{}, err
-		}
-		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
-			return Result{}, err
-		}
-		git, ok := r.tools["git"]
-		if !ok {
-			return Result{}, errors.New("workspace command jj needs the git the daemon resolved at boot")
-		}
-		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
-	}
-	child := exec.CommandContext(bounded, executable, args...)
-	child.Dir = command.Dir
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
-	if !r.podGitConfig {
-		base = slices.DeleteFunc(base, isGitConfigPair)
-	}
-	env, err := mergeGitConfigEnvironment(base, command.Env)
+	child, killed, err := r.child(bounded, command)
 	if err != nil {
 		return Result{}, err
 	}
-	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
-	if err != nil {
-		return Result{}, err
-	}
-	child.Env = env
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
-	}
-	graceNow := r.graceNow
-	if graceNow == nil {
-		graceNow = time.Now
-	}
-	killed := procgroup.ConfigureOn(child, graceNow)
-	if r.enter != nil {
-		r.enter(child.SysProcAttr)
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
@@ -274,6 +222,65 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	result.ExitCode = child.ProcessState.ExitCode()
 	return result, nil
+}
+
+func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func() bool, error) {
+	if !filepath.IsAbs(command.Dir) {
+		return nil, nil, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
+	}
+	executable, ok := r.tools[command.Argv[0]]
+	if !ok {
+		return nil, nil, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
+	}
+	args := command.Argv[1:]
+	if command.Argv[0] == "jj" {
+		root := jjWorkspaceRoot(command)
+		if root == "" {
+			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
+				return nil, nil, err
+			}
+		}
+		guarded, err := guardWorkspace(root, command.Clone, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
+			return nil, nil, err
+		}
+		git, ok := r.tools["git"]
+		if !ok {
+			return nil, nil, errors.New("workspace command jj needs the git the daemon resolved at boot")
+		}
+		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
+	}
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Dir = command.Dir
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+	if err != nil {
+		return nil, nil, err
+	}
+	child.Env = env
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
+	return child, killed, nil
 }
 
 type guardedWorkspace struct {

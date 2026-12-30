@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const pauseIssue = "LEGION-208"
@@ -562,6 +564,65 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), `"msg":"outbox pause stop finished without acting: its pause has ended"`); got != 1 {
 		t.Fatalf("the row's lines that it finished without acting = %d, want 1; log:\n%s", got, logs.String())
+	}
+}
+
+func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResumeLandsMeanwhile(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	sup, rt := r.supervisor()
+	sup.deps.PauseStands, sup.deps.PauseLaunchOwed = r.pauses.pauseStands, r.pauses.launchOwed
+	queued := r.claim(claim.RoleImplementer, supervise.StateQueued)
+	if _, err := r.st.PutClaim(r.ctx, queued); err != nil {
+		t.Fatalf("seed the implementer's claim: %v", err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, queued)
+	if err != nil {
+		t.Fatalf("create the implementer's machine: %v", err)
+	}
+	entered, cut, resumed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	start := func(ctx context.Context) error {
+		entered <- struct{}{}
+		<-ctx.Done()
+		cut <- struct{}{}
+		<-resumed
+		return ctx.Err()
+	}
+	rt.OnSpawn, rt.OnResume = start, start
+	launched := make(chan error, 1)
+	go func() { launched <- machine.Handle(r.ctx, supervise.RequestSpawn{Claim: queued.Token}) }()
+	testwait.Receive(t, "the launch reaching the runtime", entered)
+	held := r.pauseLegion()
+	passes, logs := &factCollector{}, &testlog.Buffer{}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, handlers: []intake.Handler{passes},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+			Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now()))
+	}()
+	testwait.Receive(t, "the stop cutting the start short", cut)
+	ended := r.resume()
+	close(resumed)
+	launchErr := testwait.Receive(t, "the cut-short launch's answer", launched)
+	stopErr := testwait.Receive(t, "the stop row's answer", stopped)
+
+	if c := machine.Claim(); stopErr != nil || c.State != supervise.StateQueued || c.Locator != nil {
+		t.Fatalf("the stop that cut the start short (launch answered %v), with the resume landed meanwhile, answered %v and left the implementer %s with process %+v; want it ended and queued",
+			launchErr, stopErr, c.State, c.Locator)
+	}
+	var again []int64
+	for _, fact := range passes.facts {
+		if resume, ok := fact.(intake.ProjectResumed); ok {
+			again = append(again, resume.Pause)
+		}
+	}
+	if len(again) != 1 || again[0] != ended.ID {
+		t.Fatalf("the resume's start pass ran for pauses %v after the late end, want it once for pause %d; log:\n%s", again, ended.ID, logs.String())
+	}
+	if got := strings.Count(logs.String(), `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
+		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs.String())
 	}
 }
 

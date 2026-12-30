@@ -134,7 +134,7 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 	t.Parallel()
 	pool, engine, root, apply := seedWork(t, workTask{state: record.TaskStopped, place: stepPlace(1), branch: workBranch,
 		pr: record.PullRequestOpen, run: true})
-	const runRow = `select row(generation, kind, place, starts, claim, started_at, run)::text from step_starts
+	const runRow = `select row(generation, kind, place, starts, claim, started_at, run)::text from retained_runs
 		where issue = $1 and task = 'b' order by generation, kind, place, starts limit 1`
 	var ran string
 	if err := pool.QueryRow(t.Context(), runRow, root.Key).Scan(&ran); err != nil {
@@ -157,7 +157,7 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 		t.Fatalf("version 2 queued the closes %+v, want none", closes)
 	}
 	var kept int
-	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts
+	if err := pool.QueryRow(t.Context(), `select count(*) from retained_runs
 		where issue = $1 and task = 'b' and row(generation, kind, place, starts, claim, started_at, run)::text = $2`, root.Key, ran).Scan(&kept); err != nil || kept != 1 {
 		t.Fatalf("the record holds %d rows of b's seeded run %s after version 2 (%v), want it kept as it was", kept, ran, err)
 	}

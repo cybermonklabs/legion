@@ -1,10 +1,11 @@
 """pmdoc's test binary at the head and at the change base, built by cached actions for
 gen/differential.sh, which compares pmdoc's reading at the two (//:differential of this package).
 
-The script's own build of a revision (build() in differential.sh) runs the host go, `go test -c` of
-the pmdoc package with GOWORK=off, in a checkout. Here each side is that build made by an action:
-the rules_go SDK's go, offline, from declared files alone (differential-build.sh), so the test runs
-no go and reads no checkout, and Bazel keeps each binary until its own inputs change.
+The script's own build of a revision (build() in differential.sh) runs the host go, `go test -tags
+testhooks -c` of the pmdoc package with GOWORK=off, in a checkout. Here each side is that build
+made by an action: the rules_go SDK's go, offline, from declared files alone
+(differential-build.sh), so the test runs no go and reads no checkout, and Bazel keeps each binary
+until its own inputs change.
 
 pmdoc_differential_head builds the head: srcs, the go_srcs of pmdoc's test (its sources and those of
 every package of the Envoy module it imports) and the module's go.mod and go.sum, with the

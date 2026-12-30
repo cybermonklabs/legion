@@ -83,11 +83,11 @@ Dispatch does not use a rewrite that changes one of these things.
 
 ### Rule set "noslop"
 
-These are the tests and the pattern catalog that agents write by (ce-noslop), in the "ce-noslop" tag. A sentence breaks this rule set when a test fails on it, or when it has a pattern of the catalog. Obey the false-positive floor of the catalog. The authors wrote the tests and the catalog for a writer. In this prompt, they are rules that the text must obey.
+These are the tests and the pattern catalog that agents write by (Legion's plain-words skill), in the "plain-words" tag. A sentence breaks this rule set when a test fails on it, or when it has a pattern of the catalog. Obey the false-positive floor of the catalog. The authors wrote the tests and the catalog for a writer. In this prompt, they are rules that the text must obey.
 
-<ce-noslop>
+<plain-words>
 {{.Noslop}}
-</ce-noslop>
+</plain-words>
 {{- end}}
 {{- if .On.phrases}}
 

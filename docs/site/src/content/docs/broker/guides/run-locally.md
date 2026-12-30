@@ -420,7 +420,7 @@ the session registered above, so its reread was not signed by a session of the s
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
 runs against a real broker on the memory, AWS, GCP and 1Password stores in `cmd/cipher`'s e2e tests:
-`go test -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
+`go test -tags testhooks -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
 naming a Postgres server.
 
 An edit of the file by hand is a write too. Add a secret of `ada@example.com`'s to it, here with
@@ -747,9 +747,12 @@ $ curl -s "$DEV_BROKER_METRICS_URL" | grep -v '^#'
 broker_policy_store_reads_total{read="describe"} 2
 broker_policy_store_reads_total{read="list"} 2
 broker_policy_store_reads_total{read="value"} 4
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="1"} 1
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="2"} 1
-broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="2"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="1"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="2"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="3"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="upstream",attempt="1"} 1
 broker_answers_total{outcome="refused",code="ACCOUNT_LACKS_POWER",caller_class="unauthenticated"} 1
 broker_answers_total{outcome="refused",code="SECRET_NAME_INVALID",caller_class="public"} 1
 broker_answers_total{outcome="served",code="HTTP_200",caller_class="public"} 2

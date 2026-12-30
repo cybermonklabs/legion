@@ -224,10 +224,14 @@ func (s *server) goingMembershipStands(ctx context.Context, q queryer, login str
 		return nil
 	}
 	err := check(people.Membership, ctx, q, login)
-	if errors.Is(err, identity.ErrNoIdentity) {
+	switch {
+	case errors.Is(err, identity.ErrSignInReplaced):
+		return identity.ErrSignInUnavailable
+	case errors.Is(err, identity.ErrNoIdentity):
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
+	default:
+		return err
 	}
-	return err
 }
 
 func refreshGoingMembership(membership *identity.Membership, ctx context.Context, _ queryer, login string) error {
@@ -248,37 +252,29 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	var owner, name string
-	var scopes []string
-	var revokedAt *time.Time
-	var expired bool
+	token := identity.KeptToken{ID: *grant.token}
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
-			select owner, name, scopes, revoked_at, expires_at
+			select owner, name, scopes, projects, revoked_at, expires_at
 			from agent_tokens
 			where id = $1::uuid`+lock+`
 		)
-		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
+		select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
 		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+	`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	if err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's agent token: %w", err)
 	}
-	if revokedAt != nil || model.CanonicalLogin(owner) != grant.login {
+	if token.Revoked || model.CanonicalLogin(token.Owner) != grant.login {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
-	if expired {
+	if token.Expired {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenExpired}
 	}
-	person := model.Actor{
-		Kind:       "user",
-		ID:         grant.login,
-		Credential: &model.Credential{Scopes: scopes, TokenID: *grant.token, TokenName: name},
-		Proven:     true,
-	}
+	person := model.Actor{Kind: "user", ID: grant.login, Credential: personalTokenCredential(token), Proven: true}
 	return goingBarCaller(person, true, run), nil
 }
 

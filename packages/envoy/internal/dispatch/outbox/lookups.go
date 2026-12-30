@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -359,8 +360,8 @@ func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipient
 // was still live. The statement may succeed over fewer rows. An ended context or a refused
 // connection (*pgconn.ConnectError) is not a refused statement. Neither is a failure in class
 // 08 (connection exception), 40 (transaction rollback), 53 (insufficient resources),
-// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error):
-// a run over any of the rows may meet those errors.
+// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error), or a
+// session ended for sitting idle in a transaction: a run over any of the rows may meet those errors.
 func refusedStatement(ctx context.Context, err error) bool {
 	var connect *pgconn.ConnectError
 	if ctx.Err() != nil || errors.As(err, &connect) {
@@ -369,7 +370,7 @@ func refusedStatement(ctx context.Context, err error) bool {
 	s := store.ReadSQLState(err)
 	return s.PgError() != nil &&
 		!(s.ConnectionException() || s.TransactionRollback() || s.InsufficientResources() ||
-			s.OperatorIntervention() || s.SystemError())
+			s.OperatorIntervention() || s.SystemError() || s.Is(pgerrcode.IdleInTransactionSessionTimeout))
 }
 
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {

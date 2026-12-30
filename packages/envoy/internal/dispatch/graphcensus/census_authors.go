@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // answerer is the person node an asks row's answer names, written as asks.AnswererOf names it:
@@ -106,7 +107,7 @@ var commentWriters = `
 // It is the one reading of who a comment names, read by two: the census's person row side
 // (commentPeople) and the sizing's people (sizingWritesWith), so the sizing counts the people
 // the census holds to a node for a comment. It reads no table of the store, so the sizing can
-// read it on a database the store does not exist in yet.
+// read it where the census reads no kind (storeAbsence).
 var commentWriterPeople = `
 	select user_threads_login(author.login) as login, written.at
 	from (` + commentWriters + `) written
@@ -322,14 +323,15 @@ func storedOwners(authors string) string {
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy an older build's outbox published to a session's
-// own topic or on Dispatch's form of its copy (model.SessionOfTopicSQL); an ask a session opened,
-// every session that follows an ask now, and every session an ask.follower_added event ever named
-// (asks.Follow), so a follower added and removed before the store existed is held to a node as
-// well. A node is history and never goes, so a session that once followed still owes it. The same
-// holds of a session that asked: every session an ask.opened event named as the ask's author is
-// read too, so a session that asked still owes its node whatever becomes of the ask's row, and the
-// log keeps addressing it. And every session that wrote a decision, a reading or an ask the store
+// (graphstore.QueueReached), and a fallback copy an older build's outbox published on a session's
+// agent subject in either form or on Dispatch's form of its copy (subjectnames.AgentSessionSQL); an
+// ask a session opened, every session that follows an ask now, and every session an
+// ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
+// store existed is held to a node as well. A node is history and never goes, so a session that once
+// followed still owes it. The same holds of a session that asked: every session an ask.opened event
+// named as the ask's author is read too, so a session that asked still owes its node whatever
+// becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
+// decision, a reading or an ask the store
 // names an author of (storedAuthors).
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
@@ -375,7 +377,7 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from message_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select ` + model.SessionOfTopicSQL("f.destination") + `, null, f.created_at
+		select ` + subjectnames.AgentSessionSQL("f.destination") + `, null, f.created_at
 		from comment_fallback_copies f
 		where f.published
 		union all

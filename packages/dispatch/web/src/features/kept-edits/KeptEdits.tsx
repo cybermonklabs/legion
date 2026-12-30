@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -8,7 +9,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -16,7 +17,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DocumentRuntime } from "../doc/runtime";
@@ -179,19 +179,15 @@ function KeptEditEntry({
             >
               {copySaid}
             </p>
-            <button
-              className={secondaryButtonCompact}
-              onClick={() => copy(insertedText)}
-              type="button"
-            >
+            <Button onClick={() => copy(insertedText)} variant="secondary-compact">
               Copy text
-            </button>
+            </Button>
           </>
         ) : null}
         {onApply === undefined ? null : (
-          <button
-            className={secondaryButtonCompact}
-            {...heldPress(applyHeld, () => {
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
               setApplying(true);
               setRefusal(undefined);
               void onApply(pressOfWrite()).catch((error: unknown) => {
@@ -199,23 +195,25 @@ function KeptEditEntry({
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
               });
-            })}
-            type="button"
+            }}
+            pending={applyHeld}
+            variant="secondary-compact"
           >
             Apply to this document
-          </button>
+          </Button>
         )}
-        <button
-          className={secondaryButtonCompact}
-          {...heldPress(discardHeld, () => {
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
             setDiscarding(true);
             setRefusal(undefined);
             void discard(pressOfWrite());
-          })}
-          type="button"
+          }}
+          pending={discardHeld}
+          variant="secondary-compact"
         >
           {discardHeld ? "Discarding…" : "Discard"}
-        </button>
+        </Button>
       </div>
     </li>
   );

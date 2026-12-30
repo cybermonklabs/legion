@@ -21,6 +21,7 @@ func TestAllowedEndpoint(t *testing.T) {
 		{"http://[::1]:4080/device", true},
 		{"https://relay.example.test:9443/device", false},
 		{"http://localhost:4041/device", false},
+		{"http://LOCALHOST:4040/device", false},
 		{"http://relay.example.test/device", false},
 		{"https://other.example.test/device", false},
 		{"https://notpush.apple.com/device", false},

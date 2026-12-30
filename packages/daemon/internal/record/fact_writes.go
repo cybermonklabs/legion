@@ -10,9 +10,12 @@ import (
 type issueWritesKey struct{}
 
 type issueWrites struct {
-	order   []string
-	seen    map[string]bool
-	records bool
+	order         []string
+	seen          map[string]bool
+	records       bool
+	dispatchIssue string
+	dispatchSeq   int64
+	beforeMirror  int64
 }
 
 func WithIssueWrites(ctx context.Context) context.Context {
@@ -20,6 +23,18 @@ func WithIssueWrites(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
+}
+
+// NoteDispatchEvent records the cursor before the mirror advances it in this fact.
+func NoteDispatchEvent(ctx context.Context, issue string, seq, before int64) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.dispatchIssue, writes.dispatchSeq, writes.beforeMirror = issue, seq, before
+	}
+}
+
+func FirstDispatchEventAt(ctx context.Context, issue string, seq int64) bool {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok && seq > 0 && writes.dispatchIssue == issue && writes.dispatchSeq == seq && writes.beforeMirror < seq
 }
 
 func IssuesWritten(ctx context.Context) []string {

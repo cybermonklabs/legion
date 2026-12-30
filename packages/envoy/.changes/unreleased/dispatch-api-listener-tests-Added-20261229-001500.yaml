@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Tests of Dispatch's API send to the listener's own binary: mentions, broadcasts, claims, messages for a role and direct Sends, which until now ran in `cmd/listener` alone.
+  Only tests change.
+time: 2026-12-29T00:15:00Z
+custom:
+  Issue: dispatch-api-listener-tests

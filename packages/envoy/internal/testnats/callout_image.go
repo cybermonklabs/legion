@@ -14,7 +14,7 @@ import (
 
 var imageServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)
 
-// StartHubImageServerWithCallout runs the stock executable from the hub image base on loopback.
+// StartHubImageServerWithCallout runs the nats-server extracted from the hub image on loopback.
 func StartHubImageServerWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) string {
 	t.Helper()
 	const variable = "TESTNATS_HUB_IMAGE_SERVER"
@@ -44,6 +44,7 @@ func StartHubImageServerWithCallout(t testing.TB, keys CalloutKeys, static ...St
 		t.Fatalf("the hub image server did not announce a loopback listener:\n%s", output)
 	}
 	url := "nats://" + address[1]
+	requireReplacedRelease(t, "the nats-server at "+binary, url)
 	awaitSeed(t, url, keys.ServiceSeed)
 	return url
 }

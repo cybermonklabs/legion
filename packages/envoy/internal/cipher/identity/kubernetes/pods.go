@@ -100,7 +100,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 		return identity.Caller{}, err
 	}
 	return identity.Caller{
-		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
+		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject, Pod: claims.PodUID,
 		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
 	}, nil
 }

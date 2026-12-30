@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var askOpener = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
@@ -320,7 +321,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	t.Run("a version's own text is the stored bytes a person approved", func(t *testing.T) {
 		for _, document := range []approvedDocument{one, two} {
 			var stored string
-			if err := database.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
+			if err := database.QueryRow(ctx, `select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
 				t.Fatalf("read %s's version %d: %v", document.name, document.version, err)
 			}
 			var version struct {
@@ -834,4 +835,15 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 		t.Fatalf("run dispatch %s: %v", strings.Join(args, " "), err)
 	}
 	return run
+}
+
+func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {
+	t.Helper()
+	testwait.Until(t, "no server process to read live", func() (int, bool) {
+		var live int
+		if err := database.QueryRow(ctx, `select count(*) from server_processes where heartbeat_at > now() - interval '15 seconds'`).Scan(&live); err != nil {
+			t.Fatalf("read the live processes: %v", err)
+		}
+		return live, live == 0
+	})
 }

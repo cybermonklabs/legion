@@ -56,6 +56,7 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
         rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
         without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)
+        without_dist = (*PLUGIN_GROUPS, "worker", "worker_version", "legion_release", *rest)
 
         def wrong_index(files):
             name = "postgres-fixture.oci.tar"
@@ -63,6 +64,9 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             index = POSTGRES_INDEX.encode()
             self.assertIn(index, archive)
             return {name: archive.replace(index, index.replace(b"2", b"3"), 1)}
+
+        def wrong_nats_readback(run):
+            run.base["FIXTURE_NATS_READBACK_DIGEST"] = "sha256:" + "0" * 64
 
         for name, options, groups in (
             ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
@@ -76,11 +80,14 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
             ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
             ("claude-npm", dict(failures=["publish:claude"]), ("pi_envoy", "pi_legion", "pi_dispatch", "codex_npm", "worker", *LEGION_GROUPS, *rest)),
             ("pi-legion-names", dict(failures=["publish:pi_legion_names"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
-            ("worker-attest", dict(failures=["publish:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
+            ("worker-attest", dict(failures=["publish_worker:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
             ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
             ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
-            ("legion-attest", dict(failures=["publish:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
-            ("nats-digest", dict(plant={"nats-hub-oci": lambda _: {"nats-hub.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*without_infra, "nats", "postgres")),
+            ("legion-attest", dict(failures=["publish_worker:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
+            ("distribution-build", dict(failures=["dist_build"]), without_dist),
+            ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
+            ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
+            ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
             ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
             ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
             ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
@@ -90,6 +97,8 @@ class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, self.world(name), **options)
                 run.assert_published(*groups)
                 self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
+                if name == "nats-readback":
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "success")
                     self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "failure")

@@ -1,4 +1,5 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -24,7 +25,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -43,7 +44,7 @@ import { compositionDelivery, useBroadcastComposition } from "../agents/broadcas
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
-import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
+import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
   composeSendKey,
@@ -159,7 +160,9 @@ function outcomeWords(outcome: Outcome): string {
 }
 
 function attemptOutcome(
-  attempt: Pick<MessageDelivery | CommentDelivery, "error" | "state"> | undefined
+  attempt:
+    | Pick<MessageDelivery | CommentDelivery, "error" | "first_tried_at" | "state" | "stopped_at">
+    | undefined
 ): Outcome {
   if (attempt === undefined) return { kind: "on its way" };
   switch (deliveryOutcomeState(attempt.state)) {
@@ -168,7 +171,10 @@ function attemptOutcome(
     case "queued":
       return { kind: "stored" };
     case "failed":
-      return { error: attempt.error ?? "no reason was recorded", kind: "failed" };
+      return {
+        error: failedSendWords(attempt.error ?? "no reason was recorded", attempt),
+        kind: "failed",
+      };
     case "pending":
       return { kind: "on its way" };
   }
@@ -241,14 +247,13 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
-      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-      <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
+      <Button onClick={onDone} ref={doneRef} variant="primary">
         Done
-      </button>
+      </Button>
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
-            className={`text-sm ${textSecondaryOnSurface}`}
+            className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
             data-compose-outcome={sessionId}
             key={sessionId}
           >
@@ -711,15 +716,9 @@ export function ComposeDialog({
                 />
               ) : null}
               <div className="flex justify-end">
-                {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
-                <button
-                  aria-disabled={sending}
-                  className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
-                  onClick={closeOrAsk}
-                  type="button"
-                >
+                <Button onClick={closeOrAsk} pending={sending}>
                   Cancel
-                </button>
+                </Button>
               </div>
             </div>
           )}

@@ -116,6 +116,18 @@ func liveSessionEntry(
 	if entry, state := sessions.Lookup(sessionID); accept(state) {
 		return entry, state, nil
 	}
+	return readSessionEntry(ctx, clk, sessions, sessionID, bound, accept, read)
+}
+
+func readSessionEntry(
+	ctx context.Context,
+	clk clock.Timeouts,
+	sessions *session.SessionRegistry,
+	sessionID string,
+	bound time.Duration,
+	accept func(session.State) bool,
+	read func(context.Context, string) (session.SessionEntry, error),
+) (session.SessionEntry, session.State, error) {
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, bound)
 	defer cancel()
 	entry, err := read(readCtx, sessionID)
