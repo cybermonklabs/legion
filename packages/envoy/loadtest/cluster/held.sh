@@ -171,7 +171,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
+  parse "namespace run private-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then
@@ -183,6 +183,7 @@ cmd_snapshot() {
     note "snapshot: deleted ${OPT[delete]}"
     return
   fi
+  private_projects_check snapshot
   OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
@@ -323,10 +324,20 @@ held_wait() {
   done
 }
 
+held_words() {
+  local word last="" words=()
+  for word; do
+    [ "$last" != --private-projects ] || word="(not printed)"
+    words+=("$word")
+    last=$word
+  done
+  printf '%s\n' "${words[*]}"
+}
+
 held_command() {
   local repeat=$1 rc=0 why
   shift
-  note "HOLD: the command is: $*"
+  note "HOLD: the command is: $(held_words "$@")"
   case $1 in
     repeat)
       if [ -n "$repeat" ]; then HELD_NEXT=repeat; else note "HOLD: no step failed, so there is none to repeat"; fi
@@ -493,8 +504,18 @@ held_priorities_vacuum() {
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
 }
 
+held_copy_check() {
+  local copy_id
+  postgres_up
+  put_loadgen
+  copy_id=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .copy_id) ||
+    die "tenfold: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed, so no server was started"
+  reuse_check_complete "$copy_id" tenfold
+}
+
 held_copy_up() {
   local file=$RUN_DIR/tmp/held-copy.json
+  held_copy_check
   if [ "$(state '.copy_up == true and .window_open == null')" = true ] && [ -n "$(find_pod dispatch 2>/dev/null)" ]; then return 0; fi
   state_set 'del(.copy_up)'
   stop_copy
@@ -675,6 +696,7 @@ held_take_over() {
   ensure_daemons
   held_postgres_private
   put_loadgen
+  [ "$(state '.steps.copy.ended_at != null and .steps.copy.passed_over != true')" != true ] || held_copy_check
   [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
