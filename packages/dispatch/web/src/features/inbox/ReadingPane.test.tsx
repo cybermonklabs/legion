@@ -74,7 +74,7 @@ import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestRev
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { setAnswerDraft } from "./answer-drafts";
 import { SnoozeWrites } from "./ask-snooze-fixture";
-import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS } from "./column-limit";
+import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS, REFERENCE_NAMES_WAIT_MS } from "./column-limit";
 import {
   installInboxApiMocks,
   installInboxIssueAskReads,
@@ -793,6 +793,62 @@ test("a decision is drawn once, in its block, with its box in the pane's foot", 
     expect(pane.querySelector("[data-held-foot] [data-ask-answer-form]")).not.toBeNull();
     expect(block.querySelector("[data-ask-answer-form]")).toBeNull();
   } finally {
+    view.unmount();
+  }
+});
+
+const REFERRING_BLOCK = SHIP_IT_BLOCK.replace(
+  "Ship behind a flag?",
+  "Ship behind dispatch://CORE-2?"
+);
+
+test("a decision whose question names another item is drawn once that name is", async () => {
+  jest.useFakeTimers();
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawLiveAskBlocks(ROLLOUT_LEAD, REFERRING_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await tick(DOCUMENT_SETTLE_MS);
+    await drawnAt(runtime, "ship_it");
+    const block = hostedBlock("ship_it");
+    expect(within(block).queryByRole("radio", { name: "Ship" })).toBeNull();
+    expect(block.closest(".invisible")).not.toBeNull();
+
+    const words = block.querySelector("[data-proof-block-content] p");
+    if (words === null) throw new Error("the block draws no question");
+    words.innerHTML =
+      'Ship behind <span class="dispatch-reference-text">dispatch://CORE-2</span><a class="dispatch-reference">CORE-2</a>?';
+    await tick(1);
+    expect(within(block).getByRole("radio", { name: "Ship" })).toBeDefined();
+    expect(block.closest(".invisible")).toBeNull();
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+test("a decision whose question names an item that gets no name is drawn after a short wait", async () => {
+  jest.useFakeTimers();
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawLiveAskBlocks(ROLLOUT_LEAD, REFERRING_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await tick(DOCUMENT_SETTLE_MS);
+    await drawnAt(runtime, "ship_it");
+    const block = hostedBlock("ship_it");
+    await tick(REFERENCE_NAMES_WAIT_MS / 2);
+    expect(within(block).queryByRole("radio", { name: "Ship" })).toBeNull();
+    await tick(REFERENCE_NAMES_WAIT_MS / 2);
+    expect(within(block).getByRole("radio", { name: "Ship" })).toBeDefined();
+    expect(block.closest(".invisible")).toBeNull();
+  } finally {
+    realClock();
     view.unmount();
   }
 });

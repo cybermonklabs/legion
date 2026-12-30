@@ -1816,10 +1816,11 @@ const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   thread: ["card", "head", "kind", "foot", "reply"],
 };
 
-interface TextHold {
+interface ReadHold {
   readonly held: () => number;
   readonly hold: () => void;
   readonly release: () => void;
+  readonly what: string;
 }
 
 async function frames(page: Page, count: number): Promise<void> {
@@ -1837,29 +1838,29 @@ async function expectStill(
   item: Item,
   kind: Kind,
   numbers: Record<string, number>,
-  text?: TextHold
+  held?: ReadHold
 ): Promise<void> {
   for (const { height, width } of STILL_WIDTHS) {
     await page.setViewportSize({ height, width });
     for (const load of ["load", "reload"] as const) {
       const at = `${width} px, a ${kind} after a ${load}`;
-      const heldBefore = text?.held() ?? 0;
-      text?.hold();
-      if (load === "load") await openItem(page, item, "/", text === undefined);
+      const heldBefore = held?.held() ?? 0;
+      held?.hold();
+      if (load === "load") await openItem(page, item, "/", held === undefined);
       else {
         await page.reload();
         await expect(
           itemView(page).locator(item.card).filter({ visible: true }).first()
         ).toBeVisible();
       }
-      if (text !== undefined) {
+      if (held !== undefined) {
         await expect
-          .poll(() => text.held(), {
-            message: `${at}: the document's text is held while the card is drawn`,
+          .poll(() => held.held(), {
+            message: `${at}: ${held.what} is held while the card is drawn`,
           })
           .toBeGreaterThan(heldBefore);
         await frames(page, 3);
-        text.release();
+        held.release();
       }
       const drawn = await settledParts(page, at);
       for (const part of DRAWN_PARTS[kind]) {
@@ -1874,25 +1875,31 @@ async function expectStill(
 
 const DOCUMENT_TEXT = /^\/api\/v1\/artifacts\/[^/]+\/text$/u;
 
-async function holdDocumentText(page: Page): Promise<TextHold> {
+function readsItem(url: URL, key: string): boolean {
+  return url.searchParams.getAll("read").some((read) => read.includes(`/issues/${key}`));
+}
+
+async function holdRead(page: Page, what: string, reads: (url: URL) => boolean): Promise<ReadHold> {
   let gate = Promise.withResolvers<void>();
   gate.resolve();
   let held = 0;
-  await page.route(
-    (url) => DOCUMENT_TEXT.test(url.pathname),
-    async (route) => {
-      held += 1;
-      await gate.promise;
-      await route.continue().catch(() => undefined);
-    }
-  );
+  await page.route(reads, async (route) => {
+    held += 1;
+    await gate.promise;
+    await route.continue().catch(() => undefined);
+  });
   return {
     held: () => held,
     hold: () => {
       gate = Promise.withResolvers<void>();
     },
     release: () => gate.resolve(),
+    what,
   };
+}
+
+function holdDocumentText(page: Page): Promise<ReadHold> {
+  return holdRead(page, "the document's text", (url) => DOCUMENT_TEXT.test(url.pathname));
 }
 
 for (const kind of KINDS) {
@@ -1911,3 +1918,24 @@ for (const kind of KINDS) {
     }
   });
 }
+
+// SLOW(>=2s): five issues seeded, then a decision opened and reloaded at three widths, each held until nothing is redrawn for a second.
+test("nothing a decision's card draws moves when the names in its question land after its text, at 1440, 1024 and 390 px", async ({
+  page,
+}, testInfo: TestInfo) => {
+  await seedItems();
+  const named = [1, 2, 3, 4].map((number) => `dispatch://${PROJECT}-${number}`).join(", ");
+  const decision = await seedSurface("decision block", {
+    question: `Which of these moves first: ${named}, and does it wait for ${named}?`,
+    title: "Lease order",
+  });
+  await watchParts(page, { ...CARD_PARTS, question: QUESTION_WORDS });
+  const names = await holdRead(page, "the names' read", (url) => readsItem(url, `${PROJECT}-3`));
+  const numbers: Record<string, number> = {};
+  try {
+    const item = { card: `[data-ask-card="${decision.askId}"]`, row: decision.askId };
+    await expectStill(page, item, "decision", numbers, names);
+  } finally {
+    await recordNumbers(testInfo, numbers, "names");
+  }
+});

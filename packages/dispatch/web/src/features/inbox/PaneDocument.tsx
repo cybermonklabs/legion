@@ -41,10 +41,12 @@ import {
   stuckHeadRoom,
 } from "../doc/scroll-block";
 import type { AskBlockSlots } from "../doc/typed-block-drawing";
-import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS } from "./column-limit";
+import { useProjectKeys } from "../refs/project-keys";
+import { DOCUMENT_SETTLE_MS, HOSTED_BLOCK_WAIT_MS, REFERENCE_NAMES_WAIT_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
+import { holdsUnnamedReference } from "./unnamed-references";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -260,7 +262,10 @@ function useDocumentAtBlock({
   const [filled, setFilled] = useState<{ blockId: string; slots: AskBlockSlots } | undefined>(
     undefined
   );
-  const slots = filled?.blockId === blockId ? filled.slots : undefined;
+  const given = filled?.blockId === blockId ? filled.slots : undefined;
+  const [namedAt, setNamedAt] = useState<string | undefined>(undefined);
+  const slots = namedAt === visit ? given : undefined;
+  const projects = useProjectKeys();
   const drawn = useRef(false);
   const placement = useRef<Placement | undefined>(undefined);
   const placeNow = useRef<(() => void) | undefined>(undefined);
@@ -317,8 +322,7 @@ function useDocumentAtBlock({
       hosted
         ? {
             blockId,
-            onSlots: (given) =>
-              setFilled(given === undefined ? undefined : { blockId, slots: given }),
+            onSlots: (slots) => setFilled(slots === undefined ? undefined : { blockId, slots }),
             onUndrawn: () => setUndrawnAt(visit),
           }
         : undefined,
@@ -390,6 +394,26 @@ function useDocumentAtBlock({
       resizing.disconnect();
     };
   }, [blockId, hosted, markId, showsDocument, visit]);
+
+  useLayoutEffect(() => {
+    const root = content.current;
+    const block = root === null ? null : hostedElement(root, blockId);
+    if (given === undefined || namedAt === visit || root === null || block === null) return;
+    const named = () => setNamedAt(visit);
+    const read = () => {
+      const headingId = sectionHeadingId(root, blockId);
+      const heading = headingId === undefined ? null : blockElement(root, headingId);
+      if (!holdsUnnamedReference(heading ?? block, block, projects)) named();
+    };
+    read();
+    const naming = new MutationObserver(read);
+    naming.observe(root, { attributes: true, childList: true, subtree: true });
+    const limit = window.setTimeout(named, REFERENCE_NAMES_WAIT_MS);
+    return () => {
+      naming.disconnect();
+      window.clearTimeout(limit);
+    };
+  }, [blockId, given, namedAt, projects, visit]);
 
   useLayoutEffect(() => {
     drawn.current = slots !== undefined;
