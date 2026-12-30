@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A person no longer gets the same push notification twice because another Dispatch process took over the sending while the first process was late.
+    A late process could forget an ask that had just come back from a snooze, and the ask was then announced again. A process that waited for the first one to finish a send could repeat that send, or try again at once after the push service had refused it for the moment.
+    A person who turns on notifications as a snooze ends no longer gets one for that ask, which already waited then.
+time: 2026-12-30T01:45:00Z
+custom:
+    Issue: INFRA-7369
