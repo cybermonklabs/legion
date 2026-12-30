@@ -42,6 +42,15 @@ const (
 // are answered it holds four of a server's five workers at most. Reads by number of registrations can come on top.
 const expiryPositionReadsAtOnce = 4
 
+// Three losses are not told, each of a message that the listener or the socket withheld.
+// In the first two, its relay still stands, and the message has not reached that relay again when the listener asks: a
+// running session's next judgement owes the message once that relay waits for it again.
+// In the first, the acknowledgement was lost after `Ack()` returned no error.
+// In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the
+// message.
+// In the third, the withholding's own write landed, since it comes before the acknowledgement (`settleWithheld`), the
+// acknowledgement failed, the session was then handed the message, and its relay ended before any judgement: nothing
+// puts the message back on the record.
 func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
