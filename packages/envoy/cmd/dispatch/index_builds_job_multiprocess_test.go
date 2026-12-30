@@ -13,7 +13,7 @@ import (
 
 const giveWayLine = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
 
-// c-index-builds part (1). On a database migrated up to the marked build of ib_things_kind on
+// On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot
 // (holdOlderSnapshot), migrate at bound 1 records the build as owed and exits 0 within 10 s of its
 // start; a step-on server of the same settings then answers ready on /readyz while its job's build
@@ -38,7 +38,8 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 	requireNotValid(t, rig.database, "ib_things_kind", "while the server's job builds it behind H")
 }
 
-// c-index-builds part (2). With part (1)'s build in progress in a job process's backend, behind H,
+// With the owed build of ib_things_kind in progress in a job process's backend, behind H, a session
+// of the test's own that holds an older snapshot (holdOlderSnapshot),
 // migrate applies a transactional migration that takes ACCESS EXCLUSIVE on ib_things, adding a
 // column. Once the job builds the index again, a second migrate applies a marked concurrent drop of
 // ib_things_other, an index of the same table that no marked build declares. Each run is one
@@ -81,7 +82,8 @@ func TestIndexBuildTheBuildGivesWayToTheMigrationsThatWaitForIt(t *testing.T) {
 	}
 }
 
-// c-index-builds part (3). With part (1)'s build in progress in P1's backend, behind H, migrate
+// With the owed build of ib_things_kind in progress in the backend of P1, a job process, behind H, a
+// session of the test's own that holds an older snapshot (holdOlderSnapshot), migrate
 // applies a migration of another table and one that inserts rows into ib_things, neither of which
 // waits for the build's lock; P1 is stopped with SIGTERM, and P2, started after it, finds the
 // job's key held by the build's backend, which outlived P1. Throughout, that backend's build is
@@ -121,7 +123,7 @@ func TestIndexBuildGoesOnAcrossMigrationsThatDoNotBlockItAndAProcessRestart(t *t
 	}
 }
 
-// c-index-builds part (4). A marked unique build of ib_dupes_k over ib_dupes, two rows sharing its
+// A marked unique build of ib_dupes_k over ib_dupes, two rows sharing its
 // key, recorded owed at bound 1, fails in the job's first round: the process writes the failed
 // line once, with the index and SQLSTATE 23505, and leaves no index of the name. Each later round
 // takes the index alone and builds nothing: the test counts five of them by the round's line for
@@ -180,7 +182,7 @@ func awaitFiveWaitingRounds(t *testing.T, process *dispatchProcess, after int, w
 	})
 }
 
-// c-index-builds part (4), the builds a later migration broke. At bound 1, the marked builds of
+// At bound 1, the marked builds of
 // ib_col_k on ib_col_t (k), ib_drop_k on ib_drop_t (k) and ib_move_k on ib_move_t (k), tables of
 // rows, are recorded owed, and later migrations drop ib_col_t's column k, drop ib_drop_t and rename
 // ib_move_t: the owed set keeps all three, whatever stands. A job process writes the failed line of
@@ -244,7 +246,7 @@ insert into ib_hold_t select generate_series(1, 10);
 	}
 }
 
-// c-index-builds part (6), at B. At the store's own bound, with H holding an older snapshot and the
+// At the store's own bound, with H holding an older snapshot and the
 // small-build budget shortened to B (stalledSmallBuildsBudget) by its setting, one migrate run of
 // three marked builds of small tables spends the run's one budget on the first build, which waits
 // for H, and records all three as owed: it exits 0 at least B and at most 2B after its start, none
@@ -282,7 +284,7 @@ insert into ib_small_c select generate_series(1, 10);
 	}
 }
 
-// c-index-builds part (6), its last step, at B. At the store's own bound, with no transaction held
+// At the store's own bound, with no transaction held
 // and the small-build budget shortened to B (stalledSmallBuildsBudget), one migrate run that makes
 // ib_small_d, a small table of rows, and its marked build of ib_small_d_k leaves the index valid
 // when it exits: a build that waits for nothing is built in the step.
@@ -297,11 +299,11 @@ func TestIndexBuildASmallBuildWithNoTransactionHeldIsBuiltInTheStep(t *testing.T
 	}
 }
 
-// c-index-builds part (6), at the default budget. On a database of its own, with H holding an older
+// On a database of its own, with H holding an older
 // snapshot from before the build and the budget's setting unset, one migrate run makes ib_dflt, a
 // small table of rows, and its marked build of ib_dflt_k, which waits for H: the run spends the
 // default budget on it and records it as owed, exiting 0 at least 30 s and at most 40 s after its
-// start, with the index not valid. The bounds are the check's numbers rather than
+// start, with the index not valid. The bounds are numbers of their own rather than
 // store.SmallIndexBuildBudget, so a default under 30 s or over 40 s fails, and a run with no budget
 // waits for H until the test gives up.
 //
@@ -319,8 +321,8 @@ func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
 	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
 }
 
-// c-index-boot. A server whose migrate step is off starts at bound 1 on a database migrated up to
-// part (1)'s marked build of ib_things_kind, with H holding an older snapshot from before its start:
+// A server whose migrate step is off starts at bound 1 on a database migrated up to
+// the marked build of ib_things_kind, with H holding an older snapshot from before its start:
 // its boot records the build as owed and it answers ready on /readyz within 10 s of its start, the
 // version recorded and the index not valid; once H ends, its job builds the index, valid.
 //
