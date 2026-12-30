@@ -1091,6 +1091,23 @@ What each part is for:
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
+  Use a daemon and worker image from the same release for `model_key_command`.
+  Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+  `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
+  Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
+
+  ```sh
+  kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
+    -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
+  kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
+  kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
+  kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
+  ```
+
+  Compare each `roles` container's actual image digest to the matching worker release for its platform.
+  In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
+  The Claude plugin's contract and build commit must match that release.
+  Enable the helper after the affected pods pass these checks.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds
   your own variables for every agent, and `OTEL_RESOURCE_ATTRIBUTES` is composed rather than
   refused.
