@@ -723,15 +723,7 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
-	authCtx, cancelAuth := clock.WithShownTimeout(cfg.clk(), context.Background(), listenerSendRequestBudget)
-	allowed, authErr := cfg.recipientAllows(authCtx, sessionID, item)
-	cancelAuth()
-	if authErr != nil || !allowed {
-		reason := roleRecipientWithheld
-		if authErr != nil {
-			reason = roleRecipientUnread
-			logRecipientUnread(cfg, role, sessionID, item, authErr)
-		}
+	if reason, withheld := holderWithheld(cfg, role, sessionID, item); withheld {
 		if !keepRoleLaneMessage(cfg, role, item, origin, reason, sessionID) {
 			applyDeliveryOutcome(cfg, item, deliveryOutcome{
 				sessionID:    sessionID,

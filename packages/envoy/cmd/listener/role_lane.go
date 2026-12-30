@@ -101,17 +101,9 @@ func (f *roleForwarder) publish(sessionID string) {
 			}
 			forward = refreshed
 		}
-		authCtx, cancelAuth := clock.WithShownTimeout(f.cfg.clk(), context.Background(), listenerSendRequestBudget)
-		allowed, authErr := f.cfg.recipientAllows(authCtx, forward.sessionID, forward.item)
-		cancelAuth()
-		if authErr != nil || !allowed {
+		role, _ := roleframe.RoleOfTopic(forward.item.Topic)
+		if reason, withheld := holderWithheld(f.cfg, role, forward.sessionID, forward.item); withheld {
 			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
-			role, _ := roleframe.RoleOfTopic(forward.item.Topic)
-			reason := roleRecipientWithheld
-			if authErr != nil {
-				reason = roleRecipientUnread
-				logRecipientUnread(f.cfg, role, forward.sessionID, forward.item, authErr)
-			}
 			if !keepRoleLaneMessage(f.cfg, role, forward.item, forward.origin, reason, forward.sessionID) {
 				f.finish(forward, fmt.Errorf("the role message was not forwarded (%s), and its kept copy did not store", reason))
 			} else {
@@ -136,6 +128,17 @@ func (f *roleForwarder) publish(sessionID string) {
 			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
 		}()
 	}
+}
+
+func holderWithheld(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope) (reason roleKeepReason, withheld bool) {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), listenerSendRequestBudget)
+	defer cancel()
+	allowed, err := cfg.recipientAllows(ctx, holder, item)
+	if err != nil {
+		logRecipientUnread(cfg, role, holder, item, err)
+		return roleRecipientUnread, true
+	}
+	return roleRecipientWithheld, !allowed
 }
 
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {
