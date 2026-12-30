@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -192,7 +193,8 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	forged := storeMessage(contracts.AgentSubject(project, holder), logTextMessage(followed))
 	doubled := id.New()
 	lane(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + held, Data: logTextUnreadableAs(doubled, contracts.RoleTopicPrefix+held, `"Payload":"`+logTextWords+`"`)})
-	awaitLines(forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "topic": forged.Topic}, 2)
+	awaitLines(forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "topic": forged.Topic}, 1)
+	awaitLines("listener withheld a frame from a session", map[string]any{"session_id": holder, "reason": copyrules.ForgedTopic}, 1)
 	awaitLines(forgedTopicRefusedLine, map[string]any{"event_id": doubled, "topic": contracts.RoleTopicPrefix + held}, 1)
 
 	publish := func(body map[string]any) *httptest.ResponseRecorder {
