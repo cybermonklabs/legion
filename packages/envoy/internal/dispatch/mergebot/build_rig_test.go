@@ -376,6 +376,8 @@ type fakeWatchStream struct {
 	expiresBefore int
 	openErrors    []error
 	replayBlock   chan struct{}
+	hold          chan struct{}
+	holdAt        int
 }
 
 type fakeWatch struct {
@@ -501,6 +503,18 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 				return ctx.Err()
 			case <-changed:
 			}
+			continue
+		}
+		if hold := s.hold; hold != nil && cursor == s.holdAt {
+			w.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-hold:
+			}
+			w.mu.Lock()
+			s.hold = nil
+			w.mu.Unlock()
 			continue
 		}
 		e := s.events[cursor]
