@@ -33,7 +33,6 @@ import {
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
-import { useDrawn } from "../../hooks/useDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import { dangerText, textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -45,7 +44,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
@@ -299,7 +298,7 @@ export function useDraftUploadWithCounter<Draft = void>({
   const queryClient = useQueryClient();
   const retried = useRef<File | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const drawn = useDrawn();
+  const drawn = useDrawn(true);
   const upload = useKeyedWrite<
     UploadResult,
     {
@@ -314,7 +313,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     write: ({ base, file, owner, uploadSource }, bounds) =>
       uploadFile(owner, file, { base, uploadSource }, bounds),
     file: ({ file }) => file,
-    inline: () => drawn.current,
+    inline: () => drawn.current === true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
@@ -506,13 +505,13 @@ export function useArtifactUpload(
   const [pressed, setPressed] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const pressGuard = useSubmitGuard();
-  const drawn = useDrawn();
+  const drawn = useDrawn(true);
   const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: UPLOAD_METHOD,
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
     file: ({ file }) => file,
-    inline: () => drawn.current,
+    inline: () => drawn.current === true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSettled: (_landed, _error, { file }) => {
       setPressed((current) => (current === file ? null : current));

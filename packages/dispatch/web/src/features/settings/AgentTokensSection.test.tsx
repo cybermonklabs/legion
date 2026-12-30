@@ -23,6 +23,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -1717,6 +1718,40 @@ test.each([
     }
   }
 );
+
+test("a mint in doubt that Dispatch then refused keeps the doubt and the refusal once the form shows something else", async () => {
+  const user = userEvent.setup();
+  const refusal = leftOpenBy(refusedBeforeKey(), "under-key");
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(refusal);
+  const restore = renderSection();
+  try {
+    await openNewToken(user);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    await pressNewToken(user, "reviewer");
+    const alert = await screen.findByRole("alert");
+    const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", { method: "POST", stopped: refusal })
+    );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await writeLabel(user, " two");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", {
+        anew: "Create token sends what the form shows now.",
+        stopped: refusal,
+      })
+    );
+  } finally {
+    restore();
+    create.mockRestore();
+  }
+});
 
 test("a pending caller read holds the mint until the dialog draws the returned scopes", async () => {
   const user = userEvent.setup();
