@@ -1031,6 +1031,13 @@ func TestConfigCheckNamesBesideARefusedSettingWhatItsRepairLeavesRefused(t *test
 			still:  []string{former + ": conflict"},
 		},
 		{
+			name:   "a server URL and a NATS address that are none beside a broken envoy.json",
+			set:    map[string]string{userConfig: userEnvoyJSON(t, "{"), server: refusedServer, "NATS_URLS": " "},
+			repair: map[string]string{userConfig: userEnvoyJSON(t, "{}")},
+			hiding: userConfig + ": invalid",
+			still:  []string{server + ": invalid", "NATS_URLS: invalid"},
+		},
+		{
 			name:   "a former host that is a served one beside a refused server URL",
 			set:    map[string]string{server: refusedServer, served: "https://a.example", former: "https://a.example:8443"},
 			repair: map[string]string{server: "https://dispatch.example"},

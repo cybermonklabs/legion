@@ -226,6 +226,9 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	var dropped []string
 	var options config.LoadOptions
 	lookup := func(name string) (string, bool) {
+		if name == "XDG_CONFIG_HOME" && options.CWD != "" {
+			return os.DevNull, true
+		}
 		if slices.Contains(dropped, name) {
 			return "", false
 		}
@@ -243,7 +246,6 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 				return nil
 			}
 			options = config.LoadOptions{CWD: os.DevNull, HomeDir: os.DevNull}
-			dropped = append(dropped, "XDG_CONFIG_HOME")
 			continue
 		}
 		problems.invalid(name, err)
