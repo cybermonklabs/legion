@@ -1436,4 +1436,9 @@ RUN --network=none \
     --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
     bash /tmp/gh-routing_test.sh
 USER 1000:1000
+COPY --chmod=0644 packages/daemon/docker/fonts/local.conf /etc/fonts/local.conf
+RUN --network=none \
+    --mount=type=tmpfs,target=/tmp/fontconfig-cache \
+    --mount=type=bind,source=packages/daemon/docker/fonts/check.sh,target=/tmp/fonts-check.sh \
+    XDG_CACHE_HOME=/tmp/fontconfig-cache sh /tmp/fonts-check.sh
 ENTRYPOINT ["legion"]

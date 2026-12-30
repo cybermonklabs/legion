@@ -1,0 +1,16 @@
+# nats-hub-link-another-files-hash-taken: CloseHub and LinkOldHub take a file whose entry is another file's hash, which the way back cannot restore.
+# package: ./natslayout/
+# must fail: TestAHubFileUnderAnotherFilesHashIsRefused/new_hub,_render
+# must fail: TestAHubFileUnderAnotherFilesHashIsRefused/old_hub,_authorization-callout.golden
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -248,9 +248,6 @@
+ 	if !h.namesItself() {
+ 		return nil
+ 	}
+-	if _, err := FileEntryOf([]byte(h.text)); err != nil {
+-		return fmt.Errorf("%w; render the file again, then repeat the command", err)
+-	}
+ 	return nil
+ }
+ 

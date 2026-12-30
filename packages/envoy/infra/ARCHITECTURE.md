@@ -53,6 +53,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
   It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
+  A file that holds the link between two hubs is refused by that name, and no reader takes the link out first, because it would then pass a file that it has not judged whole.
 
 - The `hubLink` input of `gcp:ClusteredNatsHub` is one side of the link over which the stores move from an old hub to a new one.
   The new hub's `auth.conf` is then `natslayout.CloseHub` of the render without the input, so one place writes the link's text and `OpenHub` gives that render back.
