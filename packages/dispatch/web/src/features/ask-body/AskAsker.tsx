@@ -64,7 +64,7 @@ export function AskAsker({
           )}
           {tmuxTarget === undefined ? null : (
             <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
-              {tmuxTarget}
+              <code className="font-mono">{tmuxTarget}</code>
             </CopyButton>
           )}
         </div>
