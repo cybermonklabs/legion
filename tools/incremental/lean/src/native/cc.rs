@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 type Res<T> = std::result::Result<T, String>;
@@ -34,6 +34,8 @@ type Res<T> = std::result::Result<T, String>;
 /// What was found of the tools, each thing once.
 #[derive(Default)]
 struct Found {
+    /// The tools of the project that Lake loaded, and its toolchain, where this was begun for them ([`loaded`]).
+    of: OnceLock<(Tools, PathBuf)>,
     /// By what was asked.
     memo: Mutex<HashMap<String, Res<String>>>,
     /// The questions of other modules, each with how its answer is found.
@@ -61,6 +63,16 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn now() -> Arc<Found> {
     locked(&NOW).clone()
+}
+
+/// What this run goes by where it asks with these tools. A run that began with a guess asks with those of the guess until it
+/// compares the two, also after the load. They can be others than Lake loaded, and then what they are is not for who starts over.
+fn now_with(tools: &Tools, sysroot: &Path) -> Arc<Found> {
+    let now = now();
+    if now.of.get().is_none_or(|(of, at)| of == tools && at == sysroot) {
+        return now;
+    }
+    locked(&BEFORE).as_ref().map(|(before, _)| before.clone()).unwrap_or_default()
 }
 
 fn here() -> Arc<Found> {
@@ -98,7 +110,7 @@ fn asked(
     sysroot: &Path,
     find: impl Fn(&Tools, &Path) -> Res<String> + Send + Sync + 'static,
 ) -> Res<String> {
-    let now = now();
+    let now = now_with(tools, sysroot);
     let find = locked(&now.asked).entry(key.clone()).or_insert_with(|| Arc::new(find)).clone();
     HERE.set(now);
     memo(key, || find(tools, sysroot))
@@ -127,7 +139,7 @@ static BEFORE: Mutex<Option<(Arc<Found>, JoinHandle<()>)>> = Mutex::new(None);
 /// Lake has loaded the project, which has these tools. What is asked from now on is found from nothing, as in a run that begins
 /// now, and so is what was asked before, beside the rest of the run.
 pub(super) fn loaded(tools: &Tools, sysroot: &Path) {
-    let anew = Arc::<Found>::default();
+    let anew = Arc::new(Found { of: (tools.clone(), sysroot.to_path_buf()).into(), ..Found::default() });
     let before = std::mem::replace(&mut *locked(&NOW), anew.clone());
     if locked(&before.asked).is_empty() {
         return;

@@ -103,6 +103,10 @@ fn lakeside() {
             println!("{}", fs::read_to_string("project.json").unwrap().trim());
             continue;
         };
+        // This comes only once `leanplug` has the project.
+        if let Ok(file) = std::env::var("LOADED") {
+            fs::write(file, "").unwrap();
+        }
         let header = |source: &Value| {
             let text = fs::read_to_string(source.as_str().unwrap()).unwrap();
             let imports: Vec<Value> = imports(&text).iter().map(|module| json!({"module": module})).collect();
@@ -199,7 +203,16 @@ fn named_by(variable: &str) -> Vec<String> {
 /// would run, and `-E` for where it looks for headers and what it defines. The programs are this one, with each directory of
 /// `LIBRARY_PATH` that is there for a link, and the assembler that is there in a directory of `-B`. What it looks for and does
 /// not find it does not say, but for a directory of headers.
+///
+/// Where `WAITS_FOR` names a file, it answers only once that is there.
 fn cc(args: &[String]) {
+    if let Some(file) = std::env::var_os("WAITS_FOR") {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !Path::new(&file).exists() {
+            assert!(std::time::Instant::now() < until, "nobody makes {}", file.display());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("a program that stands in for a C compiler 1.0");
         return;

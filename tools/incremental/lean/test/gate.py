@@ -58,6 +58,7 @@ TESTS = {
         ("lean", "cost", WHILE + "an_assembler_that_comes"),
         ("lean", "cost", WHILE + "a_library_that_comes"),
     ],
+    "guessed-asked": [("lean", "cost", WHILE + "other_tools_while_it_asks_what_they_are")],
     "guessed-toolchain": [
         ("lean", "cost", WHILE + "the_toolchain_before_it_decides"),
         ("lean", "cost", WHILE + "the_toolchain_after_it_decided"),
