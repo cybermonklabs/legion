@@ -93,9 +93,20 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			}
 		}
 	}
-	attempt, err := deliveryAttemptOf(ctx, q, deliveryAttemptSelect, message.ID, input.Attempt)
+	attempt, storedEpoch, err := deliveryAttemptOf(ctx, q, deliveryAttemptSelect, message.ID, input.Attempt)
 	if err != nil {
 		return nil, err
+	}
+	target := core.MessageTarget(message.Target)
+	if attemptIsFor(attempt.SessionID, actor.ID) {
+		superseded, err := s.checkRole(ctx, q, target, storedEpoch)
+		if err != nil {
+			return nil, err
+		}
+		if superseded != "" {
+			return core.RuleAtCallOf(apicode.RoleHolderSuperseded,
+				"another session has held "+target+" and acted for it since this session did, and only Envoy's role service says whether this one holds it again"), nil
+		}
 	}
 	intentNamesActor, err := pendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
 	if err != nil {
@@ -105,7 +116,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 		return core.RuleAtCallOf(apicode.ReplyForbidden,
 			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}
-	if err := replierRefusal(attempt, actor, roleHolderReply{}, core.MessageTarget(message.Target), intentNamesActor); err != nil {
+	if err := replierRefusal(attempt, actor, roleHolderReply{}, target, intentNamesActor); err != nil {
 		return nil, err
 	}
 	if intentNamesActor {

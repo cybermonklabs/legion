@@ -81,8 +81,8 @@ func TestARoleServiceRefusalWritesNoCommentWhileALaterReleaseSendsANewerAttempt(
 				attempt := `insert into comment_deliveries (comment_id, target, attempt, delivery, state)
 					values ($1, $2, 2, 'steer', 'pending')`
 				if kind == listenerwire.DispatchPostMessage {
-					attempt = `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-						values ($1, 2, 'steer', 's-release1-holder', 'pending')`
+					attempt = `insert into message_deliveries (message_id, attempt, delivery, session_id, holder_epoch, state)
+						values ($1, 2, 'steer', 's-release1-holder', 1, 'pending')`
 				}
 				target := "role:" + servedRole
 				args := []any{post.ID, target}

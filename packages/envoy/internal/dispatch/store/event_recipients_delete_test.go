@@ -29,7 +29,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 	before := now.Add(-25 * time.Hour)
-	old, inside := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	old, between, inside := now.Add(-RoleRecipientRetention-time.Hour), now.Add(-RoleRecipientRetention+time.Hour), now.Add(-time.Hour)
 	const person, agent = `{"kind":"user","id":"alice"}`, `{"kind":"session","id":"session-writer"}`
 	ids := map[int64]string{}
 	event := func(name, actor string, createdAt time.Time, publishedAt *time.Time) int64 {
@@ -47,6 +47,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	const (
 		personsOld  = "a person's event published before the window"
 		agentsOld   = "an agent's event published before the window"
+		notYetOver  = "an agent's event published before the window, and inside the retention of a role's row"
+		keptAgain   = "an agent's event published before the window, and kept again for the role since"
 		unpublished = "an agent's event still unpublished, created before the window"
 		recent      = "an agent's event published inside the window"
 		late        = "an agent's event created before the window and published inside it"
@@ -55,8 +57,10 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	events := map[string]int64{
 		personsOld:  event(personsOld, person, old, soon(old)),
 		agentsOld:   event(agentsOld, agent, old, soon(old)),
+		keptAgain:   event(keptAgain, agent, old, soon(old)),
 		unpublished: event(unpublished, agent, old, nil),
 		late:        event(late, agent, old, &inside),
+		notYetOver:  event(notYetOver, agent, between, soon(between)),
 		recent:      event(recent, agent, inside, soon(inside)),
 	}
 	written := []deletionRow{
@@ -64,6 +68,11 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		{personsOld, "session", "session-reader"},
 		{agentsOld, "role", "reviewer"},
 		{agentsOld, "session", "session-reader"},
+		{notYetOver, "role", "reviewer"},
+		{notYetOver, "session", "session-reader"},
+		{keptAgain, "role", "reviewer"},
+		{keptAgain, "role", "planner"},
+		{keptAgain, "session", "session-reader"},
 		{late, "role", "reviewer"},
 		{late, "session", "session-reader"},
 		{unpublished, "role", "reviewer"},
@@ -86,10 +95,20 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 	}
 
-	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return true }); err != nil || deleted != 0 {
+	for role, settled := range map[string]time.Time{"reviewer": inside, "planner": old} {
+		if _, err := store.Pool.Exec(ctx, `
+			insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			values ($1, $2, 1, 1, 'a-key', $3, $3, $3, 'kept')
+		`, events[keptAgain], role, settled); err != nil {
+			t.Fatalf("write when the event was last kept again for %s: %v", role, err)
+		}
+	}
+
+	rolesBefore := now.Add(-RoleRecipientRetention)
+	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, rolesBefore, func() bool { return true }); err != nil || deleted != 0 {
 		t.Fatalf("a pass stopped before its first statement deleted %d rows and answered %v; want none and no error", deleted, err)
 	}
-	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return false })
+	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, rolesBefore, func() bool { return false })
 	if err != nil {
 		t.Fatalf("run the deletion pass for the events created before %s: %v", before, err)
 	}
@@ -97,6 +116,8 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 
 	want := map[deletionRow]bool{
 		{personsOld, "session", "session-reader"}:  true,
+		{notYetOver, "role", "reviewer"}:           true,
+		{keptAgain, "role", "reviewer"}:            true,
 		{late, "role", "reviewer"}:                 true,
 		{unpublished, "role", "reviewer"}:          true,
 		{unpublished, "session", "session-reader"}: true,

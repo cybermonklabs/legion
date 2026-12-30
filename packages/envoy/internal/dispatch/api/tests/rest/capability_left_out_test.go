@@ -3,18 +3,26 @@
 package rest_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolefence"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -128,20 +136,25 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	})
 }
 
+func messageReplyStep(t *testing.T, rig testserver.CapabilityRig, message string, members map[string]any) api.PlannedStepForTest {
+	t.Helper()
+	const pattern = "/api/v2/messages/{id}/replies"
+	body, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+		Route: api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern),
+		Path:  strings.ReplaceAll(pattern, "{id}", message), Values: core.StepPathForTest{"id": message}, Body: body,
+	})
+}
+
 func TestTheCheckOfAReplyRefusesTheWordsOfAReplacedAttemptAsItsCallDoes(t *testing.T) {
 	fixture := fillCapabilityMatrixAlone(t, "messages")
 	t.Parallel()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
-	const pattern = "/api/v2/messages/{id}/replies"
-	message := matrixMessageID(matrixTargetedIssueMessage)
-	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPost, pattern)
 	step := func(t *testing.T, words string) api.PlannedStepForTest {
-		body, err := json.Marshal(map[string]any{"attempt": 1, "error": words})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: strings.ReplaceAll(pattern, "{id}", message),
-			Values: core.StepPathForTest{"id": message}, Body: body})
+		return messageReplyStep(t, rig, matrixMessageID(matrixTargetedIssueMessage), map[string]any{"attempt": 1, "error": words})
 	}
 	for _, words := range sessionanswers.MessageReplacedErrors {
 		t.Run(words, func(t *testing.T) {
@@ -161,6 +174,95 @@ func TestTheCheckOfAReplyRefusesTheWordsOfAReplacedAttemptAsItsCallDoes(t *testi
 			t.Errorf("the check answered %+v, want no denial", advice)
 		}
 	})
+}
+
+type heldRoles struct {
+	holders map[string]envoy.RoleHolder
+	asked   atomic.Int64
+}
+
+func (held *heldRoles) Holder(_ context.Context, role string) (envoy.RoleHolder, error) {
+	held.asked.Add(1)
+	return held.holders[role], nil
+}
+
+func (held *heldRoles) Holders(context.Context) ([]envoy.HeldRole, error) {
+	held.asked.Add(1)
+	return nil, nil
+}
+
+func TestTheCheckOfAReplyForARoleLeavesItsHolderToTheCall(t *testing.T) {
+	t.Parallel()
+	const own, other = apitest.BrokerTestSession, "ses_other_holder"
+	holds := func(session string, epoch uint64) envoy.RoleHolder {
+		return envoy.RoleHolder{SessionID: session, State: envoy.StateLive, Epoch: epoch}
+	}
+	rows := []struct {
+		name           string
+		attemptSession string
+		attemptEpoch   uint64
+		actedEpoch     uint64
+		kept           bool
+		now            envoy.RoleHolder
+		verdict        string
+		code           string
+		callStatus     int
+	}{
+		{name: "its own attempt, and no later holder has acted", attemptSession: own, attemptEpoch: 5, actedEpoch: 5, now: holds(own, 5),
+			verdict: "allowed", callStatus: http.StatusCreated},
+		{name: "its own attempt, and the session holds the role again", attemptSession: own, attemptEpoch: 5, actedEpoch: 6, now: holds(own, 7),
+			verdict: "at-call", code: "ROLE_HOLDER_SUPERSEDED", callStatus: http.StatusCreated},
+		{name: "its own attempt, and another session holds the role", attemptSession: own, attemptEpoch: 5, actedEpoch: 6, now: holds(other, 6),
+			verdict: "at-call", code: "ROLE_HOLDER_SUPERSEDED", callStatus: http.StatusConflict},
+		{name: "another session's attempt", attemptSession: other, attemptEpoch: 5, actedEpoch: 5, now: holds(own, 6),
+			verdict: "at-call", code: "REPLY_FORBIDDEN", callStatus: http.StatusCreated},
+		{name: "an attempt kept for nobody", kept: true, now: holds(own, 6),
+			verdict: "at-call", code: "REPLY_FORBIDDEN", callStatus: http.StatusCreated},
+	}
+	roleOf := func(index int) string { return fmt.Sprintf("check-%d", index+1) }
+	held := &heldRoles{holders: map[string]envoy.RoleHolder{}}
+	for index, row := range rows {
+		held.holders[roleOf(index)] = row.now
+	}
+	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, RoleHolders: held})
+	class := rig.Class(t, "person-broker")
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			role, message := roleOf(index), apitest.ChosenID("e55a6e01", index+1)
+			state := model.DeliveryStateSent
+			if row.kept {
+				state = model.DeliveryStateQueued
+			}
+			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+				apitest.SeedExec(t, twin.Database, "a message for the role", `insert into messages (id, issue_key, author, body, target)
+					values ($1::uuid, $2, $3::jsonb, 'Is the build green?', $4)`,
+					message, apitest.CapabilityTitled, apitest.IdPrefixAuthor, "role:"+role)
+				apitest.SeedExec(t, twin.Database, "its first attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, holder_epoch, requested_by)
+					values ($1::uuid, 1, 'steer', $2, $3, nullif($4::bigint, 0), $5::jsonb)`,
+					message, row.attemptSession, state, row.attemptEpoch, apitest.IdPrefixAuthor)
+				if row.actedEpoch != 0 {
+					if err := pgx.BeginFunc(t.Context(), twin.Database.Pool, func(tx pgx.Tx) error {
+						return rolefence.Raise(t.Context(), tx, role, row.actedEpoch)
+					}); err != nil {
+						t.Fatalf("let epoch %d act for the role: %v", row.actedEpoch, err)
+					}
+				}
+			}
+
+			reply := messageReplyStep(t, rig, message, map[string]any{"attempt": 1, "body": "It is."})
+			before := held.asked.Load()
+			advice := testserver.DirectStepAdvice(t, rig.Check, class, reply).Step
+			if asked := held.asked.Load() - before; asked != 0 {
+				t.Errorf("the check asked the role service %d times, want none: a silent service would hold its connection", asked)
+			}
+			if advice.Verdict != row.verdict || advice.Code != row.code {
+				t.Errorf("the check answered %+v, want %s %s", advice, row.verdict, row.code)
+			}
+			if call := testserver.ServeRawPairCall(t, rig.Call, class, reply); call.Status != row.callStatus {
+				t.Errorf("the call answered %d %s, want %d", call.Status, call.Body, row.callStatus)
+			}
+		})
+	}
 }
 
 var assumedArguments = map[string][]string{
