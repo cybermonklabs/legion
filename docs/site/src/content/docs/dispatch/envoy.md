@@ -69,6 +69,10 @@ notifications.github.<owner>.<repo>.readiness                an event that can c
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
+The webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
+The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
+The daemon subscribes to this subject so it can recheck the affected value on demand.
+
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,
 `notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
@@ -337,7 +341,7 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 `ENVOY_SLACK_SIGNING_SECRET`, the app's signing secret, before it reads the delivery as JSON,
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
-`chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
+`chat:write`, `files:read`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
@@ -348,6 +352,17 @@ agent calls to read the thread of a mention posted inside one, needs
 only `app_mentions:read` and `chat:write`, does not hold them: an operator adds them to the app's
 bot scopes and reinstalls the app to the workspace.
 
+`files:read` is what a file read needs: Slack serves a file posted in a channel, at its
+`url_private` on `files.slack.com`, only to a bot token that holds the scope, and answers any other
+request with a redirect to its sign-in page. With it, every session that the broker grants the token
+to can download every file in every channel, private channel and direct message the app is in, and
+read a file's record with `files.info`. `files.list`, which lists them, answers only where the
+broker grants the token outside its airlock: behind the airlock, the proxy refuses it (below). A
+session whose credential names a private project is left out only once the token carries the tag
+`project-channels=slack` (below); without the tag it gains the same access. An app made before the
+manifest listed the scope does not hold it: an operator adds it to the app's bot scopes and
+reinstalls the app to the workspace.
+
 A mention of the app is published under the Slack team's and channel's ids, and a mention inside a
 thread a second time under the thread's root, its timestamp's dot written `_`:
 
@@ -357,7 +372,9 @@ notifications.slack.<team>.<channel>.thread.<root ts>.mention  a mention inside 
 ```
 
 Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a thread) and
-`bot_id` (when a bot posted it).
+`bot_id` (when a bot posted it). A message that carries files adds `file_count`, the number of
+its files, and `files`, a list of the first ten, each an object of the file's `id`, `name`,
+`mimetype` and `url_private`: the payload never holds a file's content or a token.
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
@@ -391,6 +408,15 @@ the broker's airlock, which spends it on `POST /api/chat.postMessage` to a chann
 owner named and on nothing else, so such a session posts only to its project's channels and cannot
 read a thread with the token
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
+An agent reads a file the same way: the broker's client puts `LEGION_SLACK_BOT_TOKEN` in the
+environment of one `curl`, which sends a `GET` of the file's `url_private` with the token in an
+`Authorization: Bearer` header, and the session never holds the token. The `envoy` skill's
+`references/sources.md` holds the command. Where the broker grants the token behind its airlock,
+the airlock puts the token only into calls to the hosts that the secret's proxy entry names, so
+that entry names `files.slack.com` beside `slack.com`. Once the token carries the tag
+`project-channels=slack`, a session whose credential names a private project cannot read a file
+with it, as it cannot read a thread.
 
 Legion posts only in Slack channels and never sends a person a direct message. The tool refuses a
 `channel` that is not a channel's id, one starting with `C`, before it asks the broker for
@@ -473,9 +499,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets every reply until it releases the
-  claim, and a session the issue is routed to gets them while the route names it. A later comment
-  of the session in the thread rejoins it,
+  mention. The session that holds the issue's claim still gets the reply, and so does the session
+  the issue is routed to: as both stand when the outbox sends the reply, or, with
+  `DISPATCH_RECIPIENTS_AT_COMMIT=on`, when it is written. A later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -484,9 +510,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
-  the claim when it publishes the event, so a retry after the claim changed hands reaches the new
-  holder.
+  that issue. A message a person sends to one session reaches only that session. Dispatch reads the
+  claim's holder and the route when it sends the copy. With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the
+  write records both at the event's commit instead, so a copy sent after the claim or the route
+  changed hands still reaches the session the write recorded. A role route's copy reaches whoever
+  holds the role when the copy is delivered.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
@@ -679,11 +707,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when its
-copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
-message that a listener ends for that last reason before it keeps it, or while it takes over or hands
-over its session's messages, also sends one, which quotes nothing of the message;
+inside its hour because the live holder does not take the message's delivery mode, and when what Envoy
+adds to send the message to that holder takes it past the server's payload limit. That addition includes
+the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message.
+`envoy_role_dead_letters_total` counts each of these. A message that is too large in the same way when a
+listener takes over or hands over its session's messages also sends one, as does one that a
+listener cannot keep, forward or relay with that header; each quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. A dead letter gives the id of no session but
 its reader and the session that a direct message was sent to. Where another session may have
 received the message, the letter says so, and asks you to say in a repeat that it may repeat an
@@ -737,6 +766,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention or a message to that role stays `queued`.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
 message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other

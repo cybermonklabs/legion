@@ -46,8 +46,6 @@ var CloneActorForTest = cloneActor
 
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type ComponentsScanForTest = ComponentsScan
 
 var ComponentsScanResolveForTest = ComponentsScan.Resolve
@@ -82,8 +80,6 @@ const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
 var EventPayloadJSONForTest = eventPayloadJSON
 
-var ExternalURLForTest = externalURL
-
 func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.lockKey }
 
 var GithubLinkFormsForTest = githubLinkForms
@@ -95,6 +91,8 @@ type GroupForTest = group
 const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
+
+var HoldClosedIssueForTest = holdClosedIssue
 
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
@@ -184,7 +182,7 @@ type IssueWriteCallFieldsForTest struct {
 	Writer      IssueWriter
 }
 
-func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.appended }
+func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.Appended }
 
 func IssueWriteResultIssueForTest(v *IssueWriteResult) model.Issue { return v.Issue }
 
@@ -223,8 +221,6 @@ type LegionBoardPopulationForTest = legionBoardPopulation
 var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
-
-var MovedLoginsForTest = MovedLogins
 
 var NameTreeKindsForTest = nameTreeKinds
 
@@ -280,7 +276,7 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
 
-var ParkPlansStopForTest = parkPlansStop
+var ParkPlansStopForTest = ParkPlansStop
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
@@ -313,8 +309,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 const RepoLabelPrefixForTest = repoLabelPrefix
 
 type RepoScanForTest = repoScan
@@ -324,8 +318,6 @@ var RepoScanResolveForTest = (*repoScan).resolve
 var RepoScanTargetsForTest = (*repoScan).targets
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -383,8 +375,6 @@ type ServiceSubjectListsForTest = serviceSubjectLists
 
 var SettingsScopeForTest = SettingsScope
 
-type StatusChangeEntryForTest = StatusChangeEntry
-
 type StatusChangeMoveForTest = StatusChangeMove
 
 type StatusChangeRecoveryForTest = StatusChangeRecovery
@@ -396,10 +386,6 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
-
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
@@ -484,7 +470,5 @@ var V2OrdersForTest = v2Orders
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
-
-var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteIssueComponentsForTest = writeIssueComponents

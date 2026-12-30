@@ -34,6 +34,78 @@
       "200, Dispatch-Token-Expires: named, Cache-Control: private, no-cache": "personal-noscope personal-person personal-person-approve personal-person-login"
     }
   },
+    {
+    "method": "POST",
+    "pattern": "/api/v2/issues/{key}/tasks/{task}/release/close",
+    "private": {
+      "200": "cookie daemon iap",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 PROJECT_SCOPE": "daemon-other",
+      "403 READ_ONLY_TOKEN": "read-only read-only-cut",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "403 RUN_REPORT_FORBIDDEN": "job session-other session-own",
+      "403 SIGN_IN_REQUIRED": "service-only",
+      "404 ISSUE_NOT_FOUND": "account-entry outsider restricted shared",
+      "404 ISSUE_NOT_FOUND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "409 LOGIN_CHANGED": "cookie-changed-login service-only-login"
+    },
+    "public": {
+      "200": "outsider",
+      "403 RUN_REPORT_FORBIDDEN": "account-entry daemon-other shared",
+      "403 RUN_REPORT_FORBIDDEN, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login"
+    }
+  },
+  {
+    "method": "POST",
+    "pattern": "/api/v2/issues/{key}/tasks/{task}/release/open",
+    "private": {
+      "200": "cookie daemon iap",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 PROJECT_SCOPE": "daemon-other",
+      "403 READ_ONLY_TOKEN": "read-only read-only-cut",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "403 RUN_REPORT_FORBIDDEN": "job session-other session-own",
+      "403 SIGN_IN_REQUIRED": "service-only",
+      "404 ISSUE_NOT_FOUND": "account-entry outsider restricted shared",
+      "404 ISSUE_NOT_FOUND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "409 LOGIN_CHANGED": "cookie-changed-login service-only-login"
+    },
+    "public": {
+      "200": "outsider",
+      "403 RUN_REPORT_FORBIDDEN": "account-entry daemon-other shared",
+      "403 RUN_REPORT_FORBIDDEN, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login"
+    }
+  },
+  {
+    "method": "POST",
+    "pattern": "/api/v2/issues/{key}/tasks/{task}/take",
+    "private": {
+      "200": "daemon",
+      "401 BROKER_TOKEN_NOT_A_SESSION": "session-none",
+      "401 NO_IDENTITY": "none",
+      "401 UNAUTHORIZED": "service-account-listed service-account-unlisted",
+      "403 APPROVE_ONLY_TOKEN": "approve-only",
+      "403 PROJECT_SCOPE": "daemon-other",
+      "403 READ_ONLY_TOKEN": "read-only read-only-cut",
+      "403 RESULTS_ONLY_TOKEN": "results",
+      "403 RUN_REPORT_FORBIDDEN": "cookie iap job outsider restricted session-other session-own",
+      "403 SIGN_IN_REQUIRED": "service-only",
+      "404 ISSUE_NOT_FOUND": "account-entry shared",
+      "404 ISSUE_NOT_FOUND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "409 LOGIN_CHANGED": "cookie-changed-login service-only-login"
+    },
+    "public": {
+      "400 ACTOR_KIND": "shared",
+      "400 ACTOR_KIND, Dispatch-Token-Expires: named": "personal-noscope personal-person personal-person-approve personal-person-login",
+      "403 RUN_REPORT_FORBIDDEN": "account-entry daemon-other"
+    }
+  },
   {
     "method": "POST",
     "pattern": "/api/v2/issues/{key}/workflow/prepared-pull-check",

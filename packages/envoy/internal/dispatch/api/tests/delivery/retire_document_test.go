@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -67,11 +68,11 @@ func TestRetireDocument(t *testing.T) {
 		t.Fatalf("the retired document's node states %q (%t, %v), want gone", state, stated, err)
 	}
 
-	var events int
+	var retirements int
 	var payload []byte
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), max(payload::text) from events where type = $1 and payload->>'artifact_id' = $2
-	`, model.DocumentRetiredEventType, verification.ID).Scan(&events, &payload); err != nil {
+	`, model.DocumentRetiredEventType, verification.ID).Scan(&retirements, &payload); err != nil {
 		t.Fatalf("read the retirement's events: %v", err)
 	}
 	var written model.DocumentRetiredEventPayload
@@ -85,11 +86,11 @@ func TestRetireDocument(t *testing.T) {
 	`, verification.ID).Scan(&mark, &newest); err != nil {
 		t.Fatalf("read the retirement's version mark: %v", err)
 	}
-	if events != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
+	if retirements != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
 		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
 		written.VersionsThrough != mark || mark != newest {
 		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",
-			events, written, retirement.Event.Type, mark, newest)
+			retirements, written, retirement.Event.Type, mark, newest)
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
@@ -114,7 +115,7 @@ func TestRetireDocument(t *testing.T) {
 		t.Fatalf("begin the second retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := docs.RetireDocument(ctx, tx, verification.ID, model.Actor{Kind: "user", ID: "alice"}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
+	if _, err := docs.RetireDocument(ctx, tx, events.NewBroker(), verification.ID, model.Actor{Kind: "user", ID: "alice"}, "Again."); !errors.Is(err, docs.ErrDocumentRetired) {
 		t.Fatalf("a second retirement answers %v, want docs.ErrDocumentRetired", err)
 	}
 }

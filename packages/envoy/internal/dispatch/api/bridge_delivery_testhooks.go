@@ -15,6 +15,8 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CapabilityCheckRequestForTest = capabilityCheckRequest
+
 type CoveredRepositoryForTest = coveredRepository
 
 func DecodeLiveResumeForTest[T any](raw json.RawMessage) (*T, error) { return decodeLiveResume[T](raw) }
@@ -124,8 +126,6 @@ func NewPreparedDeliveryForTest(resolved resolvedDelivery) *preparedDelivery {
 	return &preparedDelivery{resolvedDelivery: resolved}
 }
 
-const PossiblySentSupersededTextForTest = possiblySentSupersededText
-
 func PreparedDeliveryDeadlineForTest(v *preparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = preparedDelivery
@@ -199,7 +199,3 @@ type SweepCutoffKeyForTest = sweepCutoffKey
 func UndeliverableAttemptCauseForTest(v *undeliverableAttempt) string { return v.cause }
 
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
-
-const UndeliverableMentionGoneForTest = undeliverableMentionGone
-
-const UntriedSupersededTextForTest = untriedSupersededText

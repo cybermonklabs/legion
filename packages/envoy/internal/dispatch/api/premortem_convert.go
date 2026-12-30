@@ -20,11 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -76,7 +78,7 @@ func (report *PremortemReport) texts(visit core.TextVisit) {
 	}
 }
 
-func (report *PremortemReport) shape(reader *core.DisplayTreeReader) {
+func (report *PremortemReport) shape(reader *texttrees.Reader) {
 	report.texts(reader.Text)
 }
 
@@ -434,7 +436,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			continue
 		}
 		_, _, isOwed, err := core.OwedBlock(ctx, q, who, "", target.ID)
-		var refusal *core.ApiError
+		var refusal *apicode.Refused
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
 			refusals[target] = refusal
@@ -478,7 +480,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -562,7 +564,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
 	convert := func(q pgx.Tx) (docs.Retirement, error) {
-		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
+		retired, err := retireConvertedDocument(ctx, q, broker, source, key, lensID, lens, at, recorded)
 		if err != nil {
 			return docs.Retirement{}, err
 		}
@@ -600,14 +602,14 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	return report, []model.Event{retired.Event}, nil
 }
 
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := core.WriteReasoningPointer(ctx, tx, core.ReasoningPointer{Issue: key, Action: core.PointerAppend, Pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		return docs.Retirement{}, err
 	}
-	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
+	retirement, err := docs.RetireDocument(ctx, tx, broker, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
 		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
@@ -708,17 +710,17 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, s.Deps.Events, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
-	var owed *core.ApiError
+	var owed *apicode.Refused
 	switch {
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
 		core.WriteError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
 	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.Code == apicode.BlockIndexOwed:
-		s.WriteHandlerError(w, r, &core.ApiError{Code: owed.Code, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
+		s.WriteHandlerError(w, r, &apicode.Refused{Code: owed.Code, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
 		return
 	case errors.As(err, &refusedMap):
 		core.WriteError(w, r, apicode.ArtifactInput, refusedMap.Error())
@@ -742,7 +744,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(ctx, events...)
 	s.Deps.Docs.CountRoomSyncSends(report.sends)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), report.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
 		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
 	}

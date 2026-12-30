@@ -4,9 +4,6 @@ package main
 
 import (
 	"maps"
-	"regexp"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,34 +34,14 @@ func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, o
 	return p
 }
 
-var roleLogField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
-
 func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
 	t.Helper()
-	p.WaitForOutput(t, "msg="+strconv.Quote(message))
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
-		if !strings.Contains(line, " msg="+strconv.Quote(message)) {
-			continue
-		}
-		fields := make(map[string]string)
-		for _, match := range roleLogField.FindAllStringSubmatch(line, -1) {
-			value := match[2]
-			if strings.HasPrefix(value, `"`) {
-				var err error
-				value, err = strconv.Unquote(value)
-				if err != nil {
-					t.Fatalf("decode %s field in %q: %v", match[1], line, err)
-				}
-			}
-			fields[match[1]] = value
-		}
-		if fields["msg"] == message {
-			delete(fields, "time")
-			return fields
-		}
-	}
-	t.Fatalf("no %q log line", message)
-	return nil
+	p.awaitLoggedLine(t, logLine(message))
+	line := p.linesMatching(logLine(message))[0]
+	fields := e2eLogFields(line)
+	fields["level"] = line.Level
+	delete(fields, "time")
+	return fields
 }
 
 func roleRegistryInstance(t *testing.T, database *store.Store, p *dispatchProcess) string {
