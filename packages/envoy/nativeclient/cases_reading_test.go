@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -11,11 +12,43 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
 const readingOrigin = "envoy.roles.v1.send.session." + otherSession + ".c1"
+
+func TestTheHostGetsAMessageAsItIsStored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const text = "\n {\"payload_summary\" : \"caf\\u00e9 \\/ \\u003cb>\", \"later\":{ \"b\":1.0,\"a\":[ ]},\"trace_id\":\"t\",\"dedupe_key\":\"d\"," +
+			"\"topic\":\"notifications.role.reviewer\", \"source_event_id\":\"s\",\"source\":\"agent\",\"issued_at\":1798387190,\"event_id\":\"e\"}\t"
+		want := nativeclient.Copy{
+			StoredAt: time.UnixMilli(1798387190123), Repeat: true, Digest: strings.Repeat("d", 64), OriginSubject: readingOrigin,
+			OriginProject: reviewer.Project, Body: text,
+		}
+		envelope, err := listenerwire.DecodeEnvelope([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.Envelope = envelope
+		r := newRig(t, reviewer)
+		want.ID = r.svc.storeCopy(reviewer, text, readingOrigin, false)
+		r.svc.with(func() {
+			stored := &r.svc.mail[reviewer][0].copy
+			stored.FirstAt, stored.PublicationDigest = uint64(want.StoredAt.UnixMilli()), want.Digest
+		})
+		r.start(t)
+		after(2 * time.Second)
+		items := r.host.of(reviewer)
+		if len(items) != 1 {
+			t.Fatalf("the host got %d items, want 1", len(items))
+		}
+		if got := *items[0].Item.Copy; !reflect.DeepEqual(got, want) {
+			t.Errorf("the host got\n%+v, want\n%+v", got, want)
+		}
+	})
+}
 
 func readingTexts(from, to int) (all []string) {
 	for i := from; i <= to; i++ {

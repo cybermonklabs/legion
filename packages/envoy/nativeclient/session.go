@@ -146,8 +146,7 @@ func Start(cfg Config) (*Session, error) {
 	s.log = s.log.With("session", cfg.Session)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, role := range cfg.Roles {
-		h := s.holder(role)
-		h.post(func() { h.claimed(false) })
+		_ = s.Claim(role, false)
 	}
 	s.work.Go(s.stayConnected)
 	return s, nil
@@ -165,9 +164,14 @@ func (s *Session) spread(d time.Duration) time.Duration {
 	return d + time.Duration(rand.Int64N(int64(d)/4+1))
 }
 
+// holder is the loop of role, which it starts where there is none. It returns nil once the session has
+// ended: Close waits for the loops, and none may start while it does.
 func (s *Session) holder(role Role) *holder {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil
+	}
 	if h := s.roles[role]; h != nil {
 		return h
 	}
@@ -202,10 +206,10 @@ func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
 	}
-	if s.ctx.Err() != nil {
+	h := s.holder(role)
+	if h == nil {
 		return errEnded
 	}
-	h := s.holder(role)
 	h.post(func() { h.claimed(byForce) })
 	return nil
 }
@@ -446,7 +450,9 @@ func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struc
 // Close ends the session at once, as a crash would. Whatever the host still has comes again to the next
 // holder of its role. It waits for the calls of the host that run, so no method of the host may call it.
 func (s *Session) Close() {
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
 	s.work.Wait()
 }
 

@@ -209,10 +209,12 @@ func (s *service) read(verb string, header nats.Header, body []byte) request {
 		c, err = native.DecodeRoleReceiptRequest(body)
 		held(c.HeldRole)
 		r.Copy = c.Copy
+		s.place(verb, c)
 	case native.RoleCallVerbRefuse:
 		r.refuse, err = native.DecodeRoleRefuseRequest(body)
 		held(r.refuse.HeldRole)
 		r.Copy = r.refuse.Copy
+		s.place(verb, r.refuse.RoleReceiptRequest)
 	case native.RoleCallVerbRelease:
 		r.release, err = native.DecodeRoleReleaseRequest(body)
 		held(r.release.HeldRole)
@@ -224,6 +226,15 @@ func (s *service) read(verb string, header nats.Header, body []byte) request {
 	}
 	return r
 }
+
+// place holds a receipt or a refusal to the place of its copy, of which the copy's name is made here.
+func (s *service) place(verb string, c native.RoleReceiptRequest) {
+	if c.Copy != copyName(c.Seq) {
+		s.t.Errorf("a %s of the copy %s names the place %d", verb, c.Copy, c.Seq)
+	}
+}
+
+func copyName(seq uint64) string { return fmt.Sprintf("%064x", seq) }
 
 func must(raw []byte, err error) []byte {
 	if err != nil {
@@ -399,7 +410,7 @@ func (s *service) store(r nativeclient.Role, text string) string {
 func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool) string {
 	s.mu.Lock()
 	s.seq++
-	id := fmt.Sprintf("%064x", s.seq)
+	id := copyName(s.seq)
 	s.mail[r] = append(s.mail[r], &letter{copy: native.RoleMailCopy{
 		Copy: id, Seq: s.seq, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: id, OriginSubject: origin, OriginProject: r.Project, Body: body,
 	}})
