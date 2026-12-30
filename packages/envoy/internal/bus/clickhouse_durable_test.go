@@ -45,8 +45,8 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	logs := captureLogs()
 	client := startClickHouseOwner(t, logs)
 	declared := slices.Sorted(slices.Values(ClickHouseFilters()))
-	if len(declared) != 7 {
-		t.Fatalf("the declaration holds %d filters %v, want seven", len(declared), declared)
+	if len(declared) != 9 {
+		t.Fatalf("the declaration holds %d filters %v, want nine", len(declared), declared)
 	}
 	if err := client.EnsureClickHouseDurable(t.Context()); err != nil {
 		t.Fatalf("ensure the durable: %v", err)

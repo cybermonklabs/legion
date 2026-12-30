@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The event store keeps a private project's document and project events, which arrive on that
+  project's private subjects, as the rows that their public subjects give. A row of
+  `events.dispatch_events` also holds the project's state and switch revision as Dispatch read
+  them at the send (`sent_visibility`, `sent_revision`), and neither where the message has none.
+  `events.dispatch_events_public`, `events.bus_freshness` and `events.project_deploys_public`
+  leave out each event that arrived on a private subject. At its start, a shared listener adds
+  the two private families to ClickHouse's durable in place, which keeps its unread messages.
+time: 2026-12-30T04:24:16Z
+custom:
+  Issue: event-store-private-lanes

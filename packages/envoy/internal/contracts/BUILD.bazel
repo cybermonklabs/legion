@@ -28,6 +28,7 @@ go_library(
         "normalize.go",
         "per_session_form.go",
         "plan_rating.go",
+        "private_event_subject.go",
         "private_issue_subject.go",
         "status_answer.go",
         "step_answers.go",

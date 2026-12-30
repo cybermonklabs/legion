@@ -591,7 +591,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.
   Fast batches go only where the setting is on.
 
-- At startup, a shared listener logs ClickHouse's durable filters and the notification stream's subjects read from the server after its durable check, including a start that changes nothing.
+- At startup, a shared listener adds to ClickHouse's durable each private family that the build declares and the durable lacks, in one update in place that keeps its position and its unread messages.
+  It must do so before Dispatch sends the first event of a family: the durable passes a message that none of its filters takes, and a filter added later does not bring that message back.
+  The listener then logs ClickHouse's durable filters and the notification stream's subjects read from the server after its durable check, including a start that changes nothing.
   The line reports whether the stream captures the private record family, and unread values remain `unknown`, including when the consumer grant is refused or unread.
   Edge and host listeners do not manage that durable.
 

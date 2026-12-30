@@ -26,7 +26,7 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	return nil
 }
 
-func (c *countedCreates) MigrateClickHousePrivateIssueFilter(context.Context) error {
+func (c *countedCreates) MigrateClickHousePrivateFilters(context.Context) error {
 	return nil
 }
 
