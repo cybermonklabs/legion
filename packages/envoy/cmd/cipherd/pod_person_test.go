@@ -482,6 +482,7 @@ type managedFixture struct {
 	workloadOwnerUID string
 	queue            string
 	selectedWorker   string
+	admissionStatus  string
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -596,7 +597,10 @@ func managedFixtureManager(t *testing.T, current *atomic.Pointer[managedFixture]
 			}}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"apiVersion": managedFixtureWorkloadAPI, "kind": "Workload", "metadata": metadata,
-				"spec": map[string]string{"queueName": snapshot.queue}, "status": map[string]string{"clusterName": snapshot.selectedWorker},
+				"spec": map[string]string{"queueName": snapshot.queue}, "status": map[string]any{
+					"clusterName": snapshot.selectedWorker,
+					"conditions":  []map[string]string{{"type": "Admitted", "status": snapshot.admissionStatus}},
+				},
 			})
 		default:
 			t.Errorf("the broker called an unexpected manager path %s %s", r.Method, r.URL.Path)
@@ -631,7 +635,7 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	live := managedFixture{
 		podUID: "old-pod-uid", parentUID: "sandbox-uid", owner: "ada", workspace: "12345", class: "personal", action: "Deny",
 		managerUID: "manager-sandbox-uid", workloadUID: "workload-uid", workloadOwnerUID: "manager-sandbox-uid",
-		queue: "fixture-queue", selectedWorker: "fixture-worker",
+		queue: "fixture-queue", selectedWorker: "fixture-worker", admissionStatus: "True",
 	}
 	state := new(atomic.Pointer[managedFixture])
 	state.Store(&live)
@@ -872,6 +876,22 @@ func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
 	if status != http.StatusOK || approved.State != "granted" || approved.GrantID == nil {
 		t.Fatalf("approved request got %d %s; want a granted request", status, response)
 	}
+	t.Run("placement admission lost while the worker remains selected", func(t *testing.T) {
+		next := live
+		next.admissionStatus = "False"
+		state.Store(&next)
+		defer state.Store(&live)
+
+		if by, status, _ := b.managedLogin(oldToken); status != http.StatusForbidden || by.credentialID != "" {
+			t.Errorf("launcher login with admission lost returned %d, credential issued = %t; want 403 with no credential", status, by.credentialID != "")
+		}
+		if status, body := release(pod.key, pod.enrollmentID, *immediate.GrantID, oldToken); status != http.StatusForbidden || strings.Contains(string(body), personPodSecretValue) {
+			t.Errorf("credential delivery with admission lost returned %d; want 403 with no value", status)
+		}
+		if status, _ := b.signed(pod, renewPath, map[string]string{"pod_token": oldToken}); status != http.StatusForbidden {
+			t.Errorf("renewal with admission lost returned %d; want 403", status)
+		}
+	})
 	for _, changed := range []struct {
 		name   string
 		change func(*managedFixture)
