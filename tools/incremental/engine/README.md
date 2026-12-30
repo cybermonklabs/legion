@@ -251,6 +251,7 @@ Use them only if the new result is the same as one from nothing.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
+  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
