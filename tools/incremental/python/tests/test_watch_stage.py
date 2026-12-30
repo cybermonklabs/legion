@@ -3179,7 +3179,9 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(
         ("open('x', 'w').close(); open('x', 'w').close(); open('log', 'a'); open('log', 'a')", []),
         ("open('x.1', 'w').close(); os.replace('x.1', 'x')", []),
         ("open('x', 'w').close(); os.link('x', 'y'); open('y').read()", ["x", "y"]),
+        ("open('x', 'w').close(); open('x').read(); open('x', 'r+').close()", ["x"]),
         ("os.mkdir('d'); open('d/x', 'w').close(); os.listdir('d')", ["d/x"]),
+        ("os.listdir(); open('x', 'w').close()", []),
     ],
 )
 def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], stage: Finish):

@@ -246,6 +246,23 @@ def test_a_library_that_comes_to_the_place_of_another_is_heard(
     assert of_project(one) == ["config.ini", "notes/one.txt", "words.txt"]
 
 
+def test_what_is_known_of_a_library_is_not_said_of_the_next_one_at_its_place(
+    reader: str, root: pathlib.Path, stages: Stages
+) -> None:
+    os.rename(reader, root.parent / "first.so")
+    second = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    (one,) = stages(f"""
+        import _ctypes, ctypes
+        places = []
+        for path in {[str(root.parent / "first.so"), second]}:
+            made = ctypes.CDLL(path)
+            places.append(ctypes.c_void_p.from_address(made._handle).value)
+            _ctypes.dlclose(made._handle)
+        assert places[0] == places[1], "they lie at two places, and this test shows nothing"
+    """)
+    assert [line.split(" can use")[0] for line in one["unheard"]] == [second]
+
+
 def test_what_c_code_reads_between_two_stages_counts_for_the_later_ones(
     root: pathlib.Path, library: str
 ) -> None:
@@ -474,6 +491,17 @@ def test_what_python_itself_does_leaves_no_note(root: pathlib.Path, library: str
     (record,), raw = do(root, library, work)
     assert [line for line in raw[-1] if str(root) in line] == []
     assert record["files"] == []
+
+
+def test_an_installed_library_leaves_no_note(root: pathlib.Path, library: str) -> None:
+    """Which are installed is asked of the interpreter, and not read again for each stage."""
+    own = compiled(root.parent, OWN_CALLS.replace("syscall", "nop"), "-shared", "-fPIC")
+    _, raw = do(
+        root, library, f"import ctypes; ctypes.CDLL('libresolv.so.2'); ctypes.CDLL({own!r})"
+    )
+    assert [line for line in raw[-1] if line[0] == "r" and ".so" in line or own in line] == [
+        "r" + own
+    ]
 
 
 def test_a_program(stages: Stages) -> None:
@@ -1043,6 +1071,7 @@ def test_a_database_that_a_stage_holds_stays_locked(stages: Stages, root: pathli
         ("subprocess.run(['sh', '-c', 'echo x > x; [ -e x ]; rm x'])", ["x"]),
         ("subprocess.run(['sh', '-c', '[ -e x ] || echo x > x'])", []),
         ("subprocess.run(['sh', '-c', 'echo x > x; ln x y; cat y'])", ["x", "y"]),
+        ("import os; os.listdir(); subprocess.run(['sh', '-c', 'echo x > x'])", ["x"]),
         (FORKS.format("open('x', 'w').close(); os.link('x', 'y'); open('y').read()"), ["x", "y"]),
     ],
 )
