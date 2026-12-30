@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -254,6 +256,52 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 	w.Reaches(t, unasked, "done")
 	if got := w.Replies(t, unasked); !strings.HasPrefix(got, "I can create or split issues") {
 		t.Fatalf("words that ask nothing and change nothing replied %q, want the planner's offer of what it can change", got)
+	}
+}
+
+type streamedDrafts struct {
+	mu     sync.Mutex
+	drafts []string
+	calls  int
+}
+
+func (s *streamedDrafts) Run(context.Context, going.Request, func(going.Event) error) error {
+	return nil
+}
+
+func (s *streamedDrafts) Prose(_ context.Context, _, _ string, onText func(string) error) (string, int, error) {
+	s.mu.Lock()
+	draft := s.drafts[min(s.calls, len(s.drafts)-1)]
+	s.calls++
+	s.mu.Unlock()
+	if err := onText(draft); err != nil {
+		return "", 0, err
+	}
+	return draft, 1, nil
+}
+
+func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	second := "[" + issue + "](1) waits for a spare part."
+	writer := &streamedDrafts{drafts: []string{"[" + issue + "](1) waits for 9 spare parts.", second}}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
+		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer })
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "ask"})
+	w.Reaches(t, path, "done")
+	if got, want := w.Replies(t, path), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
+		t.Fatalf("the run replied %q, want the second draft, %q", got, want)
+	}
+	var replaced int
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1::uuid and name = $2`,
+		strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), question.FrameReplace).Scan(&replaced); err != nil {
+		t.Fatal(err)
+	}
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	if replaced != 1 || writer.calls != 2 {
+		t.Fatalf("replace frames = %d, drafts written = %d; want the refused draft replaced once and a second draft", replaced, writer.calls)
 	}
 }
 

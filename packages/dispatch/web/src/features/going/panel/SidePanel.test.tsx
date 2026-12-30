@@ -4,16 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
-import {
-  answered,
-  flush,
-  openShell,
-  panel,
-  panelBox,
-  planned,
-  runsStarted,
-  type Shell,
-} from "./panel-fixture";
+import { answered, flush, openShell, panel, panelBox, planned, runsStarted } from "./panel-fixture";
 import { askInPanel, panelState } from "./panel-store";
 
 const CONTEXT = {

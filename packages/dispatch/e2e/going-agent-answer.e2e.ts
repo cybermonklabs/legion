@@ -6,6 +6,7 @@ import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { CARD_ASKED, cardReply, panel, startedRuns, writerCalls } from "./going-agent-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
+import { sql } from "./psql";
 import { searchable } from "./search";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -88,9 +89,16 @@ test("a chart of issues closed each week draws the server's counts, not the numb
 }) => {
   needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["Hull plating survey", "Sextant calibration"]) {
-    await patchIssue((await createIssue({ project: "CORE", title })).key, { status: "done" });
+  const closed: string[] = [];
+  for (const title of ["Hull plating survey", "Sextant calibration", "Mast varnish"]) {
+    const { key } = await createIssue({ project: "CORE", title });
+    await patchIssue(key, { status: "done" });
+    closed.push(key);
   }
+  await sql(
+    `update issues set created_at = created_at - interval '20 days',
+       closed_at = closed_at - interval '14 days' where key = '${closed[2]}'`
+  );
   await createIssue({ project: "CORE", title: "Rigging inspection" });
   const words = "chart the issues closed each week";
   await setDecisions({
@@ -105,13 +113,17 @@ test("a chart of issues closed each week draws the server's counts, not the numb
   await page.goto("/projects/CORE/issues");
   await expect(page.getByRole("link", { name: /Rigging inspection/u })).toBeVisible();
 
-  await toPanel(page, words, "Enter on Ask");
+  await toPanel(page, words, "Open in panel");
   const run = panel(page).getByTestId("plan-run");
   const chart = run.locator('[data-testid="going-block"][data-kind="chart"]');
   await expect(chart, "the chart the server drew").toBeVisible();
   const marks = chart.getByTestId("going-block-chart-mark");
-  await expect(marks, "one week with closed issues").toHaveCount(1);
-  await expect(marks.first(), "the server's count for the week").toHaveAttribute(
+  await expect(marks, "the two weeks with closed issues").toHaveCount(2);
+  await expect(marks.nth(0), "the server's count for the earlier week").toHaveAttribute(
+    "aria-label",
+    /: 1$/u
+  );
+  await expect(marks.nth(1), "the server's count for this week").toHaveAttribute(
     "aria-label",
     /: 2$/u
   );
