@@ -29,6 +29,8 @@ type nonAckCount struct {
 	snapshots int
 	applies   []time.Time
 	errs      map[string]int
+	// acceptPlans makes the stand-in take the default plan write, as Dispatch takes it.
+	acceptPlans bool
 }
 
 func newNonAckCount() *nonAckCount {
@@ -92,6 +94,57 @@ func (c *countingTaskDispatch) IssueEvent(ctx context.Context, key string, id in
 	raw, found, err := c.droppingDispatch.IssueEvent(ctx, key, id)
 	c.count.id("worker", key, id, found, err)
 	return raw, found, err
+}
+
+func (c *countingTaskDispatch) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	if c.count.acceptPlans {
+		return dispatch.WorkflowPlan{ID: id, Source: write.Source}, nil
+	}
+	return c.droppingTaskDispatch.PutTaskPlan(ctx, issue, id, write)
+}
+
+func TestProbeNativeLinksWithPlansTaken(t *testing.T) {
+	t.Parallel()
+	link := "https://github.com/acme/widgets/pull/8"
+	const within = 60 * time.Second
+	start := func(t *testing.T) (*issueReconcileRig, *nonAckCount) {
+		count := newNonAckCount()
+		count.acceptPlans = true
+		rig := newIssueReconcileRig(t)
+		rig.useCountingTaskIssueWorker(t, count)
+		rig.refresh(t)
+		return rig, count
+	}
+	report := func(t *testing.T, rig *issueReconcileRig, what string) {
+		probeUntil(3*time.Second, func() bool { return len(linksOf(t, rig, reconcileRunning)) == 1 })
+		rig.settleTaskAdmission(t)
+		t.Logf("PROBE plans %s: links %+v, record %s", what, linksOf(t, rig, reconcileRunning), probeRecord(t, rig, reconcileRunning))
+	}
+	t.Run("the link alone", func(t *testing.T) {
+		t.Parallel()
+		rig, count := start(t)
+		rig.receiveCounted(t, count, "plans link alone", rig.client.linkPullRequest(t, reconcileRunning, link), within)
+		report(t, rig, "link alone")
+	})
+	for _, read := range []string{"level", "stale"} {
+		t.Run("the gap read then both events, "+read, func(t *testing.T) {
+			t.Parallel()
+			rig, count := start(t)
+			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
+			var laterEvent intake.DispatchIssue
+			if read == "level" {
+				laterEvent = rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
+			} else {
+				laterEvent = rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+			}
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			rig.settleTaskAdmission(t)
+			t.Logf("PROBE plans %s after the read: links %+v, record %s", read, linksOf(t, rig, reconcileRunning), probeRecord(t, rig, reconcileRunning))
+			rig.receiveCounted(t, count, "plans "+read+" link", linkEvent, within)
+			rig.receiveCounted(t, count, "plans "+read+" later", laterEvent, within)
+			report(t, rig, read+" after both events")
+		})
+	}
 }
 
 // useCountingTaskIssueWorker is useTaskIssueWorker with the counting client and apply.
