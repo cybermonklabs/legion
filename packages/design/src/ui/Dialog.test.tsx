@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
 import { Dialog, DialogPopup, type DialogPopupProps } from "./index";
 
@@ -56,7 +56,7 @@ test("a dialog whose owner draws again keeps its popup's ref", () => {
   expect(drawn).toBe(before + 1);
 });
 
-test("an open dialog takes the page's scrollbar away and keeps its room, and gives both back as it closes", async () => {
+test("an open dialog takes the page's scrollbar away and keeps its room, and gives both back as it closes", () => {
   const root = document.documentElement;
   Object.defineProperty(root, "clientWidth", {
     configurable: true,
@@ -73,13 +73,10 @@ test("an open dialog takes the page's scrollbar away and keeps its room, and giv
     overflow: document.body.style.overflow,
     padding: document.body.style.paddingRight,
   });
-  const afterTimers = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
   const view = render(drawn(true));
   try {
-    await afterTimers();
     expect(page()).toEqual({ overflow: "hidden", padding: "15px" });
     view.rerender(drawn(false));
-    await afterTimers();
     expect(page()).toEqual({ overflow: "", padding: "" });
   } finally {
     view.unmount();
