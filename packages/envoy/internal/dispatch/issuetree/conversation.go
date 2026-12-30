@@ -41,15 +41,8 @@ type ConversationPage struct {
 }
 
 const (
-	kindRequirement = "requirement"
-	kindCheck       = "check"
-	attributePlace  = graphstore.AttributePlace
-	tupleOfIssue    = "of_issue"
-)
-
-const (
 	conversationPostKinds   = `'ask', 'comment', 'message'`
-	conversationPlacedKinds = conversationPostKinds + `, '` + kindRequirement + `', '` + kindCheck + `'`
+	conversationPlacedKinds = conversationPostKinds + `, '` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `'`
 	conversationParentKinds = conversationPlacedKinds + `, '` + graphstore.KindConstraint + `'`
 	conversationUnderKinds  = `'` + graphstore.KindIssue + `', ` + conversationParentKinds
 )
@@ -59,7 +52,7 @@ func conversationNodeSeen(alias string) string {
 }
 
 func conversationNodeShown(alias string) string {
-	return conversationNodeSeen(alias) + ` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in ('` + kindRequirement + `', '` + kindCheck + `')
+	return conversationNodeSeen(alias) + ` and (` + alias + `.state <> '` + graphstore.StateGone + `' or ` + alias + `.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 			and not ` + conversationWithdrawn(alias) + `)`
 }
 
@@ -69,13 +62,13 @@ func conversationNodeShown(alias string) string {
 // issue read answers it as conversation_nodes.
 var ConversationHoldsNodeSQL = `exists (
 	select from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+tupleOfIssue+`'
-		and t.from_kind in ('`+kindRequirement+`', '`+kindCheck+`')`) + `) o
+	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
+		and t.from_kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`')`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
 	where o.asserted and ` + conversationNodeShown("n") + `)`
 
 func conversationNodeWithdrawn(alias string) string {
-	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in ('` + kindRequirement + `', '` + kindCheck + `')
+	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 			then ` + conversationNodeSeen(alias) + ` and ` + conversationWithdrawn(alias) + ` else false end)`
 }
 
@@ -152,8 +145,8 @@ func conversationKey(alias string) string {
 var conversationWalk = `with recursive owned as materialized (
 	select n.kind, n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+tupleOfIssue+`'
-		and t.from_kind in ('`+kindRequirement+`', '`+kindCheck+`')`) + `) o
+	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
+		and t.from_kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`')`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
 	where o.asserted and ` + conversationNodeSeen("n") + `
 ), up(kind, id) as (
@@ -202,11 +195,11 @@ var conversationWalk = `with recursive owned as materialized (
 		union all
 		select n.made_at, ` + conversationNodeShown("n") + `, ` + conversationNodeWithdrawn("n") + `
 		from graph_nodes n
-		where w.kind in ('` + kindRequirement + `', '` + kindCheck + `', '` + graphstore.KindConstraint + `') and n.kind = w.kind and n.id = w.id
+		where w.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `', '` + graphstore.KindConstraint + `') and n.kind = w.kind and n.id = w.id
 	) held
 	left join lateral (
 		select case when v.asserted then v.to_id end as rank from graph_tuples v
-		where v.from_kind = w.kind and v.from_id = w.id and v.kind = '` + attributePlace + `' and v.to_kind = '` + graphstore.KindValue + `'
+		where v.from_kind = w.kind and v.from_id = w.id and v.kind = '` + graphstore.AttributePlace + `' and v.to_kind = '` + graphstore.KindValue + `'
 		order by v.seq desc limit 1
 	) ranked on true
 ), placement as (
@@ -214,9 +207,9 @@ var conversationWalk = `with recursive owned as materialized (
 	from graph_tuples o
 	left join lateral (
 		select max(p.seq) as seq from graph_tuples p
-		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind in ('` + graphstore.TuplePartOf + `', '` + attributePlace + `')
+		where p.from_kind = o.from_kind and p.from_id = o.from_id and p.kind in ('` + graphstore.TuplePartOf + `', '` + graphstore.AttributePlace + `')
 	) moved on true
-	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + tupleOfIssue + `' and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `')
+	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 )
 select placement.mark, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
 from placement
@@ -235,7 +228,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	coalesce(n.attributes, '{}'::jsonb), coalesce(held.stated, '{}'::jsonb),
 	a.row_state, a.row_answer, a.node_answer, a.first_answered_at_text, a.resolution,
 	served.addresses, informed.addresses,
-	case when k.kind in ('` + kindRequirement + `', '` + kindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
+	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `') then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
 	coalesce(above.words, ''), above.author,
 	c.anchor is not null, coalesce(c.anchor->>'quote', ''), document.issue_key, document.project_key, document.session_id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
@@ -268,7 +261,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join lateral (
 		select jsonb_object_agg(v.kind, v.to_id) as stated from (
 			select distinct on (t.kind) t.kind, t.to_id, t.asserted from graph_tuples t
-			where k.kind in ('` + kindRequirement + `', '` + kindCheck + `')
+			where k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 				and t.from_kind = k.kind and t.from_id = k.id and t.to_kind = '` + graphstore.KindValue + `'
 			order by t.kind, t.seq desc
 		) v where v.asserted
@@ -276,7 +269,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join lateral (
 		select array_agg('dispatch://' || s.to_kind || '/' || s.to_id order by s.seq) as addresses from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-	`k.kind = '`+kindCheck+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = 'serves'
+	`k.kind = '`+graphstore.KindCheck+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = 'serves'
 				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) s where s.asserted
 	) served on true
@@ -284,7 +277,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 		select array_agg(case when s.to_kind = '` + graphstore.KindConstraint + `' then 'dispatch://' || s.to_kind || '/' || s.to_id
 			else 'dispatch://' || $7::text || '/' || s.to_kind || '/' || s.to_id end order by s.seq) as addresses from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-	`k.kind = '`+kindRequirement+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = '`+graphstore.TupleInformedBy+`'
+	`k.kind = '`+graphstore.KindRequirement+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = '`+graphstore.TupleInformedBy+`'
 				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) s where s.asserted and case s.to_kind
 			when 'ask' then exists (select from ` + askrows.Judged(askrows.ID) + ` ia where ia.id = s.to_id::uuid)
@@ -458,7 +451,7 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked) []conversat
 		if visit.parent >= 0 {
 			parent := &visits[visit.parent]
 			parent.holds = parent.holds || visit.listed || visit.holds
-			parent.spec = parent.spec || visit.spec || visit.listed && (node.kind == kindRequirement || node.kind == kindCheck)
+			parent.spec = parent.spec || visit.spec || visit.listed && (node.kind == graphstore.KindRequirement || node.kind == graphstore.KindCheck)
 		}
 	}
 	order := make([]conversationRow, len(visits))
@@ -500,7 +493,7 @@ func ConversationAddress(issue, kind, id string) string {
 		return "dispatch://" + id
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
 		return "dispatch://" + issue + "/" + kind + "/" + id
-	case kindRequirement, kindCheck:
+	case graphstore.KindRequirement, graphstore.KindCheck:
 		return "dispatch://" + kind + "/" + id
 	}
 	return ""
@@ -672,7 +665,7 @@ func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte
 		}
 		for key, value := range held {
 			switch key {
-			case graphstore.AttributeText, attributePlace, graphstore.AttributeVisibility, graphstore.AttributeState,
+			case graphstore.AttributeText, graphstore.AttributePlace, graphstore.AttributeVisibility, graphstore.AttributeState,
 				graphstore.AttributeProject, graphstore.AttributeParties:
 				continue
 			}
@@ -683,7 +676,7 @@ func conversationAttributes(n *displaymodel.IssueTreeNode, stored, values []byte
 			n.Attributes[key] = text
 		}
 	}
-	if rank, ok := valueOf(values, attributePlace); ok {
+	if rank, ok := valueOf(values, graphstore.AttributePlace); ok {
 		n.Rank = &rank
 	}
 	return nil
