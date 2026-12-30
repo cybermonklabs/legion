@@ -1323,32 +1323,11 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   for (let index = 0; index < count; index += 1) {
     const box = boxes.nth(index);
     const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
-    const drawn = await box.evaluate((button) => {
-      button.scrollIntoView({ block: "center" });
-      const label = button.closest("label");
-      if (label === null) throw new Error("a scope box needs its label");
-      const mark = button.getBoundingClientRect();
-      const face = label.getBoundingClientRect();
-      const before = getComputedStyle(label, "::before");
-      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-      if (before.position === "absolute") {
-        const width = Number.parseFloat(before.width);
-        const height = Number.parseFloat(before.height);
-        const x = face.left + face.width / 2;
-        const y = face.top + face.height / 2;
-        left = Math.min(left, x - width / 2);
-        right = Math.max(right, x + width / 2);
-        top = Math.min(top, y - height / 2);
-        bottom = Math.max(bottom, y + height / 2);
-      }
-      return {
-        mark: { width: mark.width, height: mark.height },
-        target: { width: right - left, height: bottom - top },
-      };
-    });
-    expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
-    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
-    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    await box.evaluate((button) => button.scrollIntoView({ block: "center" }));
+    const area = await pressArea(box);
+    expect(await box.boundingBox(), `${name}'s mark`).toMatchObject({ height: 16, width: 16 });
+    expect(area.right - area.left, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(area.bottom - area.top, `${name}'s target height`).toBeGreaterThanOrEqual(44);
     const checked = await box.getAttribute("aria-checked");
     for (const want of [checked === "true" ? "false" : "true", checked]) {
       const changes = await tapLabelAwayFromMark(page, box, name);
@@ -1360,6 +1339,220 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
     }
   }
 });
+
+interface Edges {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+async function pressArea(control: Locator): Promise<Edges> {
+  return control.evaluate((node) => {
+    const frame = node.closest("label") ?? node.parentElement ?? node;
+    const face = frame.getBoundingClientRect();
+    const before = getComputedStyle(frame, "::before");
+    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+    if (before.position === "absolute") {
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      const x = face.left + face.width / 2;
+      const y = face.top + face.height / 2;
+      left = Math.min(left, x - width / 2);
+      right = Math.max(right, x + width / 2);
+      top = Math.min(top, y - height / 2);
+      bottom = Math.max(bottom, y + height / 2);
+    }
+    return { bottom, left, right, top };
+  });
+}
+
+const EXPIRY_NAMES = ["7 days", "30 days", "90 days", "366 days", "A date…"] as const;
+
+test("at 390 px with a coarse pointer each expiry choice of the New token dialog keeps its 16 px mark in a label with a 44 px target inside the dialog, and a tap on the label picks it @phone @phone-only", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const dialog = await openNewToken(page);
+  for (const name of [...EXPIRY_NAMES, "90 days"]) {
+    const choice = dialog.getByRole("radio", { exact: true, name });
+    await choice.evaluate((button) => button.scrollIntoView({ block: "center" }));
+    expect(await choice.boundingBox(), `${name}'s mark`).toMatchObject({ height: 16, width: 16 });
+    const area = await pressArea(choice);
+    expect(area.right - area.left, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(area.bottom - area.top, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    const around = await dialog.boundingBox();
+    if (around === null) throw new Error("UNKNOWN: the dialog is not drawn");
+    expect(area.left, `${name}'s target from the dialog's left`).toBeGreaterThanOrEqual(around.x);
+    expect(area.right, `${name}'s target to the dialog's right`).toBeLessThanOrEqual(
+      around.x + around.width
+    );
+    await dialog.getByText(name, { exact: true }).tap();
+    await expect(dialog.getByRole("radio", { checked: true })).toHaveAccessibleName(name);
+  }
+});
+
+test("at 1280 px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const dialog = await openNewToken(page);
+    await dialog.getByText("A date…", { exact: true }).tap();
+    const date = dialog.getByLabel("Expiry date", { exact: true });
+    await expect(date).toBeVisible();
+    const areas: { name: string; area: Edges }[] = [];
+    for (const name of EXPIRY_NAMES) {
+      areas.push({ area: await pressArea(dialog.getByRole("radio", { exact: true, name })), name });
+    }
+    areas.push({ area: await pressArea(date), name: "Expiry date" });
+    for (const { name, area } of areas) {
+      expect(
+        area.bottom - area.top,
+        `${name}: the height of its press area`
+      ).toBeGreaterThanOrEqual(44);
+    }
+    for (const [index, one] of areas.entries()) {
+      for (const other of areas.slice(index + 1)) {
+        const covered =
+          one.area.left < other.area.right &&
+          other.area.left < one.area.right &&
+          one.area.top < other.area.bottom &&
+          other.area.top < one.area.bottom;
+        expect(covered, `${one.name} and ${other.name} cover each other`).toBe(false);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+type ChoicesEnd = "come" | "cannot load";
+
+async function holdExpiryChoices(
+  page: Page
+): Promise<{ asks: () => number; end: (as: ChoicesEnd) => void }> {
+  const ends = [Promise.withResolvers<ChoicesEnd>()];
+  let asks = 0;
+  await page.route(/\/assets\/panel-parts-[\w-]+\.js$/, async (route) => {
+    const end = ends[asks];
+    asks += 1;
+    ends.push(Promise.withResolvers());
+    await ((await end?.promise) === "come" ? route.continue() : route.fulfill({ status: 404 }));
+  });
+  return { asks: () => asks, end: (as) => ends[asks - 1]?.resolve(as) };
+}
+
+for (const { hasTouch, height, width } of [
+  { hasTouch: false, height: 900, width: 1440 },
+  { hasTouch: true, height: 844, width: 390 },
+]) {
+  test(`at ${width} px New token opens before its expiry choices have come, holds Create token until they come, and nothing moves as they do`, async ({
+    browser,
+  }) => {
+    const alice = await asUser(browser, "alice", { hasTouch, viewport: { height, width } });
+    try {
+      const page = await alice.newPage();
+      const choices = await holdExpiryChoices(page);
+      await page.goto("/settings");
+      await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
+      const dialog = await openNewToken(page);
+      const label = dialog.getByLabel("Label", { exact: true });
+      await expect(label).toBeFocused();
+      const create = dialog.getByRole("button", { name: "Create token" });
+      await expect(create).toHaveAttribute("aria-disabled", "true");
+      await expect(create).toHaveAccessibleDescription("The expiry choices have not loaded.");
+      await expect(dialog.getByRole("radio")).toHaveCount(0);
+      const before = await create.boundingBox();
+
+      choices.end("come");
+      await expect(dialog.getByRole("radio", { name: "90 days" })).toBeChecked();
+      expect(await create.boundingBox(), "Create token as the choices come").toEqual(before);
+      await expect(create).not.toHaveAttribute("aria-disabled");
+      await expect(label).toBeFocused();
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+test("expiry choices that cannot load say so in their place with a Retry, and the page keeps what was typed in it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  const choices = await holdExpiryChoices(page);
+  await page.goto("/settings");
+  await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
+  const project = page
+    .locator("form")
+    .filter({ has: page.getByRole("button", { name: "New project" }) })
+    .getByLabel("Name", { exact: true });
+  await project.fill("Kept name");
+  const dialog = await openNewToken(page);
+  const create = dialog.getByRole("button", { name: "Create token" });
+  const before = await create.boundingBox();
+
+  choices.end("cannot load");
+  const refusal = dialog.getByRole("alert");
+  await expect(refusal).toContainText("Could not load the expiry choices.");
+  expect(await create.boundingBox(), "the buttons once the choices could not load").toEqual(before);
+  await expect(create).toHaveAttribute("aria-disabled", "true");
+  await refusal.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(choices.asks, { message: "Retry asked for the choices" }).toBe(2);
+  choices.end("come");
+  const chosen = dialog.getByRole("radio", { name: "90 days" });
+  await expect(chosen).toBeChecked();
+  await expect(chosen, "the focus Retry held").toBeFocused();
+  await expect(create).not.toHaveAttribute("aria-disabled");
+  await expect(project, "the page did not load itself again").toHaveValue("Kept name");
+});
+
+for (const name of ["Cancel", "Create token"] as const) {
+  test(`a mouse press on ${name} straight from an expiry date out of the range reaches it, as the words about the date come in`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/settings");
+    const dialog = await openNewToken(page);
+    await dialog.getByLabel("Label", { exact: true }).fill("dated");
+    await dialog.getByRole("radio", { name: "A date…" }).click();
+    const date = dialog.getByLabel("Expiry date", { exact: true });
+    await date.fill("2020-01-01");
+    const words = dialog
+      .getByText(/^Choose a date from .+ to .+\.$/)
+      .and(dialog.locator(":visible"));
+    await expect(words).toHaveCount(0);
+    const button = dialog.getByRole("button", { exact: true, name });
+    await button.evaluate((control) => {
+      control.addEventListener("click", () => {
+        document.documentElement.dataset.pressed = "true";
+      });
+    });
+    await expect(button, `UNKNOWN: ${name} is outside the window`).toBeInViewport({ ratio: 1 });
+    const at = await button.boundingBox();
+    if (at === null) throw new Error(`UNKNOWN: ${name} is not drawn`);
+
+    await page.mouse.move(at.x + at.width / 2, at.y + 2);
+    await page.mouse.down();
+    await expect(words).toHaveCount(1);
+    expect(await button.boundingBox(), `${name} as the words come`).toEqual(at);
+    await page.mouse.up();
+    await expect(page.locator("html"), `the press on ${name}`).toHaveAttribute(
+      "data-pressed",
+      "true"
+    );
+    await expect(dialog).toHaveCount(name === "Cancel" ? 0 : 1);
+  });
+}
 
 async function tapLabelAwayFromMark(
   page: Page,
