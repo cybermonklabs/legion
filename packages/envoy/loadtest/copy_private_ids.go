@@ -494,7 +494,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
 		if !privateKeys[word] {
-			image, err := x.image(word)
+			image, err := x.image(word, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -628,15 +628,19 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) (string, error) {
-	for extra := range 9 {
-		candidate := word
-		if extra > 0 {
-			last, _ := utf8.DecodeLastRuneInString(word)
-			candidate += strings.Repeat(string(last), extra)
+func (x *copyPrivateIDs) image(word string, letters int) (string, error) {
+	last, _ := utf8.DecodeLastRuneInString(word)
+	hex := copyIDHex.MatchString(strings.ToLower(word))
+	for extra := min(max(letters-utf8.RuneCountInString(word), 0), 8); extra < 9; extra++ {
+		candidate := word + strings.Repeat(string(last), extra)
+		if !hex && copyIDHex.MatchString(strings.ToLower(candidate)) {
+			candidate = word + strings.Repeat("x", extra)
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {
 			image := x.imageCandidate(candidate, attempt)
+			if !hex && copyIDHex.MatchString(strings.ToLower(image)) {
+				continue
+			}
 			if !x.taken[strings.ToLower(image)] {
 				x.taken[strings.ToLower(image)] = true
 				return image, nil
@@ -673,8 +677,12 @@ func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
 	return "", fmt.Errorf("no unused legal private project key was found within the allocation limit")
 }
 
+// copyRedrawnLetters is the fewest letters of a made-up word that takes the place of one a row holds.
+// Rows can hold every word of two letters, and each round of draws reads every table.
+const copyRedrawnLetters = 6
+
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
-	for range 8 {
+	for round := range 8 {
 		images := map[string]string{}
 		for word, image := range x.words {
 			images[image] = word
@@ -712,7 +720,7 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				replacement, err := x.image(word)
+				replacement, err := x.image(word, copyRedrawnLetters+round)
 				if err != nil {
 					return err
 				}
