@@ -41,8 +41,13 @@ The stand-in records an accepted close only after it has published the close's e
 The row then checks that the stand-in holds the echo, the close and any move of a person, in that order.
 After the row's delivery it checks which of those events the stand-in sent, in which order, and which it discarded, and that it holds none.
 Each row checks that Dispatch refuses the parent's close while the child is open, that the parent keeps its slot and preceding attempt, that only the task that declares the child's result waits, that it is taken once and only while ready, that the child's task is taken and closed once, that the parent is closed once, and that no effect happens twice for one input.
-A row where a person moves the child after the close (rows 3, 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
+A row where a person moves the child to `in_progress` after the close (rows 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
 That row checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
+In row 3 the person's `todo` is a request for new work (R22 and `v-new-work` in INFRA-3570).
+The child starts its next generation under its open parent, in the parent's tree, and the daemon records the person's request on it.
+For 2 seconds the row checks that the child's passed task asks no second close and that the declared consumer is not taken.
+Then the architect's next plan adds a `requested` task: the row checks that the daemon takes it once while it is ready, and that the child's second close comes after that take, once the task passes.
+In row 3 the stand-in records the daemon's close as verified, as Dispatch does, so the daemon reads the child as closed on its checks.
 After a restart the daemon relaunches the child's claim, so a restarted row counts the child's task takes, not its process starts.
 The parent with no child input starts its work, keeps its slot, and has its own close refused until a person closes its child.
 
@@ -56,7 +61,7 @@ A notice row the outbox writes but never publishes is not an effect and is liste
 | :--- | :--- | :--- | :--- |
 | 1 | `stream-orders` | The earlier echo, then the close, reach the stream after the daemon asked the close. | The echo, then the close. |
 | 2 | `stream-orders` | The close reaches the stream before the earlier echo. | The close, then the echo. |
-| 3 | `stream-orders` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. | The echo, the close, then the move. |
+| 3 | `stream-orders` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. The move starts the child's next change, and the child closes again only after its requested task passes. | The echo, the close, then the move. |
 | 4 | `restart-orders` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. | The child's and the parent's, while the daemon is down. |
 | 5 | `restart-orders` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. | The parent's alone; the child's are discarded. |
 | 6 | `restart-orders` | As row 5, with a person's move to `in_progress` after the close. | As row 5. |
@@ -129,6 +134,9 @@ A control must reach its named assertion and exit nonzero there.
 
 - In the stream part, send row 2's held echo before its close.
   `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` fails at step 2 when it reads back the held events: row 2's child sent its echo before its close.
+
+- In `taskGraphInputs`, ignore the open request of a child that a person moved back to `todo` after its verified close (`newWorkOwed`), so the passes from before the move meet the close again.
+  `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` fails at step 3: row 3's child is closed twice with no new work taken.
 
 ## Related tests
 
