@@ -766,18 +766,31 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	}
 }
 
-func TestACommitErrorThatCanFollowTheCommitProvesNothing(t *testing.T) {
+func TestOnlyACommitErrorFromBeforeTheCommitProvesNothingStored(t *testing.T) {
 	t.Parallel()
-	for _, err := range []error{
-		context.Canceled,
-		io.ErrUnexpectedEOF,
-		&pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: pgerrcode.AdminShutdown},
-		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.OutOfMemory},
-		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.IOError},
-		&pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.InternalError},
+	answered := func(severity, code string) error {
+		return &pgconn.PgError{Severity: severity, SeverityUnlocalized: severity, Code: code}
+	}
+	for _, row := range []struct {
+		err    error
+		proves bool
+	}{
+		{answered("ERROR", pgerrcode.ForeignKeyViolation), true},
+		{answered("ERROR", pgerrcode.SerializationFailure), true},
+		{answered("ERROR", pgerrcode.ObjectNotInPrerequisiteState), true},
+		{answered("ERROR", pgerrcode.LockNotAvailable), true},
+		{answered("ERROR", pgerrcode.RaiseException), true},
+		{answered("ERROR", pgerrcode.QueryCanceled), true},
+		{answered("ERROR", pgerrcode.InsufficientPrivilege), false},
+		{answered("ERROR", pgerrcode.OutOfMemory), false},
+		{answered("ERROR", pgerrcode.IOError), false},
+		{answered("ERROR", pgerrcode.InternalError), false},
+		{answered("FATAL", pgerrcode.AdminShutdown), false},
+		{context.Canceled, false},
+		{io.ErrUnexpectedEOF, false},
 	} {
-		if CommitStoredNothing(err) {
-			t.Errorf("CommitStoredNothing(%v) = true, want false: the transaction may have committed", err)
+		if got := CommitStoredNothing(row.err); got != row.proves {
+			t.Errorf("CommitStoredNothing(%v) = %t, want %t", row.err, got, row.proves)
 		}
 	}
 }

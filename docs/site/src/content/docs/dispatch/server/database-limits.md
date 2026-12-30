@@ -61,7 +61,7 @@ A session that the server's database role opens in Dispatch's database starts wi
 Migration `20261224031500_role_statement_timeout` sets it on the role in that database, so it reaches every process that connects as that role, and an operator's `psql` session too.
 A statement that runs or waits past it ends with SQLSTATE `57014`, and its caller fails.
 
-A statement that needs longer runs under a bound that its own code sets.
+A statement that is known to need longer sets a bound of its own; any other ends at 30 seconds.
 Two kinds of connection send another default when they open: the display tree fill's pool sends 1 minute, and `dispatch-seed` sends 0, which is no bound.
 Most [lock waits](#lock-waits) of the server pass the default.
 
@@ -93,6 +93,7 @@ The caller is the first of these that applies:
   A request that acts for the token's person can also name it in its session parameter.
 
 - `token`: a personal token or a service-account token, by the token's own id and not its owner.
+  A service-account token without an id of its own goes by the uid of its pod, and one with neither is charged to its `address`.
 
 - `address`: the client's address, for every other request, such as one with the shared token and no session.
 
@@ -143,10 +144,12 @@ The wait still ends in these cases:
 - The context of the wait's caller ends.
   A write that runs on after its request ended keeps waiting until its own limit.
 
+- Postgres ends it, for a deadlock or at the transaction's `transaction_timeout`.
+
 The statements after the wait run under the bound that was in force before it.
 A statement that takes a lock and also does other work keeps the bound in force.
 A few locks keep a shorter bound of their own.
-For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again at its next pass.
+For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.

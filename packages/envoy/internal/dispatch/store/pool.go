@@ -2334,13 +2334,13 @@ func (e *CommitNotSentError) Error() string { return e.Err.Error() }
 func (e *CommitNotSentError) Unwrap() error { return e.Err }
 
 // CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
-// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR, as a deferred trigger that
-// raises or a cancel that arrives in time. PostgreSQL holds interrupts from before it records the
-// commit until it has released the transaction, so no cancel follows a commit. Its own work after
-// the commit, such as the report of statistics or of a changed setting, can still fail for want of
-// memory, so an ERROR of insufficient resources, a system error or an internal error proves nothing.
-// A FATAL proves nothing, since a session that is ended while it waits for a synchronous standby has
-// committed already, and neither does a cancellation without PostgreSQL's answer.
+// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR that can only come before it
+// records the commit: a deferred constraint or trigger that refuses the transaction, a serialization
+// failure, a deadlock, a lock_timeout, or a cancel, whose interrupts PostgreSQL holds from before it
+// records the commit until it has released the transaction. Every other error leaves the outcome
+// unknown: PostgreSQL's own work after the commit, such as the report of statistics, can still fail,
+// a session ended while it waits for a synchronous standby has committed already, and a cancellation
+// without PostgreSQL's answer says nothing.
 // Use it only on a returned COMMIT error, not an arbitrary statement error, whose transaction can
 // still commit. The proof does not authorize a retry.
 func CommitStoredNothing(err error) bool {
@@ -2352,7 +2352,8 @@ func CommitStoredNothing(err error) bool {
 	state := ReadSQLState(err)
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		!state.InsufficientResources() && !state.SystemError() && !pgerrcode.IsInternalError(refused.Code)
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}

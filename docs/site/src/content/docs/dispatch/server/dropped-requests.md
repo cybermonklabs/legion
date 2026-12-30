@@ -59,6 +59,6 @@ Nothing was sent then, so a write whose `COMMIT` this meets is rolled back, and 
 
 ### A document edit whose client leaves
 
-Where `COMMIT` was not sent, or Postgres answered it with an error, the edit is rolled back, and the document stays open for its other editors with their pending updates.
-Where `COMMIT` was sent and its answer was lost, nobody knows whether the edit was stored, so the document's room closes and loads again from the database.
+Where `COMMIT` was not sent, or Postgres refused it with an error that proves the rollback, the edit is rolled back, and the document stays open for its other editors with their pending updates.
+Where `COMMIT` was sent and its answer was lost, or was an error that can also follow a stored commit, nobody knows whether the edit was stored, so the document's room closes and loads again from the database.
 A room that already showed its editors a repair which was then not stored closes too, before a waiting edit goes on, since that edit would build on the lost repair.

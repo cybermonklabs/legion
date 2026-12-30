@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
@@ -525,6 +526,14 @@ func readBackAfter(rows []passRow, taken []change) readBack {
 	return readBack{starts: starts, members: members}
 }
 
+func takeIssueSlot(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	batch := &pgx.Batch{}
+	end := advisorystore.QueueLift(batch, func(sql string) { batch.Queue(sql) })
+	batch.Queue(touchIssueSlotStatement, artifactID)
+	end()
+	return tx.SendBatch(ctx, batch).Close()
+}
+
 func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -532,7 +541,7 @@ func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if len(demotions) > 0 {
-		if _, err := tx.Exec(ctx, touchIssueSlotStatement, mark.artifactID); err != nil {
+		if err := takeIssueSlot(ctx, tx, mark.artifactID); err != nil {
 			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
 		}
 	}
