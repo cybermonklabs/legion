@@ -1195,33 +1195,3 @@ export async function interleavedWriter(applicationName: string): Promise<{
     throw error;
   }
 }
-
-export function pgClientDirectory(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const bin = env[pgBinVariable] ?? "";
-  return bin !== "" && existsSync(join(bin, "pg_restore")) ? bin : undefined;
-}
-
-export async function dumpSnapshot(
-  bin: string,
-  url: string,
-  schema: string,
-  file: string
-): Promise<void> {
-  await execFileAsync(join(bin, "pg_dump"), [
-    "--format=custom",
-    "--compress=0",
-    `--schema=${snapshotSchema(schema)}`,
-    `--file=${file}`,
-    url,
-  ]);
-}
-
-export async function loadSnapshot(
-  bin: string,
-  url: string,
-  schema: string,
-  file: string
-): Promise<void> {
-  await sqlAt(url, [`DROP SCHEMA IF EXISTS ${snapshotSchema(schema)} CASCADE`]);
-  await execFileAsync(join(bin, "pg_restore"), ["--no-owner", `--dbname=${url}`, file]);
-}

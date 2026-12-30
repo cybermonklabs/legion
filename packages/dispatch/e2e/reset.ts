@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { connect } from "node:net";
 
 import { resetFakeEnvoy } from "./agents";
 import type * as ApiModule from "./api";
@@ -1013,7 +1012,6 @@ export interface BlockSeed<Ids extends SeededIds = SeededIds> {
 }
 
 export interface BlockStateHarness {
-  readonly adopted?: () => Promise<ReadonlyMap<string, SeededIds>>;
   readonly api: Api;
   readonly reset: () => Promise<void>;
   readonly quiesce: () => Promise<unknown>;
@@ -1065,15 +1063,9 @@ function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
 export function blockStates(harness: BlockStateHarness): BlockStates {
   const seeded = new Map<string, SeededIds>();
   const made = new Set<string>();
-  let run: ReadonlyMap<string, SeededIds> | undefined;
   return {
     async state<Ids extends SeededIds>(seed: BlockSeed<Ids>): Promise<Ids> {
       const { schema, title } = blockKey(seed);
-      if (run === undefined && harness.adopted !== undefined) {
-        run = await harness.step("blockState wait for the run's states", harness.adopted);
-      }
-      const adopted = run?.get(schema);
-      if (!seeded.has(schema) && adopted !== undefined) seeded.set(schema, adopted);
       if (!seeded.has(schema)) {
         await harness.step(`blockState seed ${title}`, async () => {
           await harness.reset();
@@ -1122,7 +1114,6 @@ export async function restoreBlock(schema: string, heard?: (line: string) => voi
 
 export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): BlockStates {
   return blockStates({
-    adopted: process.env[blockStatesVariable] ? runBlockStates : undefined,
     afterRestore: async () => {
       await measured("reset-fakes", resetFakes);
       forgetSessions();
@@ -1136,43 +1127,6 @@ export function stackBlockStates(api: Api, step: BlockStateHarness["step"]): Blo
     snapshot: (schema) => snapshotBlock(schema, snapshotSetQuery()),
     step,
   });
-}
-
-export const blockStatesVariable = "DISPATCH_E2E_BLOCK_STATES";
-
-export type RunStatesAnswer =
-  | { readonly states: Readonly<Record<string, SeededIds>> }
-  | { readonly error: string };
-
-let runStates: Promise<ReadonlyMap<string, SeededIds>> | undefined;
-
-export function runBlockStates(): Promise<ReadonlyMap<string, SeededIds>> {
-  const address = process.env[blockStatesVariable] ?? "";
-  if (address === "") return Promise.resolve(new Map());
-  runStates ??= askRunStates(address, Number(process.env.TEST_PARALLEL_INDEX ?? "0"));
-  return runStates;
-}
-
-export async function askRunStates(
-  address: string,
-  stack: number
-): Promise<ReadonlyMap<string, SeededIds>> {
-  const at = /^(.+):([0-9]+)$/u.exec(address);
-  if (at === null) throw new Error(`${blockStatesVariable} must be <host>:<port>, not ${address}`);
-  const refusal = `The run's block states could not be asked for at ${address} for stack ${stack}`;
-  let text = "";
-  try {
-    const socket = connect({ host: at[1], port: Number(at[2]) });
-    socket.setEncoding("utf8");
-    socket.write(`${stack}\n`);
-    for await (const chunk of socket) text += chunk;
-  } catch (error) {
-    throw new Error(`${refusal}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (text.trim() === "") throw new Error(`${refusal}: the run closed the connection unanswered`);
-  const answer = JSON.parse(text) as RunStatesAnswer;
-  if ("error" in answer) throw new Error(`The run's block states failed: ${answer.error}`);
-  return new Map(Object.entries(answer.states));
 }
 
 export async function tablesTheResetMisses(): Promise<string[]> {

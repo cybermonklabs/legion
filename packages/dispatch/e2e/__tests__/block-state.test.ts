@@ -12,7 +12,6 @@ import {
 } from "../harness-postgres";
 import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
 import {
-  askRunStates,
   type BlockSeed,
   type BlockStateHarness,
   blockKey,
@@ -23,9 +22,7 @@ import {
   rebuiltTables,
   restoreBlock,
   restoredKeptTables,
-  type SeededIds,
 } from "../reset";
-import { answerWorkers, type StacksFree } from "../run-block-states";
 
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
 const missing = [
@@ -180,41 +177,6 @@ test("the same name with other parameters is another block, with a snapshot of i
   expect(blockKey({ name: "corpus", params: { a: 1, b: 2 } }).schema).toBe(
     blockKey({ name: "corpus", params: { b: 2, a: 1 } }).schema
   );
-});
-
-test("a state the run seeded is restored for every row, the first included, and never dropped", async () => {
-  const calls: string[] = [];
-  const seed = seedOf("run state", {}, calls);
-  const { schema } = blockKey(seed);
-  const states = blockStates(
-    recording(calls, { adopted: async () => new Map([[schema, { issue: "seeded" }]]) })
-  );
-  expect(await states.state(seed)).toEqual({ issue: "seeded" });
-  expect(calls).not.toContain("run state run");
-  expect(calls).toContain(`restore ${schema}`);
-  calls.length = 0;
-  await states.dispose();
-  expect(calls).toEqual(["drop "]);
-});
-
-test("a worker asks the run for its stack's states and gets the run's failure where it failed", async () => {
-  const states = { e2e_block_0123456789abcdef: { issue: "A-1" } };
-  const ok = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
-  const failed = Promise.withResolvers<Readonly<Record<string, SeededIds>>>();
-  const free: StacksFree = new Map([
-    [0, ok],
-    [1, failed],
-  ]);
-  const answering = await answerWorkers(free);
-  try {
-    ok.resolve(states);
-    failed.promise.catch(() => undefined);
-    failed.reject(new Error("the seed of stack 1 failed"));
-    expect(Object.fromEntries(await askRunStates(answering.address, 0))).toEqual(states);
-    await expect(askRunStates(answering.address, 1)).rejects.toThrow("the seed of stack 1 failed");
-  } finally {
-    answering.close();
-  }
 });
 
 const toySet = `SELECT c.oid::regclass AS rel, c.relname = 'vectors' AS row_locked,

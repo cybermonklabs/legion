@@ -2,14 +2,7 @@ import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
-import {
-  devSignInPath,
-  listAgents,
-  mintSessionCookie,
-  resetLogins,
-  sessionCookieFrom,
-  sessionCookiesVariable,
-} from "./api";
+import { devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { busRunOf, stubProjectNames } from "./configurations";
@@ -37,8 +30,6 @@ import {
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { controlPortVariable } from "./process-control";
-import { blockStatesVariable } from "./reset";
-import { seedRunBlockStates } from "./run-block-states";
 import { stubSelection } from "./stub/selection";
 
 const named = "e2e/global-setup.ts";
@@ -158,8 +149,6 @@ async function requireOneCookieKey(url: string): Promise<void> {
 export const prepareLayoutAfterSharding =
   process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
-let finishBlockSeeding: (() => Promise<void>) | undefined;
-
 export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
@@ -221,35 +210,11 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  if (harnessSignIn === "dev") {
-    const cookies = await Promise.all(
-      stacks.map(async (stack) =>
-        Object.fromEntries(
-          await Promise.all(
-            resetLogins.map(async (login) => [
-              login,
-              await mintSessionCookie(login, baseUrlOf(environmentOf(stack))),
-            ])
-          )
-        )
-      )
-    );
-    process.env[stacksVariable] = JSON.stringify(
-      stacks.map((stack, index) => ({
-        ...stack.env,
-        [sessionCookiesVariable]: JSON.stringify(cookies[index]),
-      }))
-    );
-  }
-  finishBlockSeeding = await seedRunBlockStates(stacks, process.argv, config.rootDir);
   console.error(`startup phase ${Date.now() / 1000} browser stacks ready`);
 }
 
-export default async function globalSetup(
-  config: FullConfig
-): Promise<(() => Promise<void>) | undefined> {
+export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
-  delete process.env[blockStatesVariable];
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({
@@ -260,18 +225,5 @@ export default async function globalSetup(
   });
   if (stub.onlyStub) return;
   if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
-  let removeCache: () => void;
-  try {
-    removeCache = openCliTranspilerCache();
-  } catch (error) {
-    await finishBlockSeeding?.();
-    throw error;
-  }
-  return async () => {
-    try {
-      await finishBlockSeeding?.();
-    } finally {
-      removeCache();
-    }
-  };
+  return openCliTranspilerCache();
 }

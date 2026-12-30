@@ -2,13 +2,7 @@ import { test as base } from "@playwright/test";
 
 import * as api from "./api";
 import { launchFirefoxInMemory } from "./browser-profiles";
-import {
-  type BlockSeed,
-  resetDatabase,
-  runBlockStates,
-  type SeededIds,
-  stackBlockStates,
-} from "./reset";
+import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
 import { signIn } from "./users";
 
 export type { BlockSeed, SeededIds } from "./reset";
@@ -53,7 +47,6 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   ],
   freshDatabase: [
     async ({ seededByBlock }, use, testInfo) => {
-      if (!seededByBlock) await runBlockStates();
       if (testInfo.annotations.some(({ type }) => type === NO_SERVER_STATE.type)) {
         await use(undefined);
         return;

@@ -210,13 +210,3 @@ export const stickySeed: BlockSeed<{
     return { coded: code.key, plain: shipped.key, refused: move.key };
   },
 };
-
-export const runSeeds: readonly BlockSeed[] = [
-  listsSeed,
-  reviewCorpus,
-  marginSeed,
-  agentsSeed,
-  inboxSeed,
-  liveSeed,
-  stickySeed,
-];
