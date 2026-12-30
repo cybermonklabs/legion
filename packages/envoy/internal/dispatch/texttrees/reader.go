@@ -242,7 +242,7 @@ func (r *Reader) ResolveInSnapshot(tx pgx.Tx) {
 		var stored map[Key]json.RawMessage
 		err := pgx.BeginFunc(r.ctx, tx, func(cache pgx.Tx) error {
 			var err error
-			stored, err = ReadKeysOn(r.ctx, cache, keys)
+			stored, err = ReadKeysOn(r.ctx, cache, r.schema, keys)
 			return err
 		})
 		if err != nil {
@@ -263,7 +263,7 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 		for index := range r.Texts {
 			r.Texts[index].tree = nil
 		}
-		missing := r.resolveUnder(schema)
+		missing := r.resolveUnder(schema, readStored)
 		for index := range r.Texts {
 			slot := &r.Texts[index]
 			for at := range slot.projected {
@@ -309,7 +309,7 @@ func (r *Reader) resolve(readStored func([]Key) map[Key]json.RawMessage) {
 	}
 }
 
-func (r *Reader) resolveUnder(schema pmdoc.Schema) []int {
+func (r *Reader) resolveUnder(schema pmdoc.Schema, readStored func([]Key) map[Key]json.RawMessage) []int {
 	var ask []Key
 	for index := range r.Texts {
 		slot := &r.Texts[index]

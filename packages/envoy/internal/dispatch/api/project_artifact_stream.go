@@ -33,6 +33,7 @@ type projectArtifactStream struct {
 	w            http.ResponseWriter
 	controller   *http.ResponseController
 	line         accesslog.Stream
+	display      *texttrees.DisplaySchemaState
 	body         *bufio.Writer
 	artifactJSON bytes.Buffer
 	versionJSON  bytes.Buffer
@@ -46,8 +47,9 @@ func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), s.issueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	ctx, display := texttrees.PinDisplaySchema(ctx)
 	stream := projectArtifactStream{
-		ctx: ctx, w: w, controller: http.NewResponseController(w),
+		ctx: ctx, display: display, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
 	}
 	setListStreamDeadline(stream.controller, stream.line, deadline)
@@ -157,6 +159,9 @@ func (s *server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	reader := s.ReadDisplayTrees(ctx, trees)
 	reads := core.ArtifactReads(ctx, artifacts, reader)
 	reader.ResolveInSnapshot(tx)
+	if err := stream.display.Accept(); err != nil {
+		return err
+	}
 
 	lastPage := len(versions) < firstPage
 	artifactEncoder := json.NewEncoder(&stream.artifactJSON)

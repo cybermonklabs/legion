@@ -53,6 +53,14 @@ func PrepareDisplayResponse[T any](ctx context.Context, work func(context.Contex
 	return displayUnderSchema(ctx, true, work)
 }
 
+// PinDisplaySchema gives every part of an answer that goes out in parts the schema served now: a part
+// that was sent cannot be read again after an install. The returned state is accepted for each part.
+func PinDisplaySchema(ctx context.Context) (context.Context, *DisplaySchemaState) {
+	schema := pmdoc.ServedSchema()
+	state := &DisplaySchemaState{Schema: schema, Pinned: true, accepted: true}
+	return context.WithValue(docs.WithCapturedSchema(ctx, schema), DisplaySchemaKey{}, state), state
+}
+
 func displayUnderSchema[T any](ctx context.Context, response bool, work func(context.Context, pmdoc.Schema) (T, error)) (T, pmdoc.Schema, error) {
 	parent := DisplayState(ctx)
 	if parent != nil && parent.Pinned {
