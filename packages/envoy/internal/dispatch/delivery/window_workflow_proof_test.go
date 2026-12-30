@@ -328,8 +328,7 @@ func (p *windowProof) uncertain() {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	var postpone []windowFileBatch
-	if err := p.r.readApprovedFiles(p.t.Context(), repo, []int{8}, &postpone, &windowPassCost{}); err != nil {
+	if err := p.r.readApprovedFiles(p.t.Context(), repo, []int{8}, nil, &windowPassCost{}); err != nil {
 		p.t.Fatal(err)
 	}
 	s = p.state("after_targeted_approval_read_8")
