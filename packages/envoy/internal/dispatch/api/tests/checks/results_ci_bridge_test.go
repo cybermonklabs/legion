@@ -272,9 +272,9 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		}
 	}
 	requireRefusedWithoutWriting("without an event record")
-	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "in_progress", "", ciRunStartedAt, "")
+	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "in_progress", "", apitest.CiRunStartedAt, "")
 	requireRefusedWithoutWriting("while the head's lint run is pending")
-	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
+	rig.ActionsRun(repo, apitest.HeadCommit, "lint", lintRun, lintSuite, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	requireRefusedWithoutWriting("before the Actions suite's completion arrives")
 	rig.WorkflowRun(repo, apitest.HeadCommit, lintSuite, apitest.CiWorkflowPath, "pull_request", lintSuite+1000, 1, apitest.CiAttemptStartedAt)
 	response := post()
@@ -338,7 +338,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
-	listener := &listenerBridgeFixture{}
+	listener := &apitest.ListenerBridgeFixture{}
 	listener.Set(settledBridgeFixture(""), true, nil)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 	rig := apitest.NewCIRecordRig(t)
@@ -446,7 +446,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 	})
 	t.Run("legacy", func(t *testing.T) {
 		t.Parallel()
-		f := &listenerBridgeFixture{}
+		f := &apitest.ListenerBridgeFixture{}
 		f.Set(settledBridgeFixture(""), true, nil)
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 		issue := testserver.IssueInRepository(t, handler, "CIGATE", repo, "Gate keeps record gaps distinct from read errors")
@@ -479,9 +479,9 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		pending := settledBridgeFixture("")
 		pending.Checks = map[string]cistore.Check{job: {
 			Name: job, AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 25,
-			Status: "in_progress", StartedAt: ciRunStartedAt, ObservedAt: apitest.CiRunCompletedAt,
+			Status: "in_progress", StartedAt: apitest.CiRunStartedAt, ObservedAt: apitest.CiRunCompletedAt,
 		}}
-		pending.SuiteFacts = bridgeSuiteFacts()
+		pending.SuiteFacts = apitest.BridgeSuiteFacts()
 		pending.SettledHash = ""
 		f.Set(pending, true, nil)
 		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
@@ -510,7 +510,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				eventView = &savedHeadReader{}
 			}
 			statements := &requestStatements{}
-			f := &listenerBridgeFixture{}
+			f := &apitest.ListenerBridgeFixture{}
 			options := testserver.TestServerOptions{CiRecords: f, StagedCI: true, Tracer: statements}
 			if eventMode {
 				options.CiEvidence = eventView
@@ -537,14 +537,14 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				rig.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
 				rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: "CodeQL", ID: 31, SuiteID: 301,
 					AppID: ciCodeQLAppID, AppSlug: ciCodeQLAppSlug, Conclusion: "skipped",
-					StartedAt: apitest.CiTime(t, ciRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
+					StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
 				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 301, AppID: ciCodeQLAppID,
 					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiSuiteStartedAt)})
 			} else {
 				state := settledBridgeFixture("")
 				state.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
-					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
+					Status: "completed", Conclusion: "skipped", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
 				}}
 				state.SettledHash = state.Hash()
 				f.Set(state, true, nil)
@@ -604,7 +604,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				failed := settledBridgeFixture("")
 				failed.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "302", CheckRunID: 32,
-					Status: "completed", Conclusion: "failure", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
+					Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
 				}}
 				failed.SettledHash = failed.Hash()
 				f.Set(failed, true, nil)
@@ -615,7 +615,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 				skipped := settledBridgeFixture("")
 				skipped.Checks = map[string]cistore.Check{"CodeQL": {
 					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
-					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
+					Status: "completed", Conclusion: "skipped", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
 				}}
 				skipped.SettledHash = skipped.Hash()
 				f.Set(skipped, true, nil)
@@ -655,7 +655,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 }
 
 type savedHeadReader struct {
-	inner     cievents.Reader
+	inner     cievents.HeadsReader
 	repo, sha string
 	saved     *cievents.Head
 }
@@ -665,4 +665,16 @@ func (r *savedHeadReader) Read(ctx context.Context, repo, sha string) (cievents.
 		return *r.saved, nil
 	}
 	return r.inner.Read(ctx, repo, sha)
+}
+
+func (r *savedHeadReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := r.Read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
 }

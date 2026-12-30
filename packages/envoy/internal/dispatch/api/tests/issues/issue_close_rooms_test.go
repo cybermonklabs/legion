@@ -87,7 +87,6 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 		return wrapper
 	})
 	apitest.RunDocumentRoomSync(t, database, documentService)
-	apitest.RegisterTwoBuilds(t, database)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A slow close", apitest.CloseDecision)
 	apitest.SettleNow(t, documentService, database, issue.PrimaryArtifactID, settles)
 	apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")

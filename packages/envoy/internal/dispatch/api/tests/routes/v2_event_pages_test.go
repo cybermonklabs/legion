@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type eventPagesTestPage struct {
@@ -45,7 +46,7 @@ func eventPagesTestGet(t *testing.T, tour *testserver.RouteTour, login string) f
 	return func(target string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()
 		tour.Handler.ServeHTTP(response, request)
 		return response
@@ -299,7 +300,7 @@ func TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute(t *testing.T) {
 	keys := []string{tour.IssueOfEvents(t, 29), tour.IssueOfEvents(t, 37)}
 	get := func(target string) *httptest.ResponseRecorder {
 		request := caller.Presenting(t, http.MethodGet, target, token, nil)
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(response, request)
 		return response

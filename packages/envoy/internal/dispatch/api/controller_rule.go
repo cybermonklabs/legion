@@ -1,7 +1,5 @@
 package api
 
-// place of the p0 scope (refuseP0WithoutScope, decidePatchP0, refuseNewChildP0WithoutScope), which
-
 import (
 	"context"
 	"fmt"
@@ -31,78 +29,77 @@ type controllerAdmission struct {
 	project, session string
 }
 
-type controllerAdmissionKey struct{}
-
 func controllerRuleRefusal(scope, needer string) string {
 	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
 		"and it proves no session of the registered Legion controller of the project this route writes, "+
 		"which Dispatch binds for P0 and settings writes only when the project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it", scope, needer)
 }
 
-func (s *server) admitController(r *http.Request, route core.ApiRoute, caller model.Actor) (*http.Request, bool, error) {
-	if _, admitted := r.Context().Value(controllerAdmissionKey{}).(controllerAdmission); admitted {
-		return r, true, nil
-	}
+func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (controllerAdmission, bool, error) {
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed || !provesControllerSession(caller) {
-		return r, false, nil
+		return controllerAdmission{}, false, nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return r, false, err
-	}
-	project, _, err := resolve(r.Context(), pool, r)
+	project, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
-		return r, false, err
+		return controllerAdmission{}, false, err
 	}
-	callerProject, _, err := s.CallerProject(r)
-	if err != nil {
-		return r, false, err
+	listed := ""
+	if caller.Project != nil {
+		listed = *caller.Project
 	}
-	role, err := core.ControllerRole(r.Context(), pool, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: callerProject}, project)
+	role, err := core.ControllerRole(ctx, q, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: listed}, project)
 	if err != nil || role == "" {
-		return r, false, err
+		return controllerAdmission{}, false, err
 	}
-	admission := controllerAdmission{project: project, session: caller.ID}
-	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
-	if s.AfterControllerAdmitted != nil {
-		s.AfterControllerAdmitted(ctx)
-	}
-	return r.WithContext(ctx), true, nil
+	return controllerAdmission{project: project, session: caller.ID}, true, nil
 }
 
 func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if callerRuleAlternative(route.Caller) != core.ControllerRuleForAPI {
 		return handler
 	}
-	scopes := callerRuleScopes(route.Caller)
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
-		missing := ""
-		for _, scope := range scopes {
-			if !caller.Credential.Holds(scope) {
-				missing = scope
-				break
-			}
-		}
-		if missing == "" {
-			handler(w, r)
-			return
-		}
-		admitted, ok, err := s.admitController(r, route, caller)
+		admission, err := s.controllerScopeRefusal(r.Context(), s.Database(), caller, &mounted, r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !ok {
-			core.RefuseMissingScope(w, r, missing, controllerRuleRefusal(missing, "this route"))
-			return
-		}
-		handler(w, admitted)
+		handler(w, s.withControllerAdmission(r, admission))
 	}
+}
+
+func (s *server) controllerScopeRefusal(ctx context.Context, q core.Queryer, caller model.Actor, route *core.ApiRoute, path core.PathValues) (*controllerAdmission, error) {
+	for _, scope := range callerRuleScopes(route.Caller) {
+		if caller.Credential.Holds(scope) {
+			continue
+		}
+		admission, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, path)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, core.MissingScopeError(scope, controllerRuleRefusal(scope, "this route"))
+		}
+		return &admission, nil
+	}
+	return nil, nil
+}
+
+func (s *server) withControllerAdmission(r *http.Request, admission *controllerAdmission) *http.Request {
+	if admission == nil {
+		return r
+	}
+	ctx := store.WithBeforeRequestWriteCommit(r.Context(), recheckAdmittedController(*admission))
+	if s.AfterControllerAdmitted != nil {
+		s.AfterControllerAdmitted(ctx)
+	}
+	return r.WithContext(ctx)
 }
 
 func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit {

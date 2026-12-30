@@ -5,37 +5,29 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
-
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func documentErrorCode(err error) (apicode.Code, bool) {
-	switch {
-	case errors.Is(err, docs.ErrServiceUnavailable):
-		return apicode.DocServiceUnavailable, true
-	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return apicode.DocumentUnloadable, true
-	case errors.Is(err, docs.ErrDocNewerContent):
-		return apicode.DocNewerContent, true
-	case errors.Is(err, docs.ErrDocSchema):
-		return apicode.DocSchema, true
-	}
-	return apicode.InternalError, false
-}
 
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
@@ -103,7 +95,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !ViewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
@@ -131,13 +123,107 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	return &filtered
 }
 
-func DeletedPostError(kind refs.ItemKind) *ApiError {
+func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
+	code, _ := RefusalPair(r, apicode.EditQueueFull)
+	if r != nil {
+		accesslog.NoteOverloadRefusal(r.Context(), code)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
+	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
+}
+
+func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
+}
+
+// indexedBytes is how many bytes of a value each index holds however little they compress. An index
+// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
+// finds out whether its index holds it.
+const indexedBytes = 2500
+
+// recipientBytes is indexedBytes for the session id of a direct message. Its index holds the
+// author's login in the same row, an email address of at most 254 bytes.
+const recipientBytes = 2000
+
+func tooLongToIndex(err error) bool {
+	state := store.ReadSQLState(err)
+	return state.Is(pgerrcode.ProgramLimitExceeded) && strings.HasPrefix(state.PgError().Message, "index row ")
+}
+
+type longValue struct {
+	Name string       `json:"-" dispatch:"private"`
+	Code apicode.Code `json:"-" dispatch:"private"`
+}
+
+// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
+// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
+func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
+	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
+		return &longValue{"actor.id", apicode.ActorKind}
+	}
+	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
+		return &longValue{"the session id", apicode.MessageInput}
+	}
+	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
+		return &longValue{"target", apicode.MessageInput}
+	}
+	if longInLowerCase(bodyField[string](body, "External")) {
+		return &longValue{"external", apicode.InvalidIssueRef}
+	}
+	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
+	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return longInLowerCase(link.URL) }) {
+		return &longValue{"a link of external_links", apicode.InvalidURL}
+	}
+	if comment, ok := body.(CommentInput); ok {
+		for _, mention := range comment.Mentions {
+			if len(mention.Target) > indexedBytes {
+				return &longValue{"a target of mentions", apicode.MentionInput}
+			}
+		}
+	}
+	return nil
+}
+
+// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
+// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
+// Which letters depends on the database's collation, so strings.ToLower does not give the length.
+func longInLowerCase(value string) bool {
+	size := len(value)
+	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
+		size += size * 3 / 2
+	}
+	return size > indexedBytes
+}
+
+func bodyField[T any](body any, name string) (value T) {
+	if held := reflect.Indirect(reflect.ValueOf(body)); held.Kind() == reflect.Struct {
+		if field := held.FieldByName(name); field.IsValid() {
+			value, _ = field.Interface().(T)
+		}
+	}
+	return value
+}
+
+func refusedLongValue(r *http.Request, err error) *longValue {
+	if r == nil || !tooLongToIndex(err) {
+		return nil
+	}
+	decoded, ok := DecodedV2(r)
+	if !ok {
+		return nil
+	}
+	_, human, _ := AdmittedCallerOf(r)
+	return longValueOf(r.Pattern, r, decoded.Body, human)
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
-	closed := accesslog.ClosedByClient(w, err)
+	if value := refusedLongValue(r, err); value != nil {
+		WriteError(w, r, value.Code, value.Name+" is too long to store")
+		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
+		return
+	}
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
@@ -145,20 +231,30 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
-	var apiErr *ApiError
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
+	var staleEpoch *legion.StaleEpochError
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
+		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		return
+	}
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
+		WriteError(w, r, apicode.InternalError, "internal server error")
+		return
+	}
+	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
 		if apiErr.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if apiErr.Scope != "" {
+			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
-		if apiErr.statusOverride != 0 {
-			writeErrorAt(w, r, apiErr.Code, apiErr.statusOverride, apiErr.Message)
+		if apiErr.StatusOverride != 0 {
+			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
 		WriteError(w, r, apiErr.Code, apiErr.Message)
-		if name, status, _ := CodePair(RequestAPIVersion(r), apiErr.Code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := CodePair(RequestAPIVersion(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -169,10 +265,21 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.Body(code))
 		return
 	}
+	var claimed *claimConflict
+	if errors.As(err, &claimed) {
+		code, status := RefusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, IssueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		return
+	}
 	var fileBase *fileBaseMismatch
 	if errors.As(err, &fileBase) {
 		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
 		WriteJSON(w, status, body)
+		return
+	}
+	var nodeRefusal *conversationnodes.Refusal
+	if errors.As(err, &nodeRefusal) {
+		writeNodeRefusal(w, r, nodeRefusal)
 		return
 	}
 	var deleted *ArtifactDeletedRefusal
@@ -189,7 +296,12 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, open.body(code))
 		return
 	}
-	documentCode, documentError := documentErrorCode(err)
+	var ambiguousID *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguousID) {
+		writeAmbiguousID(w, r, ambiguousID)
+		return
+	}
+	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
@@ -250,7 +362,12 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionBusy) {
-		WriteError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
+		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
+		return
+	}
+	var turn *store.TurnRefusedError
+	if errors.As(err, &turn) {
+		refuseFullQueue(w, r, turn)
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
@@ -349,6 +466,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
+		return
+	}
 	if docs.IsTooLarge(err) {
 		WriteError(w, r, apicode.CapExceededTooLarge, err.Error())
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
@@ -392,7 +513,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !unlogged {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
@@ -447,11 +568,19 @@ type ErrorAnswer struct {
 	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
 	Status       int                 `json:"-" dispatch:"private"`
 	Body         bytes.Buffer        `json:"-" dispatch:"private"`
+	CallerLogs   bool                `json:"-" dispatch:"private"`
 }
 
-func (a *ErrorAnswer) Header() http.Header         { return a.HeaderForAPI }
+func callerLogsFailure(w http.ResponseWriter) bool {
+	answer, ok := w.(*ErrorAnswer)
+	return ok && answer.CallerLogs
+}
+
+func (a *ErrorAnswer) Header() http.Header { return a.HeaderForAPI }
+
 func (a *ErrorAnswer) Write(p []byte) (int, error) { return a.Body.Write(p) }
-func (a *ErrorAnswer) WriteHeader(status int)      { a.Status = status }
+
+func (a *ErrorAnswer) WriteHeader(status int) { a.Status = status }
 
 func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
 

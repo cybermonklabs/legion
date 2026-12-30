@@ -23,24 +23,26 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
 	var plans []recordedPlan
 	for i := range events {
-		if events[i].Type != model.PlanRecordedEventType {
+		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
+		case isPlan && hidesInPlans:
+			hideWorkflowEventActor(&events[i], planViewer)
+			plan, err := decodeRecordedPlan(&events[i])
+			if err != nil {
+				return err
+			}
+			plans = append(plans, plan)
+		case !isPlan && hides:
 			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
-			continue
 		}
-		hideWorkflowEventActor(&events[i], viewer)
-		plan, err := decodeRecordedPlan(&events[i])
-		if err != nil {
-			return err
-		}
-		plans = append(plans, plan)
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
@@ -53,7 +55,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	projection := contracts.ProjectableDispatchEvent(event.Type)
+	projection := contracts.ProjectableDispatchRelationships(event.Type)
 	if !projection.NeedsPayload() {
 		return actorHidden, nil
 	}

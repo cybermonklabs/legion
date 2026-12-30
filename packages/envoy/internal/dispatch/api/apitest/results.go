@@ -48,6 +48,7 @@ const (
 	NewHeadCommit     = "2222222222222222222222222222222222222222"
 	MergeCommit       = "3333333333333333333333333333333333333333"
 	IntegrationCommit = "4444444444444444444444444444444444444444"
+	StrayCommit       = "5555555555555555555555555555555555555555"
 	BaseMergeCommit   = "6666666666666666666666666666666666666666"
 	NearHeadCommit    = "111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
@@ -521,8 +522,8 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	ctx := context.Background()
 	var written, paragraph string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2),
-		       (select block_id from document_block_texts where artifact_id = $1 and version = $2 and text = $3)
+		select (select text from document_block_history where artifact_id = $1 and block_id = 'k1' and version = $2),
+		       (select block_id from document_block_history where artifact_id = $1 and version = $2 and text = $3)
 	`, artifactID, number, checkParagraph).Scan(&written, &paragraph); err != nil {
 		t.Fatalf("read check k1 and its paragraph at version %d: %v", number, err)
 	}

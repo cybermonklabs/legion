@@ -145,6 +145,15 @@ function acceptanceTiming(
     : undefined;
 }
 
+function isWithdrawn(accepted: unknown): boolean {
+  return (
+    typeof accepted === "object" &&
+    accepted !== null &&
+    "withdrawn_at" in accepted &&
+    accepted.withdrawn_at != null
+  );
+}
+
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedPostSchema.safeParse(accepted);
   if (!parsed.success) return undefined;
@@ -153,8 +162,9 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 
 /**
  * Takes a person's direct Send or Aside as this session's turn. It answers the turn Dispatch
- * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
- * the attempt first, so the session dropped the post and shows it neither as a turn nor as a card;
+ * accepted; `"withdrawn"` when a Stop of this session withdrew the attempt first, which Dispatch
+ * says by refusing the take, or in the attempt that it accepted all the same, so the session dropped
+ * the post and shows it neither as a turn nor as a card;
  * and undefined for any other refusal or failure, after which the frame arrives as a card. A
  * retained request is forgotten only when Dispatch's answer proves that it gives this session no
  * turn, which is so too where an earlier accept took the attempt. No route proves that for the
@@ -189,6 +199,11 @@ export async function acceptUserTurn(
     options.warn({ delivery, reason: "handled" });
     return undefined;
   }
+  const endAsWithdrawn = async () => {
+    if (request !== undefined) await options.retained?.forget(delivery);
+    options.warn({ delivery, reason: "withdrawn" });
+    return "withdrawn" as const;
+  };
   if (!handled) await options.handle(key, delivery);
   try {
     options.checkRecipient();
@@ -237,6 +252,7 @@ export async function acceptUserTurn(
         throw new Error("The retained Dispatch acceptance does not prove this session's attempt");
       }
     }
+    if (isWithdrawn(accepted)) return await endAsWithdrawn();
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
@@ -250,9 +266,7 @@ export async function acceptUserTurn(
       error.status === 409 &&
       error.code === ACCEPT_WITHDRAWN
     ) {
-      if (request !== undefined) await options.retained?.forget(delivery);
-      options.warn({ delivery, reason: "withdrawn" });
-      return "withdrawn";
+      return await endAsWithdrawn();
     }
     if (request !== undefined) {
       if (!givesNoTurn(error, requestIsNew)) throw error;

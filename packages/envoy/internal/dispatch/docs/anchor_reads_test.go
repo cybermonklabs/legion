@@ -49,7 +49,7 @@ const (
 		order by 1, 2
 	`
 	mainLockTableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', state
+		select id::text, anchor->>'mark_id', state = 'open'
 		from asks
 		where anchor->>'artifact_id' = $1 and anchor->>'mark_id' = any($2::text[])
 		for share

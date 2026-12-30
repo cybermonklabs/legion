@@ -71,7 +71,7 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 		fixture.requireCloseCount(t, 1)
 		requireChildStatusUnchanged(t, fixture.rig, closed, fixture.child)
 
-		setChildStatusAsPerson(t, fixture.rig, fixture.child, "testing")
+		testserver.SetChildStatusAsPerson(t, fixture.rig, fixture.child, "testing")
 		freshSequence := apitest.IssueLastSeq(t, fixture.rig.Database, fixture.child)
 		if freshSequence <= sequence {
 			t.Fatalf("reopened sequence %d must be newer than original %d", freshSequence, sequence)

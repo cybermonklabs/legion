@@ -142,14 +142,15 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 		}
 		return fields[at]
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, core.GoingActionsPathForTest, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", core.GoingActionsPathForTest, response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/going-actions: status=%d body=%s", response.Code, response.Body.String())
 	}
+	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
 	actions := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response).Items
 	at := slices.IndexFunc(actions, func(action core.GoingActionV2ForTest) bool { return action.Action == "dispatch_issue_update" })
 	if at < 0 {
-		t.Fatalf("GET %s holds no dispatch_issue_update: %s", core.GoingActionsPathForTest, response.Body.String())
+		t.Fatalf("GET /api/v2/going-actions holds no dispatch_issue_update: %s", response.Body.String())
 	}
 	request := actions[at].Request
 	bound := func(value *float64) float64 {

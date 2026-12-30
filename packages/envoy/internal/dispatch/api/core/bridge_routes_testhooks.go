@@ -21,6 +21,8 @@ var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
 
+func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
+
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
 func ArtifactUploadInputContentForTest(v *artifactUploadInput) []byte { return v.content }
@@ -59,7 +61,7 @@ const CallerIssueCloserForTest = CallerIssueCloserForAPI
 
 const CallerIssueCreatorForTest = CallerIssueCreatorForAPI
 
-func CallerKindFactsAuthForTest(v *callerKindFacts) string { return v.Auth }
+func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
 type CallerKindFactsFieldsForTest struct {
 	Auth                string
@@ -75,29 +77,29 @@ type CallerKindFactsFieldsForTest struct {
 	Services            ServiceList
 }
 
-type CallerKindFactsForTest = callerKindFacts
+type CallerKindFactsForTest = CallerKindFacts
 
-var CallerKindFactsLacksForTest = callerKindFacts.Lacks
+var CallerKindFactsLacksForTest = CallerKindFacts.Lacks
 
-func CallerKindFactsLateGateForTest(v *callerKindFacts) func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+func CallerKindFactsLateGateForTest(v *CallerKindFacts) func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return v.LateGate
 }
 
-func CallerKindFactsLateRefusesForTest(v *callerKindFacts) CallerRefusal { return v.LateRefuses }
+func CallerKindFactsLateRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.LateRefuses }
 
-func CallerKindFactsLateRefusesUnlistedForTest(v *callerKindFacts) bool { return v.LateRefusesUnlisted }
+func CallerKindFactsLateRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.LateRefusesUnlisted }
 
-func CallerKindFactsNameForTest(v *callerKindFacts) string { return v.Name }
+func CallerKindFactsNameForTest(v *CallerKindFacts) string { return v.Name }
 
-func CallerKindFactsOwnSessionForTest(v *callerKindFacts) bool { return v.OwnSession }
+func CallerKindFactsOwnSessionForTest(v *CallerKindFacts) bool { return v.OwnSession }
 
-func CallerKindFactsOwnSessionOfForTest(v callerKindFacts) bool { return v.OwnSession }
+func CallerKindFactsOwnSessionOfForTest(v CallerKindFacts) bool { return v.OwnSession }
 
-func CallerKindFactsPathForTest(v *callerKindFacts) string { return v.Path }
+func CallerKindFactsPathForTest(v *CallerKindFacts) string { return v.Path }
 
-func CallerKindFactsScopeRefusesForTest(v *callerKindFacts) CallerRefusal { return v.ScopeRefuses }
+func CallerKindFactsScopeRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.ScopeRefuses }
 
-func CallerKindFactsSocketGateForTest(v *callerKindFacts) func(s *Server, next http.HandlerFunc) http.HandlerFunc {
+func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next http.HandlerFunc) http.HandlerFunc {
 	return v.SocketGate
 }
 
@@ -136,11 +138,7 @@ var DeclaresMemberForTest = DeclaresMember
 
 var DeliverWriteAnswerForTest = deliverWriteAnswer
 
-func DisplayTreeReaderTextsForTest(v *DisplayTreeReader) []readDisplayText { return v.texts }
-
 const DocumentSocketPatternForTest = DocumentSocketPattern
-
-const DownloadCacheControlForTest = downloadCacheControl
 
 var ErrNoRequestViewerForTest = ErrNoRequestViewer
 
@@ -176,8 +174,6 @@ type KeyedAnswerFieldsForTest struct {
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
-const KeyedAnswerKeptForTest = keyedAnswerKept
-
 func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
 
 func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
@@ -186,16 +182,12 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
-var LeaveOutForTest = LeaveOut
-
-var LoadCheckResultsForTest = LoadCheckResults
-
 var MarkCISupersessionForTest = markCISupersession
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
-func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *callerKindFacts {
-	return &callerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
+func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
+	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
 }
 
 func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
@@ -210,11 +202,17 @@ func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
 	return &KeyedAnswer{Request: f.Request, W: f.W}
 }
 
+func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
+	return NewPage[T](items, total, query)
+}
+
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
+
+var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
@@ -258,7 +256,13 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 
 type RunReportRecoveryForTest = RunReportRecovery
 
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
+
 type SeenDocumentKeyForTest = seenDocumentKey
+
+var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 
@@ -282,13 +286,9 @@ var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 
 var V2ReaderSeesEveryProjectForTest = v2ReaderSeesEveryProject
 
-const VersionCacheControlForTest = VersionCacheControl
-
 var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteErrorForTest = WriteError
 
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
 
@@ -297,3 +297,5 @@ type WriteEventCaptureForTest = writeEventCapture
 func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
+
+type ActorInputForTest = ActorInput

@@ -70,7 +70,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			return ofClient(connectListenerBus(cfg, edge, listenerTryInstance, start))
 		}},
 		{"an edge's session sockets", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
-			return ofClient(connectRelaySockets(cfg, edge, start.extra))
+			return ofClient(connectRelaySockets(cfg, edge, start))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

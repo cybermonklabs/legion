@@ -61,6 +61,20 @@ name=$(ts status --json | jq -r '.Self.DNSName | rtrimstr(".")')
   PREVIEW_PROXY_PORT=$PROXY_PORT exec bun e2e/preview/preview-proxy.ts) > "$LOGS/proxy.log" 2>&1 &
 pids+=($!)
 ts serve --bg --https=443 "http://127.0.0.1:$PROXY_PORT" > "$LOGS/serve.log" 2>&1 || fail "tailscale serve was refused"
+# Without this, Tailscale asks for the certificate on the first visit. That took 37 s on 30 December
+# 2026, and Chrome gives up on the TLS handshake after 30 s.
+certified=no
+for try in 1 2 3; do
+  if timeout 120 tailscale --socket="$TAILSCALE_SOCKET" cert --cert-file "$W/tailscale/cert.pem" \
+    --key-file "$W/tailscale/key.pem" "$name" > "$LOGS/cert.log" 2>&1; then
+    certified=yes
+    break
+  fi
+  echo "PREVIEW-CERTIFICATE-RETRY try=$try: $(tail -n 3 "$LOGS/cert.log" | tr '\n' ' ')"
+  sleep 5
+done
+[[ $certified == yes ]] || fail "Tailscale gave no certificate for $name, so no browser could open the preview"
+echo "PREVIEW-CERTIFICATE name=$name at=$(stamp)"
 echo "PREVIEW-TAILNET-UP name=$name at=$(stamp)"
 echo "PREVIEW-OPEN https://$name/"
 

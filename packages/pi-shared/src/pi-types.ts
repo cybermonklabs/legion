@@ -66,6 +66,7 @@ export interface SessionContext {
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
     readonly loadedMalformedRecords?: number;
+    readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
     readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;
