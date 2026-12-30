@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestASignInOffBrokerDeniesAControllersOwnRequestAndTellsTheController(t *testing.T) {
