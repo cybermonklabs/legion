@@ -492,6 +492,23 @@ test("a live view left by Back closes the open panel of its context ring, which 
   expect(screen.queryByRole("dialog", { name: "Context window" })).toBeNull();
 });
 
+test("a live view left by Back closes its open list of delivery modes, which stays closed when the reader is back", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`);
+  await user.click(await screen.findByRole("combobox", { name: "Delivery mode" }));
+  expect(await screen.findByRole("listbox", { name: "Delivery modes" })).toBeInTheDocument();
+
+  act(() => browserBack());
+  await screen.findByRole("heading", { name: "Agents" });
+  expect(viewOf(PLANNER)).toHaveAttribute("data-front", "false");
+  expect(screen.queryByRole("listbox", { name: "Delivery modes" })).toBeNull();
+
+  act(() => browserForward());
+  await waitFor(() => expect(viewOf(PLANNER)).toHaveAttribute("data-front", "true"));
+  expect(screen.queryByRole("listbox", { name: "Delivery modes" })).toBeNull();
+});
+
 function measurePages(width: (page: HTMLElement) => number): void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
