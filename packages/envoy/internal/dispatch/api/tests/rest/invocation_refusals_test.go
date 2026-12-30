@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,10 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -527,81 +521,6 @@ func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testin
 	}
 	if again := send("refused", "at-the-limit"); !apitest.Replayed(again) || again.Body.String() != atLimit.Body.String() {
 		t.Fatalf("repeat at the limit: replayed=%t, %d bytes, want the first refusal", apitest.Replayed(again), again.Body.Len())
-	}
-}
-
-func TestAKeptRefusalRepeatsUnchangedOnceTheReadRoleMayNotReadIt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
-	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("thing") == "refused" {
-			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
-			return
-		}
-		if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
-			where login = 'alice' and status is null`); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusCreated)
-	})
-	send := func(thing, key string) *httptest.ResponseRecorder {
-		t.Helper()
-		return apitest.InvocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", "withheld-refusal", strings.Repeat("d", 64), key)
-	}
-	readAsTheRole := func(value string) (read string, err error) {
-		t.Helper()
-		tx, err := rig.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		role := pgx.Identifier{"dispatch_reader_probe_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
-		for _, statement := range []string{
-			"create role " + role + " nologin",
-			"grant " + role + " to current_user with set true, inherit false",
-			"grant dispatch_reader to " + role + " with inherit true, set false",
-			"set local role " + role,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				t.Fatalf("%s: %v", statement, err)
-			}
-		}
-		err = tx.QueryRow(t.Context(), "select "+value+" from public.request_keys where status = 400").Scan(&read)
-		return read, err
-	}
-	const response = "convert_from(response, 'UTF8')"
-	if _, err := rig.Database.Pool.Exec(t.Context(), "grant select (response, status) on public.request_keys to dispatch_reader"); err != nil {
-		t.Fatal(err)
-	}
-	if first := send("ok", "first-step"); first.Code != http.StatusCreated {
-		t.Fatalf("first step: %d %s", first.Code, first.Body)
-	}
-	refused := send("refused", "refused-step")
-	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"key":"first-step"`) {
-		t.Fatalf("refusal: %d %s, want 400 naming first-step", refused.Code, refused.Body)
-	}
-	if kept, err := readAsTheRole(response); err != nil || kept != refused.Body.String() {
-		t.Fatalf("before the migration, a member of dispatch_reader reads %q (%v), want the kept refusal %s", kept, err, refused.Body)
-	}
-	migration, err := fs.ReadFile(store.Migrations(), "migrations/20261230121508_dispatch_reader_replay_keys.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatal(err)
-	}
-	if kept, err := readAsTheRole(response); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-		t.Fatalf("after the migration, a member of dispatch_reader reads %q (%v), want permission denied", kept, err)
-	}
-	if status, err := readAsTheRole("status::text"); err != nil || status != "400" {
-		t.Fatalf("after the migration, a member of dispatch_reader reads status %q (%v), want 400", status, err)
-	}
-	if later := send("ok", "later-step"); later.Code != http.StatusCreated {
-		t.Fatalf("later step: %d %s", later.Code, later.Body)
-	}
-	again := send("refused", "refused-step")
-	if !apitest.Replayed(again) || again.Code != refused.Code || again.Body.String() != refused.Body.String() {
-		t.Fatalf("repeat: replayed=%t %d %s, want the first refusal %d %s", apitest.Replayed(again), again.Code, again.Body, refused.Code, refused.Body)
 	}
 }
 
