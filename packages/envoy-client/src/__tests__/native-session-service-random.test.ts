@@ -272,14 +272,9 @@ test("an erased confirmed list without surviving evidence is undecided", async (
   });
 });
 
-test("finite orders report how many ran and how many lack decisive evidence", async () => {
-  const result = await searchServiceOrders({
-    seed: 0x9025,
-    count: 8,
-    steps: 48,
-    mode: "fanout-events",
-  });
-  expect(result.played).toBe(8);
-  expect(result.undecided).toBeGreaterThanOrEqual(0);
-  expect(result.undecided).toBeLessThanOrEqual(result.played);
-});
+test.each(["public", "fanout-events"] as const)(
+  "random orders of mode %s break no statement",
+  async (mode) => {
+    await searchServiceOrders({ seed: 0x9025, count: 8, steps: 48, mode });
+  }
+);

@@ -1,54 +1,8 @@
-import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { SESSION } from "./bench";
-import { type ServiceAnswer, type ServiceRestore, text } from "./service-order-events";
+import type { ServiceAnswer, ServiceRestore } from "./service-order-events";
 import { coversList } from "./service-order-gaps";
-import type { Moment, StoredList } from "./types";
-
-/** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
-export interface Reader {
-  readonly read: { readonly log_id: string; readonly log_seq: bigint };
-  readonly row?: StoredList;
-}
-
-export function listsIn({ log }: Moment): StoredList[] {
-  return log.entries.flatMap((read) => (read.kind === "list" ? [read.entry] : []));
-}
-
-export function unreadLists({ read }: Reader, moment: Moment): StoredList[] {
-  return listsIn(moment).filter(
-    ({ log_seq }) => read.log_id !== moment.log.id || log_seq > read.log_seq
-  );
-}
-
-/** @internal The time of the list's last writing, which a log that comes back older takes nothing from. */
-export function renewedAt(list: StoredList, moment: Moment): number {
-  const same = listsIn(moment).filter(({ write_id }) => write_id === list.write_id);
-  return Math.max(list.writtenAt, ...same.map(({ writtenAt }) => writtenAt));
-}
-
-export function readOn(reader: Reader, moment: Moment): Reader {
-  const { id, last } = moment.log;
-  const { read } = reader;
-  const row = unreadLists(reader, moment).at(-1) ?? reader.row;
-  return {
-    read: { log_id: id, log_seq: read.log_id === id && read.log_seq > last ? read.log_seq : last },
-    ...(row === undefined ? {} : { row: { ...row, writtenAt: renewedAt(row, moment) } }),
-  };
-}
-
-export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
-  return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => {
-    const { open_start: _, ...name } = gap;
-    return [text(name), gap];
-  }));
-}
-
-export function counted({ log, records }: Moment): StoredList | undefined {
-  const logged = log.lists.get(SESSION);
-  const copy = records.lists.get(SESSION);
-  if (logged === undefined || copy === undefined) return logged ?? copy;
-  return copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
-}
+import { counted, gapsIn, listsIn, type Reader, unreadLists } from "./service-order-reader";
+import type { Moment } from "./types";
 
 interface Watch {
   readonly confirmed: string;
@@ -121,8 +75,10 @@ export class ConfirmedLists {
       isNamed || shown.has(watch) || watch.pending !== undefined || !isLost(before, watch);
     const found = this.#watches.filter((watch) => !isLogged(after, watch) && isProven(watch));
     const fresh = [...now.keys()].filter((name) => !old.has(name));
-    const lastFanout = after.mailboxes.entries.get(SESSION)?.filter((entry) =>
-      entry.type === "gap").at(-1);
+    const lastFanout = after.mailboxes.entries
+      .get(SESSION)
+      ?.filter((entry) => entry.type === "gap")
+      .at(-1);
     const fanoutAt = lastFanout?.type === "gap" ? lastFanout.first_at : undefined;
     this.told = new Map(
       [...now.keys()].map((name) => [
@@ -130,11 +86,20 @@ export class ConfirmedLists {
         fresh.includes(name)
           ? new Set([
               ...joined.flatMap((one) => [...(this.told.get(one) ?? [])]),
-              ...found.filter((watch) => {
-                const gap = now.get(name);
-                return gap !== undefined && coversList(
-                  gap, nowAt, watch.isRenewed, watch.pending === undefined ? undefined : fanoutAt);
-              }).map(({ confirmed }) => confirmed),
+              ...found
+                .filter((watch) => {
+                  const gap = now.get(name);
+                  return (
+                    gap !== undefined &&
+                    coversList(
+                      gap,
+                      nowAt,
+                      watch.isRenewed,
+                      watch.pending === undefined ? undefined : fanoutAt
+                    )
+                  );
+                })
+                .map(({ confirmed }) => confirmed),
             ])
           : (this.told.get(name) ?? new Set()),
       ])

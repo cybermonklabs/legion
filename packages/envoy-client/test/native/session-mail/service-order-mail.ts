@@ -1,6 +1,6 @@
 import type { SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { HOUR, SESSION } from "./bench";
-import { listsIn, type Reader, renewedAt, unreadLists } from "./service-order-lists";
+import { listsIn, type Reader, renewedAt, unreadLists } from "./service-order-reader";
 import type { Message, Moment } from "./types";
 
 const RETAIN_MS = 72 * HOUR;
@@ -24,7 +24,7 @@ function isWanted(moment: Moment, reader: Reader, log_seq: bigint, at: number): 
     unreadLists(reader, moment)
       .filter((entry) => entry.log_seq < log_seq)
       .at(-1) ?? reader.row;
-  return list !== undefined && !list.ended && at - renewedAt(list, moment) < RETAIN_MS;
+  return list !== undefined && !list.ended && at - renewedAt(list, moment, reader) < RETAIN_MS;
 }
 
 export class OwedMail {
@@ -84,16 +84,20 @@ export class OwedMail {
     const saved = moment.records.lists.get(SESSION);
     for (const entry of [...listsIn(moment), ...(saved === undefined ? [] : [saved])]) {
       if (this.#first.has(entry.write_id)) continue;
-      const first = entry.list.list_seq === entry.log_seq
-        ? entry.write_id : (this.#first.get(entry.write_before ?? "") ?? entry.write_id);
+      const first =
+        entry.list.list_seq === entry.log_seq
+          ? entry.write_id
+          : (this.#first.get(entry.write_before ?? "") ?? entry.write_id);
       this.#first.set(entry.write_id, first);
       this.#writes.add(first);
     }
     for (const entry of moment.mailboxes.entries.get(SESSION) ?? []) {
       if (entry.type !== "copy" || entry.seq <= copiedTo) continue;
       const before = this.#listsBefore.get(entry.message.id);
-      const by = unreadLists(reader, moment)
-        .filter((list) => list.log_seq < entry.log_seq).at(-1) ?? reader.row;
+      const by =
+        unreadLists(reader, moment)
+          .filter((list) => list.log_seq < entry.log_seq)
+          .at(-1) ?? reader.row;
       const first = by === undefined ? undefined : this.#first.get(by.write_id);
       if (before !== undefined && (first === undefined || !before.has(first)))
         return `message ${entry.log_seq} was copied by later first writing ${by?.write_id}`;
