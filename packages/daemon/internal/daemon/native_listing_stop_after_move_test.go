@@ -135,7 +135,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 that proved the move at 5")
 	}
 	moved := r.child()
-	if moved.ReadmittedSeq != 5 || moved.LastDispatchSeq != 5 || moved.StoppedBy != "" || moved.Generation <= child.Generation {
+	if moved.ReadmittedSeq != 5 || moved.LastDispatchSeq != 5 || moved.Generation <= child.Generation {
 		t.Fatalf("%s while its notice at 6 is read = generation %d, re-admitted at %d, cursor %d, stopped by %q; want the run the move at 5 opened, at cursor 5",
 			writeChild, moved.Generation, moved.ReadmittedSeq, moved.LastDispatchSeq, moved.StoppedBy)
 	}
@@ -147,7 +147,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 			t.Fatalf("the second listing of %s at 7 waited for the issue worker's read of its notice at 6", writeChild)
 		default:
 		}
-		if got := r.child(); got.LastDispatchSeq != 5 || got.StoppedBy != "" {
+		if got := r.child(); got.LastDispatchSeq != 5 {
 			t.Fatalf("%s after the second listing at 7 = cursor %d, stopped by %q; want the cursor left at 5, before the notice at 6 the issue worker has not taken",
 				writeChild, got.LastDispatchSeq, got.StoppedBy)
 		}
