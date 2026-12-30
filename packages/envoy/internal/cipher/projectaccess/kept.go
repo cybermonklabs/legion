@@ -15,6 +15,7 @@ import (
 const (
 	keepTimeout     = time.Second
 	keptReadTimeout = time.Second
+	keptReadShare   = 100 * time.Millisecond
 )
 
 const keptLogEvery = time.Minute
@@ -124,7 +125,7 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 }
 
 func (c *Client) readKeptKind(ctx context.Context, person string, unkept map[string]unkeptKind) (store.MemberKind, bool, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, keptReadTimeout)
 	member, found, err := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -155,7 +156,7 @@ func (c *Client) keptOfEachKind(ctx context.Context, person string, cause error)
 }
 
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	member, found, readErr := c.readKeptKind(ctx, person, c.kept.unkept)
+	member, found, readErr := c.readKeptKind(context.WithoutCancel(ctx), person, c.kept.unkept)
 	var kept string
 	switch {
 	case readErr != nil:

@@ -9,6 +9,6 @@
  	}
 -	if deps.EachMember {
 +	if deps.Member != nil {
- 		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
+ 		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
  		right := sessionpath.RightOf(read, answer, deps.Member)
  		cancel()
