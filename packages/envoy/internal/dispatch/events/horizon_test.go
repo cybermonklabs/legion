@@ -89,6 +89,32 @@ func TestHorizonHeldBackSaysAReaderLeftAnIDAboveWhatItRead(t *testing.T) {
 	}
 }
 
+func TestHorizonHeldBackAsksForAnotherLookOnceAnotherReaderForgotIt(t *testing.T) {
+	t.Parallel()
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
+		{newest: 8, xid: 103, selfProves: true},
+		{newest: 8, xid: 104, selfProves: true},
+	}})
+	requireHeldBack := func(when string, want bool) {
+		t.Helper()
+		if got := horizon.HeldBack(8); got != want {
+			t.Errorf("%s, HeldBack(8) = %t, want %t", when, got, want)
+		}
+	}
+	observe := func() {
+		t.Helper()
+		if safe, err := horizon.Safe(t.Context()); err != nil || safe != 8 {
+			t.Fatalf("Safe = %d, %v, want 8", safe, err)
+		}
+	}
+	observe()
+	requireHeldBack("with nothing above the horizon", false)
+	horizon.Reset()
+	requireHeldBack("once a reset forgot what stood above it", true)
+	observe()
+	requireHeldBack("after the next observation", false)
+}
+
 func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

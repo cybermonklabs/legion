@@ -66,8 +66,8 @@ func (c *Clock) WithTimeout(ctx context.Context, d time.Duration) (context.Conte
 }
 
 // Sleep is the fake's, recorded as a wait of the relay's own from before its deadline is armed
-// until it returns: on this clock only the relay's run sleeps, for its coalescing window or its
-// read's retry.
+// until it returns: on this clock only the relay sleeps, for its coalescing window or before it tries
+// a read again.
 func (c *Clock) Sleep(ctx context.Context, d time.Duration) error {
 	at := c.Now().Add(d)
 	defer c.hold(c.own, at)()

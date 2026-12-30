@@ -906,15 +906,17 @@ func (h *Horizon) Newest() int64 {
 // back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
 // nothing new when it comes reads nothing and writes nothing.
 //
-// Two answers say an id stands above safe, and the reader needs both: an observation having seen
-// an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as
+// Three answers say an id can stand above safe, and the reader needs each: an observation having
+// seen an id above H (a Gap other than GapNone); H now proven past safe, which is what Gap reads as
 // closed once another reader of the one Horizon - the event relay, the delivery hub - proves that
-// observation while this reader's pages run. Without the second, a reader whose held-back ids
-// another reader proved meanwhile would ask for nothing and leave those events to the next wake.
+// observation while this reader's pages run; and no observation recorded since a Reset, by which
+// another reader forgot what stood above safe. Without the last two, a reader whose held-back ids
+// another reader proved or forgot meanwhile would ask for nothing and leave those events to the next
+// wake.
 func (h *Horizon) HeldBack(safe int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.gapLocked() != GapNone || h.safe > safe
+	return h.recorded == 0 || h.gapLocked() != GapNone || h.safe > safe
 }
 
 // Mark is one observation of the event log that a reader keeps for itself: Newest, the newest id

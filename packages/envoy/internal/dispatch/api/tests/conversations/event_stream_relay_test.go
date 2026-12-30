@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -432,5 +434,81 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	cancel()
 	if got := testwait.Receive(t, "the answer of the event feed head whose context ended", answered); !errors.Is(got.err, context.Canceled) || got.head != 0 {
 		t.Errorf("the event feed head whose context ended during its wait answered %d and %v, want 0 and context.Canceled", got.head, got.err)
+	}
+}
+
+func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
+	t.Parallel()
+	const count = 2*core.MaxEventReplay + 501
+	database := storetest.Open(t)
+	lifetime, stop := context.WithCancel(t.Context())
+	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(core.Deps{Store: database}), lifetime)
+	registry := metrics.New()
+	relay.Count(registry)
+	fake := newRelayClock(t, relay, database)
+	reads := reportRelayReads(relay)
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Returns(t, "the relay's goroutines to return once its lifetime ended", relay.Wait)
+	})
+	feed, err := relay.SubscribeCommitted(t.Context(), 4096)
+	if err != nil {
+		t.Fatalf("subscribe to the relay's committed events: %v", err)
+	}
+	testcleanup.Add(t, feed.Cancel)
+	untilOn(t, fake, "the relay's catch-up after its LISTEN, its read ahead included", func() bool {
+		return len(reads) > 0 && !relay.StateForTest().ReadingAhead
+	})
+	counters := []string{"envoy_dispatch_list_read_ahead_turns_total", "envoy_dispatch_list_read_ahead_statements_total"}
+	read := func(name string) int64 {
+		t.Helper()
+		for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+			if value, found := strings.CutPrefix(line, name+" "); found {
+				total, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatalf("read %s from %q: %v", name, line, err)
+				}
+				return total
+			}
+		}
+		return 0
+	}
+	before := map[string]int64{}
+	for _, name := range counters {
+		before[name] = read(name)
+	}
+
+	apitest.HoldEventWrite(t, database)
+	low := apitest.EventHead(t, database) + 1
+	apitest.SeedExec(t, database, "one commit of three pages of events", `
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $1::int)
+	`, count)
+	received := map[int64]int{}
+	untilOn(t, fake, "each event of the commit, read ahead of the open write", func() bool {
+		for {
+			select {
+			case event, open := <-feed.Events:
+				if !open {
+					t.Fatal("the feed of committed events closed")
+				}
+				received[event.ID]++
+			default:
+				return len(received) >= count && !relay.StateForTest().ReadingAhead
+			}
+		}
+	})
+	for id, times := range received {
+		if times != 1 || id <= low {
+			t.Errorf("event %d came %d times, want once and above the open write's %d", id, times, low)
+		}
+	}
+	if len(received) != count {
+		t.Errorf("%d events came, want the commit's %d", len(received), count)
+	}
+	for _, name := range counters {
+		if rose := read(name) - before[name]; rose != 3 {
+			t.Errorf("%s rose by %d for one commit of %d events, want 3", name, rose, count)
+		}
 	}
 }

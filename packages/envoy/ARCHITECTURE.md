@@ -444,10 +444,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
   Only while such a reader subscribes, the relay reads above the horizon after a notification, one bounded statement at a time.
-  These statements run beside the ordered feed's own, which waits for none of them: one with no answer in 500 ms is given up, and the relay's next turn reads the same events ahead again.
+  These statements run beside the ordered feed's own, which waits for none of them, and none starts while it would take the shared pool's last free connection.
+  One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
-  An event handed on ahead carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
-  A reset of the event log ends both feeds, also when only the read ahead has seen an event of the old log.
+  Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
+  The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
+  Each of the two readers knows the log it reads by an event of its own, and the ordered one also by the horizon's event.
+  When either finds another log under it, or the two find different ones, the relay ends both feeds and forgets the horizon.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.

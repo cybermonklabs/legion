@@ -331,7 +331,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, head, core.MaxEventReplay, page.after, eventMoment(t, rig.Database, page.after))
+				_, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, eventMoment(t, rig.Database, head), core.MaxEventReplay)
 				return err
 			})
 		}
@@ -463,19 +463,19 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 	pages(func(after, through int64, limit int) {
-		anchors := []int64{after}
-		if after == 0 {
-			anchors = append(anchors, first)
-		}
-		for _, anchor := range anchors {
-			at := eventMoment(t, rig.Database, anchor)
-			for _, anchorAt := range []time.Time{at, at.Add(time.Second)} {
-				got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit, anchor, anchorAt))
-				want := joined(t.Context(), model.Actor{}, "", `
-					and ($4::bigint = 0 or exists (select 1 from events c where c.id = $4 and c.created_at = $5))`, after, through, limit, anchor, anchorAt)
-				if got != want {
-					t.Errorf("the relay after %d through %d limit %d, anchored at %d of %s, reads %s, want %s", after, through, limit, anchor, anchorAt, got, want)
-				}
+		at, end := eventMoment(t, rig.Database, after), eventMoment(t, rig.Database, through)
+		for _, moments := range [][2]time.Time{{at, end}, {at.Add(time.Second), end}, {at, end.Add(time.Second)}} {
+			afterAt, throughAt := moments[0], moments[1]
+			page, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, afterAt, through, throughAt, limit)
+			got := encode(page, err)
+			want := joined(t.Context(), model.Actor{}, "", `
+				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
+				and exists (select 1 from events h where h.id = $2 and h.created_at = $5)`, after, through, limit, afterAt, throughAt)
+			if got != want {
+				t.Errorf("the relay after %d of %s through %d of %s limit %d reads %s, want %s", after, afterAt, through, throughAt, limit, got, want)
+			}
+			if !throughAt.Equal(end) && got != "[]" {
+				t.Errorf("the relay reads %s through %d of a log that gave the id to another event, want nothing", got, through)
 			}
 		}
 	})
@@ -503,7 +503,8 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 		values (0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false)
 	`)
 	testserver.SettleServed(t, served)
-	page, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, apitest.EventHead(t, database), core.MaxEventReplay, 0, time.Time{})
+	head := apitest.EventHead(t, database)
+	page, relayed, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, time.Time{}, head, eventMoment(t, database, head), core.MaxEventReplay)
 	if err != nil {
 		t.Fatalf("read the relay's page: %v", err)
 	}
@@ -546,6 +547,9 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 			t.Fatalf("the log holds %d events of types %v, want %s among them", len(page), types, kind)
 		}
 	}
+	if got, want := encode(relayed), encode(page); got != want {
+		t.Errorf("beside its page the relay reads %s as stored, want %s", got, want)
+	}
 	for _, field := range []string{"ask.opened referenced_by_count", "comment.created edited_at"} {
 		if !filled[field] {
 			t.Fatalf("the ordered page fills in %v, want %s among them: only a page that reads other rows shows that the read ahead reads none", filled, field)
@@ -557,25 +561,20 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 	if _, err := reader.Deps.Store.Pool.Exec(t.Context(), `select 1`); err != nil {
 		t.Fatalf("connect the traced pool: %v", err)
 	}
-	anchor, missing := page[0], page[len(page)-1].ID+1
 	for _, row := range []struct {
-		name     string
-		after    int64
-		gaps     []int64
-		limit    int
-		anchor   int64
-		anchorAt time.Time
-		want     []model.Event
+		name  string
+		after int64
+		ids   []int64
+		limit int
+		want  []model.Event
 	}{
-		{"the whole log, no event of it known", 0, nil, core.MaxEventReplay, 0, time.Time{}, page},
-		{"the whole log", 0, nil, core.MaxEventReplay, anchor.ID, anchor.CreatedAt, page},
-		{"one new event and two gaps that committed, of three", page[3].ID, []int64{0, page[0].ID, page[2].ID}, 1, anchor.ID, anchor.CreatedAt, []model.Event{page[0], page[2], page[4]}},
-		{"a gap with no room for a new event", page[3].ID, []int64{page[1].ID}, 0, anchor.ID, anchor.CreatedAt, []model.Event{page[1]}},
-		{"a log that gave the anchor's id to another event", 0, []int64{page[1].ID}, core.MaxEventReplay, anchor.ID, anchor.CreatedAt.Add(time.Second), []model.Event{}},
-		{"a log without the anchor", 0, []int64{page[1].ID}, core.MaxEventReplay, missing, anchor.CreatedAt, []model.Event{}},
+		{"the whole log", 0, []int64{0}, core.MaxEventReplay, page},
+		{"one new event and two ids that committed, of three", page[3].ID, []int64{0, page[0].ID, page[2].ID}, 1, []model.Event{page[0], page[2], page[4]}},
+		{"an id with no room for a new event", page[3].ID, []int64{page[1].ID}, 0, []model.Event{page[1]}},
+		{"an id that no event has", head, []int64{head + 1}, core.MaxEventReplay, []model.Event{}},
 	} {
 		before := len(recorder.Statements())
-		ahead, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.gaps, row.limit, row.anchor, row.anchorAt)
+		ahead, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.ids, row.limit)
 		if err != nil {
 			t.Errorf("read %s ahead: %v", row.name, err)
 			continue

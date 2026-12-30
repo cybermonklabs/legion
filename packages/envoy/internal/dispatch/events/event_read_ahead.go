@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -19,6 +21,8 @@ const (
 	readAheadKeptLimit = 10_000
 	readAheadTimeout   = 500 * time.Millisecond
 )
+
+var readAheadRetry = retry.Backoff{Base: eventRelayGapMin, Cap: eventRelayGapMax}
 
 const (
 	readAheadTurnsMetric       = "envoy_dispatch_list_read_ahead_turns_total"
@@ -49,13 +53,12 @@ type CommittedSubscription struct {
 // Where no other subscriber of this kind stands, the feed starts at the relay's cursor. A read ahead
 // that began before is then dropped, not handed on: the relay has no record of it for the new feed,
 // so a later read would hand the same events on again.
-// An event handed on ahead of the horizon carries the payload its writer stored. The fields that the
-// ordered feed reads from other rows are absent from it, or hold what they held at the write: on an
-// ask's event opened_event_id, referenced_by_count, revision, anchor_artifact, approval_artifact and
-// the ids of the options and of the answer, and on a comment's or a message's edited_at, deleted_at
-// and deleted_by, so the event of a post deleted since still carries its body. An event the horizon
-// passed first carries them as the ordered feed read them. Which of the two an event is depends on
-// timing, so a consumer reads these fields from their own rows.
+// Each event carries the payload its writer stored, so a consumer reads what the ordered feed takes
+// from other rows, such as the deletion of a post whose body the event still holds, from those rows.
+// The feed checks no reader. Before a person sees anything of an event, the consumer checks that this
+// person may see the event and each project that its references name.
+// A reset of the log ends the subscription at the relay's next look at the log. A reset that leaves
+// the log empty brings about no look, so the subscription then stands until the next commit.
 func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (CommittedSubscription, error) {
 	var subscription CommittedSubscription
 	err := r.join(ctx, func(g *relayGeneration) {
@@ -69,10 +72,18 @@ func (r *EventStreamRelay) SubscribeCommitted(ctx context.Context, buffer int) (
 }
 
 type readAheadState struct {
-	through int64
-	gaps    []int64
-	kept    []int64
-	owed    bool
+	anchor   int64
+	anchorAt time.Time
+	through  int64
+	gaps     []int64
+	kept     []int64
+	owed     bool
+}
+
+func (a *readAheadState) anchorAtEvent(id int64, at time.Time) { a.anchor, a.anchorAt = id, at }
+
+func (a *readAheadState) contradicts(event model.Event) bool {
+	return event.ID == a.anchor && !event.CreatedAt.Equal(a.anchorAt)
 }
 
 func (a *readAheadState) pass(through int64) {
@@ -91,7 +102,7 @@ func (a *readAheadState) has(id int64) bool {
 	return kept
 }
 
-func (a *readAheadState) take(found []model.Event, gapLimit int) (taken []model.Event, dropped int64) {
+func (a *readAheadState) take(found []model.Event, gapLimit, keptLimit int) (taken []model.Event, dropped int64) {
 	gaps, kept := a.gaps, a.kept
 	a.gaps, a.kept = make([]int64, 0, len(gaps)), make([]int64, 0, len(kept)+len(found))
 	for _, event := range found {
@@ -99,13 +110,15 @@ func (a *readAheadState) take(found []model.Event, gapLimit int) (taken []model.
 		a.kept, kept = moveBelow(a.kept, kept, event.ID)
 		switch {
 		case event.ID > a.through:
-			missing := a.through + 1
-			first := max(missing, event.ID-int64(gapLimit))
-			dropped += first - missing
-			for id := first; id < event.ID; id++ {
+			missing := event.ID - a.through - 1
+			opened := min(missing, int64(gapLimit))
+			if len(a.kept)+1+min(len(a.gaps)+int(opened), gapLimit) > keptLimit {
+				return taken, dropped
+			}
+			for id := event.ID - opened; id < event.ID; id++ {
 				a.gaps = append(a.gaps, id)
 			}
-			dropped += a.trimGaps(gapLimit)
+			dropped += missing - opened + a.trimGaps(gapLimit)
 			a.through = event.ID
 		case len(gaps) > 0 && gaps[0] == event.ID:
 			gaps = gaps[1:]
@@ -131,14 +144,14 @@ func (a *readAheadState) trimGaps(limit int) (dropped int64) {
 	return int64(over)
 }
 
-func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, safe int64, woken bool) {
+func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, woken bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if g.committed.SubscriberCount() == 0 {
 		g.ahead = nil
 		return
 	}
-	g.ahead.pass(max(g.cursor, safe))
+	g.ahead.pass(g.cursor)
 	g.ahead.owed = g.ahead.owed || woken
 	if g.ahead.owed && !g.readingAhead {
 		g.readingAhead = r.running.Go(func() { r.readAheadWhileOwed(ctx, g) })
@@ -146,70 +159,95 @@ func (r *EventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 }
 
 func (r *EventStreamRelay) readAheadWhileOwed(ctx context.Context, g *relayGeneration) {
+	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
+	var wait time.Duration
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	timedOut := false
-	for !timedOut && g.committed.SubscriberCount() > 0 && g.ahead.owed {
-		timedOut = r.readPageAheadLocked(ctx, g)
+	for ctx.Err() == nil && g.committed.SubscriberCount() > 0 && g.ahead.owed {
+		if leavesAConnection(r.deps.Pool) && r.readPageAheadLocked(ctx, g, timers) {
+			wait = 0
+			continue
+		}
+		wait = readAheadRetry.Next(wait)
+		r.mu.Unlock()
+		_ = timers.Sleep(ctx, wait)
+		r.mu.Lock()
 	}
 	g.readingAhead = false
 }
 
-func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGeneration) (timedOut bool) {
-	ahead := g.ahead
+func leavesAConnection(pool *store.Pool) bool {
+	stat := pool.Stat()
+	return stat.MaxConns()-stat.AcquiredConns()-stat.ConstructingConns() > 1
+}
+
+func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGeneration, timers clock.Clock) (answered bool) {
+	ahead, keptLimit := g.ahead, cmp.Or(r.keptLimit, readAheadKeptLimit)
 	ahead.owed = false
+	ahead.pass(g.cursor)
 	r.counts.turns.Inc()
-	room := max(0, min(r.deps.PageLimit, cmp.Or(r.keptLimit, readAheadKeptLimit)-len(ahead.kept)-len(ahead.gaps)))
+	room := max(0, min(r.deps.PageLimit, keptLimit-len(ahead.kept)-len(ahead.gaps)))
 	if room == 0 && len(ahead.gaps) == 0 {
 		r.counts.held.Inc()
-		return false
+		return true
 	}
 	r.counts.statements.Inc()
-	after, gaps, anchor, anchorAt := ahead.through, slices.Clone(ahead.gaps), g.anchor, g.anchorAt
+	if ahead.anchor == 0 {
+		ahead.anchorAtEvent(g.cursor, g.cursorAt)
+	}
+	anchor, after, ids := ahead.anchor, ahead.through, append([]int64{ahead.anchor}, ahead.gaps...)
 
 	r.mu.Unlock()
-	readCtx, cancel := cmp.Or[clock.Clock](r.clock, clock.Real()).WithTimeout(poolguard.WithTransactionTracking(ctx), readAheadTimeout)
-	found, err := r.deps.ReadAhead(readCtx, after, gaps, room, anchor, anchorAt)
-	timedOut = err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded)
+	readCtx, cancel := timers.WithTimeout(poolguard.WithTransactionTracking(ctx), readAheadTimeout)
+	found, err := r.deps.ReadAhead(readCtx, after, ids, room)
+	late := errors.Is(readCtx.Err(), context.DeadlineExceeded)
 	cancel()
-	if err != nil && !timedOut && ctx.Err() == nil {
-		slog.Warn("dispatch: the event stream relay could not read ahead of the event log's safe horizon; its next notification reads ahead again", "error", err)
+	if err != nil && !late && ctx.Err() == nil {
+		slog.Warn("dispatch: the event stream relay could not read ahead of the event log's safe horizon; retrying", "error", err)
 	}
 	r.mu.Lock()
 
-	if timedOut {
+	if late {
 		r.counts.timeouts.Inc()
+	}
+	if late || err != nil {
+		ahead.owed = true
+		return false
+	}
+	if g.ahead != ahead {
+		return true
+	}
+	if anchor != 0 {
+		at := slices.IndexFunc(found, func(event model.Event) bool { return event.ID == anchor })
+		if at < 0 || ahead.contradicts(found[at]) {
+			r.endResetLocked(g)
+			return true
+		}
+		found = slices.Delete(found, at, at+1)
+	} else if g.cursor != 0 {
 		ahead.owed = true
 		return true
 	}
-	if err != nil {
-		return false
-	}
 	r.counts.rows.Add(int64(len(found)))
-	if g.ahead != ahead {
-		return false
-	}
-	if anchor == 0 && g.anchor != 0 {
-		ahead.owed = true
-		return false
-	}
-	switch above := rowsAbove(found, after); above {
-	case r.deps.PageLimit:
-		ahead.owed = true
-	case room:
-		r.counts.held.Inc()
-	}
 	ahead.pass(g.cursor)
-	taken, dropped := ahead.take(found, cmp.Or(r.gapLimit, readAheadGapLimit))
-	if g.anchor == 0 && len(taken) > 0 {
-		g.anchor, g.anchorAt = taken[0].ID, taken[0].CreatedAt
+	taken, dropped := ahead.take(found, cmp.Or(r.gapLimit, readAheadGapLimit), keptLimit)
+	if anchor == 0 && len(taken) > 0 {
+		ahead.anchorAtEvent(taken[0].ID, taken[0].CreatedAt)
+	}
+	switch above := rowsAbove(found, after); {
+	case above > 0 && found[len(found)-1].ID > ahead.through:
+		r.counts.held.Inc()
+	case above == r.deps.PageLimit:
+		ahead.owed = true
+	case above == room:
+		r.counts.held.Inc()
 	}
 	r.counts.gapsDropped.Add(dropped)
 	r.counts.ahead.Add(int64(len(taken)))
 	for _, event := range taken {
 		g.committed.Publish(event)
 	}
-	return false
+	return true
 }
 
 func rowsAbove(found []model.Event, id int64) int {
@@ -229,17 +267,17 @@ type readAheadCounts struct {
 func (r *EventStreamRelay) Count(registry *metrics.Registry) {
 	r.counts = readAheadCounts{
 		turns: registry.NewCounter(readAheadTurnsMetric,
-			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after a notification and one more after each full page"),
+			"Turns of the event stream relay's read ahead of the safe horizon, which runs beside its ordered read while a list feed subscribes: one after a notification, one more after each full page and one for each new try of a statement with no answer"),
 		statements: registry.NewCounter(readAheadStatementsMetric,
 			"Statements the event stream relay began to read ahead of the safe horizon, at most one a turn, failed and timed-out ones included"),
 		timeouts: registry.NewCounter(readAheadTimeoutsMetric,
-			"Statements the event stream relay began to read ahead of the safe horizon that had no answer in 500 ms, the wait for a connection included; its next turn reads ahead again"),
+			"Statements the event stream relay began to read ahead of the safe horizon that had no answer in 500 ms, the wait for a connection included; the relay tries each again"),
 		rows: registry.NewCounter(readAheadRowsMetric,
 			"Rows of the event log the event stream relay read ahead of the safe horizon"),
 		ahead: registry.NewCounter(readAheadEventsMetric,
-			"Events the event stream relay handed to the list feeds ahead of the safe horizon, as they committed"),
+			"Events the event stream relay offered to the list feeds ahead of the safe horizon, as they committed; a feed with no room for one closes"),
 		ordered: registry.NewCounter(orderedEventsMetric,
-			"Events the event stream relay handed to the list feeds once the safe horizon passed them, having handed none of them on ahead"),
+			"Events the event stream relay offered to the list feeds once the safe horizon passed them, having offered none of them ahead; a feed with no room for one closes"),
 		gapsDropped: registry.NewCounter(readAheadGapsDroppedMetric,
 			"Event ids the relay's read ahead found missing and stopped looking for past its limit; one that commits reaches the list feeds once the safe horizon passes it"),
 		held: registry.NewCounter(readAheadHeldMetric,

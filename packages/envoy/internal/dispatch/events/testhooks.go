@@ -68,14 +68,15 @@ func (r *EventStreamRelay) EndHeldForTest() bool {
 }
 
 // RelayStateForTest is what the relay is doing: whether a start is under way and how many starts
-// have read the log, whether a generation runs and, where one does, its subscribers and the last
-// event it published.
+// have read the log, whether a generation runs and, where one does, its subscribers, the last
+// event it published and whether its read ahead runs.
 type RelayStateForTest struct {
-	Starting    bool
-	StartsRead  int
-	Running     bool
-	Subscribers int
-	Published   int64
+	Starting     bool
+	StartsRead   int
+	Running      bool
+	Subscribers  int
+	Published    int64
+	ReadingAhead bool
 }
 
 // StateForTest reads the relay's state in one step.
@@ -85,6 +86,7 @@ func (r *EventStreamRelay) StateForTest() RelayStateForTest {
 	state := RelayStateForTest{Starting: r.starting != nil, StartsRead: r.startsRead}
 	if g := r.generation; g != nil {
 		state.Running, state.Subscribers, state.Published = true, g.stream.SubscriberCount(), g.cursor
+		state.ReadingAhead = g.readingAhead
 	}
 	return state
 }

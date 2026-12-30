@@ -204,22 +204,30 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-const onAnchoredLog = `($4::bigint = 0 or exists (select 1 from events c where c.id = $4 and c.created_at = $5))`
-
-func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int, anchor int64, anchorAt time.Time) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
-		  and `+onAnchoredLog), after, through, limit, anchor, anchorAt)
+func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, throughAt time.Time, limit int) (page, stored []model.Event, err error) {
+	stored, err = s.readStoredEvents(ctx, false, EventsAfterIDSQL("", `
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
+		  and exists (select 1 from events h where h.id = $2 and h.created_at = $5)`),
+		after, through, limit, afterAt, throughAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	page = slices.Clone(stored)
+	if err := s.fillEventPage(ctx, who, page); err != nil {
+		return nil, nil, err
+	}
+	return page, stored, nil
 }
 
-func (s *Server) readEventsAhead(ctx context.Context, after int64, gaps []int64, limit int, anchor int64, anchorAt time.Time) ([]model.Event, error) {
+func (s *Server) readEventsAhead(ctx context.Context, after int64, ids []int64, limit int) ([]model.Event, error) {
 	return s.readStoredEvents(ctx, false, `with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
 	) `+EventSelect+`
-		where e.id = any(array(select id from picked)) and `+onAnchoredLog+`
+		where e.id = any(array(select id from picked))
 		order by e.id
-	`, after, limit, gaps, anchor, anchorAt)
+	`, after, limit, ids)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
@@ -284,26 +292,31 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+	if err := s.fillEventPage(ctx, who, events); err != nil {
 		return nil, err
+	}
+	return events, nil
+}
+
+func (s *Server) fillEventPage(ctx context.Context, who model.Actor, events []model.Event) error {
+	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+		return err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
-		return nil, err
+		return err
 	}
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		if err := s.projectEventPage(ctx, events, viewer); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if route, mounted := mountedRoute(ctx); mounted && route.Version == ApiV1 {
-		if err := dropIssueEligibility(events); err != nil {
-			return nil, err
-		}
+		return dropIssueEligibility(events)
 	}
-	return events, nil
+	return nil
 }
 
 type ScopedEvent struct {
