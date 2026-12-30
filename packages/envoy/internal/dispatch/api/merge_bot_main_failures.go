@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,23 +30,23 @@ func (t *MergeBotTeller) MainFailureWriter(document string, lastPackageCommit fu
 
 func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string, lastPackageCommit func(context.Context, string, string, string) (string, error), staging mergebot.Staging, push int, commit string, failures map[string]string) error {
 	s := t.s
-	pool := s.deps.Store.Pool
-	artifact, err := loadArtifactRowByID(ctx, pool, document)
+	pool := s.Deps.Store.Pool
+	artifact, err := core.LoadArtifactRowByID(ctx, pool, document)
 	if err != nil {
 		return err
 	}
 	if artifact.Kind != "doc" || artifact.SessionID != nil || (artifact.IssueKey == nil && artifact.Project == "") {
 		return errors.New("the merge bot's main failure record needs a project or issue document")
 	}
-	owner := ownerForArtifact(artifact)
-	if err := s.refuseOwnerBeforeResolving(ctx, owner, refusedWhenClosed); err != nil {
+	owner := core.OwnerForArtifact(artifact)
+	if err := core.OpenOwnerRefusal(ctx, pool, owner, core.RefusedWhenClosed); err != nil {
 		return err
 	}
 	fallback, err := s.mainFailureOwner(ctx, artifact)
 	if err != nil {
 		return err
 	}
-	text, err := s.deps.Docs.Text(ctx, document)
+	text, err := s.Deps.Docs.Text(ctx, document)
 	if err != nil {
 		return err
 	}
@@ -96,7 +98,7 @@ const mainFailurePerson = `coalesce(
 
 func (s *server) mainFailureOwner(ctx context.Context, artifact model.Artifact) (string, error) {
 	var person string
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	if artifact.IssueKey == nil {
 		err := pool.QueryRow(ctx, `select default_assignee from projects where key=$1`, artifact.Project).Scan(&person)
 		return person, err
@@ -110,7 +112,7 @@ func (s *server) mainFailurePackageOwner(ctx context.Context, repo, commit strin
 		return "", nil
 	}
 	var person string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+mainFailurePerson+`
+	err := s.Deps.Store.Pool.QueryRow(ctx, `select `+mainFailurePerson+`
 		from pull_request_heads h join issues i on i.key=h.issue_key
 		where lower(h.repo)=lower($1) and h.merge_commit_sha=$2 and h.state='merged' and h.attribution_complete
 		order by h.number limit 1`, repo, commit).Scan(&person)
@@ -140,12 +142,12 @@ func failureMarkdownCell(value string) string {
 }
 
 func (s *server) appendMainFailureRows(ctx context.Context, artifact model.Artifact, run, group, commit string, rows []mainFailureRow) error {
-	release, err := s.deps.Docs.AcquireConditionalEdit(ctx, artifact.ID)
+	release, err := s.Deps.Docs.AcquireConditionalEdit(ctx, artifact.ID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	text, token, err := s.deps.Docs.TextWithToken(ctx, artifact.ID)
+	text, token, err := s.Deps.Docs.TextWithToken(ctx, artifact.ID)
 	if err != nil {
 		return err
 	}
@@ -159,36 +161,36 @@ func (s *server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	if entries.Len() == 0 {
 		return nil
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	owner := ownerForArtifact(artifact)
-	if err := s.requireOpenOwner(ctx, tx, owner); err != nil {
+	owner := core.OwnerForArtifact(artifact)
+	if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
 		return err
 	}
-	if err := refuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+	if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 		return err
 	}
-	if err := refuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
+	if err := core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
 		return err
 	}
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	actor := model.Actor{Kind: "system", ID: "merge-bot"}
 	markdown := "| Target | Staging run | Group | Main commit | Evidence | Fix owner |\n| --- | --- | --- | --- | --- | --- |\n" + entries.String()
-	_, err = s.deps.Docs.ApplyOps(documentCtx, artifact.ID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, &model.EditPrecondition{Document: token})
+	_, err = s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, actor, &model.EditPrecondition{Document: token})
 	if err != nil {
 		return err
 	}
-	version, err := s.deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
+	version, err := s.Deps.Docs.SnapshotVersion(documentCtx, artifact.ID, actor)
 	if err != nil {
 		return err
 	}
 	var published *model.Event
 	if version.Wrote {
-		published, err = s.commitArtifactVersionEvent(ledger, owner, actor, artifact.ID, artifact.Name, version, nil)
+		published, err = s.CommitArtifactVersionEvent(ledger, owner, actor, artifact.ID, artifact.Name, version, nil)
 		if err != nil {
 			return err
 		}
@@ -196,6 +198,6 @@ func (s *server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	if err := ledger.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, appendedEvents(published)...)
+	s.Publish(ctx, core.AppendedEvents(published)...)
 	return nil
 }

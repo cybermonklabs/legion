@@ -85,7 +85,6 @@ func TestMergeBotWholeTreeTarget(t *testing.T) {
 				r.setWholeTreeChange(1, wholeTreeDesign)
 				const baseRun = 701
 				r.recordBaseStagingRun(t, baseRun)
-				r.g.baseRuns = map[int64]mergebot.GroupRun{baseRun: {ID: baseRun, Attempt: 1, Completed: true}}
 				r.g.jobs[100] = []mergebot.RunJob{{Name: job, HeadSHA: "sha", Status: "completed", Conclusion: "failure",
 					Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
 				r.g.failures[100] = wholeTreeFailures(job, wholeTreeLegFile(t))
