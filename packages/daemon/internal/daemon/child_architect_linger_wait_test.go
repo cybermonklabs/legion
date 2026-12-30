@@ -174,7 +174,6 @@ func admitChildBeforeClosingTree(rig *childArchitectRig) {
 	wantAdmittedChild(rig)
 }
 
-// rootMoved supplies the labeled status change. The issue worker reads its history from the board.
 func rootMoved(rig *childArchitectRig, key, title, rank, status string) intake.DispatchIssue {
 	rig.t.Helper()
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(key) + 1,

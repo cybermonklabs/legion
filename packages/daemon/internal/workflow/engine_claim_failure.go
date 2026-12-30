@@ -24,7 +24,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect && fact.Claim != "" {
-		// The task launch reports a named architect worker's failure to its owner.
 		return intake.Result{}, nil
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {

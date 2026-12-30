@@ -854,7 +854,6 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 // personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
 // issue.updated whose payload names the status as changed, with by as its actor, read as the
 // daemon's decode reads an event's actor (a session's ID as ActorSession, a user's as PersonActor).
-// It preserves the Legion label carried by the child.
 func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
