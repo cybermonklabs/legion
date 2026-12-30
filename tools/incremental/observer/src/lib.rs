@@ -169,6 +169,8 @@ pub struct Settings {
     pub blind: Vec<i64>,
     /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
     pub sockets: Option<PathBuf>,
+    /// Whether a piped process writes its standard error into its output too, for a client that keeps the two as one log.
+    pub errors_into_output: bool,
 }
 
 impl Default for Settings {
@@ -185,6 +187,7 @@ impl Default for Settings {
             known: Arc::default(),
             blind: Vec::new(),
             sockets: None,
+            errors_into_output: false,
         }
     }
 }
@@ -218,6 +221,12 @@ pub struct Seen {
     /// The units that ran beside this one and changed something that it looked at. It can have seen what it would not have seen
     /// alone, so its record may not be used either. No order counts: the next time the two must not run beside each other.
     pub raced: Vec<Raced>,
+    /// The programs, each by the real path of its file, that learned where the root is: they asked for the current directory
+    /// below it, named a path below it whole, or read it in what the kernel says of a process. Who starts a program with the
+    /// root in a variable is one of them, and so is the program that got it. Each is why the record has [`Ask::Place`] or
+    /// [`Ask::Told`] of the root; a client that knows what all of them do with the place can judge whether the results hold
+    /// elsewhere. A program that nobody could tell is in it as an empty text.
+    pub knows_root: std::collections::BTreeSet<String>,
 }
 
 /// Another unit that changed what this one looked at while both ran.
@@ -296,7 +305,7 @@ pub fn start(
     };
     let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
     let keeper = watching.as_ref().map(|watching| &watching.keeper);
-    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    let mut process = child::start(command, dir, env, keeper, filter, piped, settings.errors_into_output)?;
     world.begins(process.pid);
     let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
@@ -431,7 +440,13 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(mut watching), _) => watching.wait(self.process.pid),
+            (Some(mut watching), _) => {
+                let (ended, lives_on) = watching.wait(self.process.pid);
+                if !lives_on {
+                    self.world.is_over();
+                }
+                (ended, lives_on)
+            }
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),

@@ -1,0 +1,10 @@
+name = "turned"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-Inative/now", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "X"
