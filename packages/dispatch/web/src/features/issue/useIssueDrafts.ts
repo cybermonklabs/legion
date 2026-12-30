@@ -103,7 +103,7 @@ const putBack = (state: FieldState): FieldState => ({
 type RequestOutcome = "queued" | "unchanged" | "refused";
 
 function requestOutcome(rules: FieldRules, state: FieldState, closed: boolean): RequestOutcome {
-  if (closed || !rules.valid(rules.normalize(state.draft))) return "refused";
+  if (!rules.valid(rules.normalize(state.draft))) return "refused";
   return changed(rules, state) ? "queued" : "unchanged";
 }
 

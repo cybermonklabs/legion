@@ -169,7 +169,7 @@ function RouteForm({
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_route}
-        saving={isClosed || !drafts.routeIsValid || saving}
+        saving={!drafts.routeIsValid || saving}
       />
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
@@ -223,7 +223,7 @@ function ParentForm({
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_parent}
-        saving={isClosed || saving}
+        saving={saving}
       />
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {issue.project} or another project; leave empty to clear the parent.
