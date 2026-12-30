@@ -42,7 +42,10 @@ func (s *Service) roomHeld(room string) bool {
 	return s.srv.GetDoc(room) != nil || slices.Contains(s.srv.Rooms(), room)
 }
 
-const publishedLossTimeout = 10 * time.Second
+const (
+	publishedLossTimeout     = 10 * time.Second
+	publishedLossRoomTimeout = publishedLossTimeout / 2
+)
 
 func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	if write.loss == nil {
@@ -67,7 +70,9 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
+		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)
+		outcome, err := s.catchUpRoomFromPool(roomCtx, rooms, room, live)
+		cancel()
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}
