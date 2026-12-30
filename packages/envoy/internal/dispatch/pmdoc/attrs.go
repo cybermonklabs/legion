@@ -474,6 +474,8 @@ type attrVisit struct {
 	object       map[string]any
 	decls        []attrDecl
 	change       func(string) string
+	display      *displayJSONAttrs
+	block        BlockValues
 }
 
 func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
@@ -542,10 +544,10 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 	case mapAttrs:
 		if attr.state == attrHeld {
 			if !v.omitDefaults || !decl.omit || any(attr.value) != decl.editorDefault {
-				putAttr(&v.object, decl.name, attr.value)
+				v.mapAttr(decl.name, attr.value)
 			}
 		} else if attr.state == attrNull && (!v.omitDefaults || !decl.omit || decl.editorDefault != nil) {
-			putAttr(&v.object, decl.name, nil)
+			v.mapAttr(decl.name, nil)
 		}
 	case fillAttrs:
 		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
@@ -606,6 +608,20 @@ func putAttr(out *map[string]any, name string, value any) {
 		*out = make(map[string]any)
 	}
 	(*out)[name] = value
+}
+
+func (v *attrVisit) mapAttr(name string, value any) {
+	if v.display == nil {
+		putAttr(&v.object, name, value)
+		return
+	}
+	if _, carried := v.carried[name]; carried {
+		return
+	}
+	if _, overridden := v.block[name]; overridden {
+		return
+	}
+	v.display.add(name, value)
 }
 
 func headingFields(a HeadingAttrs, v attrVisit) (HeadingAttrs, attrVisit) {

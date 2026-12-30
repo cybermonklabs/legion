@@ -406,10 +406,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if viewerHidesRows(ctx) {
-		seesStatusProject = projectSeen(ctx)
-	}
+	seesStatusProject := statusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1204,6 +1205,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	return receipt, nil
 }
 
+type runReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
+}
+
 func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
 	pull, place := input.PullRequest, launch.Placement
 	if pull == nil || place == nil || place.PullRequest <= 0 || pull.Number == place.PullRequest ||
@@ -1383,9 +1389,14 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 			s.writeHandlerError(w, r, errors.New("the request key has no original report answer"))
 			return
 		}
-		receipt = *point.Answer
+		WriteJSON(w, http.StatusOK, *point.Answer)
+		return
 	}
-	WriteJSON(w, http.StatusOK, receipt)
+	read := runReportRead{Receipt: receipt}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	shapeHandoffBody(reader, read.Body, &read.FieldTrees)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, read)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

@@ -246,6 +246,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			shapeBuilt(wantsDisplayTrees(r), present.shape)
 			writeCommentBody(w, present)
 			return
 		}
@@ -391,6 +392,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		s.publish(r.Context(), *event)
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		shapeBuilt(wantsDisplayTrees(r), written.shape)
 		writeCommentBody(w, written)
 		return
 	}
