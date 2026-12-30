@@ -1,7 +1,7 @@
 /** @stack real the outline's own acts at 800 px: a row zooms with its breadcrumb and comes back,
  *  the bullet opens the row's menu, words a reader selects are quoted into a row under the one she
- *  read, Tab and Shift+Tab move a requirement, and Delete takes away her own post while Ctrl+Z
- *  writes it again */
+ *  read, also after a session has moved another row above it, Tab and Shift+Tab move a requirement,
+ *  and Delete takes away her own post while Ctrl+Z writes it again */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { selectWords } from "./ask-card";
@@ -224,6 +224,47 @@ test("tree-quote: words a reader selects in a row offer the bar, and Quote opens
   await expect(line).toHaveAttribute("data-tree-parent", `comment/${post}`);
   await expect(line.getByRole("textbox").first()).toHaveValue("> readers agree\n\n");
 });
+
+for (const [how, moved, places] of [
+  ["their own line moves down", "read", ["next", "read", "last"]],
+  ["a line from below moves above them", "last", ["last", "read", "next"]],
+] as const) {
+  // SLOW(>=2s): one page load; a selection, a move by a session, and a row written from the quote.
+  test(`tree-quote: words a reader has selected in a requirement stay selected for Quote reply when ${how}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    const key = await newIssue("Quote a requirement that moves");
+    const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+    const under = `dispatch://${key}/comment/${post}`;
+    const rules = {
+      read: await propose(key, under, "Each reader reads its own lease."),
+      next: await propose(key, under, "A reader that lags says so."),
+      last: await propose(key, under, "A lease that ran out reads nothing."),
+    };
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const readRow = rowOf(page, nodeRow(rules.read.address));
+    await expect(rowOf(page, nodeRow(rules.last.address))).toBeVisible();
+    await selectWords(readRow, "its own lease");
+    const bar = page.locator("[data-selection-bar]");
+    await expect(bar).toBeVisible();
+
+    const after = moved === "read" ? rules.next.address : under;
+    await operate(key, { after, node: rules[moved].address, op: "move", under }, "session");
+    await expect
+      .poll(() => drawnRows(page), "the page draws the line at its new place")
+      .toEqual([`comment/${post}`, ...places.map((rule) => nodeRow(rules[rule].address))]);
+    expect(
+      await page.evaluate(() => document.getSelection()?.toString()),
+      "the words are still selected"
+    ).toBe("its own lease");
+    await expect(bar).toBeVisible();
+    await page.keyboard.press("q");
+    const line = page.locator("[data-tree-line]");
+    await expect(line).toHaveAttribute("data-tree-parent", nodeRow(rules.read.address));
+    await expect(line.getByRole("textbox").first()).toHaveValue("> its own lease\n\n");
+  });
+}
 
 // SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
 test("tree-move: Shift+Tab takes a requirement out from under the question it stands in, and Tab puts it back under it, each kept by the server", async ({
