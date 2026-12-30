@@ -144,9 +144,12 @@ describe("a to-do update's line", () => {
         { content: "Count the files", to: "pending" },
       ])
     ).toBe("2 to-dos added");
-    expect(planChangeWords([{ content: "Read the notes", to: "pending" }], 2)).toBe(
-      "3 to-dos added"
-    );
+    const added = ["Read the notes", "Count the files", "Ship it"].map((content) => ({
+      content,
+      to: "pending" as const,
+    }));
+    expect(planChangeWords(added, 2)).toBe("3 to-dos added · 2 more changes");
+    expect(planChangeWords(added.slice(0, 1), 2)).toBe('"Read the notes" added · 2 more changes');
     expect(
       planChangeWords([{ content: "Read the notes", from: "in_progress", to: "completed" }], 1)
     ).toBe('"Read the notes" done · 1 more change');
