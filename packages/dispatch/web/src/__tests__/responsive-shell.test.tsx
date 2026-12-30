@@ -298,6 +298,27 @@ test("the issue page beside the rail starts its header row with the project, not
   }
 });
 
+test("beside the new issue page the icon rail's Search opens the bar in one press, with no tooltip", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1024, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  try {
+    const rail = await screen.findByTestId("icon-rail");
+    const search = within(rail).getByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("title")).toBeNull();
+    expect(search.getAttribute("aria-expanded")).toBe("false");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
 test("desktop exposes the persistent sidebar navigation and review margin", async () => {
   renderShellAt(1280);
 

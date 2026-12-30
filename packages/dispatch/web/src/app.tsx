@@ -1112,6 +1112,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             project={routeProject}
+            search={shellSearch}
             user={user}
           />
         ) : issueFrame ? null : isCompactViewport ? (
