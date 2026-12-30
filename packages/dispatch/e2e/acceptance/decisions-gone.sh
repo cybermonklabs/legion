@@ -53,7 +53,8 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
-readonly next_baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
+# Each baseline migration restates the schema, decisions_documents() included.
+readonly baseline_path='^packages/envoy/internal/dispatch/store/migrations/[0-9]{14}_baseline\.up\.sql$'
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
@@ -108,7 +109,7 @@ kept_comment_id() {
 }
 
 baseline_decisions_line() {
-  [[ ("$1" == "$baseline_migration" || "$1" == "$next_baseline_migration") && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
+  [[ "$1" =~ $baseline_path && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
     sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
       grep -qxF "$2"
 }
@@ -193,6 +194,10 @@ mkdir -p "$work/planted/$(dirname -- "$baseline_migration")"
 cp -- "$root/$baseline_migration" "$work/planted/$baseline_migration"
 printf '\n      %s\n' "$baseline_decisions_predicate" >>"$work/planted/$baseline_migration"
 baseline_planted_line="$(wc -l <"$work/planted/$baseline_migration")"
+readonly function_copy_path=packages/envoy/internal/dispatch/store/migrations/20990101000000_planted.up.sql
+printf 'CREATE FUNCTION public.decisions_documents() RETURNS void\n    LANGUAGE sql\n    AS $$\n      %s\n  $$;\n' \
+  "$baseline_decisions_predicate" >"$work/planted/$function_copy_path"
+readonly function_copy_line=4
 readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
 mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
 printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
@@ -221,6 +226,7 @@ sweep_root="$root"
 planted_found=0
 slug_found=0
 baseline_planted_found=0
+function_copy_found=0
 go_step_found=0
 declare -A go_settings_found=()
 for hit in "${hits[@]}"; do
@@ -228,6 +234,7 @@ for hit in "${hits[@]}"; do
   [[ "$hit" != "$planted_path:$planted_line: "* ]] || planted_found=1
   [[ "$hit" != "$slug_path:$slug_line: "* ]] || slug_found=1
   [[ "$hit" != "$baseline_migration:$baseline_planted_line: "* ]] || baseline_planted_found=1
+  [[ "$hit" != "$function_copy_path:$function_copy_line: "* ]] || function_copy_found=1
   [[ "$hit" != "$go_step_path:3: "* ]] || go_step_found=1
   [[ "$hit" != "$go_settings_path:"* ]] || go_settings_found["$(cut -d: -f2 <<<"$hit")"]=1
 done
@@ -243,6 +250,10 @@ pass literal "the sweep reports the retired slug put back at $slug_path:$slug_li
   fail literal "the sweep reports a copy of the catalog predicate outside its function" \
     "the planted predicate at $baseline_migration:$baseline_planted_line was admitted"
 pass literal "the sweep reports a copy of the catalog predicate outside its function"
+[[ "$function_copy_found" == 1 ]] ||
+  fail literal "the sweep reports the catalog function restated in a migration that is no baseline" \
+    "the planted predicate at $function_copy_path:$function_copy_line was admitted"
+pass literal "the sweep reports the catalog function restated in a migration that is no baseline"
 [[ "$go_step_found" == 1 ]] ||
   fail literal "the sweep reports the restored Go step" "it admitted $go_step_path:3"
 pass literal "the sweep reports the restored Go step"
