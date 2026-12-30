@@ -61,7 +61,7 @@ func newSlowCreateRig(t *testing.T, options ...session.KnownSessionsOption) *slo
 	}
 	rig.records = records
 	rig.expiryRig = expiryRigOn(t, relay, options...)
-	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
+	rig.join(t, expirySession)
 	return rig
 }
 
@@ -209,7 +209,7 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	rig := newSlowCreateRig(t)
 	quiet := *rig
 	quiet.expiryRig = rig.as("ses_expiry_quiet")
-	quiet.joinAs(t, quiet.sessionID, expiryReturn{confirms: true})
+	quiet.join(t, quiet.sessionID)
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
