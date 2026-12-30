@@ -135,6 +135,10 @@ A test process gets the arguments, the variables, the directory, the open files,
 | `LEGION_RECORD_READY` | It names a path. | A look at it tells the engine that Go has started and the tests begin. |
 | `Seccomp_filters` in `/proc/self/status` | It is one more, and `Seccomp` is 2. | The engine's recorder watches by a filter. |
 
+A test that takes a program built before the run, and compares the environment of that build with its own, finds these differences.
+So for `ENVOY_TEST_SHARED_BINARIES` of `packages/envoy/internal/cmdtest`, the `unread` of each entry names `TMPDIR`, `TEST_TELEMETRY_DIR`, `MALLOC_ARENA_MAX`, `GOTESTS_RECORD_RAW`, `GOTESTS_RECORD_WHOLE` and `LEGION_RECORD_READY`.
+Without them each test builds the program itself.
+
 Three things follow for a test that shares something with others:
 
 - `TestMain` and each `init` run for each test.
