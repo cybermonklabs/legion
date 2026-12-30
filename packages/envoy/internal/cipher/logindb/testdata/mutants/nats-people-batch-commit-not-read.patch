@@ -1,0 +1,15 @@
+# nats-people-batch-commit-not-read: a batch whose commit failed counts as stored.
+# package: ./internal/cipher/logindb/
+# must fail: TestAStatementThatTheDatabaseRefusesKeepsNobodyElseOut/at-the-commit
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -214,8 +214,6 @@
+ 			err = one.Read(results)
+ 		}
+ 	}
+-	if closed := results.Close(); err == nil {
+-		err = closed
+-	}
++	_ = results.Close()
+ 	return err
+ }

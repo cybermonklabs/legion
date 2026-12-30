@@ -1,0 +1,17 @@
+# nats-people-batch-ends-with-the-first: the first sign-in whose time is over ends the batch of all others.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInWhoseTimeIsOverLeavesItsBatchToTheOthers
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -125,9 +125,8 @@
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	b, open := mine.in, mine.in == w.next
+-	if b.left--; b.left == 0 {
+-		b.end()
+-	}
++	b.left--
++	b.end()
+ 	switch {
+ 	case open && b.left == 0:
+ 		w.next = nil

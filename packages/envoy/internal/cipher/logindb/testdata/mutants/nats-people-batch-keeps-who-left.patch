@@ -1,0 +1,14 @@
+# nats-people-batch-keeps-who-left: the row of a sign-in whose time ran out in the queue is written all the same.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInWhoseTimeIsOverLeavesTheQueue
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -131,8 +131,6 @@
+ 	switch {
+ 	case open && b.left == 0:
+ 		w.next = nil
+-	case open:
+-		b.writes = slices.DeleteFunc(b.writes, func(one *waiting) bool { return one == mine })
+ 	}
+ }
+ 
