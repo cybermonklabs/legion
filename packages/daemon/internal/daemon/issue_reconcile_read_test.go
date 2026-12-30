@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,20 +28,20 @@ const levelServerErrorLine = "workflow: the issue reconcile leaves out of admiss
 
 func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
-	id := 1000 + event.Seq
+	id := r.client.eventNumber(event.Key, event.Seq)
 	r.client.mu.Lock()
 	raw, found, err := storedEvent(r.client.logs[event.Key], event.Key, id)
 	r.client.mu.Unlock()
 	if err != nil || !found {
 		t.Fatalf("the stand-in Dispatch stores no event %d of %s (%v), so there is nothing to deliver", id, event.Key, err)
 	}
+	subject = dispatchSubject(event.Key, event.Type)
 	eventID = intake.DispatchEventID(id)
-	envelope, err = json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": "issue",
-		"dedupe_key": eventID, "issued_at": 1, "payload_summary": event.Key + " issue updated", "payload": string(raw), "trace_id": eventID})
+	envelope, err = json.Marshal(dispatchEnvelope(subject, id, raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "notifications.dispatch.issue." + event.Key + ".issue.updated", envelope, eventID
+	return subject, envelope, eventID
 }
 
 func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
@@ -68,26 +67,35 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	t.Helper()
 	subject, envelope, eventID := r.envelopeOf(t, event)
-	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, intake.ConsumerSpec{Project: "CAPTURE",
-		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
+	spec := intake.ConsumerSpec{Project: "CAPTURE", AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
 		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the Dispatch consumer of the issue reconcile's tests")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the Dispatch consumer of the issue reconcile's tests")}
+	if r.client.native {
+		r.w.taskIssues.configureIntake(&spec)
+	}
+	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	if _, err := r.stream.Publish(t.Context(), subject, envelope); err != nil {
+	published, err := r.stream.Publish(t.Context(), subject, envelope)
+	if err != nil {
 		t.Fatalf("publish %s: %v", eventID, err)
 	}
 	run, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(run, r.w.handlers...) }()
-	testwait.Eventually(t, "the Dispatch consumer to apply "+eventID, func() bool {
-		applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{eventID})
-		if err != nil {
-			t.Fatalf("read whether %s is applied: %v", eventID, err)
-		}
-		return applied[eventID]
-	})
+	if r.client.native {
+		dispatchHandled(t, r.stream, "CAPTURE", published.Sequence)
+	} else {
+		testwait.Eventually(t, "the Dispatch consumer to apply "+eventID, func() bool {
+			applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{eventID})
+			if err != nil {
+				t.Fatalf("read whether %s is applied: %v", eventID, err)
+			}
+			return applied[eventID]
+		})
+	}
 	cancel()
 	if err := testwait.Receive(t, "the Dispatch consumer to stop", done); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("the Dispatch consumer: %v", err)
@@ -176,7 +184,7 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
 
-	stoppedRoot(t, "the control's replay of its backlog", eventPath(t, "the control, the replay with no read before it", reconcileRunning,
+	stoppedRoot(t, "the control's replay of its backlog", reconcileEventPath(t, "the control, the replay with no read before it", reconcileRunning, newNativeIssueReconcileRig,
 		func(t *testing.T, control *issueReconcileRig) {
 			control.replay(t, control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11))
 		}))
@@ -188,7 +196,7 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIssueReconcileRig(t)
+			rig := newNativeIssueReconcileRig(t)
 			given := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", backlog), 11)
 			rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", back), 12)
 			if behind {
@@ -234,7 +242,7 @@ func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
 	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
-		control := newIssueReconcileRig(t)
+		control := newNativeIssueReconcileRig(t)
 		done := heldDone(t, control)
 		if answer := control.replayOf(t, done, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
 			t.Fatalf("the control's replay of the done answered %+v, want it applied", answer)
@@ -244,7 +252,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 		}
 	})
 
-	rig := newIssueReconcileRig(t)
+	rig := newNativeIssueReconcileRig(t)
 	done := heldDone(t, rig)
 	answer := rig.replayOf(t, done, true)
 	if got := answer.Replayed[0]; got.Outcome != intake.ReplayFailed || answer.Remaining != 1 ||
@@ -256,6 +264,9 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	}
 
 	rig.release(t)
+	if rig.w.admission.HoldsIssue(reconcileRunning) {
+		t.Fatalf("admission still holds %s after the stream caught up", reconcileRunning)
+	}
 	kept := func(what string) {
 		t.Helper()
 		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
@@ -266,6 +277,14 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	kept("the release")
 	rig.replay(t, done)
 	kept("the replay of the done after the release")
+
+	const renamed = "A fresh change after the release"
+	current := rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = renamed })
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+	settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+	if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != current.Seq || got.Title != renamed {
+		t.Fatalf("%s after its fresh event = %+v, want title %q at %d", reconcileRunning, got, renamed, current.Seq)
+	}
 }
 
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
@@ -433,36 +452,40 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
+				control := newNativeIssueReconcileRig(t)
 				control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileRunning, link), 11))
 				linked(t, control, reconcileRunning, "the control's replay of the link", want)
 			})
 
-			rig := newIssueReconcileRig(t)
+			rig := newNativeIssueReconcileRig(t)
 			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 			rig.giveUp(t, later[read](t, rig), 12)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
+			linked(t, rig, reconcileRunning, "the give-up's read before the old link is replayed", want)
 			rig.replay(t, given)
 			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
 		})
 		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link delivered with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
+				control := newNativeIssueReconcileRig(t)
 				control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
 				linked(t, control, reconcileRunning, "the control's delivered link", want)
 			})
 
-			rig := newIssueReconcileRig(t)
+			rig := newNativeIssueReconcileRig(t)
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
+			linked(t, rig, reconcileRunning, "the gap's read before the old link is delivered", want)
 			rig.deliver(t, "dispatch-1002", linkEvent)
 			rig.deliver(t, "dispatch-1003", laterEvent)
 			linked(t, rig, reconcileRunning, "the gap's read and the delivery of both events", want)

@@ -217,10 +217,14 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		left.issues[key] = true
 	}
 	reads := map[string]intake.DispatchIssue{}
+	rows := map[string]dispatch.Issue{}
 	for at, key := range keys {
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		issue, err := w.dispatch.IssueRow(read, key)
 		cancel()
+		if err == nil && w.taskIssues != nil && (issue.Key != key || issue.Project != w.dispatchProject) {
+			err = fmt.Errorf("Dispatch returned %s from project %s for %s in %s", issue.Key, issue.Project, key, w.dispatchProject)
+		}
 		if err != nil {
 			var transient *dispatch.TransientError
 			answered := !errors.As(err, &transient)
@@ -239,7 +243,11 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			break
 		}
 		issues = append(issues, summaryOf(issue))
-		reads[key] = intake.ObservedIssue(issue)
+		if w.taskIssues != nil {
+			rows[key] = issue
+		} else {
+			reads[key] = intake.ObservedIssue(issue)
+		}
 	}
 	failed := func() issueReconcileOwed {
 		if keys == nil {
@@ -255,7 +263,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		return owed
 	}
 	if w.taskIssues != nil {
-		if err := w.reconcileTaskAdmission(ctx, issues, false); err != nil {
+		if err := w.reconcileTaskAdmissionRead(ctx, issues, false, &taskListingRecovery{rows: rows, owe: owe}); err != nil {
 			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)
 			return failed()
 		}
