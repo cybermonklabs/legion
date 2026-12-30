@@ -3,12 +3,12 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement/unread_table
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -186,7 +186,7 @@
- }
- 
- func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
+@@ -195,7 +195,7 @@
+ // storedPath asks for the path. unread says that nothing about it is known: the question failed, or a restore is
+ // not finished. It is false for a stored word that this release does not know.
+ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string, unread bool) {
 -	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
 +	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Place: new(int64), Problem: sessionpath.TryAgain}
  	if ask == nil {
- 		return unknown, nil
+ 		return unknown, nil, false
  	}

@@ -728,10 +728,19 @@ say it yet.
 | The session | What is stored | What the listener is told |
 | --- | --- | --- |
 | No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
-| No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
+| No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it starts nothing new, and what it serves goes on |
 | On `legacy` | the day of its last use | `legacy`: it serves |
 | On `native` | nothing | `native`: it does not serve |
-| A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |
+| A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again`. A stack that has never offered `native` adds `envoy_only_path` (below) |
+
+**`"envoy_only_path": "legacy"` beside `unknown`** says that the session can be on no other path, so a
+listener need not wait for the paths' database to serve it. The broker answers it to each question with
+`envoy_path=stored` where that database gives no answer or a restore is not finished, and
+`BROKER_NATS_NATIVE_INSTALL` is empty. It needs no database for that. The member is missing where the
+stored word is one that this release does not know, for a token that was told `native`, and for one
+with which the listener could store no first path: it only reads, or the hub would refuse it, for
+example because Dispatch holds its person. Without the member the path is not known. A listener that
+serves a session by it says so again until an answer names a stored path.
 
 The hub also refuses a token whose entry in `BROKER_EXCHANGE_INTROSPECTORS` leaves out `nats`. That
 alone does not count here: where the entry names the listener, the session gets `legacy` as in the
@@ -754,7 +763,7 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
 | `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
-| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line comes with the first offer of `native` and stays from then on, also after the offer has ended: while it is empty, the broker says of a session whose path it cannot read that it is on `legacy` | empty |
 
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
 Each copy that gives out tokens needs the same four values, the same `BROKER_NATS_LOGIN_DATABASE_URL` and the same entries in `BROKER_EXCHANGE_INTROSPECTORS`, the word `nats` in them included.
@@ -827,9 +836,15 @@ and for secrets.
    relay socket, on every replica. A session that takes its mail there passes no login at the hub.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+   The first offer names its sessions and brings `BROKER_NATS_NATIVE_INSTALL`, which stays from then on.
+   Offer `native` to every session only in a later deploy, once each copy has that line. While the first
+   offer rolls out, a copy without the line can still answer `envoy_only_path` for a session that another
+   copy has just let in on `native`, if the paths cannot be read in that moment.
 3. The address of the login's own database is set, where the stack has one, and then every session
    that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
-   10 minutes after the last older auth pod has ended. An offer that names its sessions does not
+   10 minutes after the last older auth pod has ended, and after the last copy without
+   `BROKER_NATS_NATIVE_INSTALL` has. Else a session that a listener served while the paths could not be
+   read may have no path, and goes to `native` without a move. An offer that names its sessions does not
    wait for this. The offer to every session does.
 4. The release has the rights for `native`.
 5. The broker is never rolled back below the release that stores the paths. An older one ignores a

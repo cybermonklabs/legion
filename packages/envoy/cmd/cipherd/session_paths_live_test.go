@@ -201,7 +201,7 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 	return path
 }
 
-type storedPathAnswer struct{ path, problem, install, differs string }
+type storedPathAnswer struct{ path, only, problem, install, differs string }
 
 func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string, serves ...string) storedPathAnswer {
 	t.Helper()
@@ -215,7 +215,7 @@ func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token stri
 		text, _ := answer[name].(string)
 		return text
 	}
-	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install"), field("envoy_list_differs")}
+	return storedPathAnswer{field("envoy_stored_path"), field("envoy_only_path"), field("envoy_path_problem"), field("envoy_path_install"), field("envoy_list_differs")}
 }
 
 type pathSession struct {

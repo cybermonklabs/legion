@@ -3,13 +3,13 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/a_list_that_cannot_be_read
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -170,6 +170,9 @@
+@@ -215,6 +215,9 @@
  	if err != nil && ctx.Err() == nil {
  		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
  	}
 +	if err != nil {
-+		return unknown, nil
++		return unknown, nil, false
 +	}
- 	return stored, differs
+ 	return stored, differs, false
  }
  

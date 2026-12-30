@@ -1,0 +1,18 @@
+# nats-session-only-path-left-out: a stack that has never offered native does not say that a session can be on legacy alone.
+# package: ./internal/cipher/api/
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/away/told_legacy
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/slow/told_legacy
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/restoring/told_legacy
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -176,9 +176,7 @@
+ 	}
+ 	stored, differs, unread := p.storedPath(ctx, answer, login, read)
+ 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
+-	if unread && p.paths.Install == "" && !refused && answer.Path.Path != string(sessionpath.Native) {
+-		answer.OnlyPath = string(sessionpath.Legacy)
+-	}
++	_, _ = unread, refused
+ 	if notASession != nil {
+ 		if stored.Path == sessionpath.StoredUnknown || asks == servedPath && stored.Path == sessionpath.StoredNone {
+ 			answer.PathProblem = string(sessionpath.TryAgain)

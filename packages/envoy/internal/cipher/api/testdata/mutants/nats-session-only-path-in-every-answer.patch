@@ -1,0 +1,14 @@
+# nats-session-only-path-in-every-answer: each answer about a token carries the field, also where nobody asks for the path.
+# package: ./internal/cipher/api/
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/away/told_legacy
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -43,6 +43,8 @@
+ 	}
+ 	if asks != noPath {
+ 		answer = p.withStoredPath(ctx, answer, asks, asked)
++	} else if p.paths.Install == "" {
++		answer.OnlyPath = "legacy"
+ 	}
+ 	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
+ 	p.mailProjects(ctx, answers)

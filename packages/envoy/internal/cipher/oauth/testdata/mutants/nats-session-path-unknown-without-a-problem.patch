@@ -4,9 +4,9 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement/such_a_token_and_an_unread_table
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -168,7 +168,7 @@
- 	stored, differs := p.storedPath(ctx, answer, login, read)
- 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
+@@ -180,7 +180,7 @@
+ 		answer.OnlyPath = string(sessionpath.Legacy)
+ 	}
  	if notASession != nil {
 -		if stored.Path == sessionpath.StoredUnknown || asks == servedPath && stored.Path == sessionpath.StoredNone {
 +		if asks == servedPath && stored.Path == sessionpath.StoredNone {

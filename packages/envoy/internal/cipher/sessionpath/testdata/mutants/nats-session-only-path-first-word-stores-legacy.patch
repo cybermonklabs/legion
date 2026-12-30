@@ -1,0 +1,14 @@
+# nats-session-only-path-first-word-stores-legacy: a listener's word stores legacy also for a token that says try_again, which the hub refuses.
+# package: ./cmd/cipherd/
+# must fail: TestASessionThatBeganInAnOutageStaysOnLegacy
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -229,7 +229,7 @@
+ 		}
+ 		kept := true
+ 		switch {
+-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
++		case path == "" && (l.Refused || l.firstPath() != Legacy || l.Told.Problem == "" && rules.judge(l, "").refused != ""):
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+ 		case path == "":
+ 			path = Legacy
