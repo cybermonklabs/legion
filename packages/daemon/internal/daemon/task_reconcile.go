@@ -220,6 +220,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
+			if err := q.catchUpTaskChildClose(ctx, snapshot); err != nil {
+				return err
+			}
 			resumed, err = q.recoverTaskChildTodo(ctx, snapshot)
 			if err != nil {
 				return err
@@ -998,6 +1001,32 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	}
 	ctx = intake.WithTaskChildReopen(ctx, reopen)
 	return q.applyTaskLifecycle(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false)
+}
+
+func (q *taskIssueQueue) catchUpTaskChildClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if snapshot.People == nil || snapshot.Parent == nil || snapshot.Parent.TaskKey == "" || snapshot.PositionalPlan() {
+		return nil
+	}
+	status := snapshot.People.Status
+	if status.Value != "todo" || status.IssueRevision != snapshot.Revision || status.Changed == nil || status.Changed.Sequence <= 1 {
+		return nil
+	}
+	local, err := store.ReadOnly(ctx, q.work.pool, "read the child before catching up its verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, snapshot.Issue)
+	})
+	if err != nil || local == nil {
+		return err
+	}
+	through := status.Changed.Sequence - 1
+	if local.Project != snapshot.Project || local.Parent == nil || *local.Parent != snapshot.Parent.Issue || local.Tree == "" ||
+		claim.IsTreeRoot(local.Key, local.Tree) || local.ClosedOnChecksAt != nil || local.LastDispatchSeq >= through {
+		return nil
+	}
+	closed, err := intake.ReadUnobservedTaskChildClose(ctx, q.work.dispatch.EventsPage, local.Key, *local.Parent, local.LastDispatchSeq, through)
+	if err != nil || closed.Event == 0 {
+		return err
+	}
+	return q.applyTaskCloseFact(ctx, snapshot, closed.Event, closed.Fact)
 }
 
 type missedStopScan struct {
