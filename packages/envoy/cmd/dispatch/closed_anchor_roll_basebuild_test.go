@@ -24,7 +24,7 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", rollHeadBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", rollHeadBuildStamp, serverTag)
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: rollSigningKey})
 	previous.waitHealthy(t)
