@@ -1,6 +1,7 @@
 package issuerecords
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,6 +95,11 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 		counts.Projects++
 	}
 
+	visible, err := readVisibleProjects(ctx, tx, keys)
+	if err != nil {
+		return counts, err
+	}
+
 	var since *time.Time
 	if !opts.Since.IsZero() {
 		since = &opts.Since
@@ -136,6 +143,14 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 						return counts, err
 					}
 				}
+			}
+		}
+		if !visible.every {
+			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Payload) {
+				continue
+			}
+			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
+				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
 			}
 		}
 		if err := encoder.Encode(line); err != nil {
@@ -210,6 +225,59 @@ func readProjects(ctx context.Context, q store.Queryer, keys []string) ([]Projec
 		}
 	}
 	return projects, nil
+}
+
+type visibleProjects struct {
+	keys  []string
+	every bool
+}
+
+func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (visibleProjects, error) {
+	visible := visibleProjects{every: true}
+	rows, err := q.Query(ctx, `select key, visibility = 'public' or key = any($1) from projects`, read)
+	if err != nil {
+		return visible, fmt.Errorf("read which projects the records may name: %w", err)
+	}
+	var key string
+	var seen bool
+	if _, err := pgx.ForEachRow(rows, []any{&key, &seen}, func() error {
+		if seen {
+			visible.keys = append(visible.keys, key)
+		}
+		visible.every = visible.every && seen
+		return nil
+	}); err != nil {
+		return visible, fmt.Errorf("read which projects the records may name: %w", err)
+	}
+	return visible, nil
+}
+
+func (v visibleProjects) sees(project string) bool { return slices.Contains(v.keys, project) }
+
+func (v visibleProjects) seesChild(payload json.RawMessage) bool {
+	var fields map[string]any
+	if json.Unmarshal(payload, &fields) != nil {
+		return false
+	}
+	key, _ := fields[contracts.DispatchChildKeyField].(string)
+	project, named := contracts.IssueProject(key)
+	return named && v.sees(project)
+}
+
+func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
+	projection := contracts.ProjectableDispatchEvent(eventType)
+	if !projection.Needed() || !bytes.HasPrefix(payload, []byte("{")) {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return nil, err
+	}
+	redacted, err := projection.Apply(payload, fields, project, v.sees, nil)
+	if err != nil || redacted == nil {
+		return payload, err
+	}
+	return redacted, nil
 }
 
 func readIssues(ctx context.Context, q store.Queryer, projects []string, since *time.Time) ([]string, error) {

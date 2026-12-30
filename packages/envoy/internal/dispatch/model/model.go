@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -40,7 +40,7 @@ const (
 	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
 	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
 	// sign-in can grant it.
-	ScopeSettings = oauthwire.ScopeSettings
+	ScopeSettings = cipheroauth.ScopeSettings
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
@@ -49,7 +49,7 @@ const (
 	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
 	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
 	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
-	ScopeIssueCreate = oauthwire.ScopeIssueCreate
+	ScopeIssueCreate = cipheroauth.ScopeIssueCreate
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
@@ -71,7 +71,7 @@ const (
 // agent_tokens.scopes do not name it either, so no personal token can hold it. The word is the
 // broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are one
 // string.
-const ScopeLegionStatus = oauthwire.ScopeLegionStatus
+const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 
 //carry:part identity_model.go
 
@@ -145,7 +145,7 @@ type Credential struct {
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
 	ResultsOnly          bool
-	CI                   *oauthwire.Run
+	CI                   *cipheroauth.Run
 	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
@@ -1110,6 +1110,7 @@ type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
+	Reason                   *string                 `json:"reason,omitempty"`
 	Ancestors                []string                `json:"ancestors,omitzero"`
 	ThreadLogins             []string                `json:"thread_logins,omitzero"`
 	Forced                   *ForcedCreate           `json:"forced,omitempty"`
@@ -1123,6 +1124,7 @@ type IssueEventPayload struct {
 	Cause                    *IssueEventCause        `json:"cause,omitempty"`
 	OpeningGitHubReference   *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 	Close                    *IssueCloseMark         `json:"close,omitempty"`
+	FinalClosedAt            bool                    `json:"-"`
 }
 
 // OpeningGitHubReference records the native import's original repository, number and verified kind.
@@ -1147,6 +1149,11 @@ type IssueCloseMark struct {
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
 // equal neighbours appended on an issue of their run.
 const IssueEventCauseRank = "rank"
+
+// IssueEventCauseStatus is the kind of the cause of an event of an issue that a state write of
+// another issue moved. The event's Reason was given on that other issue, so a reader who may not
+// see it gets neither.
+const IssueEventCauseStatus = "status"
 
 //carry:part issues_model.go
 
@@ -1185,6 +1192,9 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 	p.ClosedAt = closedAt
 	return p
 }
+
+// TakesOwnerClosedAt marks a supplemental closed snapshot that must use the row's final stamp.
+func (p IssueEventPayload) TakesOwnerClosedAt() bool { return p.FinalClosedAt }
 
 func (p IssueEventPayload) WithEligibility(unmet []string) any {
 	p.IssueEligibility = NewIssueEligibility(unmet)

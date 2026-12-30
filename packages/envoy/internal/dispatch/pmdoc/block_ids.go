@@ -70,7 +70,7 @@ func newBlockID() string {
 // made gets a new id. Where no edit decides a repeat, EnsureBlockIDs walks in document order so the
 // first holder keeps the id and each later holder receives a fresh id.
 func EnsureBlockIDs(tree *Node) bool {
-	return EnsureBlockIDsCount(tree) > 0
+	return ensureBlockIDs(tree, MintBlockID) > 0
 }
 
 func RepeatedBlockID(live, next, named *Node) error {
@@ -142,8 +142,13 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 	return repairs
 }
 
-func EnsureBlockIDsCount(tree *Node) (stamped int) {
-	return ensureBlockIDs(tree, MintBlockID)
+// EnsureBlockIDsWith gives each block that lacks an id of its own the next id of mint,
+// or a random one where mint is nil, and counts them.
+func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
+	if mint == nil {
+		mint = MintBlockID
+	}
+	return ensureBlockIDs(tree, mint)
 }
 
 // StampMissingBlockIDs stamps missing or unstorable ids in nodes and their descendants without
