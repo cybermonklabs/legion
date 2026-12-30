@@ -3074,8 +3074,9 @@ mod tests {
         let at = std::env::temp_dir().join(format!("observer-mapped-{}", std::process::id()));
         let path = at.as_os_str().as_encoded_bytes();
         let me = std::process::id().cast_signed();
-        // Writes these letters one after the other. The work asks after the first. Gives what the record says of it.
-        let recorded = |letters: &[u8], is_told: bool| {
+        // Writes these letters one after the other. The work asks after the first. Gives what the record says of it, or nothing where
+        // the kernel wrote the page out to the disk in between: then the next letter moves the time, and that shows nothing.
+        let once = |letters: &[u8], is_told: bool| {
             NOBODY_TELLS.set(!is_told);
             std::fs::write(&at, "a").unwrap();
             let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
@@ -3091,13 +3092,13 @@ mod tests {
             let mut state = world.state();
             let place = state.places[path];
             let stamp = state.answers[place].stamp.expect("a file has a stamp").0;
-            assert_eq!(
-                answer::stamp(&answer::stat(path, true).unwrap()),
-                stamp,
-                "the time moved, so this shows nothing"
-            );
+            let is_shown = answer::stamp(&answer::stat(path, true).unwrap()) == stamp;
             world.close_one(&mut state, place);
-            state.answers[place].file.clone()
+            is_shown.then(|| state.answers[place].file.clone())
+        };
+        let recorded = |letters: &[u8], is_told: bool| {
+            let shown = (0..10).find_map(|_| once(letters, is_told));
+            shown.expect("the write moved the time in each of ten scenes, so this shows nothing")
         };
         for is_told in [true, false] {
             let changed = recorded(b"bc", is_told);
@@ -3116,7 +3117,8 @@ mod tests {
         NOBODY_TELLS.set(true);
         let at = std::env::temp_dir().join(format!("observer-mapped-after-{}", std::process::id()));
         let path = at.as_os_str().as_encoded_bytes();
-        for (next, is_same) in [(b'b', true), (b'c', false)] {
+        // Whether the time stayed. The kernel can write the page out to the disk at any moment, and the next letter moves the time then.
+        let is_shown = |next: u8, is_same: bool| {
             std::fs::write(&at, "a").unwrap();
             let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
             let map = unsafe { mmap(std::ptr::null_mut(), 1, PROT_READ | PROT_WRITE, MAP_SHARED, file.as_raw_fd(), 0) };
@@ -3135,9 +3137,16 @@ mod tests {
             put(next);
             let there = answer::stat(path, true);
             let now = answer::stamp(there.as_ref().unwrap());
-            assert!(had.stamp.is_some_and(|(at, _)| at == now), "the time moved, so this shows nothing");
-            assert_eq!(is_same_file(had, &got, &there), is_same, "it held `b`, and now {:?}", char::from(next));
+            let has_stayed = had.stamp.is_some_and(|(at, _)| at == now);
+            if has_stayed {
+                assert_eq!(is_same_file(had, &got, &there), is_same, "it held `b`, and now {:?}", char::from(next));
+            }
             assert_eq!(unsafe { munmap(map, 1) }, 0);
+            has_stayed
+        };
+        for (next, is_same) in [(b'b', true), (b'c', false)] {
+            let shown = (0..10).any(|_| is_shown(next, is_same));
+            assert!(shown, "the write moved the time in each of ten scenes, so this shows nothing");
         }
         std::fs::remove_file(&at).unwrap();
     }
