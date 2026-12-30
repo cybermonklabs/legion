@@ -1347,8 +1347,9 @@ func personContainers(cfg config.Config, writer secretstore.BrokerWriter) api.Pe
 }
 
 // airlockListen is brokerBoot.ListenAirlock in production: the bind on
-// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file declares no kind and
-// holds no dpop block, proxied naming those it does (config.AirlockSubjects). Nil rather than a
+// BROKER_AIRLOCK_LISTEN_ADDR, and nil for a deployment whose profiles file holds no kind, declared
+// or derived from a legacy proxy block, and no dpop block, proxied naming those it does
+// (config.AirlockSubjects). Nil rather than a
 // bind of the default address, because a broker with no airlock holds back no name, so a proxy
 // port there would be a port that authenticates nobody and carries nothing.
 func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, error) {
