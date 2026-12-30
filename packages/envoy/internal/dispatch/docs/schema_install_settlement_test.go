@@ -15,6 +15,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -323,11 +324,11 @@ func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping
 					panic(recovered)
 				}
 			}()
-			stamped, minted, mapping, moved, err = stampBlockIDs(doc, nil, nil, func() {
+			stamped, minted, mapping, moved, err = stampBlockIDsWith(doc, nil, func() {
 				if installErr := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); installErr != nil {
 					t.Errorf("install between the synchronous stamp's walks: %v", installErr)
 				}
-			}, nil)
+			}, nil, func(rewrite func(*crdt.Transaction) error) error { return doc.TransactE(rewrite, nil) })
 		}()
 		if indexPanic != nil {
 			t.Fatalf("the synchronous stamp indexed mismatched waiting-type walks: %v; want minted ids and no mapping", indexPanic)
@@ -341,38 +342,48 @@ func TestAWaitingTypesInstallBetweenAStampsTwoWalksKeepsTheIdsAndDropsTheMapping
 	}) {
 		return
 	}
-	if err := pmdoc.Install(schema); err != nil {
-		t.Fatal(err)
-	}
-	service, id := newResidentReadService(t, "Outside paragraph.\n")
-	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	typeUnstampedBlock(t, peer, ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::")
-	waitForLandedAppends(t, service, id)
-	var installed atomic.Bool
-	service.betweenStampWalks = func(string) {
-		if installed.CompareAndSwap(false, true) {
-			if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
-				t.Errorf("install the schema in which poll and not ask waits: %v", err)
+	for _, test := range []struct {
+		name string
+		walk int32
+	}{
+		{"an install while the stamp's items are counted", 1},
+		{"an install while the stamp is written", 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := pmdoc.Install(schema); err != nil {
+				t.Fatal(err)
 			}
-		}
+			service, id := newResidentReadService(t, "Outside paragraph.\n")
+			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			typeUnstampedBlock(t, peer, ":::ask{urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::")
+			waitForLandedAppends(t, service, id)
+			var walks atomic.Int32
+			service.betweenStampWalks = func(string) {
+				if walks.Add(1) == test.walk {
+					if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
+						t.Errorf("install the schema in which poll and not ask waits: %v", err)
+					}
+				}
+			}
+			passes := watchLaterSettlePasses(t, service, id)
+			service.settle = 20 * time.Millisecond
+			settleCurrentGeneration(t, service, id)
+			if made := walks.Load(); made < 2 {
+				t.Fatalf("the stamp walked the ask blocks twice in %d of its count and its write, want both", made)
+			}
+			requireRoomOpen(t, service, id, "after an install between the stamp's walks")
+			if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
+				t.Errorf("after the stamp the stored document owes %d block ids, want the minted ids stored", repairs)
+			}
+			awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
+				return strings.Contains(markdown, "Which cache TTL?")
+			})
+			if start := passes.secondStart(t); !start.owed || start.failures != 0 {
+				t.Errorf("as the next pass started the document owed a settlement %t with %d failures counted, want it owed with none", start.owed, start.failures)
+			}
+			requireRoomOpen(t, service, id, "after the next pass")
+		})
 	}
-	passes := watchLaterSettlePasses(t, service, id)
-	service.settle = 20 * time.Millisecond
-	settleCurrentGeneration(t, service, id)
-	if !installed.Load() {
-		t.Fatal("the stamp did not walk the ask blocks twice, so no install landed between its walks")
-	}
-	requireRoomOpen(t, service, id, "after an install between the stamp's walks")
-	if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
-		t.Errorf("after the stamp the stored document owes %d block ids, want the minted ids stored", repairs)
-	}
-	awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
-		return strings.Contains(markdown, "Which cache TTL?")
-	})
-	if start := passes.secondStart(t); !start.owed || start.failures != 0 {
-		t.Errorf("as the next pass started the document owed a settlement %t with %d failures counted, want it owed with none", start.owed, start.failures)
-	}
-	requireRoomOpen(t, service, id, "after the next pass")
 }
 
 func newUnreadableAskService(t *testing.T) (*Service, string) {
@@ -480,6 +491,72 @@ func TestTwoMovesInEachTryAtASettlementsVersionAfterItsRepairsFailTheRoom(t *tes
 			if eventsAfter != eventsBefore {
 				t.Errorf("the abandoned repaired settlement left %d events, want the %d before it", eventsAfter, eventsBefore)
 			}
+		})
+	}
+}
+
+func TestAnInstallDuringASettlementWhoseRepairsPassTheItemLimitSettlesOnTheNextPass(t *testing.T) {
+	const question = "Which region goes first?"
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, test := range []struct {
+		name    string
+		install bool
+	}{
+		{"no install lands", false},
+		{"an install lands before the repairs are counted", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, "Kept.\n")
+			settleNow(service, id)
+			editAsBrowserPeer(t, service, id, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree = appendUnidentifiedBlocks(t, ":::ask{urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")(appendBlocks(t, limitedAsk)(tree))
+				emptyMalformedOption(tree)
+				return tree
+			})
+			waitForLandedAppends(t, service, id)
+			service.afterSettleItemsCounted = func() { service.roomItemLimit = 1 }
+			reconciled := false
+			service.afterSettleReconcile = func(string) {
+				reconciled = true
+				if test.install {
+					installRespellingSchema(t)
+				}
+			}
+
+			settleNow(service, id)
+
+			if !reconciled {
+				t.Fatal("the settlement ended before it planned its repairs, so the item limit refused none")
+			}
+			service.afterSettleItemsCounted, service.afterSettleReconcile, service.roomItemLimit = nil, nil, maxUpdateItems
+			requireRoomOpen(t, service, id, "after the refused repairs")
+			if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
+				t.Errorf("after the refused repairs the stored document owes %d block ids, want the minted ids stored", repairs)
+			}
+			var postponed bool
+			if err := service.store.Pool.QueryRow(t.Context(), `
+				select coalesce(tried_at > now(), false) from doc_settlements_pending where artifact_id = $1
+			`, id).Scan(&postponed); err != nil {
+				t.Fatalf("read the settlement the document owes: %v", err)
+			}
+			if postponed == test.install {
+				t.Errorf("the document's next settlement is put off: %t, want %t", postponed, !test.install)
+			}
+			recorded := recordedAskAuthors(t, service.store, id)
+			delete(recorded, "malformed")
+			if len(recorded) != 1 {
+				t.Errorf("the settlement recorded the authors %+v for the question it gave an id, want bob", recorded)
+			}
+			editAsBrowserPeer(t, service, id, 2, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Alice's line.\n"))
+			waitForLandedAppends(t, service, id)
+
+			settleNow(service, id)
+
+			if author := askAuthorByQuestion(t, service, id, question); author != bob {
+				t.Errorf("the question is by %+v, want bob, who typed it", author)
+			}
+			requireRoomOpen(t, service, id, "after the next pass")
 		})
 	}
 }

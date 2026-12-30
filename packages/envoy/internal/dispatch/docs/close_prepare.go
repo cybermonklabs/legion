@@ -191,7 +191,9 @@ func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp,
 	made := closeStamp{read: valid.Node()}
 	_, err = op.change(func() error {
 		var stampErr error
-		made.stamped, _, made.renamed, _, stampErr = stampBlockIDs(op.fork, nil, nil, nil, mint)
+		made.stamped, _, made.renamed, _, stampErr = stampBlockIDsWith(op.fork, nil, nil, mint, func(rewrite func(*crdt.Transaction) error) error {
+			return op.fork.TransactE(rewrite, nil)
+		})
 		return stampErr
 	})
 	return made, err
@@ -310,7 +312,10 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		return err
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		if _, err := op.change(func() error { return st.reconciliation.writeLive(op.fork, nil) }); err != nil {
+		if _, err := op.change(func() error {
+			_, err := rewriteLive(op.fork, st.reconciliation.repairLive)
+			return err
+		}); err != nil {
 			return err
 		}
 	}
