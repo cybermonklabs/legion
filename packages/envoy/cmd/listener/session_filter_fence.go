@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -24,14 +23,11 @@ const (
 	// filterWriteSettled is a pass that left the fence nothing to judge: it sent nothing
 	// because the consumer already filters on what its row asks, because the stream holds no
 	// consumer to filter at all (bus.ErrSessionConsumerNotFound), which the session's next
-	// registration creates, because a failed restart left the session's next consumer for the
-	// restart after it to make (consumernames.ErrOpen), or because the record asks for no
-	// consumer of this session, a record an earlier build left, which nothing delivers to and
-	// which leaves no delivery a filter is a window in (registeredNoConsumerDelivery). The
-	// fence ends on it with no line of its own, whichever pass it is: nothing standing on a
-	// consumer this session goes on reading is an older row's filter. After consumernames.ErrOpen
-	// the consumer that the next restart replaces keeps such a filter, and that restart starts the
-	// next one at the start saved before the filter could pass a message.
+	// registration creates, or because the record asks for no consumer of this session, a
+	// record an earlier build left, which nothing delivers to and which leaves no delivery a
+	// filter is a window in (registeredNoConsumerDelivery). The fence ends on it with no line
+	// of its own, whichever pass it is: nothing standing on a consumer this session reads is
+	// an older row's filter.
 	filterWriteSettled
 	// filterWriteSessionGone is a pass that found the session gone: the bucket holds no record
 	// of it, so nothing of this listener's sets a filter this loop leaves, and the session
@@ -70,8 +66,8 @@ const (
 // budget covers them at a quarter of a second each with the restart's beside them. Where those
 // calls leave less than relaySettleLeast of it, a restart that succeeded, or that made a consumer
 // and then failed (bus.UnconfirmedCreateError), gives the loop that long instead
-// (sessionRelays.settleTime). A loop a
-// route's client waits for - the repair after a registration, and an unsubscribe's refollow -
+// (sessionRelays.settleTime). A loop a route's client waits for - the repair after a registration,
+// and an unsubscribe's refollow -
 // runs inside that route's shorter budget (sendRequestBudget), which the repair shares with the
 // registration's store work and its other consumer calls. One writer racing a repair settles in
 // two passes, and five leaves room for the two listeners of a rolling deploy with an unsubscribe
@@ -131,10 +127,9 @@ const filterFenceAttempts = 5
 // the loop on the line stated above that leaves the filter to the session's next heartbeat; the
 // first is not known here, and the fourth on the line that names the revision that write was
 // built from and the read's failure. A pass that finds the consumer already filtering on what
-// its row asks, the stream holding no consumer at all, the session's next consumer left to the
-// next restart, or the record asking for no consumer of this session opens none of these windows
-// and ends the loop with no line, whichever pass it is: nothing of such a pass stands in that
-// session's delivery (filterWriteSettled).
+// its row asks, the stream holding no consumer at all, or the record asking for no consumer of
+// this session opens none of these windows and ends the loop with no line, whichever pass it
+// is: nothing of such a pass stands in that session's delivery (filterWriteSettled).
 //
 // A pass that finds the session gone ends the loop on a third line, which this fence writes
 // and no caller of it can: that line reports whether a pass of this loop landed a write and
@@ -369,10 +364,6 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader) (uint64, filterWriteOutcome, error) {
-	return m.storedFilterStepBy(ctx, registry, sessionID, after, row, m.consumers.UpdateFilter)
-}
-
-func (m *sessionDelivery) storedFilterStepBy(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader, update func(context.Context, string, []string) error) (uint64, filterWriteOutcome, error) {
 	if m.configuredNoGrant() {
 		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
 	}
@@ -398,7 +389,7 @@ func (m *sessionDelivery) storedFilterStepBy(ctx context.Context, registry *stor
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	err = update(ctx, sessionID, filter)
+	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
 	m.looks.calls(sessionID)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
@@ -408,8 +399,6 @@ func (m *sessionDelivery) storedFilterStepBy(ctx context.Context, registry *stor
 		case errors.Is(err, bus.ErrSessionConsumerNotFound):
 			m.registrations.mark(sessionID)
 			m.rewrites.ask(sessionID)
-			return 0, filterWriteSettled, nil
-		case errors.Is(err, consumernames.ErrOpen):
 			return 0, filterWriteSettled, nil
 		case bus.RequestUnsent(err):
 			return 0, filterWriteNotMade, err

@@ -13,6 +13,7 @@ import (
 
 type sessionStreamState struct {
 	id                string
+	created           time.Time
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
 }
@@ -122,7 +123,8 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
-		Config struct {
+		Created time.Time `json:"created"`
+		Config  struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
@@ -140,10 +142,28 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],
+		created:    response.Created,
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
 	}, nil
+}
+
+// OnItsStream gives a start that keeps a consumer that another process made again the facts of the
+// stream that the consumer stands on: the restart read the stream first, and it can have been replaced
+// before that process made the consumer. A stream that is newer than the consumer is not the consumer's,
+// and a read that fails tells nothing, so both leave the start as it is.
+func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) SessionConsumerStart {
+	if !start.MadeAgain {
+		return start
+	}
+	state, err := c.readStreamState(ctx)
+	if err != nil || state.id == "" || state.id == start.StreamID || !state.created.Before(start.CreatedAt) {
+		return start
+	}
+	start.StreamID, start.FirstSeq, start.LastSeq, start.Position.StreamID = state.id, state.firstSeq, state.lastSeq, state.id
+	start.Gap, start.readFloor, start.LostDelivered = start.StartSeq < state.firstSeq, start.AckFloor, 0
+	return start
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {

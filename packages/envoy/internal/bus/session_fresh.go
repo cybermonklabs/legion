@@ -336,7 +336,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	if result.Name == sel.Record.Current {
 		return result, nil
 	}
-	start := SessionConsumerStart{Created: true, Name: sel.Record.Current}
+	start := SessionConsumerStart{Created: true, Adopted: true, Name: sel.Record.Current}
 	if sel.Info == nil {
 		return start, nil
 	}
@@ -344,7 +344,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	start.StartSeq = sel.Info.Config.OptStartSeq
 	start.AckFloor = ackFloor(sel.Info)
 	updated, err := s.update(ctx, sel.Logical, sel.Record.Current, sel.Info, filters)
-	start.Updated = updated != nil
+	start.Updated = updated.info != nil
 	return start, err
 }
 
@@ -368,7 +368,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return s.published(ctx, sel, result, filters)
 	}
 	updated, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: updated != nil, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: updated.info != nil, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
@@ -376,15 +376,6 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
 	sel, err := s.fresh.names.Select(ctx, sessionID, nil)
-	return s.freshSelected(sessionID, sel, err)
-}
-
-func (s *SessionConsumers) freshCurrentLeavingOpen(ctx context.Context, sessionID string) (consumernames.Selection, error) {
-	sel, err := s.fresh.names.SelectLeavingOpen(ctx, sessionID)
-	return s.freshSelected(sessionID, sel, err)
-}
-
-func (s *SessionConsumers) freshSelected(sessionID string, sel consumernames.Selection, err error) (consumernames.Selection, error) {
 	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
@@ -395,12 +386,12 @@ func (s *SessionConsumers) freshSelected(sessionID string, sel consumernames.Sel
 	return sel, nil
 }
 
-func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string, current func(context.Context, string) (consumernames.Selection, error)) error {
+func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return err
 	}
-	sel, err := current(ctx, sessionID)
+	sel, err := s.freshCurrent(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -468,19 +459,18 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		cause := s.recreateBeforeKeep(info, filters, drops)
+		startSeq, cause := ackFloor(info)+1, s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || why == "" {
 				start.Name = name
 				return start, err
 			}
-			if cause = why; past != nil {
+			if startSeq, cause = start.StartSeq, why; past != nil {
 				judged = *past
 			}
 		}
-		s.logRecreate(sessionID, info, cause)
-		startSeq := ackFloor(info) + 1
+		s.logRecreate(sessionID, info, startSeq-1, cause)
 		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, info, cause) })
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 			begins()
@@ -517,7 +507,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if info == nil || info.NumAckPending != 0 {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, changed := s.updated(info.Config, filters); changed {
+	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(info.Name).filters != nil {
 		return SessionConsumerStart{}, false, nil
 	}
 	sel, err := s.fresh.names.Resolve(ctx, sessionID)

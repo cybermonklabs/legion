@@ -147,6 +147,55 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 			t.Fatalf("the restart made with the main connection down returned outcome %d with %v, want relayReconnected with the loss, which the relay's loop waits for holding nothing", outcome, run.connLost)
 		}
 	})
+	t.Run("the stream of a consumer that another process made again", func(t *testing.T) {
+		t.Parallel()
+		rig, hold, client := mainHeldRig(t)
+		relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
+		if err != nil {
+			t.Fatalf("start the session relays: %v", err)
+		}
+		t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+		const sessionID = "ses_lock_held_identity"
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		consumers := rig.deps.consumers.consumers
+		before, err := consumers.Info(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatalf("read the session's consumer: %v", err)
+		}
+		follows := func(topic string) {
+			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+				t.Errorf("store %s on the session's row: %v", topic, err)
+			}
+		}
+		follows("notifications.dispatch.issue.LOCKHELDIDENTITY.>")
+		consumers.SetUpdateFault(func(string) error {
+			consumers.SetUpdateFault(nil)
+			if err := client.JS().DeleteConsumer(bus.Stream, before.Name); err != nil {
+				t.Errorf("delete the consumer on another process's behalf: %v", err)
+			}
+			if err := createConsumerOn(t, client.Connection(), before.Name, before.Config, before.Config.OptStartSeq, before.Config.FilterSubjects); err != nil {
+				t.Errorf("make the consumer again on another process's behalf: %v", err)
+			}
+			follows("notifications.dispatch.issue.LOCKHELDIDENTITYLATER.>")
+			consumers.SetInfoFault(func(string) error {
+				consumers.SetInfoFault(nil)
+				cutMainConnection(t, hold, client)
+				return bus.ErrSessionConsumerNotFound
+			})
+			return nil
+		})
+		run := &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+		var pull *bus.SessionPull
+		var start bus.SessionConsumerStart
+		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
+			start, pull, _ = relays.restart(testwait.Context(t), run)
+		})
+		testwait.Receive(t, "the relay restart to return", returned)
+		if pull == nil || !start.MadeAgain || start.StreamID == "" || run.connLost != nil {
+			t.Fatalf("the restart whose main connection went after its filter was settled returned %+v with %v, want the start as it was, and a pull", start, run.connLost)
+		}
+		pull.Stop()
+	})
 	t.Run("storedFilterWrite", func(t *testing.T) {
 		t.Parallel()
 		rig, hold, client := mainHeldRig(t)

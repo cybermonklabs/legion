@@ -197,7 +197,12 @@ func (r *landedCreateRig) createThrough(t *testing.T, consumers *bus.SessionCons
 
 func (r *landedCreateRig) createsConsumer(t *testing.T, name string, config jetstream.ConsumerConfig, start uint64, filters []string) error {
 	t.Helper()
-	js, err := jetstream.New(r.admin, testnats.RequestTimeout(t))
+	return createConsumerOn(t, r.admin, name, config, start, filters)
+}
+
+func createConsumerOn(t *testing.T, conn *natsgo.Conn, name string, config jetstream.ConsumerConfig, start uint64, filters []string) error {
+	t.Helper()
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		return err
 	}

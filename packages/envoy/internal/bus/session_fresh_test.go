@@ -37,10 +37,10 @@ func selectionStore(t *testing.T, conn *natsgo.Conn) *consumernames.KVStore {
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	return sessionConsumersThrough(t, uri, uri, consumernames.ModeFresh)
+	return namedConsumersThrough(t, uri, uri, consumernames.ModeFresh)
 }
 
-func sessionConsumersThrough(t *testing.T, uri, relayed string, mode consumernames.Mode) (*Client, *SessionConsumers, *natsgo.Conn) {
+func namedConsumersThrough(t *testing.T, uri, relayed string, mode consumernames.Mode) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {

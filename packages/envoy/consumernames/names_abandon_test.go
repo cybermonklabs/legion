@@ -3,7 +3,6 @@ package consumernames
 import (
 	"context"
 	"errors"
-	"reflect"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -67,72 +66,5 @@ func TestACallThatCreatesNothingDeletesAConvertsFixedNameBeforeItClosesTheReplac
 				})
 			})
 		}
-	}
-}
-
-// SelectLeavingOpen is for a caller that a later call follows which can create. It leaves the record
-// of an open operation as it is, whatever the operation's age, and does not wait for that age. A
-// candidate that the server holds it adopts, as Select does. Control: Select with nothing to create.
-func TestASelectThatLeavesAnOpenOperationKeepsItsSavedStart(t *testing.T) {
-	const key, old, candidate = "ses-1", "session~A", "session~B"
-	replace := Record{Key: key, Current: old, Start: 4, Op: &Op{Kind: OpReplace, Old: old, Candidate: candidate, Owner: "p1"}}
-	unsaved := Record{Key: key, Current: old, Op: &Op{Kind: OpReplace, Old: old, Candidate: candidate, Owner: "p1", StartPending: true}}
-	create := Record{Key: key, Start: 4, Op: &Op{Kind: OpCreate, Candidate: candidate, Owner: "p1"}}
-	for _, row := range []struct {
-		name     string
-		record   Record
-		age      time.Duration
-		held     bool
-		gives    bool
-		oldGoes  bool
-		selected string
-	}{
-		{name: "a replace just begun", record: replace},
-		{name: "a replace past the settle age", record: replace, age: time.Hour},
-		{name: "a replace whose predecessor is gone", record: replace, oldGoes: true},
-		{name: "a replace with its start still to be saved", record: unsaved},
-		{name: "a create", record: create, oldGoes: true},
-		{name: "a replace whose candidate the server holds", record: replace, held: true, selected: candidate},
-		{name: "control: Select gives the replace up", record: replace, gives: true, selected: old},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, h := context.Background(), newHarness()
-				for name, stands := range map[string]bool{old: !row.oldGoes, candidate: row.held} {
-					if !stands {
-						continue
-					}
-					if _, err := h.server.create(key)(ctx, name, Start{Seq: 4}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				record := row.record.clone()
-				record.Op.ReservedAt = time.Now().Add(-row.age)
-				h.store.put(key, record)
-				before, began := h.store.record(t, key), time.Now()
-				names := h.names("p2")
-				if row.gives {
-					sel, err := names.Select(ctx, key, nil)
-					if err != nil || sel.Record.Current != row.selected || sel.Record.Op != nil || time.Since(began) < testSettleAge {
-						t.Fatalf("Select with nothing to create = %+v (%v) after %s; want %s with no operation, after the settle age", sel.Record, err, time.Since(began), row.selected)
-					}
-					return
-				}
-				sel, err := names.SelectLeavingOpen(ctx, key)
-				if took := time.Since(began); took != 0 {
-					t.Errorf("SelectLeavingOpen waited %s; want it to answer at once", took)
-				}
-				after := h.store.record(t, key)
-				if row.selected != "" {
-					if err != nil || sel.Info == nil || after.Current != row.selected || after.Op != nil {
-						t.Fatalf("SelectLeavingOpen = %+v (%v), with the record %+v; want %s adopted", sel, err, after, row.selected)
-					}
-					return
-				}
-				if !errors.Is(err, ErrOpen) || !reflect.DeepEqual(after, before) {
-					t.Fatalf("SelectLeavingOpen = %v, with the record %+v; want ErrOpen and the record %+v", err, after, before)
-				}
-			})
-		})
 	}
 }

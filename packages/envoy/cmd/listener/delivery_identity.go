@@ -352,7 +352,7 @@ func (r *relayRecord) holdGaps(start *bus.SessionConsumerStart, made []bus.Sessi
 }
 
 func (r *relayRecord) holdGap(start bus.SessionConsumerStart) {
-	gap := relayStartGap{position: start.AckFloor, first: start.FirstSeq}
+	gap := relayStartGap{position: start.GapFloor(), first: start.FirstSeq}
 	if !start.Gap || start.StreamID != r.gapStream || slices.ContainsFunc(r.gaps, func(held relayStartGap) bool { return held.holds(gap) }) {
 		return
 	}
@@ -363,7 +363,7 @@ func (m *sessionRelays) startNotice(run *relayRun, start bus.SessionConsumerStar
 	if !start.Gap {
 		return nil, relayStartGap{}
 	}
-	gaps, held := []relayStartGap{{position: start.AckFloor, first: start.FirstSeq}}, false
+	gaps, held := []relayStartGap{{position: start.GapFloor(), first: start.FirstSeq}}, false
 	m.framesMu.Lock()
 	if held = run.relay != nil && start.StreamID != "" && run.relay.gapStream == start.StreamID; held {
 		gaps = slices.Clone(run.relay.gaps)

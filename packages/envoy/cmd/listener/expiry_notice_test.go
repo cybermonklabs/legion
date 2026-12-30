@@ -188,7 +188,8 @@ func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 		rig := newExpiryRig(t)
 		back := expiryReturn{resume: &rig.resume}
 		rig.attach(t, answerDone)
-		rig.requireNoLoss(t, "before any mail left", back)
+		rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+		rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 		gone, streamID := rig.loseUnseen(t), rig.streamID(t)
 		told := lossKey{StreamID: "a-frame's-report", Sequence: 1}
@@ -257,7 +258,8 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			back := expiryReturn{resume: &rig.resume}
 			if unchanged {
 				rig.attach(t, answerDone)
-				rig.requireNoLoss(t, "before any mail left", back)
+				rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+				rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 			}
 			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			gone := rig.loseUnseen(t)
@@ -1128,6 +1130,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
 				t.Parallel()
 				rig := newExpiryRig(t)
+				rig.relays.receiptWait = time.Hour
 				if !confirms {
 					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
 				}

@@ -31,9 +31,6 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return n.settleDelete(ctx, sel, current)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
-		if current == leaveOpen {
-			return sel, stepError(sel.Logical, OperationRecover, op.Candidate, ErrOpen)
-		}
 		if create == nil {
 			return n.abandon(ctx, sel)
 		}
@@ -52,9 +49,6 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, err)
-	}
-	if current == leaveOpen {
-		return sel, stepError(sel.Logical, OperationRecover, op.Candidate, ErrOpen)
 	}
 	if absent.begins(op.Candidate, n.cfg.Now()) && op.Kind == OpCreate {
 		if err := n.gone(ctx, sel, op.Candidate); err != nil {

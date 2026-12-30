@@ -282,6 +282,7 @@ type sessionRelays struct {
 	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
+	passOwned         bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
 	sweep             *sessionConsumerSweep
@@ -1147,11 +1148,14 @@ func (m *sessionRelays) loop() {
 				ownershipChanged = true
 				m.stopAll(relayCancelTermEnded)
 			}
-			lost, owned, gain = m.takeOwnershipState()
+			var changed bool
+			changed, lost, owned, gain = m.takeOwnershipState()
+			ownershipChanged = ownershipChanged || changed
 			if !lost {
 				break
 			}
 		}
+		m.passOwned = owned
 		if ownershipChanged {
 			if !owned {
 				observeLoopPass(false)
@@ -1187,14 +1191,14 @@ func (m *sessionRelays) loop() {
 		}
 		release()
 		m.listed, m.gain, m.gaining = nil, nil, false
-		observeLoopPass(m.owned.Load())
+		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
 
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
-	if ours, why, revision := m.wanted(sessionID); !ours {
+	if ours, why, revision := m.wantedInPass(sessionID); !ours {
 		m.framesMu.Lock()
 		var ended relayCancelReason
 		if run != nil {
@@ -1313,12 +1317,19 @@ func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }
 
-func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
+func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
-	lost = m.ownershipLost
-	m.ownershipLost = false
-	return lost, m.owned.Load(), m.ownedBind
+	changed, lost = m.ownershipChanged, m.ownershipLost
+	m.ownershipChanged, m.ownershipLost = false, false
+	return changed, lost, m.owned.Load(), m.ownedBind
+}
+
+func (m *sessionRelays) wantedInPass(sessionID string) (bool, relayCancelReason, uint64) {
+	if !m.passOwned {
+		return false, relayCancelTermEnded, 0
+	}
+	return m.wanted(sessionID)
 }
 
 func (m *sessionRelays) relaysEntry(entry session.SessionEntry) bool {
@@ -1820,16 +1831,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
 		settling, cancelSettle := m.settleTime(ctx, callCtx, callsEnd, err)
-		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision, err != nil)
+		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision)
 		cancelSettle()
-	}
-	if err == nil && settleLost == nil && !holds && start.MadeAgain {
-		streamID, readErr := m.cfg.client.StreamID(locked)
-		holds, settleLost = readErr != nil || streamID != start.StreamID, lostConnection(readErr)
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		start, publish = m.restarted(run, at, start, filter)
+		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayStreamReadMost))
+		start, publish = m.restarted(run, at, m.cfg.client.OnItsStream(reading, start), filter)
+		cancelRead()
 	}
 	unlock()
 	switch {
@@ -1879,7 +1888,10 @@ func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
 }
 
-const relaySettleLeast = time.Second
+const (
+	relaySettleLeast    = time.Second
+	relayStreamReadMost = time.Second
+)
 
 func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time, err error) (context.Context, context.CancelFunc) {
 	least := storeRequestWaitOr(relaySettleLeast)
@@ -1961,10 +1973,7 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // is the step every writer of the stored row's filter takes (storedFilterStep): a consumer gone
 // by the time a correction is sent is left to the session's next registration, as the restart
 // itself leaves it. A restart whose answer did not come back is settled here too, since it may
-// have created the consumer on the filter it carried (restart, consumerCallAnswered). It can also have
-// left the session's next consumer open, with its start saved, and the correction leaves that to the next
-// restart (bus.SessionConsumers.UpdateFilterLeavingOpen). After a restart that succeeded the relay pulls,
-// so there the filter is set whatever is open.
+// have created the consumer on the filter it carried (restart, consumerCallAnswered).
 //
 // holds says the restart must start no pull: the settle found the row missing, and held over it
 // (errFilterHeld) or could not judge it (errFilterMissingUnjudged). lost is the
@@ -1972,19 +1981,15 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // a correction's or the fence's own read of the bucket after a write, and nil for every other end:
 // on it the restart returns relayReconnected, and the relay restarts once the connection is back,
 // holding no turn and no lock while it waits, which settles the filter again.
-func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64, failed bool) (holds bool, lost error) {
+func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (holds bool, lost error) {
 	leaders := m.delivery.leaderRow(m.registry, m.sessions, sessionID, filterAfterRestart)
-	update := m.delivery.consumers.UpdateFilter
-	if failed {
-		update = m.delivery.consumers.UpdateFilterLeavingOpen
-	}
 	restart := true
 	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, leaders, func() (uint64, filterWriteOutcome) {
 		if restart {
 			restart = false
 			return wrote, filterWriteLanded
 		}
-		revision, outcome, err := m.delivery.storedFilterStepBy(ctx, m.registry, sessionID, filterAfterRestart, leaders, update)
+		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart, leaders)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})
