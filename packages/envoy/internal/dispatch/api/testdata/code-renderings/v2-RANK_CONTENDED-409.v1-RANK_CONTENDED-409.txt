@@ -1,0 +1,3 @@
+v1 v2 RANK_CONTENDED 409, v1 RANK_CONTENDED 409	409	application/json	{}	{"code":"RANK_CONTENDED","error":"m"}
+v2 problem v2 RANK_CONTENDED 409, v1 RANK_CONTENDED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rank_contended","title":"Conflict","status":409,"detail":"m","code":"RANK_CONTENDED","error":"m"}
+v2 v2 RANK_CONTENDED 409, v1 RANK_CONTENDED 409	409	application/json	{}	{"code":"RANK_CONTENDED","error":"m"}
