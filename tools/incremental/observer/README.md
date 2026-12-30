@@ -78,6 +78,9 @@ that name and had not ended before the call, since then nobody knows which of th
 The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
 the next start as well, so no question says it.
 
+A unit that writes to a file with more than one name counts as raced with every unit that ran beside it and wrote there, also with
+one that had ended before. That can cost a run that was not needed.
+
 **Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
 same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
 file. Only the end of a unit is an order that holds: it did all that it did before that.
