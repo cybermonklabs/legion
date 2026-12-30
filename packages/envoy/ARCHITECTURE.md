@@ -563,6 +563,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
+- `natscensus.FindStoredReaders` finds the consumers that deliver to a subject that a stream of their own account takes, now or after a deploy.
+  It asks no server: its caller gives it one JetStream answer for each server that must answer, so a caller on the monitoring port and a caller on the system account use one rule.
+  Its error counts the readers of each store and names no reader and no subject, since both can hold the name of a project or a session.
+
 - `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.

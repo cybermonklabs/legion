@@ -62,6 +62,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
+- `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
+  It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.
+  A finding is a report, not a refusal, so it exits zero, while a reading that is not complete exits one and says nothing of the consumers.
+
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
