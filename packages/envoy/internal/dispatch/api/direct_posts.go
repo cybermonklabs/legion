@@ -35,7 +35,7 @@ type directPostInput struct {
 	Mentions     []struct {
 		Target string `json:"target" required:"true"`
 	} `json:"mentions"`
-	Urgency       *string `json:"urgency"`
+	Urgency       *string `json:"urgency" closedset:"urgency"`
 	ConnectedOnly bool    `json:"connected_only"`
 }
 

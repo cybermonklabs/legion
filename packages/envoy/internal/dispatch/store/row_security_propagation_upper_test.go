@@ -105,6 +105,7 @@ func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedPropagationRequest(t, database)
 	for _, postFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("post first %t", postFirst), func(t *testing.T) {

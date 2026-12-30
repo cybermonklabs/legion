@@ -19,8 +19,9 @@ import (
 // once all the same, as a mention in the thread's newest mode: below a New thread of release 1, to a
 // session or to a role, and below an old message, before the agent's first answer and after it. The
 // base holds the publisher, beside release 1 and then alone, after a rollback. A reply that names
-// somebody itself, one below a post that was sent to nobody, an agent's own and one of release 1 with
-// an empty list keep the mentions they were written with.
+// somebody itself, one below a post that was sent to nobody, one below a comment that only names an
+// agent, an agent's own and one of release 1 with an empty list keep the mentions they were written
+// with.
 //
 // Production change that fails it: no name_recipient_of_older_reply on events, and an agent that has
 // not answered yet gets nothing, or one that leaves the mention out of the event, and an agent that
@@ -156,6 +157,14 @@ func requireReleaseOneRepliesLeftAlone(t *testing.T, roll *releaseOneRoll, base,
 	t.Helper()
 	other := "session:" + releaseOneSessionID()
 	untold := postReleaseOneComment(t, base, issue, map[string]any{"body": "A post sent to nobody."}, asReleaseOnePerson())
+	naming := func(writer *dispatchProcess) string {
+		named := releaseOneSessionID()
+		root := postReleaseOneComment(t, writer, issue, map[string]any{
+			"body": "The agent of dispatch://session/" + named + " wrote the key.", "mentions": []map[string]string{{"target": "session:" + named}},
+		}, asReleaseOnePerson())
+		requireReleaseOneDeliveredOnce(t, roll, root, named, releaseOneRelayWait, "a comment that names an agent")
+		return root
+	}
 	agent := agentBearer()
 	for _, reply := range []struct {
 		name   string
@@ -166,6 +175,8 @@ func requireReleaseOneRepliesLeftAlone(t *testing.T, roll *releaseOneRoll, base,
 	}{
 		{"the base's reply that names another session", base, map[string]any{"reply_to": thread.root, "mentions": []map[string]string{{"target": other}}}, asReleaseOnePerson(), []string{other}},
 		{"the base's reply below a post that was sent to nobody", base, map[string]any{"reply_to": untold}, asReleaseOnePerson(), nil},
+		{"the base's reply below its own comment that only names an agent", base, map[string]any{"reply_to": naming(base)}, asReleaseOnePerson(), nil},
+		{"the base's reply below a comment of release 1 that only names an agent", base, map[string]any{"reply_to": naming(head)}, asReleaseOnePerson(), nil},
 		{"an agent's reply on the base", base, map[string]any{"reply_to": thread.root, "actor": releaseOneSessionActor(releaseOneSessionID())}, agent, nil},
 		{"release 1's reply with an empty list of mentions", head, map[string]any{"reply_to": thread.root, "mentions": []map[string]string{}}, asReleaseOnePerson(), nil},
 	} {

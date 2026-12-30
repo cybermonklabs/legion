@@ -1479,7 +1479,7 @@ type CommentDelivery struct {
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 	// Urgency and ConnectedOnly are what the attempt's sends carry: the urgency a person set on a
 	// direct post, and its ask that only a running session take it.
-	Urgency       *string `json:"urgency,omitempty"`
+	Urgency       *string `json:"urgency,omitempty" closedset:"urgency"`
 	ConnectedOnly bool    `json:"connected_only,omitempty"`
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).

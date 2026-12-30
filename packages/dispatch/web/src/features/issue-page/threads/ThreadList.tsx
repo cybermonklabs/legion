@@ -34,11 +34,7 @@ import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices"
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
-import {
-  askThreadsQuery,
-  commentThreadsQuery,
-  THREADS_PAGE,
-} from "./thread-reads";
+import { askThreadsQuery, commentThreadsQuery, THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
