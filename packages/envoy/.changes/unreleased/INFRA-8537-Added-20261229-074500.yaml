@@ -5,8 +5,10 @@ body: |-
   Its login writes the records of moves, `KV_envoy_transfers`, and no other store, and reads what a move is decided on at
   each stream's leader. On a hub with a layout step it sits alone in the new account `MOVETOOL`, the
   only one the writes of these records cross into. Each listener's users and Dispatch's get two reads
-  of the records (`natsgrant.TransferReads`), so the hub's rendered permissions change; a host's user
-  gets none. Deploy a broker of this release before you add a `session-move` entry: an older one
+  of the records (`natsgrant.TransferReads`), and each of them but an edge listener's subscribes to
+  the replies on a prefix of their own (`bus.TransferReplyPrefix`), so the hub's rendered permissions
+  change; a host's user gets neither. Where a deployment writes these permissions itself, add both.
+  A listener reads the records only once the auth service and the hub run a release with them. Deploy a broker of this release before you add a `session-move` entry: an older one
   refuses to start on it, or refuses the tool's login.
 time: 2026-12-29T07:45:00Z
 custom:

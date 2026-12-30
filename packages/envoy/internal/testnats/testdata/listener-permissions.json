@@ -144,7 +144,8 @@
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
       "_INBOX_envoy._session_access.>",
-      "_INBOX_envoy._privacy_answer.>"
+      "_INBOX_envoy._privacy_answer.>",
+      "_INBOX_envoy._transfers.>"
     ],
     "deny": [
       "notifications.ci.>"

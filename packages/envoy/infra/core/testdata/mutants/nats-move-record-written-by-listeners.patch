@@ -9,7 +9,7 @@
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
  	grant.Publish = append(grant.Publish, TransferReads()...)
 +	grant.Publish = append(grant.Publish, kvSubjects+native.TransfersBucket+".>")
- 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
+ 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
  	return built(grant)
  }
 --- a/packages/envoy/natslayout/declared.go

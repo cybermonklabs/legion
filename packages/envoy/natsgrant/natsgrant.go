@@ -106,7 +106,8 @@ func ConsumerRepairs() []string {
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), and last the two leader reads of the
-// records of moves (TransferReads), which are here and not in listenerGrant, since Host is built on
+// records of moves (TransferReads) and the subscription to their own reply addresses
+// (bus.TransferReplyPrefix), which are here and not in listenerGrant, since Host is built on
 // that and a host's sessions share Host's user. ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
 // holds no repair-bucket create and takes out the read of the names.
@@ -122,9 +123,10 @@ func ConsumerRepairs() []string {
 // and the address of its own machine, each other one on those that every listener in the cluster
 // shares. Host and session grants reach neither.
 //
-// Each of them but Edge reads the stored privacy answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch
-// writes it on them. Edge reads it on its own machine's inbox, and Host on the inbox that every host's user sees: a host's
-// sessions share its user, and who sees an address can answer on it.
+// Each of them but Edge reads the records of moves on addresses under bus.TransferReplyPrefix and the stored privacy
+// answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch writes that answer on them. Edge reads both on its
+// own machine's inbox. Host reads no record of a move, and the privacy answer on the inbox that every host's user sees: a
+// host's sessions share its user, and who sees an address can answer on it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -136,7 +138,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	return built(grant)
 }
 
@@ -513,7 +515,8 @@ func DispatchControlReads() []string {
 // TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
 // answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
 // A direct get is no part of them: a replica answers one, and its answer to a missing key can be
-// older than a record that the leader holds.
+// older than a record that the leader holds. Listener and Dispatch ask on addresses under
+// bus.TransferReplyPrefix, since Host hears the ordinary inbox.
 func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {
@@ -557,8 +560,8 @@ func DispatchOutboxInbox(machineID string) string {
 // control store's two leader reads (DispatchControlReads) and the two of the records of moves
 // (TransferReads), allows with no deny beside them, so a hub takes them by a reload and no deny
 // digest changes. Subscribe: every session's agent stream frames, the document-room subjects, the
-// session-access requests and replies, the server's answers about the stored privacy answer, and
-// every subject under Dispatch's reply prefix (DispatchReplyPrefix).
+// session-access requests and replies, the server's answers about the stored privacy answer and about
+// the records of moves (bus.TransferReplyPrefix), and every subject under Dispatch's reply prefix (DispatchReplyPrefix).
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
@@ -662,7 +665,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, TransferReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

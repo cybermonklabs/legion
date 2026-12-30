@@ -127,11 +127,11 @@ var (
 )
 
 // With no layout step the render is default-render-main.golden but the barrier deny, the two reads
-// of the records of moves, Dispatch's two reads of the control store, its reply prefix and the
-// callout's timeout: the render of defaultRenderInput differs from that frozen text only by the
+// of the records of moves and their reply prefix, Dispatch's two reads of the control store, its
+// reply prefix and the callout's timeout: the render of defaultRenderInput differs from that frozen text only by the
 // entries of its publish denies that name a barrier, by the reads of the records, in the publish
 // allow list of each listener's user, the edge listener's and Dispatch's and no other's, by the
-// control store's, which end the publish allow list of the user built on natsgrant.Dispatch and no
+// subscribe of their reply prefix in the same lists but the edge listener's, by the control store's, which end the publish allow list of the user built on natsgrant.Dispatch and no
 // other user's, by that user's subscribe of its reply prefix, and by the line `timeout: 2` of its
 // authorization block. It declares no account and carries no step tag, and no rendered grant takes a
 // flow-control entry. no-roll: the render with those reads and that subscribe and the render without
@@ -154,6 +154,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 	records := `, "` + strings.Join(transferReads, `", "`) + `"`
 	require.Equal(t, len(recordReaders), strings.Count(withoutBarriers, records), "the render's lists that hold the reads of the records of moves")
 	withoutBarriers = strings.ReplaceAll(withoutBarriers, records, "")
+	recordReplies := `, "` + bus.TransferReplyPrefix + `>"`
+	require.Equal(t, len(recordReaders)-1, strings.Count(withoutBarriers, recordReplies), "the render's subscribes of the replies about the records of moves")
+	withoutBarriers = strings.ReplaceAll(withoutBarriers, recordReplies, "")
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
@@ -171,6 +174,8 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, slices.Contains(recordReaders, u.Name), holds, "%s's publish allow holds %s", u.Name, read)
 		}
+		hears := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, bus.TransferReplyPrefix+">")
+		require.Equal(t, u.Name != "example-edge" && slices.Contains(recordReaders, u.Name), hears, "%s subscribes to the replies about the records of moves", u.Name)
 	}
 
 	require.NotContains(t, text, "accounts {")
@@ -198,7 +203,9 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 			publish := *u.Publish
 			publish.Allow = slices.DeleteFunc(slices.Clone(publish.Allow), func(s string) bool { return slices.Contains(transferReads, s) })
 			require.Len(t, publish.Allow, len(u.Publish.Allow)-len(transferReads), "%s holds the reads of the records of moves", u.Name)
-			without.Users[i].Publish = &publish
+			subscribe := *u.Subscribe
+			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == bus.TransferReplyPrefix+">" })
+			without.Users[i].Publish, without.Users[i].Subscribe = &publish, &subscribe
 		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)

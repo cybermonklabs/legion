@@ -71,6 +71,8 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 // less its denies, reaches a write of a record, a direct get or a call on a consumer of the stream.
 // The move tool's set writes the records. No other set that natsgrant builds names the bucket,
 // Host's among them, although it is built on the grant the listeners' sets are built on.
+// The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
+// the edge listener and the move tool, each with an inbox of its own, and every other set do not.
 func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
 	const records = "$KV.envoy_transfers.>"
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
@@ -95,6 +97,13 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 			}
 		}
 		require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		sharesItsInbox := want[name] != nil && slices.Contains(grant.Subscribe, "_INBOX.>")
+		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
+			subject, _, _ := strings.Cut(entry, " ")
+			_, meets := natsgrant.SubjectsMeet(subject, "_INBOX_envoy._transfers.>")
+			return meets
+		})
+		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
 	}
 	for name := range want {
 		require.Contains(t, grants, name)
