@@ -795,34 +795,44 @@ test.each(LISTS)(
   }
 );
 
+async function keptOverAnotherAgent(page: OpenPlace) {
+  const writes = writesOf(page.client);
+  await unsubscribeAgent(page, "Tester");
+  await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+  const tester = writes.rows().find((row) => row.status === "refused");
+  await waitFor(() =>
+    expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
+  );
+  await unsubscribeAgent(page, "Planner");
+  await waitFor(() =>
+    expect(writes.rows().filter((row) => row.status === "refused")).toHaveLength(2)
+  );
+  await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+  const refused = sent.length;
+  const restore = installRefusingCloses();
+  try {
+    await press(within(page.container).getByRole("button", { name: "Retry" }));
+    await act(() => replayLedgerIdle());
+    expect(alertText(page)).toBe(EARLIER_TRY_KEPT_TEXT);
+  } finally {
+    restore();
+  }
+  return { refused, tester, writes };
+}
+
+async function openRefusingTwoAgents(place: ListPlace): Promise<OpenPlace> {
+  listed = [PLANNER, TESTER];
+  answer = async () =>
+    Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+  return place.open();
+}
+
 test.each(LISTS)(
   "$name keeps the words that the earlier try is kept when a refused press on another agent is discarded",
   async (place) => {
-    listed = [PLANNER, TESTER];
-    answer = async () =>
-      Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
-    const page = await place.open();
-    let restore = () => {};
+    const page = await openRefusingTwoAgents(place);
     try {
-      const writes = writesOf(page.client);
-      await unsubscribeAgent(page, "Tester");
-      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
-      const tester = writes.rows().find((row) => row.status === "refused");
-      await waitFor(() =>
-        expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
-      );
-      await unsubscribeAgent(page, "Planner");
-      await waitFor(() =>
-        expect(writes.rows().filter((row) => row.status === "refused")).toHaveLength(2)
-      );
-      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
-      const refused = sent.length;
-      restore = installRefusingCloses();
-      await press(within(page.container).getByRole("button", { name: "Retry" }));
-      await act(() => replayLedgerIdle());
-      expect(alertText(page)).toBe(EARLIER_TRY_KEPT_TEXT);
-      restore();
-      restore = () => {};
+      const { refused, tester, writes } = await keptOverAnotherAgent(page);
       let discarded = false;
       act(() => {
         discarded = writes.discard(tester?.id ?? 0);
@@ -833,7 +843,25 @@ test.each(LISTS)(
         sent: refused,
       });
     } finally {
-      restore();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name shows the refusal of a later Retry from Pending changes of another agent's press in place of the words that the earlier try is kept",
+  async (place) => {
+    const page = await openRefusingTwoAgents(place);
+    try {
+      const { refused, tester, writes } = await keptOverAnotherAgent(page);
+      let retried = false;
+      act(() => {
+        retried = writes.retry(tester?.id ?? 0);
+      });
+      expect(retried).toBe(true);
+      await waitFor(() => expect(sent).toHaveLength(refused + 1));
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+    } finally {
       page.close();
     }
   }
