@@ -331,6 +331,12 @@ interface StatusRow {
 const neverRead = "its record is not read yet";
 const metrics: ReadonlySet<string> = new Set(recordMetrics);
 
+/** Whether `reason` names `experiment` as a whole word, as a reason in its own words may. */
+function namesExperiment(reason: string, experiment: string): boolean {
+  const escaped = experiment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^\\w-])${escaped}(?:$|[^\\w-])`).test(reason);
+}
+
 /**
  * The stored record of each selected experiment over `[from, to)`, with the source that feeds it
  * and nothing else. A reading at `to` is outside the window. The readings are as stored: nothing
@@ -406,14 +412,17 @@ export function readExperimentRecord(
         recordExperiment: record ?? experiment,
       });
   }
-  // Each run's reason as the whole record's reason names it: an experiment that keeps no record
-  // has a reason that names it already, and any other is named before its reason.
-  const selfNamed = new Map<RecordRun, string>();
+  // Each run's line in the whole record's reason names its experiment once. A reason in its own
+  // words that names the experiment already (an experiment that keeps no record, or MLflow's answer)
+  // stands alone; any other, and one this read wraps, which says "its record", is named before it.
+  const lineOf = new Map<RecordRun, string>();
+  const namedLine = (reason: string, experiment: string, wrapped: boolean) =>
+    !wrapped && namesExperiment(reason, experiment) ? reason : `${experiment}: ${reason}`;
   for (const { experiment, status, run, resolved, recordExperiment } of chosen.values()) {
     if (!status) {
-      const line = resolved.reason ?? `${recordExperiment}: ${neverRead}`;
-      notCurrent.push(line);
       const reason = resolved.reason ?? neverRead;
+      const named = namedLine(reason, recordExperiment, false);
+      notCurrent.push(named);
       const entry = {
         experiment: recordExperiment,
         runId: null,
@@ -424,7 +433,7 @@ export function readExperimentRecord(
         version: null,
       };
       runs.push(entry);
-      selfNamed.set(entry, line);
+      lineOf.set(entry, named);
       continue;
     }
     if (status.observedAt !== null)
@@ -459,7 +468,13 @@ export function readExperimentRecord(
       version = shown.version;
     const pastRead = readAt !== null && to > readAt;
     if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
-    runs.push({
+    const reason =
+      shown.reason === null || !pastRead
+        ? shown.reason
+        : from >= readAt && kept.state === "read"
+          ? `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`
+          : `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`;
+    const entry = {
       experiment: recordExperiment,
       ...ofRun,
       readings: shown.readings.map((reading) => ({
@@ -467,14 +482,11 @@ export function readExperimentRecord(
         step: reading.step,
         values: reading.values,
       })),
-      reason:
-        shown.reason === null || !pastRead
-          ? shown.reason
-          : from >= readAt && kept.state === "read"
-            ? `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`
-            : `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`,
+      reason,
       version: shown.version === null ? null : iso(shown.version),
-    });
+    };
+    runs.push(entry);
+    if (reason !== null) lineOf.set(entry, namedLine(reason, recordExperiment, pastRead));
   }
   const unknown = runs.filter((run) => run.reason !== null);
   return {
@@ -490,7 +502,7 @@ export function readExperimentRecord(
             ? (runs[0]?.reason ?? null)
             : [
                 ...new Set(
-                  runs.map((run) => selfNamed.get(run) ?? `${run.experiment}: ${run.reason}`)
+                  runs.map((run) => lineOf.get(run) ?? `${run.experiment}: ${run.reason}`)
                 ),
               ].join("; "),
     },

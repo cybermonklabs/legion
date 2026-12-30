@@ -2059,14 +2059,16 @@ describe("the experiment's own record", () => {
       failedAt: day.to + 2 * hour,
       reason: refused,
       failure: "read",
+      failedRecord: "a-run-next",
     });
     const { record, sources } = read(model);
+    expect(record.runs[0]).toMatchObject({ experiment: "a-run" });
     expect(record.runs[0]?.readings).toHaveLength(2);
-    // The notice names the ID the failed read asked for: the fixture's record ID.
+    // The notice names the ID the failed read asked for, not the ID the kept record is under.
     expect(sources.record).toEqual({
       observedAt: iso(day.to + hour),
       version: "2026-12-26T18:30:00.000Z",
-      reason: `a-run: ${refused}`,
+      reason: `a-run-next: ${refused}`,
     });
   });
 

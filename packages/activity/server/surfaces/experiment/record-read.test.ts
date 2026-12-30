@@ -265,3 +265,21 @@ test("each reason names an experiment that keeps no record once, in its own word
   for (const text of [both.source.reason, both.record.reason])
     for (const name of [oak, mixed]) expect(times(text, name)).toBe(1);
 });
+
+test("an answer of MLflow that names its experiment is named once in the record's reason, and a wrapped one after the name", async () => {
+  using opened = model([oak, wren]);
+  await refresh(opened, fakeReader({ [oak]: noRun(oak), "wren-one": noRun("wren-one") }).reader);
+  const times = (text: string | null, name: string) => (text ?? "").split(name).length - 1;
+
+  for (const selected of [
+    [oak, wren],
+    [wren, oak],
+  ]) {
+    const inRead = readExperimentRecord(opened.db, selected, span.from, span.to);
+    for (const name of [oak, "wren-one"]) expect(times(inRead.record.reason, name)).toBe(1);
+    // Past the read, each reason says "its record", so the experiment comes before it.
+    const past = readExperimentRecord(opened.db, selected, span.from, secondRead);
+    for (const run of past.record.runs)
+      expect(past.record.reason).toContain(`${run.experiment}: ${run.reason}`);
+  }
+});

@@ -497,6 +497,14 @@ test("keeps the last good record after a failed read and stores the failure's re
       failed_record: "wren-one",
     },
   ]);
+
+  // The next good read clears the failure and the ID it asked for.
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader, {
+    observedAt: secondRead + 60_000,
+  });
+  expect(rows(opened).status).toEqual([
+    expect.objectContaining({ failed_at: null, failure: null, failed_record: null }),
+  ]);
 });
 
 test("a failed read that names the run stores the run when none is stored, and shows it with the failure", async () => {
