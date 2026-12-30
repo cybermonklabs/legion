@@ -447,7 +447,7 @@ describe("the Experiment readers' windows", () => {
     using model = experimentModel();
     mergesRead(model);
     const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-26T06:00:00Z" };
-    const id = "linux-exp-b";
+    const id = "exp-b";
     const kept = await item(model, window, id);
     expect([kept.status, kept.body.total.sessions]).toEqual([200, 0]);
 
@@ -1196,7 +1196,7 @@ describe("the experiment list", () => {
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
     for (let index = 0; index < 205; index++) {
       const id = `trial-${String(index).padStart(3, "0")}`;
@@ -1264,7 +1264,7 @@ describe("the experiment list", () => {
       `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE session_id = 'elsewhere'`
     );
     model.db.run(
-      `INSERT INTO experiment_memberships VALUES ('linux-exp-b', 'box-3', 'ended', NULL, 'prover', ?, ?, '["experiment_path"]')`,
+      `INSERT INTO experiment_memberships VALUES ('exp-b', 'box-3', 'ended', NULL, 'prover', ?, ?, '["experiment_path"]')`,
       [day.from, day.from + 6 * hour]
     );
     model.db.run("INSERT INTO session_spans VALUES ('box-3', 'ended', ?, ?)", [
@@ -1273,10 +1273,10 @@ describe("the experiment list", () => {
     ]);
     const earlier = { from: iso(day.from), to: window.from };
     const earlierList = await list(model, earlier);
-    const earlierItem = await item(model, earlier, "linux-exp-b");
-    expect(
-      earlierList.body.items.find(({ experiment }) => experiment === "linux-exp-b")?.sessions
-    ).toBe(2);
+    const earlierItem = await item(model, earlier, "exp-b");
+    expect(earlierList.body.items.find(({ experiment }) => experiment === "exp-b")?.sessions).toBe(
+      2
+    );
     expect(earlierItem.body.total.sessions).toBe(2);
     const listed = await list(model, window);
     const counts: [string, number | null][] = [];
@@ -1290,7 +1290,7 @@ describe("the experiment list", () => {
     );
     expect(counts).toEqual([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
   });
 
@@ -1314,8 +1314,8 @@ describe("the experiment list", () => {
             sessions_unknown: null,
           },
           {
-            label: "experiment:linux-exp-b",
-            experiment: "linux-exp-b",
+            label: "experiment:exp-b",
+            experiment: "exp-b",
             sessions: 1,
             sessions_unknown: null,
           },
@@ -1331,8 +1331,8 @@ describe("the experiment list", () => {
             sessions_unknown: detail,
           },
           {
-            label: "experiment:linux-exp-b",
-            experiment: "linux-exp-b",
+            label: "experiment:exp-b",
+            experiment: "exp-b",
             sessions: null,
             sessions_unknown: detail,
           },
@@ -1444,9 +1444,9 @@ describe("the experiment list", () => {
     });
     const continuation = { ...whole, limit: "1", offset: "1" };
     const same = await list(model, continuation);
-    expect(same.body.items.map(({ experiment }) => experiment)).toEqual(["linux-exp-b"]);
+    expect(same.body.items.map(({ experiment }) => experiment)).toEqual(["exp-b"]);
     model.db.run("UPDATE generation SET id = 'f', session_spans_generation_id = 'f'");
-    model.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'linux-exp-b'");
+    model.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'exp-b'");
     const refreshed = await list(model, continuation);
     expect([refreshed.status, refreshed.body.total, refreshed.body.items]).toEqual([200, 1, []]);
   });
@@ -1457,7 +1457,7 @@ describe("the experiment list", () => {
     expect(status).toBe(200);
     expect(body.items.map(({ experiment, sessions }) => [experiment, sessions])).toEqual([
       ["forest-exp-a", 4],
-      ["linux-exp-b", 1],
+      ["exp-b", 1],
     ]);
     for (const entry of body.items ?? [])
       expect(Object.keys(entry).filter((key) => /repo|owner/i.test(key))).toEqual([]);

@@ -1336,7 +1336,7 @@ test.each(["open", "started"] as const)(
       reason: expect.stringContaining("a load has not committed"),
     });
     const held = read(model, window);
-    const unaffected = read(model, window, ["linux-exp-b"]);
+    const unaffected = read(model, window, ["exp-b"]);
     expect(held.cost).toBeNull();
     expect(held.tools).toMatchObject({
       state: "notRead",

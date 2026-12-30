@@ -20,7 +20,7 @@ export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:
 
 /**
  * An in-memory read model of one generation `g` over `span`, with four members of `forest-exp-a`
- * on two hosts and one of `linux-exp-b`: their roles, spans, work coverage, uncounted work and
+ * on two hosts and one of `exp-b`: their roles, spans, work coverage, uncounted work and
  * the hosts whose calls were read.
  */
 export function experimentModel(span: { from: number; to: number } = day) {
@@ -37,7 +37,7 @@ export function experimentModel(span: { from: number; to: number } = day) {
     ["forest-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
     ["forest-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
     ["forest-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
-    ["linux-exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
+    ["exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
   ] as const) {
     model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, ?)", [
       experiment,

@@ -185,8 +185,8 @@ test("a session count the reader cannot give is null with its reason at status 2
       sessions_unknown: "New sessions wait for the next refresh.",
     },
     {
-      label: "experiment:linux-exp-b",
-      experiment: "linux-exp-b",
+      label: "experiment:exp-b",
+      experiment: "exp-b",
       sessions: null,
       sessions_unknown: "New sessions wait for the next refresh.",
     },
@@ -202,8 +202,8 @@ test("the collection lists each experiment of the window under its label, as the
     body: {
       items: [
         {
-          label: "experiment:linux-exp-b",
-          experiment: "linux-exp-b",
+          label: "experiment:exp-b",
+          experiment: "exp-b",
           sessions: 1,
           sessions_unknown: null,
         },
@@ -1915,11 +1915,11 @@ test("a label's session takes its role and issue from the label's own ties, neve
 
 test("the top-level item takes only the launcher's sessions: a row kept from a repository's folder is NOT_FOUND", async () => {
   using model = experimentModel();
-  const path = "/api/v2/activity/experiments/linux-exp-b";
+  const path = "/api/v2/activity/experiments/exp-b";
   const kept = await get(model, path, window);
   expect([kept.status, kept.body.code]).toEqual([404, "NOT_FOUND"]);
   model.db.run(
-    `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE experiment_id = 'linux-exp-b'`
+    `UPDATE experiment_memberships SET evidence = '["experiment_path"]' WHERE experiment_id = 'exp-b'`
   );
   const launched = await get(model, path, window);
   expect([launched.status, launched.body.total.sessions]).toEqual([200, 1]);
