@@ -236,7 +236,7 @@ func (r *parkOrderRig) seq() int64 {
 func (r *parkOrderRig) fact(fact intake.Fact) {
 	r.t.Helper()
 	r.facts++
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, r.engine); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, applyFunc(r.custodyResume), r.engine); err != nil {
 		r.t.Fatalf("apply %T: %v", fact, err)
 	}
 }
@@ -325,8 +325,9 @@ func (r *parkOrderRig) readFailedResult() {
 
 func (r *parkOrderRig) lookBoundComes() {
 	r.t.Helper()
-	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
-	r.fact(intake.CheckLookEnded{Issue: parkOrderChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
+		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
+	}
 	r.drain()
 }
 
