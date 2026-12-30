@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	envoyclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -763,6 +764,7 @@ const knownKeepAttempts = 3
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)
+	eventline.APIError("knownBucketGone", "STREAM.INFO", err)
 	return errors.Is(err, nats.ErrStreamNotFound)
 }
 
