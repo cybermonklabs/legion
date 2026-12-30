@@ -1,0 +1,270 @@
+package sessionanswers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type zAnswersRead struct {
+	Session  string
+	At       time.Time
+	Hours    int
+	Commands bool
+	// Rows the new upper bound on the attempts leaves out, and rows it keeps, for this session and time.
+	Beyond, Kept int
+}
+
+func zKeep(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	config := database.Pool.Config().ConnConfig.Copy()
+	built := config.Database
+	config.Database = "postgres"
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	for try := 0; ; try++ {
+		_, _ = conn.Exec(context.Background(), "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()", built)
+		if _, err = conn.Exec(context.Background(), "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{built}.Sanitize()); err == nil {
+			return
+		}
+		if try == 100 {
+			t.Fatalf("keep the database: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestZAnswersWrite writes a random history of what people wrote to four agents over 100 hours:
+// answers, declines, comments, mentions and messages, some edited or deleted later, with attempts
+// that begin before, at and long after the post, on the same post for one agent or several, and
+// receipts that date their states.
+func TestZAnswersWrite(t *testing.T) {
+	seed, _ := strconv.ParseUint(os.Getenv("Z_SEED"), 10, 64)
+	posts, _ := strconv.Atoi(os.Getenv("Z_POSTS"))
+	random := rand.New(rand.NewPCG(seed, 15868))
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	sessions := []string{answersReader, answersAsker, "session-third", "session-fourth"}
+	issues := []string{"AN-1", "AN-2", "AN-3"}
+	for n, key := range issues {
+		f.issue(key, n+1, "Issue "+key, nil, nil)
+	}
+	notes := f.document(nil, "notes", "Notes", answersReader)
+	pick := func(items []string) string { return items[random.IntN(len(items))] }
+	person := func() model.Actor { return []model.Actor{alice, bob}[random.IntN(2)] }
+	tally := map[string]int{}
+	var cuts []time.Time
+	// A time after at: mostly soon, sometimes close to an hour, sometimes hours later.
+	later := func(at time.Time) time.Time {
+		switch random.IntN(6) {
+		case 0:
+			return at.Add(time.Hour + time.Duration(random.IntN(5)-2)*time.Second)
+		case 1:
+			return at.Add(time.Duration(61+random.IntN(600)) * time.Minute)
+		case 2:
+			return at
+		default:
+			return at.Add(time.Duration(random.IntN(3000)) * time.Second)
+		}
+	}
+	// The time an attempt's row holds, by another clock than its receipts': the same, or up to an hour later.
+	row := func(begun time.Time) time.Time {
+		if random.IntN(3) == 0 {
+			tally["rows later than their receipt"]++
+			return begun.Add(time.Duration(1+random.IntN(3598)) * time.Second)
+		}
+		return begun
+	}
+	receipt := func(m *writtenMessage, attempt int, mode, session, state string, at time.Time) {
+		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{MessageID: m.ID, Attempt: attempt, Delivery: mode, SessionID: session, State: state}, at)
+	}
+	states := []string{"sent", "sent", "sent", "queued", "failed"}
+	for range posts {
+		at := f.now.Add(-time.Duration(random.IntN(100*3600)) * time.Second)
+		topics := []string{}
+		for _, session := range sessions {
+			if random.IntN(3) == 0 {
+				topics = append(topics, agentTopic(session))
+			}
+		}
+		if random.IntN(4) == 0 {
+			topics = append(topics, roleTopic)
+		}
+		owner := issueOwner(pick(issues))
+		if random.IntN(5) == 0 {
+			owner = notes.owner()
+		}
+		to := pick(sessions)
+		switch kind := random.IntN(10); {
+		case kind < 2:
+			ask := f.ask(owner, model.Actor{Kind: "session", ID: pick(sessions)}, fmt.Sprintf("Question %d?", random.IntN(1000)), at.Add(-time.Duration(1+random.IntN(400))*time.Minute))
+			if random.IntN(2) == 0 {
+				f.answer(ask, person(), fmt.Sprintf("Answer %d.", random.IntN(1000)), at, topics...)
+				if random.IntN(3) == 0 {
+					f.answer(ask, person(), fmt.Sprintf("A better answer %d.", random.IntN(1000)), later(at), topics...)
+				}
+				tally["answers"]++
+			} else {
+				f.decline(ask, person(), fmt.Sprintf("No %d.", random.IntN(1000)), at, topics...)
+				tally["declines"]++
+			}
+		case kind < 6:
+			made := fixtureComment{author: person(), body: fmt.Sprintf("@%s, a comment %d.", to, random.IntN(1000)), at: at}
+			if owner.artifactID != nil {
+				made.document = &notes
+			} else {
+				made.issue = *owner.issueKey
+			}
+			comment := f.comment(made)
+			f.commentCreated(comment, topics...)
+			tally["comments"]++
+			for attempt := 1; attempt <= 1+random.IntN(3); attempt++ {
+				session, begun := pick(sessions), later(at)
+				if random.IntN(8) == 0 {
+					begun = at.Add(-time.Duration(random.IntN(50)) * time.Minute)
+				}
+				state := pick(states)
+				f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+					values ($1, $2, $3, 'steer', $4, $5, $6) on conflict do nothing`, comment.ID, "session:"+session, attempt, session, state, row(begun))
+				for _, dated := range []string{"sent", state}[random.IntN(2):] {
+					f.event(comment.owner, "comment.delivery", comment.Author, model.CommentDeliveryEventPayload{CommentID: comment.ID, Target: "session:" + session, Attempt: attempt, Delivery: "steer", SessionID: &session, State: dated}, begun)
+					begun = later(begun)
+				}
+				cuts = append(cuts, begun, begun.Add(-time.Hour), begun.Add(-time.Hour-time.Microsecond), begun.Add(-time.Hour+time.Microsecond))
+				tally["attempts on comments"]++
+			}
+			if random.IntN(5) == 0 {
+				f.editComment(comment, fmt.Sprintf("Edited %d.", random.IntN(1000)), later(at), topics...)
+			}
+			if random.IntN(8) == 0 {
+				f.deleteComment(comment, later(later(at)))
+			}
+		default:
+			made := fixtureMessage{author: person(), body: pick([]string{"Ship it.", "/cost", "/effort high", "Look here."}), at: at}
+			if owner.issueKey != nil && random.IntN(2) == 0 {
+				made.issue = *owner.issueKey
+			}
+			target := "session:" + to
+			if made.issue == "" || random.IntN(2) == 0 {
+				made.target = &target
+			}
+			message := f.message(made)
+			f.messageCreated(message, topics...)
+			tally["messages"]++
+			for attempt := 1; attempt <= random.IntN(4); attempt++ {
+				begun, state, mode := later(at), pick(states), pick([]string{"steer", "btw"})
+				f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+					values ($1, $2, $3, $4, $5, $6) on conflict do nothing`, message.ID, attempt, mode, to, state, row(begun))
+				for _, dated := range []string{"sent", state}[random.IntN(2):] {
+					receipt(message, attempt, mode, to, dated, begun)
+					begun = later(begun)
+				}
+				cuts = append(cuts, begun, begun.Add(-time.Hour), begun.Add(-time.Hour-time.Microsecond), begun.Add(-time.Hour+time.Microsecond))
+				tally["attempts on messages"]++
+			}
+			if random.IntN(5) == 0 {
+				f.editMessage(message, fmt.Sprintf("Edited %d.", random.IntN(1000)), later(at), topics...)
+			}
+			if random.IntN(8) == 0 {
+				f.deleteMessage(message, later(later(at)))
+			}
+		}
+	}
+	f.send()
+	var reads []zAnswersRead
+	for range 60 {
+		cuts = append(cuts, f.now.Add(-time.Duration(random.IntN(90*3600))*time.Second))
+	}
+	random.Shuffle(len(cuts), func(i, j int) { cuts[i], cuts[j] = cuts[j], cuts[i] })
+	for _, at := range cuts[:min(len(cuts), 400)] {
+		if at.After(f.now) {
+			continue
+		}
+		read := zAnswersRead{Session: pick(sessions), At: at, Hours: []int{1, 6, 72, 200}[random.IntN(4)], Commands: random.IntN(2) == 0}
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where at > $3::timestamptz + interval '1 hour'), count(*) filter (where at <= $3::timestamptz + interval '1 hour')
+			from (select session_id, created_at as at from comment_deliveries union all select session_id, created_at from message_deliveries) d
+			where session_id = $1 and at >= $2`, read.Session, at.Add(-time.Duration(read.Hours+1)*time.Hour), at).Scan(&read.Beyond, &read.Kept); err != nil {
+			t.Fatal(err)
+		}
+		reads = append(reads, read)
+	}
+	fmt.Printf("ZZWROTE seed %d: %v, %d reads\n", seed, tally, len(reads))
+	encoded, err := json.Marshal(reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("Z_READS"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zKeep(t, f.database, os.Getenv("Z_DB"))
+}
+
+// TestZAnswersRead reads the answers of each agent at each time of a kept history.
+func TestZAnswersRead(t *testing.T) {
+	name := os.Getenv("Z_DB")
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Database = name })
+	encoded, err := os.ReadFile(os.Getenv("Z_READS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []zAnswersRead
+	if err := json.Unmarshal(encoded, &reads); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(os.Getenv("Z_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	write, listed, empty, unknown := json.NewEncoder(out), 0, 0, 0
+	for _, read := range reads {
+		cut := asof.CutAt(read.At)
+		items, err := List(asof.WithCut(t.Context(), cut), database.Pool, *model.ServerViewer, read.Session, cut.Time().Add(-time.Duration(read.Hours)*time.Hour), read.Commands)
+		said := ""
+		switch {
+		case errors.Is(err, ErrPublicationAtCutUnknown):
+			said = "publication unknown"
+			unknown++
+		case err != nil:
+			t.Fatal(err)
+		default:
+			body, err := json.Marshal(items)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said = string(body)
+			listed += len(items)
+			if len(items) == 0 {
+				empty++
+			}
+		}
+		ids := []string{}
+		for _, item := range items {
+			ids = append(ids, item.Kind+" "+item.ID)
+		}
+		slices.Sort(ids)
+		if err := write.Encode(map[string]any{"answer": said, "ids": ids}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fmt.Printf("ZZREAD %s: %d reads, %d items, %d empty, %d unknown\n", name, len(reads), listed, empty, unknown)
+}

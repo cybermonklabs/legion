@@ -1,0 +1,215 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type zListRead struct {
+	Kind, Path, At, Step, What string
+	// What the present answered at that moment.
+	Now string
+}
+
+// TestZListsWrite changes issues at random - priority, parent, status, labels, title, new and closed
+// ones, in three projects - and keeps the database with the lists to read at each moment.
+func TestZListsWrite(t *testing.T) {
+	seed, _ := strconv.ParseUint(os.Getenv("Z_SEED"), 10, 64)
+	steps, _ := strconv.Atoi(os.Getenv("Z_STEPS"))
+	random := rand.New(rand.NewPCG(seed, 7377))
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 5 * time.Millisecond})
+	tally := map[string]int{}
+	pick := func(items []string) string { return items[random.IntN(len(items))] }
+	projects := []string{"LISA", "LISB", "LISC"}
+	send := func(what, method, target string, body any) (string, bool) {
+		t.Helper()
+		got := apitest.DispatchRequest(t, handler, method, target, body, "alice")
+		if got.Code >= 500 {
+			t.Fatalf("%s: %d %s", what, got.Code, got.Body.String())
+		}
+		if got.Code >= 300 {
+			if tally[what+" refused"]++; tally[what+" refused"] <= 1 {
+				fmt.Printf("ZZREFUSED %s: %d %.200s\n", what, got.Code, got.Body.String())
+			}
+			return "", false
+		}
+		tally[what]++
+		return got.Body.String(), true
+	}
+	for _, project := range projects {
+		if _, ok := send("project", http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Lists " + project}); !ok {
+			t.Fatal("no project")
+		}
+	}
+	labels, statuses := []string{"bug", "Legion", "docs"}, []string{"triage", "backlog", "icebox", "todo", "in_progress", "done"}
+	someLabels := func() []string {
+		held := []string{}
+		for _, label := range labels {
+			if random.IntN(3) == 0 {
+				held = append(held, label)
+			}
+		}
+		return held
+	}
+	var issues []string
+	create := func() {
+		body := map[string]any{"project": pick(projects), "title": fmt.Sprintf("Issue %d", len(issues)), "labels": someLabels(), "force": true}
+		if random.IntN(3) == 0 {
+			body["priority"] = random.IntN(4)
+		}
+		if len(issues) > 0 && random.IntN(2) == 0 {
+			body["parent"] = pick(issues)
+		}
+		if answer, ok := send("create", http.MethodPost, "/api/v1/issues", body); ok {
+			var made struct{ Key string }
+			if err := json.Unmarshal([]byte(answer), &made); err != nil || made.Key == "" {
+				t.Fatalf("create: %v %s", err, answer)
+			}
+			issues = append(issues, made.Key)
+		}
+	}
+	for range 14 {
+		create()
+	}
+	patch := func(what string, body map[string]any) {
+		send(what, http.MethodPatch, "/api/v1/issues/"+pick(issues), body)
+	}
+	var reads []zListRead
+	for step := range steps {
+		what := ""
+		for range 1 + random.IntN(3) {
+			switch random.IntN(12) {
+			case 0:
+				what = "create"
+				create()
+			case 1, 2, 3:
+				what = "priority"
+				patch(what, map[string]any{"priority": random.IntN(4)})
+			case 4:
+				what = "no priority"
+				patch(what, map[string]any{"priority": nil})
+			case 5, 6:
+				what = "parent"
+				patch(what, map[string]any{"parent": pick(issues)})
+			case 7:
+				what = "no parent"
+				patch(what, map[string]any{"parent": nil})
+			case 8, 9:
+				what = "status"
+				patch(what, map[string]any{"status": pick(statuses)})
+			case 10:
+				what = "labels"
+				patch(what, map[string]any{"labels": someLabels()})
+			case 11:
+				what = "title"
+				patch(what, map[string]any{"title": fmt.Sprintf("Another title %d", random.IntN(1000))})
+			}
+		}
+		testserver.SettlePendingDocuments(t, database, served)
+		testserver.SettleServed(t, served)
+		cut := apitest.DatabaseCut(t, database)
+		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+		add := func(kind, path string, query url.Values) {
+			if len(query) > 0 {
+				path += "?" + query.Encode()
+			}
+			now := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			reads = append(reads, zListRead{Kind: kind, Path: path, At: cut.String(), Step: strconv.Itoa(step), What: what, Now: fmt.Sprintf("%d %s", now.Code, now.Body.String())})
+		}
+		some := func(from map[string][]string, more ...string) url.Values {
+			query := url.Values{}
+			for key, values := range from {
+				query[key] = values
+			}
+			if random.IntN(2) == 0 {
+				query.Set("project", pick(projects))
+			}
+			for at := 0; at < len(more); at += 2 {
+				query.Set(more[at], more[at+1])
+			}
+			return query
+		}
+		const list = "/api/v1/issues"
+		for priority := range 4 {
+			add("one priority", list, some(map[string][]string{"priority": {strconv.Itoa(priority)}}))
+			add("one priority, open", list, some(map[string][]string{"priority": {strconv.Itoa(priority)}}, "open", "true"))
+		}
+		add("two priorities, a page", list, some(map[string][]string{"priority": {"1", "3"}}, "limit", "5", "offset", strconv.Itoa(random.IntN(3)*5)))
+		add("a priority by rank", list, some(map[string][]string{"priority": {"2"}}, "order", "rank"))
+		add("no priority", list, some(map[string][]string{"priority": {"none"}}))
+		add("no priority or one, open", list, some(map[string][]string{"priority": {"none", "0"}}, "open", "true"))
+		add("a priority and a status", list, some(map[string][]string{"priority": {strconv.Itoa(random.IntN(4))}, "status": {pick(statuses)}}))
+		add("a priority and a parent", list, some(map[string][]string{"priority": {strconv.Itoa(random.IntN(4))}}, "parent", pick(issues)))
+		add("a priority and a label", list, some(map[string][]string{"priority": {strconv.Itoa(random.IntN(4))}, "label": {pick(labels)}}))
+		add("no filter", list, some(nil))
+		add("no filter, a page", list, some(nil, "limit", "7", "offset", "3"))
+		add("a status", list, some(map[string][]string{"status": {pick(statuses)}}))
+		add("a parent", list, some(nil, "parent", pick(issues)))
+		add("a label", list, some(map[string][]string{"label": {pick(labels)}}))
+		add("changed since", list, some(nil, "updated_since", cut.Time().Add(-time.Duration(random.IntN(3000))*time.Millisecond).UTC().Format(time.RFC3339Nano)))
+		add("closed since", list, some(nil, "closed_since", cut.Time().Add(-time.Duration(random.IntN(3000))*time.Millisecond).UTC().Format(time.RFC3339Nano)))
+		one := pick(issues)
+		add("one issue", "/api/v1/issues/"+one, nil)
+		add("one issue's results", "/api/v1/issues/"+one+"/results", nil)
+	}
+	names := []string{}
+	for name := range tally {
+		names = append(names, fmt.Sprintf("%s %d", name, tally[name]))
+	}
+	slices.Sort(names)
+	fmt.Printf("ZZWROTE seed %d: %d steps, %d issues, %d reads | %v\n", seed, steps, len(issues), len(reads), names)
+	encoded, err := json.Marshal(reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("Z_READS"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zKeep(t, database, os.Getenv("Z_DB"))
+}
+
+// TestZListsRead sends each read of a kept history to this build at its past time.
+func TestZListsRead(t *testing.T) {
+	name := os.Getenv("Z_DB")
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Database = name })
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true, Clock: clock.Real()})
+	encoded, err := os.ReadFile(os.Getenv("Z_READS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []zListRead
+	if err := json.Unmarshal(encoded, &reads); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(os.Getenv("Z_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	write, codes := json.NewEncoder(out), map[int]int{}
+	for _, read := range reads {
+		got := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOfValue(t, read.Path, read.At), nil, "alice")
+		codes[got.Code]++
+		if err := write.Encode(map[string]any{"answer": fmt.Sprintf("%d %s", got.Code, got.Body.String())}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fmt.Printf("ZZREAD %s: %v\n", name, codes)
+}

@@ -1,0 +1,355 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type zDocRead struct {
+	Step, What, At, ID, Now string
+}
+
+func zKeep(t *testing.T, database *store.Store, name string) {
+	t.Helper()
+	config := database.Pool.Config().ConnConfig.Copy()
+	built := config.Database
+	config.Database = "postgres"
+	conn, err := pgx.ConnectConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	for try := 0; ; try++ {
+		_, _ = conn.Exec(context.Background(), "select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()", built)
+		if _, err = conn.Exec(context.Background(), "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{built}.Sanitize()); err == nil {
+			return
+		}
+		if try == 100 {
+			t.Fatalf("keep the database: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestZDocsWrite makes a random history of documents whose ask blocks are asked, edited, answered,
+// copied, moved, dropped, deleted and restored, on issues and in projects, and keeps the database
+// with what the present answered for each document after each step.
+func TestZDocsWrite(t *testing.T) {
+	seed, _ := strconv.ParseUint(os.Getenv("Z_SEED"), 10, 64)
+	steps, _ := strconv.Atoi(os.Getenv("Z_STEPS"))
+	random := rand.New(rand.NewPCG(seed, 16104))
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 5 * time.Millisecond})
+	tally := map[string]int{}
+	pick := func(items []string) string { return items[random.IntN(len(items))] }
+	words := []string{"harbour", "lantern", "ferry", "anchor", "compass", "gale", "cargo", "reef", "rope", "timber"}
+	prose := func() string { return "The " + pick(words) + " near the " + pick(words) + " and the " + pick(words) + "." }
+	send := func(what, login, method, target string, body any) (string, bool) {
+		t.Helper()
+		got := apitest.DispatchRequest(t, handler, method, target, body, login)
+		if got.Code >= 500 {
+			t.Fatalf("%s: %d %s", what, got.Code, got.Body.String())
+		}
+		if got.Code >= 300 {
+			if tally[what+" refused"]++; tally[what+" refused"] <= 2 {
+				fmt.Printf("ZZREFUSED %s: %d %.200s\n", what, got.Code, got.Body.String())
+			}
+			return "", false
+		}
+		tally[what]++
+		return got.Body.String(), true
+	}
+	type doc struct {
+		id, owner, name string
+		deleted         bool
+	}
+	var documents []*doc
+	var owners []string
+	for _, project := range []string{"DOCA", "DOCB"} {
+		for n := range 3 {
+			made := apitest.CreateInteractionIssue(t, handler, project, fmt.Sprintf("%s issue %d %s", project, n, pick(words)), "# Spec\n\n"+prose()+"\n")
+			owners = append(owners, "/api/v1/issues/"+made.Key)
+			documents = append(documents, &doc{id: made.PrimaryArtifactID, owner: "/api/v1/issues/" + made.Key, name: "spec.md"})
+		}
+		owners = append(owners, "/api/v1/projects/"+project, "/api/v1/projects/"+project)
+	}
+	blockNumber := 0
+	block := func() string {
+		blockNumber++
+		return fmt.Sprintf("\n:::ask{#decide-%d urgency=\"med\" multiple=\"false\"}\n%s %d?\n\n- Left: %s\n- Right: %s\n:::\n", blockNumber, strings.TrimSuffix(prose(), "."), blockNumber, pick(words), pick(words))
+	}
+	upload := func(what string, one *doc, content string) bool {
+		t.Helper()
+		body := map[string]any{"name": one.name, "content": content}
+		if base := apitest.UploadBaseNamed(t, handler, one.owner+"/artifacts", one.name); base != nil {
+			body["precondition"] = base
+		}
+		answer, ok := send(what, "alice", http.MethodPost, one.owner+"/artifacts", body)
+		if ok && one.id == "" {
+			var made apitest.UploadedArtifact
+			if err := json.Unmarshal([]byte(answer), &made); err != nil {
+				t.Fatal(err)
+			}
+			one.id = made.Artifact.ID
+			documents = append(documents, one)
+		}
+		return ok
+	}
+	live := func(with string) []*doc {
+		held := []*doc{}
+		for _, one := range documents {
+			if !one.deleted && (with == "" || strings.Contains(testserver.DocumentMarkdown(t, handler, one.id), with)) {
+				held = append(held, one)
+			}
+		}
+		return held
+	}
+	any1 := func(held []*doc) *doc {
+		if len(held) == 0 {
+			return nil
+		}
+		return held[random.IntN(len(held))]
+	}
+	fresh := func(prefix, owner string) *doc {
+		return &doc{owner: owner, name: fmt.Sprintf("%s-%d.md", prefix, len(documents))}
+	}
+	type asked struct{ id, issue, block, document string }
+	asks := func(where string) []asked {
+		rows, err := database.Pool.Query(t.Context(), `select id::text, coalesce(issue_key, ''), block_id, block_artifact_id::text from asks where block_id is not null and `+where+` order by created_at, id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (asked, error) {
+			var a asked
+			return a, row.Scan(&a.id, &a.issue, &a.block, &a.document)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	settle := func() {
+		testserver.SettlePendingDocuments(t, database, served)
+		testserver.SettleServed(t, served)
+	}
+	fold := func(text string) (string, string) { // the text before its first ask block, and from there on
+		before, after, found := strings.Cut(text, ":::ask")
+		if !found {
+			return text, ""
+		}
+		return before, ":::ask" + after
+	}
+	operations := []struct {
+		weight int
+		name   string
+		run    func()
+	}{
+		{12, "new document with an ask", func() {
+			upload("new document with an ask", fresh("paper", pick(owners)), "# Paper\n\n"+prose()+"\n"+block())
+		}},
+		{4, "new document", func() { upload("new document", fresh("plain", pick(owners)), "# Plain\n\n"+prose()+"\n") }},
+		{12, "new text around its asks", func() {
+			one := any1(live(""))
+			_, held := fold(testserver.DocumentMarkdown(t, handler, one.id))
+			upload("new text around its asks", one, "# Paper\n\n"+prose()+"\n\n"+held)
+		}},
+		{8, "one more ask", func() {
+			one := any1(live(""))
+			upload("one more ask", one, testserver.DocumentMarkdown(t, handler, one.id)+block())
+		}},
+		{5, "its asks dropped", func() {
+			if one := any1(live(":::ask")); one != nil {
+				upload("its asks dropped", one, "# Paper\n\n"+prose()+"\n")
+			}
+		}},
+		{16, "copy inside its owner", func() {
+			if one := any1(live(":::ask")); one != nil {
+				upload("copy inside its owner", fresh("copy", one.owner), testserver.DocumentMarkdown(t, handler, one.id))
+			}
+		}},
+		{5, "copy to any owner", func() {
+			if one := any1(live(":::ask")); one != nil {
+				upload("copy to any owner", fresh("copy", pick(owners)), testserver.DocumentMarkdown(t, handler, one.id))
+			}
+		}},
+		{6, "its asks pasted into another document of its owner", func() {
+			one := any1(live(":::ask"))
+			if one == nil {
+				return
+			}
+			var to []*doc
+			for _, other := range live("") {
+				if other.owner == one.owner && other != one {
+					to = append(to, other)
+				}
+			}
+			if other := any1(to); other != nil {
+				before, held := fold(testserver.DocumentMarkdown(t, handler, one.id))
+				if upload("its asks cut", one, before) {
+					settle()
+					text, own := fold(testserver.DocumentMarkdown(t, handler, other.id))
+					upload("its asks pasted into another document of its owner", other, text+"\n"+held+"\n"+own)
+				}
+			}
+		}},
+		{8, "the decisions step moves an ask's block", func() {
+			held := asks(`issue_key is not null`)
+			if len(held) == 0 {
+				return
+			}
+			ask := held[random.IntN(len(held))]
+			var to []string
+			for _, one := range documents {
+				if one.owner == "/api/v1/issues/"+ask.issue && one.id != ask.document {
+					to = append(to, one.id)
+				}
+			}
+			if len(to) == 0 {
+				return
+			}
+			name := ask.block
+			if random.IntN(2) == 0 {
+				blockNumber++
+				name = fmt.Sprintf("moved-%d", blockNumber)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update asks set block_artifact_id = $2, block_id = $3 where id = $1`, ask.id, pick(to), name); err != nil {
+				fmt.Printf("ZZREFUSED move: %v\n", err)
+				tally["the decisions step moves an ask's block refused"]++
+				return
+			}
+			tally["the decisions step moves an ask's block"]++
+		}},
+		{12, "answer", func() {
+			if held := asks(`state = 'open'`); len(held) > 0 {
+				send("answer", pick([]string{"alice", "bob"}), http.MethodPost, "/api/v1/asks/"+held[random.IntN(len(held))].id+"/answer", map[string]any{"text": prose()})
+			}
+		}},
+		{5, "a changed question", func() {
+			one := any1(live(":::ask"))
+			if one == nil {
+				return
+			}
+			text := testserver.DocumentMarkdown(t, handler, one.id)
+			upload("a changed question", one, strings.Replace(text, "- Left: ", "- Left: "+pick(words)+" ", 1))
+		}},
+		{5, "delete", func() {
+			one := any1(live(""))
+			if one.name == "spec.md" {
+				return
+			}
+			if _, ok := send("delete", "alice", http.MethodDelete, "/api/v1/artifacts/"+one.id, nil); ok {
+				one.deleted = true
+			}
+		}},
+		{4, "restore", func() {
+			for _, one := range documents {
+				if one.deleted {
+					if _, ok := send("restore", "alice", http.MethodPost, "/api/v1/artifacts/"+one.id+"/restores", nil); ok {
+						one.deleted = false
+					}
+					return
+				}
+			}
+		}},
+	}
+	total := 0
+	for _, operation := range operations {
+		total += operation.weight
+	}
+	var reads []zDocRead
+	for step := range steps {
+		what, at := "", random.IntN(total)
+		for _, operation := range operations {
+			if at -= operation.weight; at < 0 {
+				what = operation.name
+				operation.run()
+				break
+			}
+		}
+		settle()
+		cut := apitest.DatabaseCut(t, database)
+		apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+		for _, one := range documents {
+			now := apitest.TextRead(t, handler, "/api/v1/artifacts/"+one.id+"/text?blocks=true", true)
+			reads = append(reads, zDocRead{Step: strconv.Itoa(step), What: what, At: cut.String(), ID: one.id, Now: fmt.Sprintf("%d %s", now.Code, now.Body.String())})
+		}
+	}
+	names := []string{}
+	for name := range tally {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		fmt.Printf("ZZTALLY %s: %d\n", name, tally[name])
+	}
+	fmt.Printf("ZZWROTE seed %d: %d steps, %d documents, %d asks in blocks, %d moments of a document\n", seed, steps, len(documents), len(asks(`true`)), len(reads))
+	encoded, err := json.Marshal(reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("Z_READS"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zKeep(t, database, os.Getenv("Z_DB"))
+}
+
+// TestZDocsRead reads every document of a kept history at each of its moments, with its blocks and
+// without, and writes each whole answer.
+func TestZDocsRead(t *testing.T) {
+	name := os.Getenv("Z_DB")
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Database = name })
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true, Clock: clock.Real()})
+	if change := os.Getenv("Z_CHANGE"); change != "" {
+		var changed string
+		if err := database.Pool.QueryRow(t.Context(), change).Scan(&changed); err != nil {
+			t.Fatalf("change one stored version: %v", err)
+		}
+		fmt.Printf("ZZCHANGED %s\n", changed)
+	}
+	encoded, err := os.ReadFile(os.Getenv("Z_READS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reads []zDocRead
+	if err := json.Unmarshal(encoded, &reads); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(os.Getenv("Z_OUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	write := json.NewEncoder(out)
+	codes := map[int]int{}
+	for _, read := range reads {
+		for _, more := range []string{"?blocks=true", ""} {
+			got := apitest.TextRead(t, handler, testserver.WithAsOfValue(t, "/api/v1/artifacts/"+read.ID+"/text"+more, read.At), true)
+			codes[got.Code]++
+			if err := write.Encode(map[string]any{"step": read.Step, "id": read.ID, "at": read.At, "blocks": more != "", "answer": fmt.Sprintf("%d %s", got.Code, got.Body.String())}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fmt.Printf("ZZREAD %s: %v\n", name, codes)
+	_ = model.Ask{}
+}
