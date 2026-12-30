@@ -573,7 +573,7 @@ begin
 	end case;
 end
 $f$;
-`
+` + copyTimeFunctionsSQL
 
 func copyEventPayloadFunctionsSQL() string {
 	return `
@@ -1226,11 +1226,15 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
 		return false, nil
 	}
+	bound := ""
+	if shift >= 1 || shift <= -1 {
+		bound = "$1"
+	}
 	var sets, origins, held []string
 	for _, c := range mp.meta[table].Columns {
 		col := quoteIdent(c.Name)
-		switch out, origin, timed := copyShifted(table, c, col, "$1"); {
-		case timed && rule.OwnTimes:
+		switch out, origin, timed := copyShifted(table, c, col, bound); {
+		case timed && c.TimeTZ && rule.OwnTimes:
 			sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
 		case timed:
 			sets = append(sets, col+" = "+out)
@@ -1255,7 +1259,7 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 		switch {
 		case len(sets) == 0:
 			return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
-		case shift >= 1 || shift <= -1:
+		case bound != "":
 			return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
 		case len(origins) > 0:
 			return shiftTableTimes(ctx, tx, table, origins, "")
@@ -1264,9 +1268,13 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	})
 }
 
-// copyShifted is the value the time shift gives a column. The shift runs with the table's triggers
-// off, so it writes the whole hour of a member's newest event as priority_members_event_hour does.
 func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
+	if shift != "" {
+		unshifted, _, _ := copyShifted(table, c, expr, "")
+		if moved, ok := copyTimesMoved(table, c, unshifted, shift); ok {
+			return moved, "", true
+		}
+	}
 	switch {
 	case c.Generated:
 	case c.TimeTZ && shift == "":
@@ -1276,10 +1284,6 @@ func copyShifted(table string, c copyColumn, expr, shift string) (out, origin st
 			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
 	case c.TimeTZ:
 		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-	case table == "merge_window_passes" && c.Name == "missing_facts":
-		return fmt.Sprintf(`case when %[1]s is not null then jsonb_build_object(
-			'judged_at', (%[1]s->>'judged_at')::timestamptz + make_interval(secs => %[2]s),
-			'since', (select coalesce(jsonb_object_agg(s.key, s.value::timestamptz + make_interval(secs => %[2]s)), '{}') from jsonb_each_text(%[1]s->'since') s)) end`, expr, shift), "", true
 	case table == "events" && c.Name == "payload":
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		kind := quoteIdent("type")
