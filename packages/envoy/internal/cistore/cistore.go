@@ -46,7 +46,7 @@ import (
 const recordBudget = 2 * time.Second
 const recordBackoffCap = 50 * time.Millisecond
 
-// RecordWait bounds one Record or RecordSuite as a whole: the wait for a write it queues behind and
+// RecordWait bounds the write of one Record or RecordSuite: the wait for a write it queues behind and
 // its own write, two budgets (update). A read through nats.go's legacy KV handle takes no context
 // and waits up to the JetStream MaxWait (10 s, Open), and a write's create or update is sent under
 // the write's context (write), so each KV call is waited for only until this wait, or the caller's
@@ -1701,13 +1701,14 @@ const (
 	DecisionRepeat Decision = "repeat"
 )
 
-// Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
-// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (applyCheckRun), or the error of a write that failed, with no
-// decision. The decision is the one of the apply whose record was written, a retry's included,
-// which the outcome of update follows. A write that first marks a run the merge bot's
-// (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an operator can see
-// which runs no settlement waits on.
+// Record folds one check observation of a webhook into the per-commit state via CAS, waiting for it
+// no longer than ctx allows (update), but for the pending job attempts of a record that it may have
+// created (RecordWait), and sets the record's webhook mark (marked). It answers what the record's
+// rules decided (applyCheckRun), or the error of a write that failed, with no decision. The
+// decision is the one of the apply whose record was written, a retry's included, which the outcome
+// of update follows. A write that first marks a run the merge bot's (mergeBotRun) logs
+// mergeBotRunMarked with the head and the run's id, so an operator can see which runs no settlement
+// waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	var markedBot bool
@@ -2274,9 +2275,9 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
-// it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (applySuite), or the error of a write that failed, as Record
-// does.
+// it no longer than ctx allows (update), but for the pending job attempts of a record that it may
+// have created (RecordWait), and sets the record's webhook mark (marked). It answers what the
+// record's rules decided (applySuite), or the error of a write that failed, as Record does.
 func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
@@ -2342,8 +2343,9 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) (bool
 }
 
 // RecordSuiteEvent folds what a workflow_run delivery says of its check suite into the head's
-// record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
-// record's webhook mark (marked). Its decision excludes writes of that mark or repository identity.
+// record (applySuiteEvent), waiting for it no longer than ctx allows (update), but for the pending
+// job attempts of a record that it may have created (RecordWait), and sets the record's webhook
+// mark (marked). Its decision excludes writes of that mark or repository identity.
 func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) (Decision, error) {
 	pending := &pendingMutation{done: make(chan combineOutcome, 1)}
 	pending.mutate = identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {

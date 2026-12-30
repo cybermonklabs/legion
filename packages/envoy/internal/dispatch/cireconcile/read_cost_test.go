@@ -50,7 +50,7 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 			h.rerunDelivered(lost(rerunFirst()))
 			h.editRecord(func(st *cirecord.State) { st.Webhook, st.WebhookAt = false, 0 })
 		}, reads(8)},
-		{"a re-run that lacks a job", func(h *harness) {
+		{"a re-run that lacks a job, read twice at first since a read brings the jobs it kept", func(h *harness) {
 			short := rerunFailedJobs("success").but("build", func(j *rerunJob) { j.unlisted = true })
 			h.rerunListed(short)
 			h.rerunDelivered(rerunFirst())
@@ -71,6 +71,20 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 			h.rerunDelivered(rerunFirst())
 			h.rerunDelivered(again)
 		}, reads(8)},
+		{"a workflow that has started and has no job", func(h *harness) {
+			ci := rerunFirst().but("test", func(j *rerunJob) { j.conclusion = "success" })
+			lint := listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: ".github/workflows/lint.yaml", attempt: attemptAt(1, "30", "32")}
+			h.rerunListed(ci)
+			_, _, listed, _ := workflowListing(rerunOf(ci))
+			queued := workflowRun(lint.run, lint.suite, "pull_request", lint.path, 1, lint.attempt.started)
+			queued["status"], queued["updated_at"] = "queued", lint.attempt.started
+			delete(queued, "conclusion")
+			h.github.setWorkflowRuns(gitHubRepository, headSHA, listed, queued)
+			if _, err := h.listener.RecordSuiteEvent(h.ctx, startOfWorkflow(lint)); err != nil {
+				t.Fatal(err)
+			}
+			h.rerunDelivered(ci)
+		}, reads(8, "actions/runs")},
 		{"a lost run list and nothing else", func(h *harness) {
 			h.rerunListed(rerunFirst())
 			h.rerunDelivered(rerunFirst())

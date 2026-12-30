@@ -885,6 +885,32 @@ func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
 	}
 }
 
+func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
+	t.Parallel()
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			h.verify = verify
+			h.startListener()
+			h.pass()
+			h.listHead()
+			settlements := h.subscribe()
+			h.stopLoop()
+			again := rerunAllJobs("success").withoutRun().but("test", func(j *rerunJob) { j.noteLost = true })
+			h.rerunListed(again, rerunFirst())
+			h.rerunDelivered(rerunFirst().withoutRun())
+			h.rerunDelivered(again)
+			h.ciClock.Advance(7 * time.Hour)
+			h.startListener()
+			h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
+			if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+				t.Fatalf("GitHub was asked for the re-run's jobs %d times, want once", listed)
+			}
+		})
+	}
+}
+
 func (h *harness) editRecord(change func(*cirecord.State)) {
 	h.t.Helper()
 	state, _, held := h.record()

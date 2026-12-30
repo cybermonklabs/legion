@@ -243,7 +243,7 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 	}
 	short := held.ShortReruns(r.VerdictAppID)
 	for _, suite := range slices.Sorted(maps.Keys(short)) {
-		run, err := strconv.ParseInt(short[suite], 10, 64)
+		run, err := strconv.ParseInt(cmp.Or(short[suite], runOfSuite(answer.workflowRuns, suite)), 10, 64)
 		if err != nil {
 			continue
 		}
@@ -269,6 +269,15 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 		githubreads.NoteFailuref(ctx, "ci reconcile did not read the jobs of run %d of %s#%s at %s: %w", run, head.repository(), head.number, head.sha, err)
 	}
 	return nil
+}
+
+func runOfSuite(listed []githubapp.HeadWorkflowRun, suite string) string {
+	for _, run := range listed {
+		if restGitHubID(run.CheckSuiteID) == suite {
+			return restGitHubID(run.ID)
+		}
+	}
+	return ""
 }
 
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
