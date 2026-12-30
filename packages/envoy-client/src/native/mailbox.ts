@@ -4,6 +4,7 @@ import type {
   SessionLiveCopy,
   SessionMailCopy,
   SessionMailGap,
+  SessionMailPageGap,
   SessionMailPage,
   SessionMailRequest,
   SessionPlace,
@@ -213,7 +214,7 @@ export function takePage(
 ): {
   readonly kind: "page" | "stale" | "unreadable";
   readonly state: Mailbox;
-  readonly gaps: readonly SessionMailGap[];
+  readonly gaps: readonly SessionMailPageGap[];
   readonly copies: readonly SessionMailCopy[];
 } {
   if (
@@ -381,7 +382,7 @@ export function isSafe(
   return true;
 }
 
-export function saveGap(state: Mailbox, gap: SessionMailGap): Mailbox {
+export function saveGap(state: Mailbox, { open_start, ...gap }: SessionMailPageGap): Mailbox {
   return state.savedGaps.some((saved) => sameGap(saved, gap))
     ? state
     : { ...state, savedGaps: [...state.savedGaps, gap] };

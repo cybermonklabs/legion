@@ -31,6 +31,11 @@ const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): SessionL
   leaves_out: [],
   taken_off: new Map(),
 });
+const changed = (value: SessionList): ListAnswer => ({
+  status: "changed",
+  list: value,
+  context_id: "c".repeat(64),
+});
 const stored = (value = list()): ListAnswer => ({
   status: "stored",
   list: value,
@@ -63,6 +68,7 @@ function knownMail(word: Pick<KnownMail, "log_id" | "list_seq"> & Partial<KnownM
   return {
     state: "known",
     mailbox_id: "m1",
+    list_read: true,
     newest: new Map(),
     taken_off: new Map(),
     gaps: false,
@@ -92,10 +98,10 @@ describe("sign-in and recovery", () => {
     expect(started.firstList).toEqual({ log_id: "l1", list_seq: 10n });
   });
   test("FO3, FO4: changed adopts the service list, not the host's old conversation", () => {
-    let state = answer(newFollows({ changes: [follow("local")], isNew: false }), {
-      status: "changed",
-      list: list(20, ["remote"]),
-    });
+    let state = answer(
+      newFollows({ changes: [follow("local")], isNew: false }),
+      changed(list(20, ["remote"]))
+    );
     state = saved(state);
     expect(nextList(state, 0)).toMatchObject({
       start: true,
@@ -176,7 +182,7 @@ describe("sign-in and recovery", () => {
       answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }),
       [follow("x"), follow("y")]
     );
-    state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+    state = saved(answer(state, changed(list(20, ["remote"]))));
     expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, add: [] });
     state = saved(answer(state, stored(list(21, ["remote"]))));
     expect(nextList(state, 0)).toMatchObject({ whole: false, add: ["x", "y"] });
@@ -201,7 +207,7 @@ describe("sign-in and recovery", () => {
     let state = signed([follow("u", "U")]);
     state = signIn(state, "log");
     expect(nextList(state, 0)).toMatchObject({ base: null, whole: false, start: true, add: [] });
-    state = saved(answer(state, { status: "changed", list: list(3, ["other"], "l2") }));
+    state = saved(answer(state, changed(list(3, ["other"], "l2"))));
     state = saved(answer(state, stored(list(4, ["other"], "l2"))));
     expect(nextList(state, 0)).toMatchObject({
       whole: false,
@@ -700,7 +706,7 @@ test("FO4: whole-list recovery has one named state through the host's durable an
   state = wholeList(state, [follow("a")]);
   expect(state.whole).toBe("ready-list");
   expect(nextList(state, 0)?.add).toEqual(["a"]);
-  state = saved(answer(state, { status: "changed", list: list(11) }));
+  state = saved(answer(state, changed(list(11))));
   expect(state.whole).toBe("none");
 });
 
@@ -709,7 +715,7 @@ test("rule 14: no late list answer counts after the end has gone out", () => {
   const state = endSent(pending.state);
   const answers: readonly ListAnswer[] = [
     stored(list(20, ["a"])),
-    { status: "changed", list: list(21, ["other"]) },
+    changed(list(21, ["other"])),
     { status: "no_list" },
     "list_too_large",
   ];
@@ -735,7 +741,7 @@ test("rule 13: a size refusal does not answer the lower-heartbeat list check", (
     remove: [],
     whole: false,
   });
-  state = saved(answer(state, { status: "changed", list: list(9) }));
+  state = saved(answer(state, changed(list(9))));
   expect(nextList(state, 0)).toBeUndefined();
 });
 
@@ -782,7 +788,7 @@ test("rule 13: a higher heartbeat adopts a standing list without losing another 
     add: ["U"],
     whole: false,
   });
-  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  state = saved(answer(state, changed(list(20, ["remote"]))));
   expect(state.news).toEqual([]);
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 20n },
@@ -808,9 +814,7 @@ test("FO6: heartbeats during whole-list recovery neither restart it nor ask the 
   expect(state.open).toBe(whole.call);
   expect(state.whole).toBe("ready-list");
   expect(nextList(state, 0)).toBeUndefined();
-  state = saved(
-    takeAnswer(state, whole.call, { status: "changed", list: list(20, ["remote"]) }, 0, () => 0)
-  );
+  state = saved(takeAnswer(state, whole.call, changed(list(20, ["remote"])), 0, () => 0));
   state = saved(answer(state, stored(list(21, ["remote"]))));
   expect(nextList(state, 0)?.add).toEqual(["T"]);
   const after = heartbeat(state, fence, during);
@@ -823,19 +827,16 @@ test("rule 10: external topic changes survive a failed save and a crash and are 
     isNew: false,
     savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
   };
-  const next = answer(newFollows(options), { status: "changed", list: list(20, ["U", "remote"]) });
+  const next = answer(newFollows(options), changed(list(20, ["U", "remote"])));
   const news = next.news[0];
   expect(news?.news.takenOff).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
   expect(news?.news.takenOn).toEqual([{ topic: "remote", reason: "changed_elsewhere" }]);
   expect(news?.news.list?.topics).toEqual(["U", "remote"]);
   expect(saveNews(next, -1)).toBe(next);
   expect(next.news[0]).toBe(news);
-  const restarted = answer(newFollows(options), {
-    status: "changed",
-    list: list(20, ["U", "remote"]),
-  });
+  const restarted = answer(newFollows(options), changed(list(20, ["U", "remote"])));
   expect(restarted.news[0]?.news).toEqual(news?.news);
-  const repeated = answer(next, { status: "changed", list: list(20, ["U", "remote"]) });
+  const repeated = answer(next, changed(list(20, ["U", "remote"])));
   expect(repeated.news.flatMap((entry) => entry.news.takenOff)).toEqual([
     { topic: "T", reason: "changed_elsewhere" },
   ]);
@@ -850,7 +851,7 @@ test("rule 10: external topic changes survive a failed save and a crash and are 
     []
   );
   state = saved(state);
-  state = answer(signIn(state, "start"), { status: "changed", list: list(22, ["U", "remote"]) });
+  state = answer(signIn(state, "start"), changed(list(22, ["U", "remote"])));
   expect(state.news.flatMap((entry) => [...entry.news.takenOn, ...entry.news.takenOff])).toEqual(
     []
   );
@@ -870,7 +871,7 @@ test("rule 10: our own added and removed topics are not changes made elsewhere",
   expect(state.news[0]?.news.takenOff).toEqual([]);
   expect(state.news[0]?.news.takenOn).toEqual([]);
   state = saved(state);
-  state = answer(signIn(state, "start"), { status: "changed", list: list(13, ["U"]) });
+  state = answer(signIn(state, "start"), changed(list(13, ["U"])));
   expect(state.news.flatMap((entry) => [...entry.news.takenOn, ...entry.news.takenOff])).toEqual(
     []
   );
@@ -897,7 +898,7 @@ test("FO8: only move additions are named as saved after the host saves their new
 
 test("rule 10: a follow whose answer was lost is not told as changed elsewhere", () => {
   const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
-  const both = { status: "changed", list: list(11, ["T", "X"]) } as const;
+  const both = changed(list(11, ["T", "X"]));
   const restarted = answer(
     newFollows({ changes: [follow("x", "X")], isNew: false, savedList }),
     both
@@ -970,7 +971,7 @@ test("rule 13: a known-base whole answered changed adopts it without adding the 
       savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "kept"] },
     })
   );
-  state = answer(state, { status: "changed", list: list(20, ["kept", "remote"]) });
+  state = answer(state, changed(list(20, ["kept", "remote"])));
   expect(state.news[0]?.news.takenOff).toEqual([{ topic: "T", reason: "changed_elsewhere" }]);
   expect(state.news[0]?.news.takenOn).toEqual([{ topic: "remote", reason: "changed_elsewhere" }]);
   expect(state.firstList).toEqual({ log_id: "l1", list_seq: 20n });
@@ -994,10 +995,7 @@ test.each([
     isNew: false,
     savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
   });
-  let state = answer(isWhole ? forgotten(known) : known, {
-    status: "changed",
-    list: list(12, ["U"], "l1"),
-  });
+  let state = answer(isWhole ? forgotten(known) : known, changed(list(12, ["U"], "l1")));
   expect(state.news).toEqual([]);
   expect(state.whole).toBe("wanted");
   expect(nextList(state, 0)).toBeUndefined();
@@ -1020,12 +1018,12 @@ test.each([
         savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
       })
     ),
-    { status: "changed", list: list(12, ["U", "remote"], log) }
+    changed(list(12, ["U", "remote"], log))
   );
   expect(state.news).toEqual([]);
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
   expect(state.news.flatMap(({ news }) => news.list ?? [])).toEqual([]);
-  state = answer(state, { status: "changed", list: list(12, ["U", "remote"], log) });
+  state = answer(state, changed(list(12, ["U", "remote"], log)));
   expect(state.news).toHaveLength(1);
   expect(state.news[0]?.news).toMatchObject({
     list: { at: { logId: log, listSeq: 12n }, topics: ["U", "remote"] },
@@ -1057,11 +1055,11 @@ test.each([
     listWasAsked: true,
   });
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { log_id: "l1" } });
-  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  state = answer(state, changed(list(3, ["U"], "l2")));
   expect(state.whole).toBe("wanted");
   expect(state.news).toEqual([]);
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
-  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  state = answer(state, changed(list(3, ["U"], "l2")));
   expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
     [[{ topic: "T", reason: "changed_elsewhere" }], []],
   ]);
@@ -1077,7 +1075,7 @@ test("rule 13: a start on another log without the mark takes the list in and add
     isNew: false,
     savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
   });
-  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  state = answer(state, changed(list(3, ["U"], "l2")));
   expect(state.whole).toBe("none");
   expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
     [[], [{ topic: "T", reason: "changed_elsewhere" }]],
@@ -1089,7 +1087,7 @@ test("rule 13: a start on another log without the mark takes the list in and add
 test("rule 13: outside that recovery no save of a list holds up a sign-in", () => {
   let state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
   state = wholeList(state, [follow("t", "T")]);
-  state = answer(state, { status: "changed", list: list(12, ["U"]) });
+  state = answer(state, changed(list(12, ["U"])));
   expect(state.news.at(-1)?.news.list?.topics).toEqual(["U"]);
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 12n } });
   const other = newFollows({
@@ -1097,7 +1095,7 @@ test("rule 13: outside that recovery no save of a list holds up a sign-in", () =
     isNew: false,
     savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
   });
-  const taken = answer(other, { status: "changed", list: list(12, ["U"]) });
+  const taken = answer(other, changed(list(12, ["U"])));
   expect(taken.news).toHaveLength(1);
   expect(nextList(taken, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 12n } });
 });
@@ -1114,12 +1112,12 @@ test.each([
         savedList: { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] },
       })
     ),
-    { status: "changed", list: list(12, ["U"], log) }
+    changed(list(12, ["U"], log))
   );
   state = wholeList(state, "not-known");
   expect(state.news).toEqual([]);
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: null, add: [] });
-  state = answer(state, { status: "changed", list: list(12, ["U"], log) });
+  state = answer(state, changed(list(12, ["U"], log)));
   expect(state.news.map(({ news }) => [news.takenOn, news.takenOff, news.followsGone])).toEqual([
     [[], [{ topic: "T", reason: "changed_elsewhere" }], undefined],
   ]);
@@ -1153,7 +1151,7 @@ test("rule 13: an empty known list needs no host whole-list answer", () => {
     whole: true,
     add: [],
   });
-  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  state = saved(answer(state, changed(list(20, ["remote"]))));
   expect(nextList(state, 0)).toBeUndefined();
 });
 
@@ -1184,7 +1182,7 @@ test("rule 10: an unfollow alone cannot explain a topic newly present in another
       isNew: false,
       savedList: { at: { logId: "l1", listSeq: 10n }, topics: [] },
     }),
-    { status: "changed", list: list(11, ["X"]) }
+    changed(list(11, ["X"]))
   );
   expect(state.news[0]?.news.takenOn).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
 });
@@ -1197,7 +1195,7 @@ test("rule 10: only a matching pending wish explains a removed topic", () => {
       isNew: false,
       savedList,
     }),
-    { status: "changed", list: list(11) }
+    changed(list(11))
   );
   expect(unanswered.news[0]?.news.takenOff).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
   const explained = answer(
@@ -1206,7 +1204,7 @@ test("rule 10: only a matching pending wish explains a removed topic", () => {
       isNew: false,
       savedList,
     }),
-    { status: "changed", list: list(11) }
+    changed(list(11))
   );
   expect(explained.news[0]?.news.takenOff).toEqual([]);
 });
@@ -1265,13 +1263,7 @@ test("rule 13: a known-base whole changed in another log asks the host anew with
     })
   );
   const whole = send(state);
-  state = takeAnswer(
-    whole.state,
-    whole.call,
-    { status: "changed", list: list(3, ["U"], "l2") },
-    0,
-    () => 0
-  );
+  state = takeAnswer(whole.state, whole.call, changed(list(3, ["U"], "l2")), 0, () => 0);
   expect(state.whole).toBe("wanted");
   expect(state.base).toBeUndefined();
   expect(state.list).toBeUndefined();
@@ -1279,7 +1271,7 @@ test("rule 13: a known-base whole changed in another log asks the host anew with
   expect(nextList(state, 0)).toBeUndefined();
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
   expect(nextList(state, 0)).toMatchObject({ base: null, whole: true, add: ["T", "U", "V"] });
-  state = saved(answer(state, { status: "changed", list: list(4, ["remote"], "l2") }));
+  state = saved(answer(state, changed(list(4, ["remote"], "l2"))));
   state = saved(answer(state, stored(list(5, ["remote"], "l2"))));
   expect(nextList(state, 0)?.add).toEqual(["T", "U", "V"]);
 });
@@ -1296,12 +1288,12 @@ test.each([
     const again = send(retryList(first.state));
     const own = list(12, ["T"], log);
     const standing = saved(takeAnswer(again.state, first.call, stored(own), 0, () => 0));
-    let state = takeAnswer(standing, again.call, { status: "changed", list: own }, 0, () => 0);
+    let state = takeAnswer(standing, again.call, changed(own), 0, () => 0);
     expect(state.whole).toBe("none");
     expect(state.news).toEqual([]);
     expect(nextList(state, 0)).toBeUndefined();
     const newer = list(13, ["T", "U"], log);
-    state = takeAnswer(standing, again.call, { status: "changed", list: newer }, 0, () => 0);
+    state = takeAnswer(standing, again.call, changed(newer), 0, () => 0);
     expect(state.whole).toBe("none");
     expect(state.news.map(({ news }) => news.takenOn)).toEqual([
       [{ topic: "U", reason: "changed_elsewhere" }],
@@ -1311,7 +1303,7 @@ test.each([
 
 test("RI1: new-rights sign-in repeats on changed without a host change until stored", () => {
   let state = signIn(signed(), "rights");
-  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  state = saved(answer(state, changed(list(20, ["remote"]))));
   expect(nextList(state, 0)).toMatchObject({
     signIn: true,
     start: false,
@@ -1326,7 +1318,7 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
 
 test("FO9: a heartbeat-only list check ends at changed without a repeat", () => {
   let state = heartbeat(signed(), 1, knownMail({ log_id: "l1", list_seq: 20n }));
-  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  state = saved(answer(state, changed(list(20, ["remote"]))));
   expect(nextList(state, 0)).toBeUndefined();
 });
 
@@ -1479,10 +1471,7 @@ test("FO1: a start without a change sends one sign-in and then nothing", () => {
 });
 
 test("FO4: a host without its record gets the service's list, and no topic ends", () => {
-  const state = answer(newFollows({ changes: [], isNew: false }), {
-    status: "changed",
-    list: list(20, ["remote"]),
-  });
+  const state = answer(newFollows({ changes: [], isNew: false }), changed(list(20, ["remote"])));
   expect(state.news[0]?.news.list?.topics).toEqual(["remote"]);
   expect(nextList(saved(state), 0)).toMatchObject({ whole: false, add: [], remove: [] });
 });
