@@ -1,0 +1,5 @@
+{
+  "subject": "$JS.API.STREAM.INFO.KV_envoy_context_records",
+  "body": {"subjects_filter": "$KV.envoy_context_records.h.*.*"},
+  "inbox_prefix": "_INBOX_legion_jsread"
+}
