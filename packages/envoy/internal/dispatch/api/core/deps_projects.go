@@ -1,5 +1,7 @@
 package core
 
+import "github.com/sjawhar/envoy/internal/dispatch/accesslist"
+
 type ProjectsDeps struct {
 	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
 	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
@@ -13,6 +15,9 @@ type ProjectsDeps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	// AccessList answers the followers of the list of who may see which project
+	// (access_answer.go). A server that keeps none has one that says why (accesslist.Without).
+	AccessList *accesslist.Keeper
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
 	PrivacyStores PrivacyStores
 	// ProjectRepositoryReaders are the verified service-account tokens that may read

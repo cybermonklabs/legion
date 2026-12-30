@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslist"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -124,6 +125,7 @@ type startupState struct {
 	listenerHub             *pglisten.Hub
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	accessList              *accesslist.Keeper
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
@@ -173,5 +175,6 @@ type startupWakes struct {
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
+	accessList                                        <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

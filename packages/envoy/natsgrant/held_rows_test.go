@@ -21,6 +21,9 @@ const (
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
 	agentInputCut  = "notifications.envoy.agentinput.cut"
 	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+
+	accessListCreate = "$JS.API.STREAM.CREATE.KV_envoy_access_list"
+	accessListDelete = "$JS.API.STREAM.DELETE.KV_envoy_access_list"
 )
 
 const (
@@ -47,15 +50,16 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
-// Each held row of the held operator, both barriers, the agent-input cut and the
-// notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
+// Each held row of the held operator, both barriers, the agent-input cut, the
+// notification stream's stored-message get and the create and delete of the access list's bucket,
+// is the held phase's alone: Operator(held) publishes
 // it, and neither the released nor the prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, holdBarrier, bus.NotificationsHoldBarrier)
 	require.Equal(t, mailboxBarrier, bus.MailboxHoldBarrier)
 	require.Equal(t, agentInputCut, native.AgentInputCutSubject)
-	for _, row := range []string{holdBarrier, mailboxBarrier, agentInputCut, notifMsgGet} {
+	for _, row := range []string{holdBarrier, mailboxBarrier, agentInputCut, notifMsgGet, accessListCreate, accessListDelete} {
 		require.True(t, serverPublishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld), row), "Operator(held) does not publish %s", row)
 		require.Contains(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, row, "Operator(held) names %s only through a wider entry", row)
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {

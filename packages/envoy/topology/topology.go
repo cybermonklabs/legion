@@ -29,6 +29,8 @@ const (
 	PrivateProjectsBucket = "envoy_private_projects"
 	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
 	PrivacyAnswerBucket = "envoy_privacy_answer"
+	// AccessListBucket holds Dispatch's list of who may see which project, under one key.
+	AccessListBucket = "envoy_access_list"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -69,14 +71,18 @@ const measureMaxBytes = 1 << 20
 
 const ciEventsMaxBytes = 128_590 << 20
 
+// Store is one store that the hub needs. EmptyAfterLoss says that a recovery of a hub that lost its
+// storage or its quorum makes the store again with no message in it, whatever a server still holds: what
+// is left there can lack the newest message, and the store's writer writes a new one.
 type Store struct {
-	Stream    *nats.StreamConfig
-	Bucket    *nats.KeyValueConfig
-	Object    *nats.ObjectStoreConfig
-	Consumers []Consumer
-	Owner     string
-	Source    string
-	Limit     *ByteLimit
+	Stream         *nats.StreamConfig
+	Bucket         *nats.KeyValueConfig
+	Object         *nats.ObjectStoreConfig
+	Consumers      []Consumer
+	EmptyAfterLoss bool
+	Owner          string
+	Source         string
+	Limit          *ByteLimit
 }
 
 type Consumer struct {
@@ -213,6 +219,17 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-10021",
 			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   AccessListBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			EmptyAfterLoss: true,
+			Owner:          "dispatch://INFRA-9504",
+			Source:         "internal/bus/access_list.go, Dispatch's list of who may see which project",
 		},
 		{
 			Stream: &nats.StreamConfig{

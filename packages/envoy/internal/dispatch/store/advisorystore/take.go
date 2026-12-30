@@ -420,6 +420,12 @@ func LockProvenSessions(project string, mode Mode) Take {
 	return take(&ProvenSessions, mode, Transaction, project, project)
 }
 
+// TryAccessListPass tries the lock of accesslist's pass until the transaction it is sent in ends.
+func TryAccessListPass() Take { return take(&AccessListPass, Tried, Transaction, "") }
+
+// TryAccessLists tries the lock of the access lists alone, until the transaction it is sent in ends.
+func TryAccessLists() Take { return take(&AccessLists, Tried, Transaction, "") }
+
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
 func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
 

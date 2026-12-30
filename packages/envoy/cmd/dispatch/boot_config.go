@@ -150,6 +150,7 @@ type bootConfig struct {
 	ServedOrigins             []string
 	FormerOrigins             []string
 	Push                      pushSettings
+	AccessList                accessListSettings
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix
 	FileStoreBucket           string

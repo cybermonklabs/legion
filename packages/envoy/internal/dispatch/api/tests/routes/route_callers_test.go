@@ -382,6 +382,13 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: issue, admitted: true},
 		}
 	}
+	accessAccountCases := []callerCase{
+		{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
+		{why: "the shared token", caller: shared, refusal: apicode.AccessAccountRequired},
+		{why: "a personal token that holds person", caller: personToken, refusal: apicode.AccessAccountRequired},
+		{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
+		{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
+	}
 	privacyAckCases := []callerCase{
 		{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"store": "archive"}, refusal: apicode.Code{}},
 		{why: "a person at a browser", caller: person, path: map[string]string{"store": "archive"}, refusal: apicode.PrivacyStoreRequired},
@@ -575,13 +582,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}},
 		{"PUT /api/v1" + core.ProjectPrivacyAckPatternForTest, privacyAckCases},
 		{"PUT /api/v2" + core.ProjectPrivacyAckPatternForTest, privacyAckCases},
-		{"GET /api/v2/access/person", []callerCase{
-			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
-			{why: "the shared token", caller: shared, refusal: apicode.AccessAccountRequired},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.AccessAccountRequired},
-			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
-			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
-		}},
+		{"GET /api/v2/access/person", accessAccountCases},
+		{"POST /api/v2/access/list", accessAccountCases},
 		{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},

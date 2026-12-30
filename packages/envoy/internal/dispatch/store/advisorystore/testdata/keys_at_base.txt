@@ -142,3 +142,9 @@ proven-sessions|exclusive|transaction|project=ACME|advisory|2159664430|315495038
 proven-sessions|shared|transaction|project=ACME|advisory|2159664430|3154950384|2|ShareLock
 # captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)
 event-ids-raise|tried|transaction||advisory|4294967295|2277080498|1|ExclusiveLock
+# captured at 084df742 (internal/dispatch/accesslist, the pass)
+access-list-pass|tried|transaction||advisory|3303101339|0|2|ExclusiveLock
+# captured at 084df742 (internal/dispatch/accesslist, the number)
+access-lists|tried|transaction||advisory|1130160303|0|2|ExclusiveLock
+# captured at 084df742 (migration 20261230095000, access_list_note_change)
+access-lists|shared|transaction||advisory|1130160303|0|2|ShareLock

@@ -858,6 +858,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:" + lower + "=other"}
 		}},
 		{"a seed inside the project owner fallback", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = lower + "@example.com" }},
+		{"a seed as the access list key's Secret name", "accessListKeySecretName", func(a *gcp.DispatchArgs) { a.AccessListKeySecretName = lower }},
+		{"a seed as the access list key's Secret key", "accessListKeySecretKey", func(a *gcp.DispatchArgs) { a.AccessListKeySecretKey = seed }},
+		{"a seed as an old public key of the access list", "accessListOldPublicKeys[0]", func(a *gcp.DispatchArgs) { a.AccessListOldPublicKeys = []string{seed} }},
 		{"a seed as the app client ID", "appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = seed }},
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
 		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
@@ -2647,6 +2650,56 @@ func TestDispatchRefusesInvalidSessionMoveConsumers(t *testing.T) {
 			_, err := gcp.ResolveDispatch(args)
 			requireInputError(t, err, "sessionMoveConsumers")
 			require.NotContains(t, err.Error(), sentinel)
+		})
+	}
+}
+
+func TestDispatchHandsOverTheAccessListKey(t *testing.T) {
+	t.Parallel()
+	const name, key = "example-access-list", "key"
+	for _, row := range []struct {
+		name string
+		set  func(*gcp.DispatchArgs)
+		key  any
+		old  any
+	}{
+		{name: "unset", set: func(*gcp.DispatchArgs) {}},
+		{name: "a key", set: func(a *gcp.DispatchArgs) { a.AccessListKeySecretName, a.AccessListKeySecretKey = name, key },
+			key: map[string]any{"name": name, "key": key}},
+		{name: "a key after two others", set: func(a *gcp.DispatchArgs) {
+			a.AccessListKeySecretName, a.AccessListKeySecretKey = name, key
+			a.AccessListOldPublicKeys = []string{"Zmlyc3Q=", "c2Vjb25k"}
+		}, key: map[string]any{"name": name, "key": key}, old: "Zmlyc3Q=,c2Vjb25k"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			row.set(args)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, row.key, env["DISPATCH_ACCESS_LIST_KEY"])
+			require.Equal(t, row.old, env["DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS"])
+		})
+	}
+}
+
+func TestDispatchRefusesAPartOfTheAccessListKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, input, secret, key string
+		old                      []string
+	}{
+		{name: "a name alone", input: "accessListKeySecretKey", secret: "example-access-list"},
+		{name: "a key alone", input: "accessListKeySecretName", key: "key"},
+		{name: "a name that no Secret has", input: "accessListKeySecretName", secret: "Example_Secret", key: "key"},
+		{name: "a key that no Secret has", input: "accessListKeySecretKey", secret: "example-access-list", key: "bad/key"},
+		{name: "an old public key alone", input: "accessListOldPublicKeys", old: []string{"Zmlyc3Q="}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.AccessListKeySecretName, args.AccessListKeySecretKey, args.AccessListOldPublicKeys = row.secret, row.key, row.old
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, row.input)
 		})
 	}
 }

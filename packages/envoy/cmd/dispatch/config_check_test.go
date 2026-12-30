@@ -163,6 +163,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_FORMER_ORIGINS":                    {"https://example.com/invalid-secret", nil},
 	"DISPATCH_PUSH_ENDPOINT_ORIGINS":             {"http://invalid-secret.example", nil},
 	"DISPATCH_PUSH_VAPID_KEY":                    {"invalid-secret", nil},
+	"DISPATCH_ACCESS_LIST_KEY":                   {"invalid-secret", nil},
+	"DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS":       {"invalid-secret", nil},
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},

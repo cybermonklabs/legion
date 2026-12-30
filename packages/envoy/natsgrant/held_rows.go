@@ -15,6 +15,8 @@ func operatorHeldRows() []string {
 		native.AgentInputCutSubject,
 		jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
+		jsAPI + "STREAM.CREATE." + kvStream + bus.AccessListBucket,
+		jsAPI + "STREAM.DELETE." + kvStream + bus.AccessListBucket,
 	}
 }
 

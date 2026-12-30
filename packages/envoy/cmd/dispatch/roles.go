@@ -32,6 +32,7 @@ const (
 	jobCallerShares
 	jobGitHubRatePublisher
 	jobPrivateProjects
+	jobAccessList
 	jobDatabaseSampler
 	jobSignIn
 	jobServiceTokens
@@ -120,6 +121,7 @@ var jobs = [...]struct {
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
 	jobPrivateProjects:                {"private projects", roles.All, nil, nil},
+	jobAccessList:                     {"access list", roles.All, nil, nil},
 	jobDatabaseSampler:                {"database sampler", roles.All, nil, nil},
 	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
 	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},

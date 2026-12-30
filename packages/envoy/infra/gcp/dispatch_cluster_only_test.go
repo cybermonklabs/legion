@@ -161,6 +161,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:agent-session-watch=other"}
 		}},
 		{"projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner@example.com" }},
+		{"accessListKeySecretName", func(a *gcp.DispatchArgs) { a.AccessListKeySecretName = "example-access-list" }},
+		{"accessListKeySecretKey", func(a *gcp.DispatchArgs) { a.AccessListKeySecretKey = "key" }},
+		{"accessListOldPublicKeys", func(a *gcp.DispatchArgs) { a.AccessListOldPublicKeys = []string{"Zmlyc3Q="} }},
 		{"appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = "example-app-client-id" }},
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},
 		{"appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }},

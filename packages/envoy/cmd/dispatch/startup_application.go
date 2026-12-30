@@ -48,6 +48,7 @@ func (startup *startupState) buildAppContext() bool {
 		},
 	}
 	built.Notices = listenerHub
+	built.AccessList = startup.accessList
 	startup.listenerHub = listenerHub
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {

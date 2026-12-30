@@ -171,6 +171,10 @@ type DispatchArgs struct {
 
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
+	AccessListKeySecretName string   `pulumi:"accessListKeySecretName,optional"`
+	AccessListKeySecretKey  string   `pulumi:"accessListKeySecretKey,optional"`
+	AccessListOldPublicKeys []string `pulumi:"accessListOldPublicKeys,optional"`
+
 	AppClientId                   string   `pulumi:"appClientId,optional"`
 	AppId                         string   `pulumi:"appId,optional"`
 	AppPrivateKeySecretName       string   `pulumi:"appPrivateKeySecretName,optional"`
@@ -413,6 +417,8 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
+		{"accessListKeySecretName", args.AccessListKeySecretName},
+		{"accessListKeySecretKey", args.AccessListKeySecretKey},
 		{"appClientId", args.AppClientId},
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
@@ -448,6 +454,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for _, entry := range args.SessionMoveConsumers {
 		if bus.HoldsSeed(entry) {
 			return "sessionMoveConsumers", true
+		}
+	}
+	for i, key := range args.AccessListOldPublicKeys {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("accessListOldPublicKeys[%d]", i), true
 		}
 	}
 	for repo := range args.MergeWindowQueueCaps {
@@ -686,6 +697,9 @@ type dispatchSettings struct {
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
+	accessListKeySecretName                     string
+	accessListKeySecretKey                      string
+	accessListOldPublicKeys                     string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
 	githubLinkClientSecretName                  string
@@ -1021,6 +1035,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"oidcIssuer", args.OidcIssuer != ""},
 		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
+		{"accessListKeySecretName", args.AccessListKeySecretName != ""},
+		{"accessListKeySecretKey", args.AccessListKeySecretKey != ""},
+		{"accessListOldPublicKeys", len(args.AccessListOldPublicKeys) > 0},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName != ""},
@@ -1469,6 +1486,26 @@ func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
 	return nil
 }
 
+func refuseDispatchAccessList(args *DispatchArgs) error {
+	name, key := args.AccessListKeySecretName, args.AccessListKeySecretKey
+	switch {
+	case name == "" && key == "":
+		if len(args.AccessListOldPublicKeys) > 0 {
+			return core.InputErrorf("accessListOldPublicKeys", "accessListOldPublicKeys needs accessListKeySecretName and accessListKeySecretKey: without a key in use, Dispatch signs no list")
+		}
+		return nil
+	case name == "":
+		return core.InputErrorf("accessListKeySecretName", "accessListKeySecretName required when accessListKeySecretKey is set: accessListKeySecretName and accessListKeySecretKey are set together or not at all")
+	case key == "":
+		return core.InputErrorf("accessListKeySecretKey", "accessListKeySecretKey required when accessListKeySecretName is set: accessListKeySecretName and accessListKeySecretKey are set together or not at all")
+	case !dnsSubdomain(name):
+		return core.InputErrorf("accessListKeySecretName", "accessListKeySecretName %q must be a DNS subdomain", name)
+	case !isSecretKey(key):
+		return core.InputErrorf("accessListKeySecretKey", "accessListKeySecretKey %q must match %s", key, secretKeyRule)
+	}
+	return nil
+}
+
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	if s.natsAudience == "" {
 		return nil
@@ -1860,6 +1897,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchAccessValues(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchAccessList(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	var appSet, appMissing []string
 	for _, in := range []struct{ input, value string }{
 		{"appClientId", args.AppClientId},
@@ -1991,6 +2031,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.oidcIssuer = args.OidcIssuer
 	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
 	s.projectOwnerFallback = args.ProjectOwnerFallback
+	s.accessListKeySecretName = args.AccessListKeySecretName
+	s.accessListKeySecretKey = args.AccessListKeySecretKey
+	s.accessListOldPublicKeys = strings.Join(args.AccessListOldPublicKeys, ",")
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
 	s.appKeySecretName = args.AppPrivateKeySecretName

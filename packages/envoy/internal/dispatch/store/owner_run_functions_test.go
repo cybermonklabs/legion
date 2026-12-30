@@ -12,6 +12,7 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"access_list_note_statement",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",

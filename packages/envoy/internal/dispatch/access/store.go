@@ -84,6 +84,7 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 }
 
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
+// lock of the access lists, beside other such writes (NoteChange), then the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
 // lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
@@ -102,6 +103,19 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // (store.ExecLockWait), since its holder may rightly hold it past the role's default, and the
 // statements after it run under the bound in force before.
 
+// NoteChange notes, in tx, a change of an owner, an access list or a group that no numbered list of who
+// may see which project holds yet, and takes the lock of those lists for the rest of tx, beside other
+// such writes, so the pass that numbers the lists (accesslist) reads the change whole or not at all.
+// Each such write calls it first, also one that finds nothing to change: whoever follows the lists then
+// sees by the number that the write counts. A switch of a project's visibility and a new project are no
+// such change. tx ends once it has been idle for a minute (access_list_bound_idle).
+func NoteChange(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, `select access_list_note_change()`); err != nil {
+		return fmt.Errorf("note a change of access: %w", err)
+	}
+	return nil
+}
+
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
@@ -118,7 +132,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // (store.LockOwner), and never a row lock on projects (the code-rule analyzer ownerlocks). It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
-// group are sound only after it. The record of a removal's machine-login revocation
+// group are sound only after it. A write that NoteChange notes calls that before it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
@@ -264,6 +278,9 @@ func ownerAllowed(ctx context.Context, q store.Queryer, owner, statement string)
 // every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
 	// takes them in, and the previous owner is read under it, the lock updateProject takes before
 	// the row, so it is the owner the write replaces.
@@ -304,6 +321,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 // project_access_changes record an operator's `envoy-dispatch project-owner` writes. It answers
 // that event, the zero event where it wrote nothing, for the caller to record once tx commits.
 func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.Event, error) {
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.Event{}, err
+	}
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.Event{}, err
 	}
@@ -568,6 +588,9 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	by = by.Recorded()
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -620,6 +643,9 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := NoteChange(ctx, tx); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
@@ -933,6 +959,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
+	if err := NoteChange(ctx, tx); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
+	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
@@ -1046,6 +1075,9 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
 // before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
+	if err := NoteChange(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}

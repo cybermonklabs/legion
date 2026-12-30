@@ -1162,6 +1162,15 @@ in `DISPATCH_SESSION_MOVE_CONSUMERS`.
 full member, whom Dispatch makes, at boot, the owner of every project the migration left without
 one. Unset, nothing renders.
 
+`accessListKeySecretName` and `accessListKeySecretKey` (plain, optional, set together) name an existing Kubernetes Secret and its key in the component's namespace.
+The key holds the private key with which Dispatch signs the list of who may see which project: a 32-byte P-256 scalar in unpadded base64url.
+An external sync such as GKE SecretSync creates that Secret; the component never reads the value, creates the Secret or copies it into Pulumi config, outputs or state.
+The app's container receives `DISPATCH_ACCESS_LIST_KEY` as a `secretKeyRef`, and Dispatch checks the key at boot.
+The list also needs `ownReplyInbox` and a NATS user whose grant holds the bucket `envoy_access_list` (`natsgrant`'s `DispatchPermissions`): without `ownReplyInbox`, Dispatch gives no list and says so at its start.
+`accessListOldPublicKeys` (plain, optional) lists the public keys of earlier keys, rendered as `DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS`.
+Changing the key is one apply that names the new Secret and adds the old public key here, and one apply 30 days later that removes it, under [Changing the access list's key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-access-lists-key).
+Unset, none of the three renders anything.
+
 ### GitHub Apps
 
 `appClientId`, `appId` (the App's numeric ID, as a string of digits), `appPrivateKeySecretName`
@@ -1357,7 +1366,9 @@ others (each missing input named), an `appId` that is not digits or is outside 1
 Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` or
 `githubLinkClientSecretKey` set without the other or without `appClientId`, a
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
-Secret's key, a `verdictAppId` without the App, blank, or not a
+Secret's key, an `accessListKeySecretName` or `accessListKeySecretKey` set without the other, an
+`accessListKeySecretName` that is not a DNS subdomain, an `accessListKeySecretKey` that is no
+Secret's key, an `accessListOldPublicKeys` without them, a `verdictAppId` without the App, blank, or not a
 GitHub App id (a whole number above 0 with no leading zero),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,

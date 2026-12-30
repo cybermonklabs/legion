@@ -157,6 +157,21 @@ Rely on the answer for a private project only once the hub is split into account
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
+### Dispatch's access list
+
+`envoy-infra topology apply` also creates `envoy_access_list`, a bucket with no expiry whose one key, `list`, holds the newest list of who may see which project, signed by Dispatch.
+Dispatch alone reads and writes it.
+Set it up in this order:
+
+1. Update every hub configuration and the NATS auth service to a build whose Dispatch grant holds the bucket (`natsgrant.Dispatch`).
+
+2. Run `envoy-infra topology apply`.
+
+3. Give Dispatch its key and its machine id ([The access list's key](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#the-access-lists-key)) and restart it.
+
+A Dispatch that starts before step 2 answers each follower and logs `dispatch: the access list's bucket waits for topology provisioning` until the bucket is there.
+Once the hub is split into accounts, a host user can no longer have the server store a value under the key; before that, Dispatch takes no unsigned value for its list.
+
 ### Listener settings
 
 | Var | Required | Notes |

@@ -433,8 +433,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // Order is the published lock order, every row of the registry once each: a transaction takes a
 // row only after each row it holds that comes before it here, but for a known cycle's exempt
 // edges. The recorded edges decide where a row that they name stands; a
-// row that no recorded edge names stands where the code of its writers takes it: an access write
-// takes the approval lock of the person it removes, a group's name and then that group's owner
+// row that no recorded edge names stands where the code of its writers takes it: a pass of accesslist
+// tries its own lock and then, on a second connection, the access lists' lock; an access write
+// takes the access lists' lock, shared (access.NoteChange), then the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // link-read lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add
@@ -494,6 +495,8 @@ var Order = []string{
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,
+	AccessListPass.Name,
+	AccessLists.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,
 	GroupOwner.Name,

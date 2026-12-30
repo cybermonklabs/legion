@@ -51,5 +51,13 @@ var (
 )
 
 var (
+	// AccessListLocked means that the list could get no number, since a transaction that changes who
+	// may see a project is still open. Ask again: the database ends one that is left open.
+	AccessListLocked = v2Only("ACCESS_LIST_LOCKED", http.StatusServiceUnavailable, "A transaction that changes who may see a project is still open, so the access list has no number yet. Ask again.")
+
+	AccessListUnavailable = v2Only("ACCESS_LIST_UNAVAILABLE", http.StatusServiceUnavailable, "This Dispatch keeps no access list, or another server's pass over it has not ended.")
+)
+
+var (
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden, "Only a verified service-account token whose subject and issuer DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories.")
 )

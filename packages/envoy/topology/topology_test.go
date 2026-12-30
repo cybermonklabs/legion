@@ -181,3 +181,21 @@ func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestTheAccessListAloneComesBackEmptyAfterALoss(t *testing.T) {
+	t.Parallel()
+	want := topology.Store{
+		Bucket:         &nats.KeyValueConfig{Bucket: "envoy_access_list", History: 1, Storage: nats.FileStorage, Replicas: 3},
+		EmptyAfterLoss: true,
+		Owner:          "dispatch://INFRA-9504",
+		Source:         "internal/bus/access_list.go, Dispatch's list of who may see which project",
+	}
+	for _, row := range topology.Declared() {
+		if row.EmptyAfterLoss && !reflect.DeepEqual(row, want) {
+			t.Errorf("the row %+v comes back empty after a loss, want %+v alone", row, want)
+		}
+		if row.Name() == "KV_envoy_access_list" && !row.EmptyAfterLoss {
+			t.Error("the access list comes back with what a loss left of it")
+		}
+	}
+}

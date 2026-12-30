@@ -544,7 +544,8 @@ func DispatchOutboxInbox(machineID string) string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), the session-access replies and requests, the write of the privacy answer, and last the
+// refusal), the session-access replies and requests, the write of the privacy answer, the leader read
+// and the write of the list of who may see which project, which no other grant here reads, and last the
 // control store's two leader reads (DispatchControlReads), allows with no deny beside them, so a
 // hub takes them by a reload and no deny digest changes. Subscribe: every session's agent stream
 // frames, the document-room subjects, the session-access requests and replies, the server's answers
@@ -649,6 +650,11 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">", bus.DispatchSessionAccessEdgeReplyPrefix+"*.>")
 	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+kvStream+bus.AccessListBucket,
+		jsAPI+"STREAM.MSG.GET."+kvStream+bus.AccessListBucket,
+		kvSubjects+bus.AccessListBucket+"."+bus.AccessListKey,
+	)
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,

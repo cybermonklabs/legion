@@ -810,6 +810,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.projectOwnerFallback != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
 	}
+	if s.accessListKeySecretName != "" {
+		appEnv = append(appEnv, secretEnv("DISPATCH_ACCESS_LIST_KEY", s.accessListKeySecretName, s.accessListKeySecretKey))
+	}
+	if s.accessListOldPublicKeys != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS", s.accessListOldPublicKeys))
+	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
 		if s.verdictAppID != "" {

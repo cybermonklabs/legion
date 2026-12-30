@@ -42,7 +42,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		for _, name := range []string{
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
-			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
+			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners", "20261230095000_access_lists",
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
 			must(t, err)
@@ -277,6 +277,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockExternalLink(in["link"])
 	case &ProvenSessions:
 		return LockProvenSessions(in["project"], mode)
+	case &AccessListPass:
+		return TryAccessListPass()
+	case &AccessLists:
+		return TryAccessLists()
 	case &EventIDsRaise:
 		return TryEventIDsRaise()
 	case &PriorityMembers:

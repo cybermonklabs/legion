@@ -1,10 +1,13 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslist"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -51,4 +54,28 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	held := false
 	answer.Held = &held
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+type accessListQuestion struct {
+	Challenge string            `json:"challenge" required:"true"`
+	Record    accesswire.Record `json:"record,omitzero"`
+}
+
+func (s *server) askForAccessList(w http.ResponseWriter, r *http.Request) {
+	question := accesswire.Question(core.V2Body[accessListQuestion](r))
+	if question.Challenge == "" {
+		core.WriteError(w, r, apicode.InvalidBody, "challenge is required: a random text that no earlier question had")
+		return
+	}
+	answer, err := s.Deps.AccessList.Answer(r.Context(), question)
+	switch {
+	case errors.Is(err, accesslist.ErrLocked):
+		core.WriteError(w, r, apicode.AccessListLocked, err.Error())
+	case errors.Is(err, accesslist.ErrNotKept), errors.Is(err, accesslist.ErrPassHeld):
+		core.WriteError(w, r, apicode.AccessListUnavailable, err.Error())
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	default:
+		core.WriteJSON(w, http.StatusOK, answer)
+	}
 }

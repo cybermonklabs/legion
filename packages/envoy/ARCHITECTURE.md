@@ -959,7 +959,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
 
 - `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
-  No server imports it yet.
+  Dispatch makes the list with it (`internal/dispatch/accesslist`).
   A follower gets the same bytes that Dispatch keeps outside its database, and their number is signed beside them with their hash, so a follower's record can be compared with that copy.
   An answer that brings no list is signed too, over the follower's own challenge, since a copied answer or a stuck server could otherwise pass for a fresh one.
   Each follower judges an answer by `Keys.Judge` and reads the list by `List.Sees`, so no two services decide differently.
@@ -1103,6 +1103,41 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
   The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
   A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
+
+## The access list
+
+- `accesslist` alone gives out Dispatch's list of who may see which project, and it alone writes its number, its rows and its bucket.
+  A list's number rises with each change, so a follower can tell a newer list from an older one, also after a restore of the database.
+
+- Each write of an owner, an access list or a group calls `access.NoteChange` first in its transaction.
+  It takes the lock of the lists beside other such writes and notes the change in a row of its own.
+  A statement trigger on each of the four tables does the same for a writer that does not call it, such as a person with `psql`.
+  A new table that decides who sees a project needs that trigger, or a change of it gets its number only by the list's content.
+
+- A pass takes that lock alone, reads what the tables hold, gives it a number and takes the notes away, all in one transaction.
+  It tries the lock and never waits in its queue, where it would hold up every later write of access behind one that is left open.
+  It asks NATS for nothing while it holds the lock.
+
+- A change of a project's visibility, of a person's kind or of the rule takes no note: the list's content differs, and the next pass numbers it.
+
+- `accesslist` holds no condition of the rule.
+  It asks `accessrule.PersonSeesProjectSQL` who of those that a project names sees it, so a condition that is added there holds in the list too.
+
+- The number commits before the list goes to the bucket, and the bucket's revision is the condition of that write.
+  A server that dies between the two leaves the newest number without a copy, and the next pass writes it.
+  The other order could show a list outside that the database never knew.
+
+- Dispatch writes nothing over a list in the bucket that its database does not know, or in a form that it cannot read.
+  Such a list can come from a newer database than a restored one.
+
+- The read of the bucket goes out on a connection of its own, with a reply prefix that Dispatch's grant alone hears: on the common prefix, another client could answer it.
+
+- A question is answered by a pass that begins after it has arrived.
+  Questions that wait together share one.
+  A follower gives up a question after 3 seconds, so the waits of a pass (`defaultWaits`) have to leave room in them for the rest of a pass that runs already.
+
+- A pass reads the bucket under the lock of the pass.
+  Without it, a pass could read a list that another server has just replaced, and take it for one that the database does not know.
 
 ## Delegated credentials
 

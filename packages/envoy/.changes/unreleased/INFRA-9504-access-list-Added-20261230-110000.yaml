@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch gives the services beside it one signed list of who may see which project (`POST /api/v2/access/list`). Each change of an owner, an access list, a group, a member's kind or a project's visibility gives the list a higher number. The accounts in `DISPATCH_ACCESS_ACCOUNTS` can ask for it. Dispatch also keeps the newest list in the NATS bucket `envoy_access_list`. The list is off until you set `DISPATCH_ACCESS_LIST_KEY` and `ENVOY_MACHINE_ID`; `DISPATCH_ACCESS_LIST_OLD_PUBLIC_KEYS` takes the public keys of earlier keys. See "The access list's key" in the guide to running Dispatch. No service asks for the list yet.
+time: 2026-12-30T11:00:00Z
+custom:
+  Issue: INFRA-9504

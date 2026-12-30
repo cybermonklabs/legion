@@ -265,6 +265,8 @@ const (
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
+	accessListPassTry             = `select pg_try_advisory_xact_lock(hashtext('dispatch-access-list-pass'), 0)`
+	accessListsTry                = `select pg_try_advisory_xact_lock(hashtext('dispatch-access-lists'), 0)`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
@@ -639,6 +641,21 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
+	AccessListPass = Row{
+		Name: "access-list-pass", Key: pair(hashName("dispatch-access-list-pass"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "One pass of accesslist from its read of the list that stands outside the database to its write there.",
+		Why:           "All servers write one list outside. A pass that read it while another one stood between the number and the write would take the other's list for an older one.",
+		KeyCapturedAt: "084df742",
+		Statements:    []Statement{{Tried, Transaction, accessListPassTry}},
+	}
+	AccessLists = Row{
+		Name: "access-lists", Key: pair(hashName("dispatch-access-lists"), literal(0)), Modes: Shared | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of an owner, an access list or a group: each takes it shared, first in its transaction in access and at its statement for any other writer (the triggers of 20261230095001 to 20261230095004), and accesslist's pass takes it alone while it reads who may see what and gives that a number.",
+		Why:           "One list holds every project, so its number has to come after every write that began before it. The pass only tries, since a waiting one would hold up every write that comes after it.",
+		KeyCapturedAt: "084df742",
+		Statements:    []Statement{{Tried, Transaction, accessListsTry}},
+		SQLModes:      []SQLMode{{Mode: Shared, Function: "access_list_note_change", KeyCapturedAt: "084df742"}},
+	}
 	// LockPriorityMembers takes PriorityMembers exclusive, through priority_members_lock, and only
 	// the SQL function priority_members_lock_shared (migration 20261206010100) takes it shared, so
 	// the row names that mode and its function apart (SQLModes), and the registry times only
@@ -797,10 +814,12 @@ var Rows = []*Row{
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&AccessListPass, &AccessLists,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
+	"access_list_note_change":               {&AccessLists},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},

@@ -174,6 +174,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: "KV_envoy_private_projects"},
 		{Stream: "KV_envoy_privacy_answer"},
+		{Stream: "KV_envoy_access_list"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},

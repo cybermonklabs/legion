@@ -85,6 +85,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
 - `person-marks`
+- `access-list-pass`
+- `access-lists`
 - `machine-login-approvals`
 - `access-group-name`
 - `group-owner`

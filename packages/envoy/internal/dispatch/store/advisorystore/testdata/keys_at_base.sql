@@ -700,4 +700,22 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 084df742, the locks of accesslist: the pass tries its own lock, and then tries the lock of the
+-- lists, which each write of an owner, an access list or a group takes shared
+begin;
+select pg_try_advisory_xact_lock(hashtext('dispatch-access-list-pass'), 0) \g /dev/null
+\echo '# captured at 084df742 (internal/dispatch/accesslist, the pass)'
+select 'access-list-pass', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtext('dispatch-access-lists'), 0) \g /dev/null
+\echo '# captured at 084df742 (internal/dispatch/accesslist, the number)'
+select 'access-lists', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-access-lists'), 0) \g /dev/null
+\echo '# captured at 084df742 (migration 20261230095000, access_list_note_change)'
+select 'access-lists', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

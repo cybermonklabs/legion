@@ -975,6 +975,24 @@
   },
   {
     "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_access_list.list",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_access_list",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_access_list",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "crosses": true
@@ -1497,6 +1515,12 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_access_list",
+    "crosses": true
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_merge_state",
     "crosses": true
   },
@@ -1707,6 +1731,13 @@
   {
     "kind": "topology",
     "operation": "request",
+    "subject": "$JS.API.STREAM.CREATE.KV_envoy_access_list",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1792,6 +1823,13 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_privacy_answer",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_access_list",
     "crosses": true,
     "steps": ["first-hold"]
   },

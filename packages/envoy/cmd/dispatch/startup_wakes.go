@@ -98,6 +98,10 @@ func (state *startupState) configureWakes() {
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
+	var accessListWake <-chan struct{}
+	if state.accessList.Kept() == nil {
+		accessListWake = wakeFor(jobAccessList, store.AccessChangedChannel)
+	}
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
@@ -130,6 +134,7 @@ func (state *startupState) configureWakes() {
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
+		accessList:             accessListWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
