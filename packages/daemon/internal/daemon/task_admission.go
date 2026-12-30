@@ -235,7 +235,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			retained[i].Blockers = nil
 		}
 	}
-	changed, err := w.changedPriorities(ctx, records, slices.Concat(standing, candidates))
+	changed, err := w.changedPriorities(ctx, slices.Concat(standing, candidates))
 	if err != nil {
 		return err
 	}
@@ -299,31 +299,35 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 // taskStatusReadSource is the source of a close the daemon took from a read of Dispatch's current facts.
 const taskStatusReadSource = "dispatch-status-read"
 
-func (w *workflowRuntime) changedPriorities(ctx context.Context, records map[string]*record.Issue, listed []intake.DispatchIssue) ([]intake.DispatchIssue, error) {
+func (w *workflowRuntime) changedPriorities(ctx context.Context, listed []intake.DispatchIssue) ([]intake.DispatchIssue, error) {
+	keys := make([]string, len(listed))
+	for i := range listed {
+		keys[i] = listed[i].Key
+	}
+	issues, err := store.ReadOnly(ctx, w.pool, "read the priorities of the listed issues", func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+		return w.records.IssuesOf(ctx, tx, w.dispatchProject, keys)
+	})
+	if err != nil {
+		return nil, err
+	}
+	records := recordsByKey(issues)
 	var changed []intake.DispatchIssue
 	for _, fact := range listed {
-		recorded := records[fact.Key]
-		if recorded == nil || recorded.Project != w.dispatchProject || record.OutOfWorkflow(recorded.Status) {
+		shown := records[fact.Key]
+		if shown == nil || record.OutOfWorkflow(shown.Status) || !shown.ShowPriority(fact.Priority, fact.Resolved, fact.Seq) {
 			continue
 		}
-		shown := *recorded
-		if !shown.ShowPriority(fact.Priority, fact.Resolved, fact.Seq) {
-			continue
+		var confirmed bool
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			confirmed, err = w.records.ConfirmPriority(ctx, tx, *shown)
+			return err
+		}); err != nil {
+			return nil, err
 		}
-		if shown.Priority == recorded.Priority && shown.Resolved == recorded.Resolved {
-			var confirmed bool
-			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				confirmed, err = w.records.ConfirmPriority(ctx, tx, shown)
-				return err
-			}); err != nil {
-				return nil, err
-			}
-			if confirmed {
-				continue
-			}
+		if !confirmed {
+			changed = append(changed, fact)
 		}
-		changed = append(changed, fact)
 	}
 	return changed, nil
 }

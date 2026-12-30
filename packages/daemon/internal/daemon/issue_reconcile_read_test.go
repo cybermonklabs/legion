@@ -622,56 +622,49 @@ func listingOfP1(t *testing.T, key string) (*issueReconcileRig, *listingThenHook
 	return rig, hooked
 }
 
-type hookAfterSlots struct {
+type hookedRecords struct {
 	record.Store
-	after func()
+	afterSlots, beforeConfirm func()
 }
 
-func (h *hookAfterSlots) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
-	slots, err := h.Store.Slots(ctx, tx)
-	if after := h.after; after != nil {
-		h.after = nil
-		after()
+func runOnce(hook *func()) {
+	if run := *hook; run != nil {
+		*hook = nil
+		run()
 	}
-	return slots, err
 }
 
-func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
-	t.Parallel()
-	rig, hooked := listingOfP1(t, reconcileRunning)
+func (h *hookedRecords) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
+	defer runOnce(&h.afterSlots)
+	return h.Store.Slots(ctx, tx)
+}
 
-	hooked.after = func() {
-		takePriorityEvent(t, rig, reconcileRunning, rig.client.showPriority(reconcileRunning, 0))
-		recordedPriorities(t, rig, reconcileRunning, "the P0 event delivered while the listing was read", record.P0)
-	}
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	if hooked.after != nil {
-		t.Fatal("the pass read no listing, so no event was delivered during it and this case decides nothing")
-	}
-	recordedPriorities(t, rig, reconcileRunning, "a listing read before the P0 event and applied after it", record.P0)
+func (h *hookedRecords) ConfirmPriority(ctx context.Context, tx pgx.Tx, shown record.Issue) (bool, error) {
+	runOnce(&h.beforeConfirm)
+	return h.Store.ConfirmPriority(ctx, tx, shown)
+}
 
-	rig.client.showPriority(reconcileRunning, 2)
+func reconcileWithHooks(t *testing.T, rig *issueReconcileRig, hooks *hookedRecords) {
+	t.Helper()
+	hooks.Store, rig.w.records = rig.w.records, hooks
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	recordedPriorities(t, rig, reconcileRunning, "a listing that shows P2 after the P0 event", record.P2)
+	if hooks.afterSlots != nil || hooks.beforeConfirm != nil {
+		t.Fatal("the listing did not reach the place where another writer commits, so this case decides nothing")
+	}
 }
 
 // An event and a listing commit in any order, and either can be the newer read of Dispatch. Dispatch shows P1, then P0, then
-// in two of the cases P1 again.
+// in three of the cases P1 again or P2.
 func TestThePriorityOfTheNewerRevisionStandsInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for name, commit := range map[string]func(t *testing.T, rig *issueReconcileRig, hooked *listingThenHook, key string) record.Priority{
 		"an older event commits after a newer listing read the record and before it locks": func(t *testing.T, rig *issueReconcileRig, _ *listingThenHook, key string) record.Priority {
 			older := rig.client.showPriority(key, 0)
 			rig.client.showPriority(key, 1)
-			records := &hookAfterSlots{Store: rig.w.records, after: func() {
+			reconcileWithHooks(t, rig, &hookedRecords{beforeConfirm: func() {
 				takePriorityEvent(t, rig, key, older)
 				recordedPriorities(t, rig, key, "the older event", record.P0)
-			}}
-			rig.w.records = records
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-			if records.after != nil {
-				t.Fatal("the listing read no slots, so no event committed inside it and this case decides nothing")
-			}
+			}})
 			return record.P1
 		},
 		"an older event commits after a newer listing": func(t *testing.T, rig *issueReconcileRig, _ *listingThenHook, key string) record.Priority {
@@ -689,6 +682,12 @@ func TestThePriorityOfTheNewerRevisionStandsInEveryOrder(t *testing.T) {
 			}
 			return record.P0
 		},
+		"a newer listing commits after an event": func(t *testing.T, rig *issueReconcileRig, _ *listingThenHook, key string) record.Priority {
+			takePriorityEvent(t, rig, key, rig.client.showPriority(key, 0))
+			rig.client.showPriority(key, 2)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+			return record.P2
+		},
 	} {
 		for state, key := range map[string]string{"a running issue": reconcileRunning, "a queued issue": reconcileWaiting} {
 			t.Run(name+"/"+state, func(t *testing.T) {
@@ -699,4 +698,33 @@ func TestThePriorityOfTheNewerRevisionStandsInEveryOrder(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The listing read the record of the issue while the issue stood in backlog, and shows a priority that is newer than the move
+// to todo that commits meanwhile.
+func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testing.T) {
+	t.Parallel()
+	rig, _ := listingOfP1(t, reconcileWaiting)
+	rig.deliver(t, "backlog", rig.client.move(t, reconcileWaiting, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
+	if got := readIssue(t, rig.w.pool, reconcileWaiting); !record.OutOfWorkflow(got.Status) {
+		t.Fatalf("%s after its backlog stands at %s, want it out of the workflow", reconcileWaiting, got.Status)
+	}
+	todo := rig.client.move(t, reconcileWaiting, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+	rig.client.moveBy(t, reconcileWaiting, "status", aSession, func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
+	rig.client.showPriority(reconcileWaiting, 0)
+
+	reconcileWithHooks(t, rig, &hookedRecords{afterSlots: func() {
+		if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := record.NewStore().ResumeStopped(ctx, tx, reconcileWaiting)
+			return err
+		}); err != nil {
+			t.Errorf("clear the stop of %s, as the issue worker does with the person's todo: %v", reconcileWaiting, err)
+		}
+		rig.deliver(t, "todo", todo)
+		if got := readIssue(t, rig.w.pool, reconcileWaiting); record.OutOfWorkflow(got.Status) || got.Priority == record.P0 {
+			t.Errorf("%s after its todo stands at %s with %s, want it in the workflow and not at P0", reconcileWaiting, got.Status, got.Priority)
+		}
+	}})
+
+	recordedPriorities(t, rig, reconcileWaiting, "the listing that shows P0", record.P0)
 }
