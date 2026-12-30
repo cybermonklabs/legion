@@ -814,13 +814,28 @@ func TestARepeatedStopOfARunNamesNoIssueThatItsReaderLost(t *testing.T) {
 	stop := func() *httptest.ResponseRecorder {
 		return keyedRequest(t, w.alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, "", "stop-answer")
 	}
-	if first := stop(); first.Code != http.StatusOK || !strings.Contains(first.Body.String(), private) {
+	first := stop()
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), private) {
 		t.Fatalf("control: the stop answers HTTP %d %s, want the plan that names %s", first.Code, first.Body, private)
+	}
+	recipients := func(res *httptest.ResponseRecorder) string {
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(res.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("read the stop's answer %s: %v", res.Body, err)
+		}
+		return string(answer["write_recipients"])
+	}
+	kept := recipients(first)
+	if kept == "" {
+		t.Fatalf("control: the stop answers %s, want its write_recipients", first.Body)
 	}
 	w.leaveVault(t, private)
 	again := stop()
 	if again.Code != http.StatusOK || !replayed(again) || strings.Contains(again.Body.String(), private) {
 		t.Errorf("after alice lost VAULT the same stop answers HTTP %d (replayed %t) %s, want the run as she reads it now", again.Code, replayed(again), again.Body)
+	}
+	if now := recipients(again); now != kept {
+		t.Errorf("after alice lost VAULT the same stop answers write_recipients %s, want %s as the first answer had them", now, kept)
 	}
 	if run := decodeBody[goingRunWithPlan](t, again); run.State != "stopped" || run.Plan != nil {
 		t.Errorf("after alice lost VAULT the same stop answers %s, want the stopped run without its plan", again.Body)
