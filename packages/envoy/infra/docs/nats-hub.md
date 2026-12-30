@@ -426,6 +426,42 @@ service identity: the broker's entry `topology/-/*=system:serviceaccount:<namesp
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
+whole, and of the logins that the auth service answers, only it and the operator can create or update
+a stream: this service only the streams of the topology table, by name, and it can delete none. A
+static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
+input true, the render takes the stream calls out of every static user's rules. So on such a hub, run
+the Job with its service identity.
+
+The two settings take effect apart. A login that the auth service answered keeps its grant until it
+ends, after 15 minutes at most, and a broker replica that still runs without the setting still
+answers with the four stream calls. A static user never asks the auth service: it keeps those calls
+until the hub's `streamsOperatorMade` is true and each server has loaded the new rules. So the hub is
+closed to every other login once each server has loaded the new rules and 15 minutes have passed
+since the last broker replica without the setting stopped.
+
+**The stores that the Job does not make.** With both settings `true`, no other login can make a store
+outside the writer hold: the operator's grant holds a stream create or update only while the hold is
+held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
+`envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+`envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
+make them. Before you set them to `true`, the hub must hold every store that a running program
+needs. When one of these stores except `envoy_session_consumers` is missing later:
+
+1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
+2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
+   hub's session listener makes the others, and with the input `false` it runs without
+   `ENVOY_STREAMS_OPERATOR_MADE`.
+3. Set both to `true` again.
+
+These steps are for a hub before the layout step `containment`
+([The account layout](#the-account-layout)). At that step the account `CLIENTS` imports no stream
+create or update, so neither the listener nor `buckets create` can make a store in it, with the
+settings on or off.
+
+No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
+grant holds its create, and only while the hold is held. A listener needs that bucket only with
+`ENVOY_CONSUMER_NAMES=fresh`.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -629,10 +665,11 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 
 | Request | What it does |
 | --- | --- |
-| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
+| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native", "after": "<link>"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. `after` is the `link` of the stored path, 64 lower-case hex characters, as the move read it at its start. The same request again gets the first change again and changes nothing |
+| The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link` and changes nothing else. The operator's alone, and not with `restore`. A session without a path gets `no_path` |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
-| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
+| `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
@@ -644,6 +681,28 @@ Some refusals end a move: `no_path` and `other_path`, and, while the move has ma
 that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
 that change, as always. A new try takes a new `transfer`. After any other refusal, such as
 `change_open` or a 503, the same request can still succeed.
+
+**A late request.** The `link` is the random id of the stored path. A move reads it once, before its
+first request, and names it in `after`; its way back names the `link` that the answer to its change
+gave. After a new link (below), the way back names the one in the new record: a repeat of the change
+still shows the older one, and a way back with that one is refused for good. If the path has another
+`link` by the time a request comes, the answer is `other_path`, and nothing changes. So a request
+that was held up while another move went there and back moves no session. The answer to a repeated
+request shows the `link` of the change that it repeats, never the present one.
+
+**Give a session's path a new link** when the record of its move is lost and a new record is to be
+written. From then on each older request for the session is late, also one whose `transfer` nobody knows
+any more. A signed-in session notices nothing, and its token stays good.
+
+1. Read `path` and `link` with `GET /v1/nats/sessions/{session}/path`. A session whose `path` is `none`
+   has no link, and each request to move it is refused with `no_path`.
+2. As the operator, send `{"from": "any", "to": "<path>", "after": "<link>"}` with `PUT` to the same
+   address.
+3. After a 200, write the new record with the `link` of that answer. After `no_path`, go on in the same
+   way, without a `link`: the path has lapsed, so no late request can name one, and the session gets a
+   new one when it signs in again.
+4. After `other_path`, or where no answer came, go back to step 1. The request without an answer may have
+   been carried out, and then the path has a `link` that nobody was told.
 
 **One list of projects.** A session on `native` has one list at a time: the projects that its token
 sees, the kind of access to them, and the person or service behind the token. Mail is copied by that
@@ -680,12 +739,11 @@ hub refuses it.
 paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
-   broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
-   database, also while the old database still serves.
-   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too.
-   No session is let in at the hub from then on. The
-   operator and the services are. The tool gets 503 `try_again` to each request, and so does the
-   operator to each move, `"from": "legacy"` or `"from": "native"`.
+   broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
+   auth pod before you restore the database, also while the old database still serves.
+   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too. No session is let
+   in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
+   request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
@@ -706,7 +764,11 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
    | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
-4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
+4. While each run of the tool is still ended, write the `link` that `GET` now answers for a session into
+   the tool's open record of it, as the `after` of its next request. A path that was set again has
+   another `link` than before the restore, and a request that names the old one is refused with
+   `other_path` for good.
+5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
    30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
@@ -728,6 +790,10 @@ labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record b
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
+
+The `path` label is made from the path's `link`. So after a new link a connection from before carries the
+old label until its login ends, 10 minutes at most. Find the connections of a session after a move by the
+session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
 
 ## The hub's listener
 
@@ -2680,8 +2746,8 @@ takes the durable over within seconds of the first pod's stop (the delivery leas
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
 carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
 restarted again and again.
-The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
-delivery, or a later one, the last try once its receive term is five minutes old
+The durable sets no limit on the deliveries of a message (`MaxDeliver` is -1). The listener makes the
+20th delivery, or a later one, the last try once its receive term is five minutes old
 (`cmd/listener/README.md`, "The delivery lease").
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
@@ -2769,10 +2835,10 @@ interest and session copies have each completed a first read, and it has held th
 once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
 `/v1` does not wait for those reads once the start's 30-second wait for each has run out.
 With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
-`not_ready` in place of `starting` while the selection bucket refuses every consumer call.
+`not_ready` in place of `starting` while the selection bucket refuses every session consumer call.
 It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
-pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
-once NATS has been down for 20 checks, about 10 minutes.
+pod out of the Service. No probe restarts it then, and it does not end itself: it reconnects without
+a limit and keeps its own reports meanwhile (`docs/architecture.md`, "Kept reports").
 A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
 watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
 answers 503 too while its subscription is not valid, or the durable is gone or not bound to it
