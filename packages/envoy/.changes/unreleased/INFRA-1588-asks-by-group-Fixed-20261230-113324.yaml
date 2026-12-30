@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A question to the command bar for a list of asks by state, by project or by the person they wait on, such as \"list all asks by state\", now draws the table of how many asks each group has. It drew no table before."
+time: 2026-12-30T11:33:24Z
+custom:
+  Issue: INFRA-1588
