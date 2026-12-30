@@ -1,0 +1,14 @@
+# service-end-google-token-of-any-life: a Google token that lives longer than an hour is taken, where no more than an hour of its life is left.
+# package: ./internal/cipher/oauth/
+# must fail: TestGoogleTokensLiveAtMostAnHour
+--- a/packages/envoy/internal/cipher/oauth/origin.go
++++ b/packages/envoy/internal/cipher/oauth/origin.go
+@@ -50,7 +50,7 @@
+ 	if issued.After(time.Now().Add(p.proofSkew)) {
+ 		return time.Time{}, errors.New("the Google token's issue time (iat) is still to come")
+ 	}
+-	if lives := expires.Sub(issued); lives > serviceends.GoogleTokenLife+p.proofSkew {
++	if lives := expires.Sub(issued); lives > 24*time.Hour {
+ 		return time.Time{}, fmt.Errorf("the Google token lives %s from its issue, and Google issues tokens for %s at most", lives, serviceends.GoogleTokenLife)
+ 	}
+ 	return issued, nil

@@ -1,0 +1,15 @@
+# service-end-read-token-outlives-its-source: a token for reading stays live after the end of the token that it was traded from.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAReadTokenEndsWithTheTokenThatItWasTradedFrom
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -675,8 +675,7 @@
+ 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
+ 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
+ 	and (n.subject_signature is null or exists (select 1 from oauth_access_tokens subject
+-		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()
+-			and (select origin.live from ` + originSQL("subject.request") + ` origin)))`
++		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))`
+ }
+ 
+ func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {

@@ -1,0 +1,15 @@
+# service-end-kubernetes-token-of-an-hour: a Kubernetes token is held to the hour of a Google token.
+# package: ./internal/cipher/oauth/
+# must fail: TestGoogleTokensLiveAtMostAnHour
+--- a/packages/envoy/internal/cipher/oauth/origin.go
++++ b/packages/envoy/internal/cipher/oauth/origin.go
+@@ -19,7 +19,8 @@
+ 		kubernetes, _ := token["kubernetes.io"].(map[string]any)
+ 		pod, _ := kubernetes["pod"].(map[string]any)
+ 		uid, _ := pod["uid"].(string)
+-		return oauthstore.Origin{Pod: uid}, nil
++		_, err := p.googleTokenTimes(token)
++		return oauthstore.Origin{Pod: uid}, err
+ 	case oauthwire.SubjectTokenTypeGoogle, oauthwire.ActorTokenTypeMachine:
+ 		issued, err := p.googleTokenTimes(token)
+ 		if err != nil {

@@ -19,10 +19,12 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/natscallout
 	internal/cipher/closer
 	internal/cipher/ends
+	internal/cipher/enroll
 	internal/cipher/sessionlist
 	internal/cipher/sessionpath
 	internal/cipher/api
 	internal/cipher/oauth
+	internal/cipher/oauthstore
 	internal/cipher/proxy
 	internal/cipher/store/serviceends
 	internal/cipherclient
