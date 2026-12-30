@@ -122,7 +122,6 @@ export interface HeadPlaces {
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
   readonly kind?: {
-    readonly compact: boolean;
     readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
     readonly kind: InboxThreadType;
   };
@@ -133,7 +132,8 @@ export interface HeadPlaces {
 }
 
 export interface DrawnHead {
-  readonly controlsRef?: (element: HTMLSpanElement | null) => void;
+  readonly compactKind: boolean;
+  readonly controlsRef: (element: HTMLSpanElement | null) => void;
   readonly head: HeadPlaces;
   readonly onRefusalHost: (host: HTMLSpanElement | null) => void;
   readonly refusalHost: HTMLSpanElement | null;
@@ -157,7 +157,7 @@ function KindLabel({
   compact,
   compactInTightHead,
   kind,
-}: NonNullable<HeadPlaces["kind"]>): ReactNode {
+}: NonNullable<HeadPlaces["kind"]> & { compact: boolean }): ReactNode {
   const page = usePageWords();
   const tooltips = useTooltips();
   return (
@@ -522,12 +522,22 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   );
 }
 
-export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
-  const { head } = drawn;
+export function HeadKindPlace({
+  drawn,
+  inPane = false,
+}: {
+  drawn: DrawnHead;
+  inPane?: boolean;
+}): ReactNode {
+  const { compactKind, head } = drawn;
   if (head.kind === undefined) return null;
   return (
     <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
-      <KindLabel {...head.kind} />
+      <KindLabel
+        compact={compactKind}
+        compactInTightHead={inPane ? undefined : head.kind.compactInTightHead}
+        kind={head.kind.kind}
+      />
     </span>
   );
 }

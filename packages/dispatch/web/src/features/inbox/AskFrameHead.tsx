@@ -1,6 +1,5 @@
-import { kindTakesCompact, wordsWidth } from "@legion/design/compositions";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
@@ -144,17 +143,6 @@ export function askHeadActs({
   };
 }
 
-function issueTitleRoom(issue: Element, title: string): number | undefined {
-  const drawn = issue.querySelector("[data-card-issue-title]");
-  const words = drawn === null ? undefined : wordsWidth(drawn, title);
-  if (words === undefined) return undefined;
-  const gap = Number.parseFloat(getComputedStyle(issue).columnGap) || 0;
-  return [...issue.children].reduce((room, child) => {
-    const { width } = child.getBoundingClientRect();
-    return child.contains(drawn) || width === 0 ? room : room + width + gap;
-  }, words);
-}
-
 export function AskFrameHead({
   ask,
   head,
@@ -169,9 +157,6 @@ export function AskFrameHead({
   snoozeState: AskSnoozeState;
 }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
-  const frame = useRef<HTMLDivElement>(null);
-  const [controls, setControls] = useState<HTMLSpanElement | null>(null);
-  const [compactKind, setCompactKind] = useState(false);
   const issueKey = head.issue?.key ?? ask.issue_key ?? ask.issue?.key ?? null;
   const documentOwner = ask.document ?? owner;
   const projectDocument = useQuery(
@@ -201,99 +186,8 @@ export function AskFrameHead({
   const { version, word } = askSettledState(ask);
   const actions = head.actions;
   const { assign, more, snooze } = askHeadActs({ actions, ask, issueKey, label, snoozeState });
-  const snoozedUntil = snooze?.kind === "ready" ? snooze.until : null;
   const within = useWithinIssue(issueKey ?? undefined);
   const showIssue = !inReadingView && !within && (issueKey !== null || documentOwner !== undefined);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it draws, removes or rewords a part of the head, and the effect reads the parts' widths from the head as that commit left it
-  useLayoutEffect(() => {
-    const headElement = frame.current;
-    const line = controls;
-    if (headElement === null || line === null) return;
-    const measure = () => {
-      if (headElement.clientWidth === 0) return;
-      const style = getComputedStyle(headElement);
-      const width =
-        headElement.clientWidth -
-        (Number.parseFloat(style.paddingLeft) || 0) -
-        (Number.parseFloat(style.paddingRight) || 0);
-      const kindElement = headElement.querySelector("[data-ask-kind]");
-      const issueElement = headElement.querySelector("[data-ask-head-issue]");
-      const issueBox = issueElement?.getBoundingClientRect();
-      const lineBox = line.getBoundingClientRect();
-      const sameLine =
-        issueBox !== undefined && issueBox.top < lineBox.bottom && lineBox.top < issueBox.bottom;
-      const parts = [...line.children].filter((child) => child.getBoundingClientRect().width > 0);
-      const gap = Number.parseFloat(getComputedStyle(line).columnGap) || 0;
-      const base =
-        parts.reduce((width, child) => width + child.getBoundingClientRect().width, 0) +
-        Math.max(0, parts.length - 1) * gap;
-      const key = issueElement?.querySelector("[data-ask-issue-key]") ?? undefined;
-      if (kind === "approval" || key !== undefined || !showIssue) {
-        const wordElement = kindElement?.querySelector("[data-ask-kind-word]");
-        const glyph = kindElement?.querySelector("[data-ask-glyph]");
-        if (
-          kindElement !== null &&
-          kindElement !== undefined &&
-          wordElement !== null &&
-          wordElement !== undefined &&
-          glyph !== null &&
-          glyph !== undefined
-        ) {
-          const range = document.createRange();
-          range.selectNodeContents(wordElement);
-          setCompactKind(
-            kindTakesCompact({
-              controls: base,
-              headGap: Number.parseFloat(style.columnGap) || 0,
-              key: key?.getBoundingClientRect().width,
-              kind:
-                glyph.getBoundingClientRect().width +
-                (Number.parseFloat(getComputedStyle(kindElement).columnGap) || 0) +
-                range.getBoundingClientRect().width,
-              outer: headElement.clientWidth,
-              sameLine,
-              showIssue,
-              title:
-                issueElement === null || issueTitle === undefined
-                  ? undefined
-                  : issueTitleRoom(issueElement, issueTitle),
-              width,
-            })
-          );
-        }
-      } else setCompactKind(false);
-    };
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    observer?.observe(headElement);
-    observer?.observe(line);
-    for (const part of line.children) observer?.observe(part);
-    for (const part of headElement.querySelectorAll("[data-ask-head-issue] > *"))
-      observer?.observe(part);
-    document.fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      observer?.disconnect();
-      document.fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [
-    actions?.snoozes,
-    assign !== undefined,
-    controls,
-    head.replied?.agentName,
-    inReadingView,
-    issueStatus,
-    issueKey,
-    issueTitle,
-    kind,
-    priority?.from,
-    priority?.level,
-    showIssue,
-    snoozedUntil,
-    state,
-    word,
-  ]);
 
   const issuePlace: HeadIssue | undefined = !showIssue
     ? undefined
@@ -321,9 +215,7 @@ export function AskFrameHead({
   return (
     <>
       <CardHead
-        controlsRef={setControls}
         copy={reference === undefined ? undefined : buildDispatchReference(reference)}
-        frame={frame}
         head={{
           actions: {
             assign,
@@ -341,7 +233,6 @@ export function AskFrameHead({
           flow: "wrap",
           issue: issuePlace,
           kind: {
-            compact: compactKind,
             compactInTightHead: showIssue
               ? undefined
               : actions?.dismissThread === undefined

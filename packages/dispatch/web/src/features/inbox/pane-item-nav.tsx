@@ -89,7 +89,7 @@ export function PaneItemHead({
           ref={frame}
         >
           {drawn.head.issue === undefined ? <span /> : <HeadIssuePlace drawn={drawn} />}
-          <HeadKindPlace drawn={drawn} />
+          <HeadKindPlace drawn={drawn} inPane />
           <HeadRefusalPlace drawn={drawn} />
         </div>
       </div>
