@@ -493,18 +493,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.HeldEntries",
-    "Helper": "KeyValue.ReadStreamState",
-    "Calls": 1,
-    "RecoversIn": "HeldEntries' caller; returns the failed stream read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "KeyValue.NewestFromLeader",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -514,6 +502,18 @@
     "Holds": "none",
     "Test": "internal/bus.TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "KeyValue.ReadLeadersState",
+    "Helper": "KeyValue.ReadStreamState",
+    "Calls": 1,
+    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh, PrivateProjects.Sync or Writer.ReadMarks; returns the failed stream read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
+    "Source": "INFRA-7328"
   },
   {
     "Package": "internal/bus",
@@ -541,10 +541,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "RequestConfirmedOnConn",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -553,10 +553,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
