@@ -214,6 +214,7 @@ local -a order=(shape headroom-1.2 memory prewarm-stop prewarm-restart prewarm-r
 [ -x "$long_loadgen" ] || fail "this part runs the real loadgen: name its binary in CLUSTER_TEST_LOADGEN"
 agents_load 22890 >"$load" && agents_load 27468 >"$step_load" || fail "the loads by agents could not be made from the fixture"
 swap_setup
+webhook_rates_setup
 jq --slurpfile full "$here/../testdata/mix/copy.json" '$full[0] + .' "$reuse" >"$reuse.full" && mv -- "$reuse.full" "$reuse"
 jq --slurpfile copy "$reuse" '.public_projects += [$copy[0].project_spans[].project]' "$public_projects" >"$public"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-agents-order FAKE_REAL_PLAN=$long_loadgen
@@ -227,7 +228,7 @@ done
 FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --delete-after "$da" \
   --share 0.1 --schedule "$replay_schedule_file" --schedule-start-minute 39 \
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merges-per-day 1450 \
-  --merge-window-no-record "the test's merge window worker has no record of the day" \
+  --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-rates "$wrates" \
   --headroom 1.2 --headroom-mix "1.2=$step_load" --headroom-duration 1m --connection-memory-split \
   --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
@@ -242,6 +243,14 @@ for step in "${order[@]}"; do
   [ "$step" != headroom-1.2 ] || want=" -mix /work/steps/$step/${step_load##*/} * -rate-multiple 12 -session-multiple 12 "
   # shellcheck disable=SC2053 # the pattern
   [[ $start == *$want* && $start == *" -share 0.1 "* ]] || fail "the step $step does not send its own load at its multiple and the run's share: $start"
+  want=10 && [ "$step" != headroom-1.2 ] || want=12
+  grep -qE "^webhooks-$step .* -rates /work/steps/$step/webhook-rates.json .* -rate-multiple $want -share 0.1 -out /work/steps/$step/webhooks.json$" "$fake/runner-starts" ||
+    fail "the step $step sends no webhook of the day at its own multiple and the run's share: $(grep '^webhooks-' "$fake/runner-starts")"
+  grep -qE "^ci-records-$step .* -out /work/steps/$step/ci-records.json$" "$fake/runner-starts" ||
+    fail "the step $step does not read how late the CI record watch is: $(grep '^ci-records-' "$fake/runner-starts")"
+  want=webhooks-${step#prewarm-}.json && [ "$step" != shape ] || want=webhooks.json
+  [ "$step" = memory ] || grep -qE "^$step [^ ]+ (.* )?${want//./\\.}( |$)" "$fake/job-files-runs" ||
+    fail "the step $step does not ship its sender's record as $want, a name of its own: $(cat "$fake/job-files-runs")"
   want=" -merges-per-day 1450 " && [ "$step" != headroom-1.2 ] || want=" -merges-per-day 1740 "
   [[ $start == *"$want"* ]] || fail "the step $step does not publish the hour's merges, 1.2 times them in the step at 1.2: $start"
   if [ "$step" = shape ]; then

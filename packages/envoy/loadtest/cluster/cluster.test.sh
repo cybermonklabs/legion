@@ -5690,7 +5690,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
     DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200
-    RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= ENVOY_SERVICE=dispatch-listener)
+    RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= LISTENER_CPU=1 LISTENER_MEMORY=3Gi ENVOY_SERVICE=dispatch-listener)
   mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
@@ -6742,15 +6742,19 @@ grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-size
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --runner-memory 32Gi --runner-compute-class dispatch-scratch-db \
+  --listener-cpu 7 --listener-memory 13Gi
 ((RC == 0)) || fail "up with a sized runner exited $RC: $(cat "$tmp/out")"
 { [ "$(grep -cxE ' +cpu: "16"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 32Gi' "$fake/created.yaml")" = 2 ] &&
   grep -qxE ' +cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/created.yaml"; } ||
   fail "the sized runner is not 16 CPU and 32Gi on dispatch-scratch-db: $(grep -nE ' (cpu|memory):|compute-class' "$fake/created.yaml")"
+{ [ "$(grep -cxE ' +cpu: "7"' "$fake/applied.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 13Gi' "$fake/applied.yaml")" = 2 ]; } ||
+  fail "the one listener pod does not request and limit 7 CPU and 13Gi: $(grep -nE ' (cpu|memory):' "$fake/applied.yaml")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the sized runner's run exited $RC: $(cat "$tmp/out")"
 for arg in "--runner-cpu 0|--runner-cpu '0' is not a whole number of CPUs" "--runner-memory 32|--runner-memory '32' is not a whole number of Gi" \
-  "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name"; do
+  "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name" \
+  "--listener-cpu 0|--listener-cpu '0' is not a whole number of CPUs" "--listener-memory 13|--listener-memory '13' is not a whole number of Gi"; do
   reset_fake
   # shellcheck disable=SC2086 # the flag and its value
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" ${arg%%|*}
@@ -9905,7 +9909,7 @@ pass "the sampler streams every Dispatch pod of every Deployment, the worker's a
 part_layout_json() {
 
 replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi \
-  --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi
+  --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi --listener-cpu 6 --listener-memory 12Gi
 split_pods
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
 FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
@@ -9913,10 +9917,11 @@ FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" l
 jq -e '. == {layout: "split",
   deployments: [{name: "dispatch", roles: ["api", "rooms"], replicas: 2, cpu: "8", memory: "16Gi", pools: {DISPATCH_POOL_SIZE_SHARED: "48"}},
     {name: "dispatch-worker", roles: ["worker"], replicas: 1, cpu: "4", memory: "8Gi", pools: {}}],
+  listener: {cpu: "6", memory: "12Gi"},
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}],
   version_pass: {flag: null, value: null, set: false, why: "neither --production-env nor --dispatch-env gives DISPATCH_VERSION_PASS, so the servers run the default of their build"}}' "$run_dir/steps/lj/layout.json" >/dev/null ||
-  fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
+  fail "layout.json does not give the layout, each Deployment, the listener's size and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
   fail "the run's cgroup samples did not reach the runner's step directory"
@@ -12000,10 +12005,15 @@ search_index_records() {
   done
 }
 
+webhook_rates_setup() {
+  wrates=$tmp/shape-webhook-rates.json
+  printf '{"source": "a test", %s, "deliveries": [{"event": "push"}]}\n' "$mix_day" >"$wrates"
+}
+
 shape_setup() {
   part=shape1 prep=${cloudsql_prefix}prep1-a1b2c3 reuse=$tmp/shape-copy.json reuse_nosnap=$tmp/shape-copy-nosnap.json
   inst=$(scratch_full "$part")
-  hot=$tmp/hot-set.txt rels=$tmp/prewarm-relations.txt nprofile=$tmp/shape-neighbour-profile.json wrates=$tmp/shape-webhook-rates.json
+  hot=$tmp/hot-set.txt rels=$tmp/prewarm-relations.txt nprofile=$tmp/shape-neighbour-profile.json
   printf '{"schema": 1, "groups": [{"name": "broker"}, {"name": "daemons"}]}\n' >"$nprofile"
   da=$(delete_after 6)
   jq -n --arg s "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" --arg b "$(date -u -d '-50 min' +%Y-%m-%dT%H:%M:%SZ)" --arg r "$(date -u -d '-10 min' +%Y-%m-%dT%H:%M:%S.250Z)" \
@@ -12012,7 +12022,7 @@ shape_setup() {
   jq 'del(.source)' "$reuse" >"$reuse_nosnap"
   printf '# the search family'"'"'s relations\nembeddings\nissues\n' >"$hot"
   printf 'embeddings\nembeddings_embedding_hnsw_idx\n' >"$rels"
-  printf '{"source": "a test", %s, "deliveries": [{"event": "push"}]}\n' "$mix_day" >"$wrates"
+  webhook_rates_setup
   graph_kinds=$tmp/graph-kinds.json
   printf '{"bounds":{"issue":{"key":"issue","column":"embedding_prefix","predicate":"kind = '"'"'issue'"'"'","bound":5100,"large_when":">="}}}\n' >"$graph_kinds"
   bounds=(--graph-bound 'ask_part>10000' --graph-bound 'comment_block>10000' --graph-bound 'document_block>10000'
@@ -12032,13 +12042,18 @@ shape_setup() {
 
 part_shape_refusals() {
 
-local bad flags
+local bad flags shape_fake
+shape_fake="--github-fake sample --github-fake-image ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape
 search_index_records "$prep"
 for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--prewarm 'restart,bogus' is not" \
-  "--webhook-rates $wrates|--webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file" \
+  "$shape_fake|shape: a run with --github-fake that stands for production's load (tenfold of production's data, a shape run, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY" \
+  "$shape_fake --webhook-rates $wrates --webhook-no-record none|shape: --webhook-rates and --webhook-no-record were both given" \
+  "--webhook-rates $wrates|shape: --webhook-rates is for the deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and the run names no --github-fake" \
+  "$shape_fake --webhook-no-record none --ci-lane serve|shape: --ci-lane and --ci-backfill-commit switch the copy's CI lane in its Postgres pod" \
+  "$shape_fake --webhook-no-record none --ci-backfill-commit $commit_ok|shape: --ci-lane and --ci-backfill-commit switch the copy's CI lane in its Postgres pod" \
   "--prewarm cold --prewarm-duration 1m --prewarm-at 30s|--prewarm 'cold' is not a list of restart, stop, restart:NAME=VALUE" \
   "--prewarm warm --prewarm-duration 1m --prewarm-at 30s|--prewarm 'warm' is not a list of restart, stop, restart:NAME=VALUE" \
   "--prewarm restart,restart --prewarm-duration 1m --prewarm-at 30s|--prewarm 'restart,restart' is not a list" \
@@ -12080,7 +12095,6 @@ for bad in "--prewarm restart,bogus --prewarm-duration 1m --prewarm-at 30s|--pre
   "--prewarm restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60-size 3m|--prewarm-past-60-size belongs to --prewarm-past-60" \
   "--prewarm-past-60 restart|--prewarm-past-60 belongs to --prewarm" \
   "--prewarm restart,restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m --prewarm-scope-bytes 1|--prewarm 'restart,restart' is not a list" \
-  "--prewarm restart --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m --prewarm-scope-bytes 1 --webhook-rates $wrates|give --prewarm-past-60 no --webhook-rates" \
   "--prepare-record $tmp/prepare-failed.json|the copy $prep's prepare.json ($tmp/prepare-failed.json) breaks the search index rule: the search index build failed: time=2026-12-22T09:01:40Z" \
   "--prepare-record $tmp/prepare-foreign.json|breaks the search index rule: search_items_search is CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off), which does not end with USING gin (project_key, kind, search) WITH (fastupdate=off)" \
   "--prepare-record $tmp/prepare-next.json|breaks the search index rule: search_items_search_next is left" \
@@ -12141,7 +12155,7 @@ run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@
 { ((RC != 0)) && grep -qF -- "PART 'Bad_Part' is not" "$tmp/out"; } || fail "shape took a PART that is no part of an instance's name: $(cat "$tmp/out")"
 no_create || fail "a refused shape created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused shape ran the tool: $(cat "$fake/scratch-sql-calls")"
-pass "shape refuses a warm-up under 30 minutes, no --graph-bound or one of another form, --headroom and --prewarm on a second or control-delay run, a control-delay run with no --fault-delay, --neighbour-conns of 0 or on an alone run, --prewarm cold, --prewarm-relations, a malformed or repeated --dispatch-env, --graph-start-bound, --variant-sql, a malformed --headroom, both or neither of --neighbour-profile and --drop-neighbours, and a --prewarm-past-60 that names no step, lacks its size or scope bytes, has a size under --prewarm-duration or comes with --webhook-rates, and its flags without it; the pause flags and a --hub-claim-bytes that is no whole number above 0 are refused too, and by name a copy whose --prepare-record breaks the search index rule (its build failed, its search_items_search not the head's definition, search_items_search_next or search_items_search_old left), and --search-index-fix with no --prepare-record, each before the tool runs or anything is created"
+pass "shape refuses a warm-up under 30 minutes, no --graph-bound or one of another form, --headroom and --prewarm on a second or control-delay run, a control-delay run with no --fault-delay, --neighbour-conns of 0 or on an alone run, --prewarm cold, --prewarm-relations, a malformed or repeated --dispatch-env, --graph-start-bound, --variant-sql, a malformed --headroom, both or neither of --neighbour-profile and --drop-neighbours, and a --prewarm-past-60 that names no step, lacks its size or scope bytes, or has a size under --prewarm-duration, and its flags without it; a run with the GitHub fake and neither or both of --webhook-rates and --webhook-no-record, --webhook-rates without that fake, and --ci-lane and --ci-backfill-commit; the pause flags and a --hub-claim-bytes that is no whole number above 0 are refused too, and by name a copy whose --prepare-record breaks the search index rule (its build failed, its search_items_search not the head's definition, search_items_search_next or search_items_search_old left), and --search-index-fix with no --prepare-record, each before the tool runs or anything is created"
 }
 
 shape_prewarm_run() {
@@ -12162,7 +12176,7 @@ shape_prewarm_run() {
 }
 
 shape_prewarm_own() {
-  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
+  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|webhooks|ci-records)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
@@ -12195,7 +12209,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane webhooks ci-records'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -12223,7 +12237,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane webhooks ci-records'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
@@ -12692,7 +12706,8 @@ local fake_image
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
-  --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
+  --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450 \
+  --webhook-no-record "the test's day holds no delivery"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
 runner.yaml 172800
