@@ -15,16 +15,15 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
-import {
-  interleavedWriter,
-  type KeptClass,
-  keptClasses,
-  keptTableClasses,
-  snapshotDifference,
-  snapshotRowCount,
-} from "./harness-postgres";
+import { interleavedWriter, snapshotDifference, snapshotRowCount } from "./harness-postgres";
 import { sql } from "./psql";
-import { type BlockSeed, blockKey, keptTables, restoreBlock, snapshotSetQuery } from "./reset";
+import {
+  type BlockSeed,
+  blockKey,
+  readSnapshotClasses,
+  rebuiltTables,
+  restoreBlock,
+} from "./reset";
 import { expect, test } from "./test";
 
 test.describe.configure({ mode: "serial" });
@@ -47,6 +46,7 @@ function stateSeed(at: number): BlockSeed<{
   readonly issue: string;
   readonly other: string;
   readonly status: string;
+  readonly unappended: string;
 }> {
   return {
     name: "block-state spec",
@@ -78,11 +78,16 @@ function stateSeed(at: number): BlockSeed<{
         { status: "in_progress" },
         { idempotencyKey: STATUS_KEY }
       );
+      // An issue with no event, as a seed that writes issues by SQL leaves one: the restore puts it
+      // back with its row of issues_never_appended, which the triggers on issues write.
+      const unappended = await createIssue({ project: PROJECT, title: "Never appended" });
+      await sql(`UPDATE issues SET last_seq = 0 WHERE key = '${unappended.key}'`);
       return {
         ask: asked.ask.id,
         issue: issue.key,
         other: other.key,
         status: JSON.stringify(status),
+        unappended: unappended.key,
       };
     },
   };
@@ -119,34 +124,36 @@ async function newestEvent(key: string): Promise<{ id: number; feed: string }> {
   return { feed: JSON.stringify(events), id: Math.max(...ids) };
 }
 
+async function rebuiltRows(): Promise<{ folds: string; neverAppended: string }> {
+  return {
+    folds: await sql(
+      `SELECT count(*) FROM issues i FULL JOIN issue_folds f USING (key)
+         WHERE i.key IS NULL OR f.key IS NULL OR f.project_key <> i.project_key
+           OR f.key_folded <> issue_fold(i.key) OR f.title_folded <> issue_fold(i.title)`
+    ),
+    neverAppended: await sql(
+      `SELECT coalesce(string_agg(coalesce(i.key, '-') || '/' || coalesce(n.key, '-'), ' '), '')
+         FROM (SELECT key FROM issues WHERE last_seq = 0) i FULL JOIN issues_never_appended n USING (key)`
+    ),
+  };
+}
+
 test("the first row seeds the block, and the kept tables' classes are the catalog's", async ({
   blockState,
 }) => {
-  const { ask, issue, other } = await blockState(stateSeed(1));
+  const { ask, issue, other, unappended } = await blockState(stateSeed(1));
   const { schema } = blockKey(stateSeed(1));
 
-  const reading = await keptTableClasses(snapshotSetQuery());
-  const faults: string[] = [];
-  for (const table of keptTables) {
-    const declared = keptClasses[table];
-    const writers = reading.written.get(table);
-    const ordinary = writers?.enabled.includes("O") ?? false;
-    const firing = /[AR]/u.test(writers?.enabled ?? "");
-    const read: KeptClass = ordinary ? "restored" : firing ? "fires" : "server";
-    if (declared === undefined) faults.push(`${table} has no class (catalog: ${read})`);
-    else if (declared !== read) {
-      faults.push(`${table} is declared ${declared}, the catalog's is ${read} (${writers?.by})`);
-    }
-    if (ordinary && firing) {
-      faults.push(`${table} is written by ordinary and by always triggers (${writers?.by})`);
-    }
+  const classes = await readSnapshotClasses();
+  expect(
+    classes.faults,
+    `the catalog's reading of the snapshot set:\n${classes.lines.join("\n")}`
+  ).toEqual([]);
+  for (const table of rebuiltTables) {
+    await expect(snapshotRowCount(schema, table), `the snapshot holds ${table}`).rejects.toThrow(
+      "holds no table"
+    );
   }
-  for (const [table, writers] of reading.written) {
-    if (reading.members.has(table) && /[AR]/u.test(writers.enabled)) {
-      faults.push(`${table}, a table of the snapshot set, is written by ${writers.by}`);
-    }
-  }
-  expect(faults, "the kept tables' classes differ from the catalog's").toEqual([]);
 
   const thin: string[] = [];
   for (const [table, least] of [
@@ -154,12 +161,16 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
     ["comments", 2],
     ["user_threads", 1],
     ["request_key_steps", 1],
-    ["issues", 2],
+    ["issues", 3],
   ] as const) {
     const rows = await snapshotRowCount(schema, table);
     if (rows < least) thin.push(`${table} holds ${rows} rows, fewer than ${least}`);
   }
   expect(thin, "the snapshot holds too few rows for the restore's cases").toEqual([]);
+  expect(await rebuiltRows(), "issue_folds or issues_never_appended differ from issues").toEqual({
+    folds: "0",
+    neverAppended: `${unappended}/${unappended}`,
+  });
 
   first.ask = JSON.stringify(await getAsk(ask));
   first.replies = await bobReplies();
@@ -196,9 +207,13 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
 test("the next row reads the seed as the snapshot holds it, with the server's kept answers forgotten", async ({
   blockState,
 }) => {
-  const { ask, issue, other, status } = await blockState(stateSeed(1));
+  const { ask, issue, other, status, unappended } = await blockState(stateSeed(1));
 
   expect((await getIssue(issue)).title).toBe(SEEDED_TITLE);
+  expect(
+    await rebuiltRows(),
+    "the restore left issue_folds or issues_never_appended other than its issues"
+  ).toEqual({ folds: "0", neverAppended: `${unappended}/${unappended}` });
   await expect(getIssue(first.created ?? "")).rejects.toThrow(/404|not found/iu);
 
   expect(await coverage(), "the coverage counts still hold the first row's issue").toEqual(

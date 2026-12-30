@@ -11,7 +11,9 @@ import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
 import {
   dropSnapshots,
-  restoredKeptTables,
+  type KeptClass,
+  readSnapshotCatalog,
+  restoreNotices,
   restoreStatements,
   snapshotBlock,
 } from "./harness-postgres";
@@ -276,10 +278,7 @@ function recordedTables(names: readonly string[]): string {
 
 function truncated(): string {
   return `WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(${recordedTables(tables)} || ARRAY(
-            SELECT to_regclass(present.table_name)
-              FROM unnest(ARRAY[${tablesIfPresent.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
-              WHERE to_regclass(present.table_name) IS NOT NULL))
+          SELECT unnest(${recordedTables(tables)} || ${presentTables(tablesIfPresent)})
           UNION
           SELECT c.conrelid::regclass
             FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
@@ -340,121 +339,392 @@ const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
 const keptWorkflowStepOrder =
   "the projection of step runs and their counts: the reset deletes the workflow nodes and tuples, and their triggers empty the projection. Deleting it in that same statement would interfere with those triggers";
-const kept: Readonly<Record<string, string>> = {
-  dashboard_builds: keptBuildAssets,
-  dashboard_assets: keptBuildAssets,
-  dashboard_build_assets: keptBuildAssets,
-  server_processes:
-    "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
-  server_process_excerpts_owed_by_document:
-    "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
-  server_process_keyword_spec_vectors:
-    "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
-  server_process_rank_lock_order:
-    "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
-  server_process_mergeable_barriers:
-    "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
-  server_process_version_forms:
-    "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
-  server_build_announcements:
-    "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
-  owner_lock_legacy_mark:
-    "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
-  duty_holds:
-    "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
-  duty_lease_generations:
-    "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
-  duty_passes:
-    "the period each leased loop of a live process last served, keyed by no row a scenario writes",
-  ci_reconcile_passes:
-    "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
-  ci_event_positions:
-    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
-  ci_event_projections:
-    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
-  embedder_active: "a live process's embedder, keyed by no row a scenario writes",
-  embeddings_rate_limit:
-    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  search_items_bm25_terms_fill: keptFillRecord,
-  workflow_step_order: keptWorkflowStepOrder,
-  workflow_step_groups: keptWorkflowStepOrder,
-  workflow_step_counts: keptWorkflowStepOrder,
-  workflow_step_fill:
-    "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
-  search_builtin_ranking:
-    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
-  meaning_vectors_fill:
-    "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  session_projects_filled: "marks a fill done",
-  text_tree_rebuild: "records the hourly display-tree fill of each version",
-  text_tree_builds:
-    "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
-  schema_migrations: "the schema's own rows: boot applies every version it does not hold",
-  release_pass_receipts:
-    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
-  search_coverage_counts: keptCoverageCounts,
-  search_coverage_deltas: keptCoverageCounts,
-  search_word_counts: keptWordCounts,
-  search_word_projects: keptWordCounts,
-  text_trees:
-    "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
-  comment_watermarks:
-    "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
-  comment_list_marks:
-    "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
-  backlink_counts: keptAskCounts,
-  backlink_marks: keptAskCounts,
-  backlink_pending: keptAskCounts,
-  backlink_count_epochs:
-    "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
-  question_document_revisions: keptQuestionRevisions,
-  question_owner_revisions: keptQuestionRevisions,
-  question_project_revisions: keptQuestionRevisions,
-  question_version_revisions:
-    "a document version's kept markdown stamp (migration 20261203165018_question_map_revisions), which rises with each write of the version and keeps rising from where it stood when the version's number is written again after its delete, since no row is deleted but by a fold. The server's process-wide parsed-blocks cache keeps each version it parsed beside its stamp and answers that version from the cache at an equal stamp (internal/dispatch/refs/question_blocks_cache.go), and it outlives the reset: emptied, a version written again would count up from 0 to the stamp the cache holds for the blocks of the version deleted",
-  outbox_kept_expiry_cursor:
-    "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
-  block_index_event_cursors:
-    "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
-  word_records_cursor:
-    "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
+/**
+ * A table the reset keeps, why, and what a block's restore does with it (e2e/harness-postgres.ts,
+ * restoreStatements), which follows from the triggers that write it:
+ * - `restored`: an ordinary trigger of a table the restore puts back writes it. The restore runs
+ *   under session_replication_role = replica, where no ordinary trigger fires, so the snapshot
+ *   holds this table too and the restore puts it back with the rest.
+ * - `fires`: only ENABLE ALWAYS (or REPLICA) triggers write it, and they fire under the restore's
+ *   role too, so the restore's own deletes and loads keep it as the reset's do.
+ * - `server`: no trigger of a table the restore puts back writes it: the server or a migration
+ *   writes it, never a scenario, and the restore leaves it as it stands.
+ * block-state.e2e.ts's first row reads each class from the catalog of the migrated schema
+ * (snapshotCatalogFaults, below) and fails on one that differs.
+ */
+interface Kept {
+  readonly class: KeptClass;
+  readonly reason: string;
+}
+
+const kept: Readonly<Record<string, Kept>> = {
+  dashboard_builds: { class: "server", reason: keptBuildAssets },
+  dashboard_assets: { class: "server", reason: keptBuildAssets },
+  dashboard_build_assets: { class: "server", reason: keptBuildAssets },
+  server_processes: {
+    class: "server",
+    reason:
+      "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  },
+  server_process_excerpts_owed_by_document: {
+    class: "server",
+    reason:
+      "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  },
+  server_process_keyword_spec_vectors: {
+    class: "server",
+    reason:
+      "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  },
+  server_process_rank_lock_order: {
+    class: "server",
+    reason:
+      "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+  },
+  server_process_mergeable_barriers: {
+    class: "server",
+    reason:
+      "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+  },
+  server_process_version_forms: {
+    class: "server",
+    reason:
+      "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+  },
+  server_build_announcements: {
+    class: "server",
+    reason:
+      "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
+  },
+  owner_lock_legacy_mark: {
+    class: "server",
+    reason:
+      "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
+  },
+  duty_holds: {
+    class: "server",
+    reason:
+      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+  },
+  duty_lease_generations: {
+    class: "server",
+    reason:
+      "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
+  },
+  duty_passes: {
+    class: "server",
+    reason:
+      "the period each leased loop of a live process last served, keyed by no row a scenario writes",
+  },
+  ci_reconcile_passes: {
+    class: "server",
+    reason:
+      "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
+  },
+  ci_event_positions: {
+    class: "server",
+    reason:
+      "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  },
+  ci_event_projections: {
+    class: "server",
+    reason:
+      "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
+  },
+  embedder_active: {
+    class: "server",
+    reason: "a live process's embedder, keyed by no row a scenario writes",
+  },
+  embeddings_rate_limit: {
+    class: "server",
+    reason:
+      "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
+  },
+  search_items_bm25_terms_fill: { class: "server", reason: keptFillRecord },
+  workflow_step_order: { class: "fires", reason: keptWorkflowStepOrder },
+  workflow_step_groups: { class: "server", reason: keptWorkflowStepOrder },
+  workflow_step_counts: { class: "server", reason: keptWorkflowStepOrder },
+  workflow_step_fill: {
+    class: "server",
+    reason:
+      "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+  },
+  search_builtin_ranking: {
+    class: "server",
+    reason:
+      "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
+  },
+  meaning_vectors_fill: {
+    class: "server",
+    reason:
+      "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
+  },
+  session_projects_filled: { class: "server", reason: "marks a fill done" },
+  text_tree_rebuild: {
+    class: "server",
+    reason: "records the hourly display-tree fill of each version",
+  },
+  text_tree_builds: {
+    class: "server",
+    reason:
+      "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
+  },
+  schema_migrations: {
+    class: "server",
+    reason: "the schema's own rows: boot applies every version it does not hold",
+  },
+  release_pass_receipts: {
+    class: "server",
+    reason:
+      "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
+  },
+  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
+  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
+  search_word_counts: { class: "restored", reason: keptWordCounts },
+  search_word_projects: { class: "restored", reason: keptWordCounts },
+  text_trees: {
+    class: "server",
+    reason:
+      "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
+  },
+  comment_watermarks: {
+    class: "fires",
+    reason:
+      "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
+  },
+  comment_list_marks: {
+    class: "fires",
+    reason:
+      "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
+  },
+  backlink_counts: { class: "server", reason: keptAskCounts },
+  backlink_marks: { class: "fires", reason: keptAskCounts },
+  backlink_pending: { class: "fires", reason: keptAskCounts },
+  backlink_count_epochs: {
+    class: "server",
+    reason:
+      "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
+  },
+  question_document_revisions: { class: "restored", reason: keptQuestionRevisions },
+  question_owner_revisions: { class: "restored", reason: keptQuestionRevisions },
+  question_project_revisions: { class: "restored", reason: keptQuestionRevisions },
+  question_version_revisions: {
+    class: "restored",
+    reason:
+      "a document version's kept markdown stamp (migration 20261203165018_question_map_revisions), which rises with each write of the version and keeps rising from where it stood when the version's number is written again after its delete, since no row is deleted but by a fold. The server's process-wide parsed-blocks cache keeps each version it parsed beside its stamp and answers that version from the cache at an equal stamp (internal/dispatch/refs/question_blocks_cache.go), and it outlives the reset: emptied, a version written again would count up from 0 to the stamp the cache holds for the blocks of the version deleted",
+  },
+  outbox_kept_expiry_cursor: {
+    class: "server",
+    reason:
+      "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
+  },
+  block_index_event_cursors: {
+    class: "server",
+    reason:
+      "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
+  },
+  word_records_cursor: {
+    class: "server",
+    reason:
+      "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
+  },
   // kept for one release: one-source-ref-repair
-  refs_one_source_seed_cursor:
-    "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
-  qualified_need_legacy_instances:
-    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
-  qualified_need_activation:
-    "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+  refs_one_source_seed_cursor: {
+    class: "server",
+    reason: "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+  },
+  qualified_need_legacy_instances: {
+    class: "server",
+    reason:
+      "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+  },
+  qualified_need_activation: {
+    class: "server",
+    reason:
+      "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
+  },
 };
 
-const keptIfPresent: Readonly<Record<string, string>> = {
-  agent_activity_fill: keptFillOwed,
-  user_agent_unread_fill: keptFillOwed,
-  agent_sessions:
-    "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
-  key_fills:
-    "how far the key fill has come in each table (migration 20261229080201): without a table's row, triggers leave rows without keys for a fill that has already ended",
-  key_fill_control:
-    "the key fill's one row, its pause and pace, which its migration inserts (migration 20261229080302): without it the fill stops (store.ErrKeyFillsGone)",
-  session_history_complete:
-    "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
-  server_process_session_recording:
-    "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
-  row_security_switch:
-    "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
-  github_repository_identity_cursor:
-    "the repository identity resolver's one cursor row, which its migration inserts: without it every later page of names stops",
+const keptIfPresent: Readonly<Record<string, Kept>> = {
+  agent_activity_fill: { class: "server", reason: keptFillOwed },
+  user_agent_unread_fill: { class: "server", reason: keptFillOwed },
+  agent_sessions: {
+    class: "server",
+    reason:
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+  },
+  key_fills: {
+    class: "server",
+    reason:
+      "how far the key fill has come in each table (migration 20261229080201): without a table's row, triggers leave rows without keys for a fill that has already ended",
+  },
+  key_fill_control: {
+    class: "server",
+    reason:
+      "the key fill's one row, its pause and pace, which its migration inserts (migration 20261229080302): without it the fill stops (store.ErrKeyFillsGone)",
+  },
+  session_history_complete: {
+    class: "server",
+    reason:
+      "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
+  },
+  server_process_session_recording: {
+    class: "server",
+    reason:
+      "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  },
+  row_security_switch: {
+    class: "server",
+    reason:
+      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
+  },
+  github_repository_identity_cursor: {
+    class: "server",
+    reason:
+      "the repository identity resolver's one cursor row, which its migration inserts: without it every later page of names stops",
+  },
 };
 
 export const keptTables: readonly string[] = Object.keys(kept);
 
-export function snapshotSetQuery(restored: readonly string[] = restoredKeptTables): string {
-  return `${truncated()}
-        SELECT rel, false AS row_locked, NULL::text AS scenario FROM truncated
+export const keptIfPresentTables: readonly string[] = Object.keys(keptIfPresent);
+
+export const keptClasses: Readonly<Record<string, KeptClass>> = Object.fromEntries(
+  [...Object.entries(kept), ...Object.entries(keptIfPresent)].map(([table, entry]) => [
+    table,
+    entry.class,
+  ])
+);
+
+export const restoredKeptTables: readonly string[] = keptTables.filter(
+  (table) => kept[table]?.class === "restored"
+);
+
+const restoredIfPresent = keptIfPresentTables.filter(
+  (table) => keptIfPresent[table]?.class === "restored"
+);
+
+// Tables of the reset's closure that the snapshot leaves out: ENABLE ALWAYS triggers on a table the
+// restore puts back write every row of each, under the restore's replica role too, so the
+// restore's own delete and load of that table rebuild it as the snapshot's rows say. A snapshot
+// copy of one would meet the rows those triggers wrote, as a duplicate key.
+const rebuiltByTriggers: Readonly<Record<string, string>> = {
+  issue_folds:
+    "each issue's key and title folded as q= reads them (migration 20261224090108_issue_folds), written by the ALWAYS triggers issue_folds_insert, _update, _delete and _truncate on issues",
+  issues_never_appended:
+    "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
+};
+
+export const rebuiltTables: readonly string[] = Object.keys(rebuiltByTriggers);
+
+function presentTables(names: readonly string[]): string {
+  return `ARRAY(
+            SELECT to_regclass(present.table_name)
+              FROM unnest(ARRAY[${names.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
+              WHERE to_regclass(present.table_name) IS NOT NULL)`;
+}
+
+export function snapshotSetQuery(): string {
+  return `${truncated()},
+      members(rel, row_locked, scenario) AS (
+        SELECT rel, false, NULL::text FROM truncated
         UNION SELECT unnest(${recordedTables(rewrites.map((entry) => entry.table))}), false, NULL
 ${storeDeletes.map((entry) => `        UNION SELECT ${sqlLiteral(entry.table)}::regclass, false, ${sqlLiteral(entry.scenario)}`).join("\n")}
         UNION SELECT unnest(${recordedTables(rowLocked)}), true, NULL
-        UNION SELECT unnest(${recordedTables(restored)}), false, NULL`;
+        UNION SELECT unnest(${recordedTables(restoredKeptTables)}), false, NULL
+        UNION SELECT unnest(${presentTables(restoredIfPresent)}), false, NULL)
+      SELECT rel, row_locked, scenario FROM members
+        WHERE rel <> ALL (${presentTables(rebuiltTables)})`;
+}
+
+/**
+ * The catalog's reading of the snapshot set, a line for each kept, kept-if-present and rebuilt
+ * table and each notice, and a fault for each way the lists above differ from it: a kept table
+ * whose declared class is not the one its writers give it, a table both ordinary and ALWAYS
+ * triggers write, a member of the set an ALWAYS or REPLICA trigger writes during the restore, a
+ * rebuilt table that is a member or that no ALWAYS trigger alone writes, and a notice
+ * restoreNotices (e2e/harness-postgres.ts) misses or holds with no trigger sending it.
+ */
+export async function readSnapshotClasses(): Promise<{
+  readonly lines: readonly string[];
+  readonly faults: readonly string[];
+}> {
+  const reading = await readSnapshotCatalog(snapshotSetQuery());
+  const present = new Set(
+    (await sql(`SELECT name::text FROM unnest(${presentTables(keptIfPresentTables)}) name`))
+      .split("\n")
+      .filter((name) => name !== "")
+  );
+  const lines: string[] = [];
+  const faults: string[] = [];
+  for (const [label, entries] of [
+    ["KEPT", kept],
+    ["KEPT-IF-PRESENT", keptIfPresent],
+  ] as const) {
+    for (const [table, entry] of Object.entries(entries)) {
+      if (label === "KEPT-IF-PRESENT" && !present.has(table)) {
+        lines.push(`${label} ${table}: absent from this schema, declared ${entry.class}`);
+        continue;
+      }
+      const writers = reading.written.get(table);
+      const enabled = writers?.enabled ?? "";
+      const read: KeptClass = enabled.includes("O")
+        ? "restored"
+        : /[AR]/u.test(enabled)
+          ? "fires"
+          : "server";
+      const by = writers?.by ?? "no trigger of the set writes it";
+      lines.push(`${label} ${table}: catalog ${read}, declared ${entry.class} (${by})`);
+      if (read !== entry.class) {
+        faults.push(`${table} is declared ${entry.class}, the catalog's class is ${read} (${by})`);
+      }
+      if (enabled.includes("O") && /[AR]/u.test(enabled)) {
+        faults.push(`${table} is written by ordinary and by ALWAYS or REPLICA triggers (${by})`);
+      }
+    }
+  }
+  for (const [table, writers] of reading.written) {
+    if (reading.members.has(table) && /[AR]/u.test(writers.enabled)) {
+      faults.push(
+        `MEMBER-WRITTEN ${table}, a table of the snapshot set, is written by ${writers.by}`
+      );
+    }
+  }
+  for (const table of rebuiltTables) {
+    const writers = reading.written.get(table);
+    lines.push(`REBUILT ${table}: ${writers?.by ?? "no trigger of the set writes it"}`);
+    if (reading.members.has(table)) faults.push(`${table} is rebuilt by triggers, yet a member`);
+    if (!writers?.enabled.includes("A")) {
+      faults.push(`${table} is rebuilt by triggers, yet no ALWAYS trigger of the set writes it`);
+    }
+    if (writers?.enabled.includes("O")) {
+      faults.push(
+        `${table} is rebuilt by triggers, yet an ordinary trigger writes it (${writers.by})`
+      );
+    }
+  }
+  const declared = new Set(restoreNotices.map((notice) => `${notice.channel} ${notice.payload}`));
+  const sent = new Set<string>();
+  for (const notice of reading.notices) {
+    if (notice.channel === undefined) {
+      faults.push(
+        `pg_notify(${notice.call}) names its channel by no string literal (${notice.by})`
+      );
+      continue;
+    }
+    const key = `${notice.channel} ${notice.payload}`;
+    sent.add(key);
+    lines.push(`NOTICE ${key} (${notice.by})`);
+    if (!declared.has(key)) {
+      faults.push(`restoreNotices misses pg_notify(${notice.call}), which ${notice.by} send`);
+    }
+  }
+  for (const key of declared) {
+    if (!sent.has(key)) {
+      faults.push(`restoreNotices holds ${key}, which no ordinary trigger of the set sends`);
+    }
+  }
+  return { faults, lines };
 }
 
 const slowStatementMs = 1000;

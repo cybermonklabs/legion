@@ -886,87 +886,89 @@ export function stackPostgres(options: {
 
 export type KeptClass = "restored" | "fires" | "server";
 
-export const keptClasses: Readonly<Record<string, KeptClass>> = {
-  access_events_scrubbed: "server",
-  backlink_count_epochs: "server",
-  backlink_counts: "server",
-  backlink_marks: "fires",
-  backlink_pending: "fires",
-  block_index_event_cursors: "server",
-  ci_reconcile_passes: "server",
-  ci_event_positions: "server",
-  ci_event_projections: "server",
-  comment_list_marks: "fires",
-  comment_watermarks: "fires",
-  dashboard_assets: "server",
-  dashboard_build_assets: "server",
-  dashboard_builds: "server",
-  document_search_backfill: "server",
-  duty_holds: "server",
-  duty_passes: "server",
-  embedder_active: "server",
-  embeddings_project_key_backfill: "server",
-  embeddings_rate_limit: "server",
-  issue_resolved_fill: "server",
-  issue_sessions_fill: "server",
-  meaning_vectors_fill: "server",
-  outbox_kept_expiry_cursor: "server",
-  owner_lock_legacy_mark: "server",
-  parent_status_fix: "server",
-  priority_members_fields_fill: "server",
-  priority_members_fill: "server",
-  priority_members_order_fill: "server",
-  question_document_revisions: "restored",
-  question_owner_revisions: "restored",
-  question_project_revisions: "restored",
-  question_version_revisions: "restored",
-  refs_one_source_seed_cursor: "server",
-  release_pass_receipts: "server",
-  schema_migrations: "server",
-  search_coverage_counts: "restored",
-  search_coverage_deltas: "restored",
-  search_coverage_filled: "server",
-  search_items_bm25_terms_fill: "server",
-  search_items_fill: "server",
-  server_build_announcements: "server",
-  server_process_excerpts_owed_by_document: "server",
-  server_process_keyword_spec_vectors: "server",
-  server_process_mergeable_barriers: "server",
-  server_process_rank_lock_order: "server",
-  server_process_version_forms: "server",
-  server_processes: "server",
-  session_projects_filled: "server",
-  session_titles_backfill: "server",
-  text_tree_builds: "server",
-  text_tree_rebuild: "server",
-  text_trees: "server",
-  word_records_cursor: "server",
-};
+/**
+ * A notice the restore sends at its end, as an ordinary trigger of a table it puts back would
+ * send it for the restore's own deletes and inserts. The restore runs under
+ * session_replication_role = replica, where no ordinary trigger fires, and a server learns of
+ * some writes only by such a notice: the delivery workers, for one, read delivery_settings again
+ * only when dispatch_delivery_settings arrives (internal/dispatch/delivery/settings_cache.go), so
+ * without it they would keep the settings of the row before. Each entry is a pg_notify call of a
+ * trigger function as the catalog spells it, its whitespace folded to one space: a payload that
+ * is a string literal is sent once, since PostgreSQL delivers a channel's equal payloads of one
+ * transaction once; a payload that reads the trigger's row (`new.`) is sent for each row of the
+ * table `from` names, read under the alias `new`, after the load. block-state.e2e.ts's first row
+ * reads the catalog's calls (readSnapshotCatalog, below) and fails on one this list misses or on
+ * an entry no trigger sends.
+ */
+export type RestoreNotice =
+  | { readonly channel: string; readonly payload: `'${string}'` }
+  | { readonly channel: string; readonly payload: string; readonly from: string };
 
-export const restoredKeptTables = Object.entries(keptClasses)
-  .filter(([, kind]) => kind === "restored")
-  .map(([table]) => table);
+export const restoreNotices: readonly RestoreNotice[] = [
+  { channel: "delivery_changes", payload: "''" },
+  {
+    channel: "delivery_freshness",
+    from: "delivery_settings",
+    payload:
+      "json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', " +
+      "new.last_reconcile_at, 'last_error', left(new.last_error, 1000))::text",
+  },
+  { channel: "dispatch_block_schema", payload: "''" },
+  { channel: "dispatch_broker_revocations", payload: "''" },
+  { channel: "dispatch_check_states_owed", payload: "''" },
+  { channel: "dispatch_check_states_owed", payload: "'review_checks'" },
+  { channel: "dispatch_delivery_intents", payload: "''" },
+  { channel: "dispatch_delivery_settings", payload: "''" },
+  { channel: "dispatch_edit_notices", payload: "''" },
+  { channel: "dispatch_embeddings", payload: "''" },
+  { channel: "dispatch_events", payload: "''" },
+  { channel: "dispatch_excerpts_owed", payload: "''" },
+  { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
+  { channel: "dispatch_merge_window", payload: "''" },
+  { channel: "dispatch_rank_orders", payload: "''" },
+  { channel: "dispatch_task_progress_owed", payload: "''" },
+];
 
-export interface KeptClassReading {
-  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
-  readonly members: ReadonlySet<string>;
+export interface CatalogNotice {
+  /** The channel, or undefined where the call names it by no string literal. */
+  readonly channel: string | undefined;
+  readonly payload: string;
+  readonly call: string;
+  readonly by: string;
 }
 
-export async function keptTableClasses(setQuery: string): Promise<KeptClassReading> {
-  const written = await sql(
-    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
-      triggers AS (
+export interface SnapshotCatalog {
+  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
+  readonly members: ReadonlySet<string>;
+  readonly notices: readonly CatalogNotice[];
+}
+
+function reachedFunctions(triggerFilter: string): string {
+  return `triggers AS (
         SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
                t.tgenabled::text AS enabled, t.tgfoid AS fn
           FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)),
+          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)${triggerFilter}),
       reached(trigger, fn) AS (
         SELECT trigger, fn FROM triggers
         UNION
         SELECT r.trigger, p.oid FROM reached r
           JOIN pg_proc body ON body.oid = r.fn
           JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace AND p.oid <> body.oid
-            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\(')),
+            AND body.prosrc ~* ('\\m' || p.proname || '\\s*\\('))`;
+}
+
+/**
+ * What the catalog of the migrated schema says of the snapshot set `setQuery` names: each table a
+ * trigger of a member writes, with those triggers' enabled states (O fires only under the origin
+ * role, A always, R only under replica, D never), read from the trigger functions and the public
+ * functions they call by name; the members themselves; and each pg_notify call an ordinary row or
+ * statement trigger of a member makes on an insert or a delete, the restore's two writes.
+ */
+export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCatalog> {
+  const written = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      ${reachedFunctions("")},
       writes AS (
         SELECT DISTINCT r.trigger, lower(m[1]) AS table_name
           FROM reached r JOIN pg_proc p ON p.oid = r.fn,
@@ -981,8 +983,27 @@ export async function keptTableClasses(setQuery: string): Promise<KeptClassReadi
     `SELECT c.relname FROM (SELECT DISTINCT rel FROM (${setQuery}) member) m
        JOIN pg_class c ON c.oid = m.rel ORDER BY c.relname`
   );
+  const notices = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      ${reachedFunctions(" AND t.tgenabled = 'O' AND (t.tgtype & 12) <> 0")},
+      calls AS (
+        SELECT regexp_replace(btrim(m[1]), '\\s+', ' ', 'g') AS call,
+               t.on_table || '.' || t.name AS caller
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc, 'pg_notify\\s*\\(([^;]*)\\)', 'gi') AS m)
+    SELECT call || chr(31) || string_agg(DISTINCT caller, ' ' ORDER BY caller)
+      FROM calls GROUP BY call ORDER BY call`
+  );
   return {
     members: new Set(members.split("\n").filter((name) => name !== "")),
+    notices: notices
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => {
+        const [call = "", by = ""] = line.split("\u001f");
+        const named = /^'([^']*)', (.*)$/su.exec(call);
+        return { by, call, channel: named?.[1], payload: named?.[2] ?? call };
+      }),
     written: new Map(
       written
         .split("\n")

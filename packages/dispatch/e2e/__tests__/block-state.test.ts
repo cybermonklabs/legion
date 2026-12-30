@@ -17,7 +17,12 @@ import {
   type BlockStateHarness,
   blockKey,
   blockStates,
+  keptClasses,
+  keptIfPresentTables,
+  keptTables,
+  rebuiltTables,
   restoreBlock,
+  restoredKeptTables,
   type SeededIds,
 } from "../reset";
 import { answerWorkers, type StacksFree } from "../run-block-states";
@@ -59,6 +64,27 @@ afterAll(async () => {
   restoreNames?.();
   resetSession();
   if (live) await dropDatabase(server, database);
+});
+
+test("every table the reset keeps has one class, and every class names a table the reset keeps", () => {
+  const listed = [...keptTables, ...keptIfPresentTables];
+  const kept = new Set(listed);
+  const unclassed = listed.filter((table) => !Object.hasOwn(keptClasses, table)).sort();
+  const stale = Object.keys(keptClasses)
+    .filter((table) => !kept.has(table))
+    .sort();
+  const unknown = Object.entries(keptClasses)
+    .filter(([, kind]) => !["restored", "fires", "server"].includes(kind))
+    .map(([table, kind]) => `${table}: ${kind}`);
+  const twice = keptTables.filter((table) => keptIfPresentTables.includes(table));
+  const rebuiltKept = rebuiltTables.filter((table) => kept.has(table));
+  expect(
+    { rebuiltKept, stale, twice, unclassed, unknown },
+    "the kept, keptIfPresent and rebuiltByTriggers lists in e2e/reset.ts disagree"
+  ).toEqual({ rebuiltKept: [], stale: [], twice: [], unclassed: [], unknown: [] });
+  expect(restoredKeptTables).toEqual(
+    keptTables.filter((table) => keptClasses[table] === "restored")
+  );
 });
 
 function seedOf(name: string, params: Record<string, unknown>, calls: string[]): BlockSeed {
