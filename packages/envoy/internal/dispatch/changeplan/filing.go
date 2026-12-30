@@ -1,0 +1,193 @@
+package changeplan
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	fileTitleMax = 120
+	fileSpecMax  = 1200
+)
+
+const fileRules = `You write the title and the short spec of one new issue for an issue tracker, from what a person asked and from what is on their page.
+The input is JSON: "request", the words the person typed; "this_block", the text they selected in a document, when there is one; "page_issue", the issue whose page is open, when there is one; "selected_issues", the issues ticked on the page, when there are any.
+Answer with JSON alone: {"title":"...","spec":"..."}.
+The title states the problem or the result in at most 90 characters. When "request" gives a title, copy it exactly, without its quotation marks. Otherwise write a short, specific title that starts with a capital letter and ends with no full stop.
+The spec is Markdown of at most 1200 characters. Write in it only what "request", "this_block", "page_issue" and "selected_issues" say. Quote or restate their words; where "this_block" holds the text the person selected, the spec restates that text.
+Write no fact that they do not give: no cause, no plan, no owner, no date, no measurement, no issue key and no name of your own. Do not guess why the thing is wanted or how it is to be done.
+When they give nothing beyond the title, answer "spec": "".`
+
+type filedIssue struct {
+	Title string `json:"title"`
+	Spec  string `json:"spec"`
+}
+
+// File plans the one issue that the command bar's File line creates from the person's words, and
+// gives back the spec written for it, which the create itself does not carry. The writing model
+// gives the title and a short spec of what the words and the page say; typed decisions choose the
+// project, the parent and the priority. It asks a question, as Plan does, when no project can be
+// found.
+func File(ctx context.Context, source Source, request Request) (Outcome, string, error) {
+	latest, typed := issueKeys(request.Words), request.Words
+	words, said, done := request.whole()
+	request.Words = words
+	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
+		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
+	proposal, spec, err := p.file()
+	var asked askError
+	if errors.As(err, &asked) {
+		return Outcome{Question: asked.question}, "", nil
+	}
+	if err != nil {
+		return Outcome{}, "", err
+	}
+	return Outcome{Proposal: proposal}, spec, nil
+}
+
+func (p *planner) file() (*agentwire.PlanProposal, string, error) {
+	if err := p.read(); err != nil {
+		return nil, "", err
+	}
+	written, err := p.write()
+	if err != nil {
+		return nil, "", err
+	}
+	arguments, err := p.fileValues(written)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := p.change("dispatch_issue", arguments); err != nil {
+		return nil, "", err
+	}
+	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, written.Spec, nil
+}
+
+func (p *planner) write() (filedIssue, error) {
+	input := map[string]any{"request": p.request.Words}
+	if p.request.Block != nil {
+		input["this_block"] = p.request.Block
+	}
+	if page := p.issues[p.request.Issue]; page != nil {
+		input["page_issue"] = page
+	}
+	if len(p.selected) != 0 {
+		input["selected_issues"] = p.tickedShown()
+	}
+	answer, err := p.source.Write(p.ctx, fileRules, string(encoded(input)))
+	if err != nil {
+		return filedIssue{}, err
+	}
+	written, ok := filedFrom(answer)
+	if !ok {
+		return filedIssue{}, ask("What should the title of the new issue be?")
+	}
+	if text.Units16(written.Title) > fileTitleMax {
+		written.Title = cut(written.Title, fileTitleMax)
+	}
+	if text.Units16(written.Spec) > fileSpecMax {
+		written.Spec = ""
+		if err := p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character")); err != nil {
+			return filedIssue{}, err
+		}
+	}
+	if err := p.source.Note(p.ctx, "Wrote the title of the new issue"); err != nil {
+		return filedIssue{}, err
+	}
+	return written, nil
+}
+
+func filedFrom(answer string) (filedIssue, bool) {
+	from, to := strings.Index(answer, "{"), strings.LastIndex(answer, "}")
+	var written filedIssue
+	if from < 0 || to < from || json.Unmarshal([]byte(answer[from:to+1]), &written) != nil {
+		return filedIssue{}, false
+	}
+	written.Title, written.Spec = strings.TrimSpace(written.Title), strings.TrimSpace(written.Spec)
+	return written, written.Title != ""
+}
+
+func cut(words string, units int) string {
+	kept := make([]rune, 0, len(words))
+	for _, letter := range words {
+		if text.Units16(string(append(kept, letter))) > units {
+			break
+		}
+		kept = append(kept, letter)
+	}
+	return strings.TrimSpace(string(kept))
+}
+
+func (p *planner) fileValues(written filedIssue) (map[string]any, error) {
+	projects := p.projectOptions()
+	if len(projects) == 0 {
+		return nil, ask("Which project should hold the new issue?")
+	}
+	p.created = []draftIssue{{Title: written.Title}}
+	questions := map[string]agentloop.Question{"priority:$0": choice(with(priorityOptions(), none, "`request` states no priority for it."),
+		"Which priority does `request` state for the new issue `new_issue`? Answer none unless `request` itself states one.")}
+	state := map[string]any{"new_issue": written.Title}
+	if len(projects) > 1 {
+		questions["project:$0"] = choice(projects, "In which project should the new issue `new_issue` be created?")
+	}
+	parents := p.relatives("")
+	delete(parents, "$0")
+	if len(parents) != 0 {
+		state["parents"] = p.shown(append(p.named, p.request.Issue))
+		questions["parent:$0"] = choice(with(parents, none, "No parent: the new issue stands on its own."), "%s", p.parentQuestion())
+	}
+	found, err := p.decide(state, questions)
+	if err != nil {
+		return nil, err
+	}
+	project, err := p.filedProject(projects, found)
+	if err != nil {
+		return nil, err
+	}
+	arguments := map[string]any{"title": written.Title, "project": project}
+	if parent := p.filedParent(found); parent != "" {
+		arguments["parent"] = parent
+	}
+	if answer := found["priority:$0"]; answer.Confidence > clearly && answer.Choice != none && answer.Choice != "" {
+		arguments["priority"] = number(answer.Choice)
+	}
+	return arguments, nil
+}
+
+func (p *planner) parentQuestion() string {
+	if p.request.Issue != "" && p.issues[p.request.Issue] != nil {
+		return "Under which issue does the new issue `new_issue` go? The page's issue " + p.request.Issue +
+			" holds it, since the person filed it from that page, unless `request` says the new issue is top-level, separate or under nothing, or `request` names another issue as its parent."
+	}
+	return "Under which issue does `request` ask to put the new issue `new_issue`, as its child, sub-issue, part or follow-up? Answer none unless `request` says so."
+}
+
+func (p *planner) filedParent(found answers) string {
+	answer := found["parent:$0"]
+	switch {
+	case answer.Choice == none && answer.Confidence > clearly:
+		return ""
+	case answer.Choice != "" && answer.Choice != none && answer.Confidence > clearly:
+		return answer.Choice
+	default:
+		return p.request.Issue
+	}
+}
+
+func (p *planner) filedProject(projects map[string]string, found answers) (string, error) {
+	if len(projects) == 1 {
+		for key := range projects {
+			return key, nil
+		}
+	}
+	if picked := found.pick("project:$0"); projects[picked] != "" {
+		return picked, nil
+	}
+	return "", ask("Which project should hold the new issue?")
+}

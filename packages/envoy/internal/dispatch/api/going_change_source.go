@@ -30,6 +30,7 @@ const (
 	changeQueryUnits   = 500
 	changeCommentsRead = 50
 	changeTextUnits    = 24000
+	changeBlockUnits   = 4000
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -225,6 +226,21 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	}
 	all, _ := text.HeadUnits16(told.String(), 2*changeTextUnits)
 	return all, nil
+}
+
+func (w *changeWork) block(ctx context.Context, ref string) (*changeplan.Block, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	var answer struct {
+		Node struct{ Text string } `json:"node"`
+	}
+	found, err := w.read(ctx, "/api/v2/references", url.Values{"to": {ref}, "limit": {"1"}}, &answer)
+	if err != nil || !found {
+		return nil, err
+	}
+	written, _ := text.HeadUnits16(answer.Node.Text, changeBlockUnits)
+	return &changeplan.Block{Ref: ref, Text: written}, w.Note(ctx, "Read the selected text")
 }
 
 type changeComments struct {

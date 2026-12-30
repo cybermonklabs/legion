@@ -51,6 +51,15 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if err != nil {
 			return 0, err
 		}
+		filed, err := goingFiledPlan(ctx, tx, run.ID)
+		if err != nil {
+			return 0, err
+		}
+		if inserted && filed {
+			if plan, err = a.approveFiledPlan(ctx, tx, run.ID, login, *plan, backend); err != nil {
+				return 0, err
+			}
+		}
 		if inserted {
 			return plan.Number, nil
 		}

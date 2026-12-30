@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +34,7 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	return set, ""
 }
 
-func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
+func (s *server) configuredNewIssue(ctx context.Context) (newIssueSettings, error) {
 	if set := s.newIssueOverride.Load(); set != nil {
 		return *set, nil
 	}
@@ -42,7 +43,7 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 		return newIssueSettings{}, err
 	}
 	var set newIssueSettings
-	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err = pool.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
 	}
@@ -50,7 +51,7 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 }
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.configuredNewIssue(r)
+	set, err := s.configuredNewIssue(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
