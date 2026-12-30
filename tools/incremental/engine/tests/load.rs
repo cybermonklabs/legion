@@ -1,7 +1,7 @@
 //! A plug-in that loads its project itself, unwatched, and names a load program that loads it in the same way. The engine
 //! starts that program under the recorder in each run, asks it after the units, and compares its answers with the plug-in's.
 //! No layer that rests on the load is kept (contract, draft 34).
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #![allow(missing_docs)]
 
 mod common;

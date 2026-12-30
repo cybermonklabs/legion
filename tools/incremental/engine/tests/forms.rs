@@ -1,6 +1,6 @@
 //! Each form in which a program can rest on something, through a whole engine that watches it. The recorder's tests ask its
 //! record of the same list. A recorder that takes its place has to pass this one too.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #![allow(missing_docs)]
 
 mod common;
@@ -93,7 +93,8 @@ impl<'a> Table<'a> {
 /// Runs a table: once from nothing, once with the files as they were, once with each change, and once more with them as
 /// they were. The first run is of the table too: all that is wrong is named, and not only the first.
 fn holds(all: &[Form], is_root: bool, starter: &'static [&'static str]) {
-    let table = Table::new(all.iter().filter(|form| form.is_root == is_root).collect(), starter);
+    let here = all.iter().filter(|form| form.is_root == is_root && forms::is_here(&form.command));
+    let table = Table::new(here.collect(), starter);
     assert!(!table.forms.is_empty());
     let mut wrong = Vec::new();
     for (round, is_changed) in [("from nothing", false), ("put back", false), ("changed", true), ("as at first", false)]
@@ -130,7 +131,8 @@ fn a_right_that_a_unit_used_counts_in_every_form() {
 fn a_right_counts_where_nothing_else_of_the_file_changed() {
     forms::rights_bind();
     let all = forms::rights::forms();
-    let table = Table::new(all.iter().filter(|form| form.in_place.is_some()).collect(), &[]);
+    let here = all.iter().filter(|form| form.in_place.is_some() && forms::is_here(&form.command));
+    let table = Table::new(here.collect(), &[]);
     table.all(|form| &form.ready);
     let later = || std::thread::sleep(Duration::from_millis(100));
     // A form that the second run keeps leaves its files as they were, so its last run does the same as its first one. One that

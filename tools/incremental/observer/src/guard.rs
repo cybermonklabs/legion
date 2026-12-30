@@ -13,8 +13,9 @@
 //!
 //! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]).
 
-use crate::filter::{ARCH_X86_64, Filter, RET_USER_NOTIF};
+use crate::filter::{Filter, RET_USER_NOTIF};
 use crate::mem;
+use crate::regs::{self, Regs};
 use libc::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Error;
@@ -35,8 +36,12 @@ const WITHIN: Duration = Duration::from_secs(1);
 const WAITS: [c_long; 6] = [SYS_connect, SYS_flock, SYS_fcntl, SYS_sendto, SYS_sendmsg, SYS_sendmmsg];
 /// Those that open a path, by the places of the directory and of the path among their arguments. They wait only for what is
 /// no file and no directory, such as a named pipe.
-const OPENS: [(c_long, Option<usize>, usize); 4] =
-    [(SYS_open, None, 0), (SYS_creat, None, 0), (SYS_openat, Some(0), 1), (SYS_openat2, Some(0), 1)];
+#[cfg(target_arch = "x86_64")]
+const OPENS: &[(c_long, Option<usize>, usize)] =
+    &[(SYS_open, None, 0), (SYS_creat, None, 0), (SYS_openat, Some(0), 1), (SYS_openat2, Some(0), 1)];
+/// aarch64 has no `open` and no `creat`, only the calls with a directory.
+#[cfg(target_arch = "aarch64")]
+const OPENS: &[(c_long, Option<usize>, usize)] = &[(SYS_openat, Some(0), 1), (SYS_openat2, Some(0), 1)];
 
 /// The signal that gets a thread of the recorder out of its wait. It does nothing else.
 pub fn wake() -> c_int {
@@ -308,13 +313,12 @@ impl Tracer {
             self.asked.remove(&tid);
             return self.left(tid);
         }
-        if let Some(asked) = self.asked.remove(&tid) {
-            let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-            let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
-            if is_read && (regs.orig_rax as i32, regs.rip) == asked.call {
-                let _ = asked.gave.send(regs.rax.cast_signed());
-                let _ = asked.goes_on.recv(); // comes back once nobody has the other end
-            }
+        if let Some(asked) = self.asked.remove(&tid)
+            && let Ok(regs) = Regs::of(tid)
+            && (regs.nr() as i32, regs.pc()) == asked.call
+        {
+            let _ = asked.gave.send(regs.ret());
+            let _ = asked.goes_on.recv(); // comes back once nobody has the other end
         }
         let (signal, event) = (WSTOPSIG(status), status >> 16);
         let mut deliver = 0;
@@ -354,13 +358,17 @@ impl Tracer {
 
     /// Whether the call that ended is one that the recorder has not taken. One that it took ends so only where it waits
     /// itself.
-    fn is_lost(&self, tid: i32, regs: &user_regs_struct) -> bool {
-        let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
-        let nr = regs.orig_rax as c_long;
-        if self.shared.filter.answer(nr as u32, ARCH_X86_64, args) != RET_USER_NOTIF {
+    fn is_lost(&self, tid: i32, regs: &Regs) -> bool {
+        let (nr, mut args) = (regs.nr() as c_long, regs.args());
+        let taken = lock(&self.shared.taken).get(&tid).copied();
+        // Where the result of a call that ended took the place of its first arguments, the call that was taken gives them.
+        if let Some((_, given, _)) = taken {
+            args[..regs::FIRST_KEPT].copy_from_slice(&given[..regs::FIRST_KEPT]);
+        }
+        if self.shared.filter.answer(nr as u32, regs::ARCH, args) != RET_USER_NOTIF {
             return false;
         }
-        if lock(&self.shared.taken).get(&tid) != Some(&(nr as i32, args, regs.rip)) {
+        if taken != Some((nr as i32, args, regs.pc())) {
             return true;
         }
         // The same call once more, or that one.
@@ -376,12 +384,12 @@ impl Tracer {
 
 /// A signal is about to come to this traced thread. If it ended a call that it would not have ended when nobody watches, the
 /// kernel makes that call again. `is_lost` says that of a call that ended before it began.
-pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> bool) {
-    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 || (regs.orig_rax as i64) < 0 {
+pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&Regs) -> bool) {
+    let Ok(mut regs) = Regs::of(tid) else { return };
+    if regs.nr() < 0 {
         return;
     }
-    let is_again = match -(regs.rax as i64) {
+    let is_again = match -regs.ret() {
         ERESTARTSYS => is_lost(&regs),
         // The kernel wakes a traced thread also for a signal that its process ignores, as for the end of a child, and else
         // never. Some waits do not begin again then, such as `epoll_wait`.
@@ -389,8 +397,8 @@ pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> boo
         _ => false,
     };
     if is_again {
-        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
-        unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
+        regs.set_ret(-i64::from(ERESTARTNOINTR));
+        let _ = regs.put(tid);
     }
 }
 

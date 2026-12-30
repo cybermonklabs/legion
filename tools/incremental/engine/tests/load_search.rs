@@ -35,7 +35,7 @@
 //!   run: each has to be found.
 //!
 //! A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #![allow(missing_docs)]
 
 mod common;
