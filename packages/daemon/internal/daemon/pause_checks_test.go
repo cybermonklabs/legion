@@ -36,7 +36,11 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	C := r.token(Y, claim.RoleImplementer)
 	D, E := r.token(W, claim.RoleImplementer), r.token(V, claim.RoleImplementer)
 	controller := r.controller()
-	stopped := []claim.Token{B, C, E, controller}
+	// The pause's outbox stop row ends the stop of each role that runs nothing (B, C, the controller).
+	// E's relaunch is under way when the pause asks its stop, so the supervisor's end of E records in the
+	// same transaction that the pause owes E its launch, and ends E's stop row there
+	// (store.OwePauseLaunchTx), as TestPauseHoldsAcrossRestart checks of its parked relaunch.
+	stopped := []claim.Token{B, C, controller}
 
 	now := r.clock.Now().UTC()
 	planning := supervise.Delivery{ID: "outbox:101", Task: "Plan " + X + ".", Phase: phase.Planning, Generation: 1, Entry: 1,
@@ -205,6 +209,13 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 	if lines := r.linesAfter(paused, pauseStoppedLine); len(lines) != len(stopped) {
 		t.Fatalf("%d `%s` lines, want one for each of the %d roles the pause stopped", len(lines), pauseStoppedLine, len(stopped))
+	}
+	if lines := r.linesOf(pauseOwedLaunchLine, E); len(lines) != 1 {
+		t.Fatalf("%d `%s` lines name %s, want one: the pause ended its relaunch under way", len(lines), pauseOwedLaunchLine, E)
+	}
+	if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = $3 and launch_owed`,
+		pause.ID, string(E), string(store.PauseStopStopped)); n != 1 {
+		t.Fatalf("the pause holds %d stops of %s ended stopped with its launch owed, want one", n, E)
 	}
 
 	started := r.linesAfter(paused, turnStartedLine())
