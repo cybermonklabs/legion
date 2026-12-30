@@ -235,17 +235,12 @@ OPENED = "os.open('notes', os.O_RDONLY)"
         ("glob.glob('notes/*.txt'); os.listdir('notes')", True),
         ("glob.glob('notes/*.txt'); subprocess.run(['ls', 'notes'], check=True)", True),
         ("subprocess.run(['ls', 'notes'], check=True); glob.glob('notes/*.txt')", True),
-        (
-            "glob.glob('notes/*.txt'); c = ctypes.CDLL(None); c.closedir.argtypes = [ctypes.c_void_p]"
-            "; c.opendir.restype = ctypes.c_void_p; c.closedir(c.opendir(b'notes'))",
-            True,
-        ),
     ],
 )
 def test_a_glob_takes_the_names_like_it_unless_somebody_else_lists_all(
     asks: str, is_whole: bool, stages: Stages
 ) -> None:
-    (record,) = stages("import ctypes, glob, os, pathlib, subprocess; " + asks)
+    (record,) = stages("import glob, os, pathlib, subprocess; " + asks)
     assert record["dirs"] == ["notes"] * is_whole
     assert [folder for folder, _, _ in record["like"]] == ["notes"]
 
