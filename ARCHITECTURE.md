@@ -57,7 +57,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Different issues reconcile independently.
   The daemon recovers its own launches from runtime records.
 
-- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
 
 - [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
@@ -126,7 +126,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
-  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
+  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
   `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
