@@ -170,7 +170,9 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
   if (props.form === "list") {
     const { expanded, label, onToggle } = props;
     return (
-      <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
+      <li
+        className={`flex h-9 items-center rounded-md px-2 any-pointer-coarse:h-11 ${surfaceMutedBg}`}
+      >
         <h2
           // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
           className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnSurfaceMuted}`}
@@ -208,10 +210,12 @@ function TableGroupLine({
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="h-9 px-2 py-0" colSpan={columns}>
         <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1 any-pointer-coarse:gap-y-2"
+          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
           style={{ width }}
         >
-          <span className={`flex min-w-0 font-semibold ${textPrimaryOnCanvas}`}>
+          <span
+            className={`flex min-w-0 items-center font-semibold any-pointer-coarse:min-h-11 ${textPrimaryOnCanvas}`}
+          >
             <DisclosureButton
               aria-label={label}
               data-list-group-toggle=""
