@@ -2,16 +2,19 @@ package requests
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,4 +142,135 @@ func TestNothingNewStartsAfterAnEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoRightEscapesAnEnd(t *testing.T) {
+	t.Parallel()
+	writers := map[string]func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) (grant func(ctx context.Context) error){
+		"a_grant_by_the_policy": func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(ctx context.Context) error {
+			who, asked := fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "AUTO_TOKEN")
+			return func(ctx context.Context) error {
+				_, err := m.Create(ctx, who, asked, "")
+				return err
+			}
+		},
+		"a_persons_approval": func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(ctx context.Context) error {
+			asked, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordID := pendingRecord(t, "a request that waits for a person", asked)
+			return func(ctx context.Context) error {
+				_, err := m.ApplyDecision(ctx, recordID, true, fixtureOperator)
+				return err
+			}
+		},
+		"the_judges_grant": func(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) func(ctx context.Context) error {
+			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
+			m.Judge = func(PendingRequest) {}
+			recordID := *pendingJudgeable(t, m, enr, key, "the session wants the key", 600, "DEEL_API_KEY").RecordID
+			scope := m.scopeForDecision(t.Context(), recordID)
+			return func(ctx context.Context) error {
+				_, err := m.ApplyJudgeDecision(ctx, recordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"}, scope)
+				return err
+			}
+		},
+	}
+	begin := func(t *testing.T, m *Machine) pgx.Tx {
+		t.Helper()
+		tx, err := m.Store.Pool.BeginTx(testwait.Context(t), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	behind := func(t *testing.T, m *Machine, holder uint32, call string, answered <-chan error) (waiter uint32) {
+		t.Helper()
+		return uint32(testwait.UntilBeforeAnswer(t, "it waits for the transaction before it", call, answered, func() ([]int32, bool) {
+			waiting := storetest.LockWaitersBehind(t, m.Store.Pool, holder)
+			return waiting, len(waiting) == 1
+		})[0])
+	}
+	each := func(t *testing.T, run func(t *testing.T, m *Machine, grant func(ctx context.Context) error, end func(ctx context.Context, tx pgx.Tx) error)) {
+		for name, prepare := range writers {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				m, enr, key := newPersonPodFixture(t)
+				svc, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: m.Subjects}, PendingEnder{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var pod string
+				if err := m.Store.Pool.QueryRow(t.Context(), `select runtime_id from enrollments where id = $1`, enr).Scan(&pod); err != nil {
+					t.Fatal(err)
+				}
+				run(t, m, prepare(t, m, enr, key), func(ctx context.Context, tx pgx.Tx) error {
+					_, err := svc.EndService(ctx, tx, serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "its token leaked", By: "operator@example.com"})
+					return err
+				})
+			})
+		}
+	}
+	requireGrants := func(t *testing.T, m *Machine, written int) {
+		t.Helper()
+		var grants, live int
+		if err := m.Store.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where revoked_at is null) from grants`).Scan(&grants, &live); err != nil {
+			t.Fatal(err)
+		}
+		if grants != written || live != 0 {
+			t.Errorf("after the end %d grants are written and %d of them live, want %d and none", grants, live, written)
+		}
+	}
+	t.Run("the_end_waits_for", func(t *testing.T) {
+		t.Parallel()
+		each(t, func(t *testing.T, m *Machine, grant func(ctx context.Context) error, end func(ctx context.Context, tx pgx.Tx) error) {
+			ctx, holder, ending := testwait.Context(t), begin(t, m), begin(t, m)
+			if _, err := holder.Exec(ctx, `lock table grants in exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			granted, ended := make(chan error, 1), make(chan error, 1)
+			go func() { granted <- grant(ctx) }()
+			granting := behind(t, m, holder.Conn().PgConn().PID(), "the grant", granted)
+			go func() {
+				err := end(ctx, ending)
+				if err == nil {
+					err = ending.Commit(ctx)
+				}
+				ended <- err
+			}()
+			behind(t, m, granting, "the end", ended)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the grant that came before the end", granted); err != nil {
+				t.Errorf("the grant that came before the end: %v", err)
+			}
+			if err := testwait.Receive(t, "the end that came after the grant", ended); err != nil {
+				t.Errorf("the end that came after the grant: %v", err)
+			}
+			requireGrants(t, m, 1)
+		})
+	})
+	t.Run("the_end_refuses", func(t *testing.T) {
+		t.Parallel()
+		each(t, func(t *testing.T, m *Machine, grant func(ctx context.Context) error, end func(ctx context.Context, tx pgx.Tx) error) {
+			ctx, ending := testwait.Context(t), begin(t, m)
+			if err := end(ctx, ending); err != nil {
+				t.Fatal(err)
+			}
+			granted := make(chan error, 1)
+			go func() { granted <- grant(ctx) }()
+			behind(t, m, ending.Conn().PgConn().PID(), "the grant", granted)
+			if err := ending.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the grant that waited for the end", granted); err == nil {
+				t.Error("a grant that waited for the end of its pod was given")
+			} else {
+				t.Logf("refused with: %v", err)
+			}
+			requireGrants(t, m, 0)
+		})
+	})
 }

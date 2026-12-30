@@ -1,0 +1,14 @@
+# service-end-route-cut-off-admits-the-unjudged: the end route of a copy that cuts no connection admits a caller whom its one database cannot judge.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -159,7 +159,7 @@
+ 	case errors.Is(unread, serviceends.ErrEnded):
+ 		refuseHoldEnded(w, serviceends.ErrEnded)
+ 		return caller{}, false
+-	case atBroker != nil && (atLogin != nil || !s.deps.NATSEnds.On):
++	case atBroker != nil && atLogin != nil:
+ 		refuseJudged(w, unread)
+ 		return caller{}, false
+ 	case unread != nil:

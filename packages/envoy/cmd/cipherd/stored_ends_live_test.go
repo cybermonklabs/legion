@@ -43,7 +43,12 @@ type endsStand struct {
 
 func newEndsStand(t *testing.T) *endsStand {
 	t.Helper()
-	databaseURL, github := storetest.URL(t), oidctest.New(t)
+	return newEndsStandOn(t, storetest.URL(t))
+}
+
+func newEndsStandOn(t *testing.T, databaseURL string) *endsStand {
+	t.Helper()
+	github := oidctest.New(t)
 	github.PublishKey(t, "github-key")
 	s := &endsStand{
 		pathStand: newPathStandOn(t, databaseURL, pathBuild("7s")), google: oidctest.New(t),
@@ -116,20 +121,20 @@ func (s *endsStand) tradeBeforeTheEnds(t *testing.T, broker *brokerProcess) []*e
 	return callers
 }
 
+// storeEnds ends the two pods by the operator's route. That route ends an account now, and the tokens here
+// have to stand on both sides of its end, so the account's end is written as of a time in the past.
 func (s *endsStand) storeEnds(t *testing.T) {
 	t.Helper()
-	db := connectTo(t, s.databaseURL)
-	for _, end := range []serviceends.End{
-		{Kind: serviceends.KindPod, Record: endedPod}, {Kind: serviceends.KindPod, Record: endedRegistrar},
-		{Kind: serviceends.KindAccount, Record: poolFleetAccount, At: s.cutoff},
-	} {
-		end.Reason, end.By = "a test ends it", pathOperator
-		if err := pgx.BeginFunc(t.Context(), db, func(tx pgx.Tx) error {
-			_, err := serviceends.StoreEnd(t.Context(), tx, end)
-			return err
-		}); err != nil {
-			t.Fatal(err)
+	for _, pod := range []string{endedPod, endedRegistrar} {
+		if status, answer := s.askEnd(t, s.brokers[0], pod); status != http.StatusOK {
+			t.Fatalf("the end of the pod %s = %d %v, want 200", pod, status, answer)
 		}
+	}
+	if err := pgx.BeginFunc(t.Context(), connectTo(t, s.databaseURL), func(tx pgx.Tx) error {
+		_, err := serviceends.StoreEnd(t.Context(), tx, serviceends.End{Kind: serviceends.KindAccount, Record: poolFleetAccount, At: s.cutoff, Reason: "a test ends it", By: pathOperator})
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -237,9 +242,6 @@ func (s *endsStand) requireEachCopyDecides(t *testing.T, loginURL string) {
 	s.start(t, s.cuts(t))
 	callers := s.tradeBeforeTheEnds(t, s.brokers[0])
 	s.requireDecides(t, cutting+", before the ends", s.brokers[0], callers, false)
-	if status, answer := s.askEnd(t, s.brokers[0], endedPod); status != http.StatusOK {
-		t.Fatalf("the end of a pod = %d %v, want 200", status, answer)
-	}
 	s.storeEnds(t)
 	s.requireDecides(t, cutting, s.brokers[0], callers, true)
 	s.requireGoogleTokensOfAnHour(t, cutting, s.brokers[0])
