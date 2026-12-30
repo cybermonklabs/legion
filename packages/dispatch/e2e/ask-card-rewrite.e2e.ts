@@ -601,6 +601,7 @@ function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
 async function questionText(hand: Hand): Promise<string> {
+  await expect(hand.question).toContainText(QUESTION);
   await expect(hand.question, "the question's link shows its label").not.toContainText(
     "dispatch://"
   );
