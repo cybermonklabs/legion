@@ -255,7 +255,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	for _, project := range listed.Items {
 		counts[project.Key] = project.OpenAsks
 	}
-	if want := map[string]int{"PUB": 0, "PRIV": 1, "ELSE": 0}; len(listed.Items) != len(want) || !maps.Equal(counts, want) {
-		t.Errorf("a read lists the projects with %v open questions, want %v, those that its caller sees", counts, want)
+	if want := map[string]int{"PUB": 0}; len(listed.Items) != len(want) || !maps.Equal(counts, want) {
+		t.Errorf("a read lists the projects with %v open questions, want %v: the credential's person sees neither private project", counts, want)
 	}
 }
