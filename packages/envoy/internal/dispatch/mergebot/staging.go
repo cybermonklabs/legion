@@ -121,9 +121,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 				return
 			} else if found && !ended.EndedAt.IsZero() {
 				if ended.Tester == TesterBuild && b.BuildTester != nil {
-					if err := b.BuildTester.retire(ctx, ended); err != nil {
-						b.log().Warn("dispatch: merge bot: forget the build runs of an ended staging", "repo", repo, "staging", s.ID, "error", err)
-					}
+					b.BuildTester.retire(ended)
 				}
 				if err := b.finishStagings(ctx, repo); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)

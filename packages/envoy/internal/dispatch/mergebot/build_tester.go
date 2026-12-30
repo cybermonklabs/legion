@@ -136,7 +136,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		t.forget(key, run)
 		return read, nil
 	}
-	t.track(run)
+	t.track(key, run)
 	defer func() {
 		if err == nil && result.State != BuildPending {
 			t.forget(key, run)
@@ -237,7 +237,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return BuildRead{}, err
 		}
 		if why != "" {
-			if !managerJob.CompletedAt.IsZero() && !now.After(managerJob.CompletedAt.Add(t.Settings.EndGrace)) {
+			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) {
 				return pending(j)
 			}
 			return t.lose(ctx, s, push.N, jobs, j, why, now)
@@ -409,7 +409,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 		}
 		return err
 	}
-	t.trackToken(req.Token)
+	t.trackToken(buildRunKey(s.Repo, s.ID, push), req.Token)
 	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
@@ -463,10 +463,10 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		return lose(fmt.Sprintf("the manager's Job %s has UID %s, and Dispatch created %s", j.jobName, job.UID, j.uid))
 	case job.Labels[t.Settings.TokenLabel] != j.token:
 		return lose("the manager's Job carries another run token")
-	case !job.DeletionAt.IsZero():
-		return lose("the manager's Job is marked for deletion")
 	case job.Failed:
 		return lose(fmt.Sprintf("the Job ended Failed (%s)", job.FailedReason))
+	case !job.DeletionAt.IsZero() && (!job.Complete || job.DeletionAt.Before(job.CompletedAt)):
+		return lose("the manager's Job was marked for deletion before it completed")
 	}
 	w, found, err := t.Manager.Workload(ctx, j.uid)
 	if err != nil {
@@ -482,7 +482,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		}
 	} else {
 		if !found || !w.Admitted || w.Cluster == "" {
-			if now.Sub(j.createdAt) > t.Settings.AdmitLimit {
+			if now.Sub(j.createdAt) >= t.Settings.AdmitLimit {
 				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
 					return false, err
 				}
@@ -519,7 +519,7 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			return moved, nil
 		}
 		reason = fmt.Sprintf("the Job reached its terminal condition %s after its deadline, past the limit of %s", afterDeadline, t.Settings.EndGrace)
-	case now.Sub(deadline) > t.Settings.EndGrace:
+	case now.Sub(deadline) >= t.Settings.EndGrace:
 		reason = fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace)
 	default:
 		return moved, nil

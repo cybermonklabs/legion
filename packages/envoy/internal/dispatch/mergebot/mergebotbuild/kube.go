@@ -380,14 +380,15 @@ func (k *Kube) ListWatch(ctx context.Context, query mergebot.BuildWatchQuery) (m
 }
 
 // Watch streams the changes of Dispatch's objects and bookmarks from version until the stream
-// closes or consume returns an error.
+// closes or consume returns an error. An error before the stream opens wraps
+// mergebot.ErrBuildWatchNotOpened, except an expired version, which is mergebot.ErrBuildWatchExpired.
 func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, version string, consume func(mergebot.BuildWatchBatch) error) error {
 	path, err := k.watchCollection(query)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, err)
 	}
 	if version == "" {
-		return errors.New("mergebotbuild: watch requires a resourceVersion")
+		return fmt.Errorf("%w: mergebotbuild: watch requires a resourceVersion", mergebot.ErrBuildWatchNotOpened)
 	}
 	params := url.Values{
 		"watch":               {"true"},
@@ -396,7 +397,7 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 	}
 	resp, err := k.request(ctx, k.stream, http.MethodGet, path+"&"+params.Encode(), nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusGone {
@@ -405,9 +406,9 @@ func (k *Kube) Watch(ctx context.Context, query mergebot.BuildWatchQuery, versio
 	if resp.StatusCode/100 != 2 {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, kubeStatusTextLimit))
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, err)
 		}
-		return statusError{code: resp.StatusCode, body: string(bytes.TrimSpace(data))}
+		return fmt.Errorf("%w: %w", mergebot.ErrBuildWatchNotOpened, statusError{code: resp.StatusCode, body: string(bytes.TrimSpace(data))})
 	}
 	decoder := json.NewDecoder(resp.Body)
 	for {

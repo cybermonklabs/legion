@@ -5,14 +5,15 @@ body: |-
   their copies and pods on the one worker that the new required `worker` setting names
   (`{"name", "server", "ca_file"}`), reads the manager for a run only after a change, after a read
   that failed or started part Jobs, or at one of the run's limits, and after a lost connection reads
-  its Jobs once and opens the watch again after the last change it delivered. It journals the
+  its Jobs once and opens the watch again after the last change it delivered; a watch that did not
+  open opens again from the same place with no new read. It journals the
   worker's copy of the Job, each pod with its owner, and each pod's end with its termination
   messages, again at each later change of the pod's phase, before the worker removes them. A result
   counts only where the run's manifest has the SHA-256 that the `test` container's termination
   message gives (`LEGION_REMOTE_TEST_MANIFEST_SHA256`) and names that pod (`pod`, `pod_uid`) and the
   worker's copy of the Job (`job_uid`); the pod is the one that the run's `one-shot-claim` names for
   a one-shot Job, if it did not end `Failed`, and otherwise the one pod that succeeded. A manager Job
-  marked for deletion, and any other run, is lost. The bot's command writes those fields and the
+  marked for deletion before it completed, and any other run, is lost. The bot's command writes those fields and the
   digest file, and the Job's pods carry the run token label. A settings file without `worker`, or
   with `workers` or `interval`, now refuses startup.
 time: 2026-12-29T05:14:15Z

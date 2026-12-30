@@ -18,6 +18,7 @@ import (
 type buildWatched struct {
 	listed  int
 	tokens  map[string]bool
+	runs    map[string]map[string]bool
 	changed map[string]bool
 	worker  map[string]*buildSeen
 	reads   map[string]buildReadMark
@@ -51,7 +52,7 @@ func (t *BuildTester) clock() clock.Clock {
 
 func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
-		t.watched = buildWatched{tokens: map[string]bool{}, changed: map[string]bool{},
+		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]*buildSeen{}, reads: map[string]buildReadMark{}}
 	}
 	return &t.watched
@@ -60,7 +61,8 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // Watch keeps a watch open on Dispatch's Jobs on the manager, and on their copies and pods on the
 // worker, until ctx ends. Each change of a Job or pod of a run that Dispatch reads calls wake.
 // After a lost connection, a watch reads its objects once and opens again after the last change
-// it delivered, or after that read where the cluster can no longer resume there.
+// it delivered, or after that read where the cluster can no longer resume there. A watch that did
+// not open opens again from the same place, with no read.
 func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 	query := func(resource string) BuildWatchQuery {
 		return BuildWatchQuery{Resource: resource, Label: t.Settings.TokenLabel}
@@ -78,23 +80,26 @@ func buildWatchWait(last time.Duration) time.Duration {
 
 func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager bool, source BuildWatchSource, q BuildWatchQuery, wake func()) {
 	var wait time.Duration
-	var resume string
+	var listed, resume string
 	for {
 		if wait > 0 && t.clock().Sleep(ctx, wait) != nil {
 			return
 		}
-		batch, err := source.ListWatch(ctx, q)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			t.log().Warn("merge bot: the build-service watch cannot read its objects", "cluster", cluster, "resource", q.Resource, "error", err)
-			wait = buildWatchWait(wait)
-			continue
-		}
-		t.observe(q.Resource, manager, batch, wake)
-		if resume == "" {
-			resume = batch.Version
+		if listed == "" {
+			batch, err := source.ListWatch(ctx, q)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				t.log().Warn("merge bot: the build-service watch cannot read its objects", "cluster", cluster, "resource", q.Resource, "error", err)
+				wait = buildWatchWait(wait)
+				continue
+			}
+			t.observe(q.Resource, manager, batch, wake)
+			listed = batch.Version
+			if resume == "" {
+				resume = listed
+			}
 		}
 		delivered := false
 		consume := func(b BuildWatchBatch) error {
@@ -105,19 +110,24 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 			t.observe(q.Resource, manager, b, wake)
 			return nil
 		}
-		err = source.Watch(ctx, q, resume, consume)
-		if errors.Is(err, ErrBuildWatchExpired) && resume != batch.Version && ctx.Err() == nil {
-			resume = batch.Version
+		err := source.Watch(ctx, q, resume, consume)
+		if errors.Is(err, ErrBuildWatchExpired) && resume != listed && ctx.Err() == nil {
+			resume = listed
 			err = source.Watch(ctx, q, resume, consume)
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, ErrBuildWatchExpired) {
-			resume = ""
-		}
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrBuildWatchExpired) {
-			t.log().Warn("merge bot: the build-service watch lost its connection", "cluster", cluster, "resource", q.Resource, "error", err)
+		switch {
+		case errors.Is(err, ErrBuildWatchNotOpened):
+			t.log().Warn("merge bot: the build-service watch did not open", "cluster", cluster, "resource", q.Resource, "error", err)
+		case errors.Is(err, ErrBuildWatchExpired):
+			listed, resume = "", ""
+		default:
+			listed = ""
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.log().Warn("merge bot: the build-service watch lost its connection", "cluster", cluster, "resource", q.Resource, "error", err)
+			}
 		}
 		if delivered {
 			wait = 0
@@ -179,44 +189,62 @@ func (w *buildWatched) see(resource string, o BuildWatchObject) {
 	}
 }
 
-func (t *BuildTester) track(run buildRunState) {
+func (t *BuildTester) track(key string, run buildRunState) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
 	for _, j := range run.jobs {
 		if j.token != "" {
-			w.tokens[j.token] = true
+			w.trackLocked(key, j.token)
 		}
 	}
 }
 
-func (t *BuildTester) trackToken(token string) {
+func (t *BuildTester) trackToken(key, token string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.watchedLocked().tokens[token] = true
+	t.watchedLocked().trackLocked(key, token)
+}
+
+func (w *buildWatched) trackLocked(key, token string) {
+	w.tokens[token] = true
+	if w.runs[key] == nil {
+		w.runs[key] = map[string]bool{}
+	}
+	w.runs[key][token] = true
 }
 
 func (t *BuildTester) forget(key string, run buildRunState) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
-	delete(w.reads, key)
+	w.forgetLocked(key)
 	for _, j := range run.jobs {
-		delete(w.tokens, j.token)
-		delete(w.changed, j.token)
-		delete(w.worker, j.token)
+		w.dropLocked(j.token)
 	}
 }
 
-func (t *BuildTester) retire(ctx context.Context, s Staging) error {
-	for _, push := range s.Pushes {
-		events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
-		if err != nil {
-			return err
-		}
-		t.forget(buildRunKey(s.Repo, s.ID, push.N), foldBuildEvents(events))
+func (w *buildWatched) forgetLocked(key string) {
+	delete(w.reads, key)
+	for token := range w.runs[key] {
+		w.dropLocked(token)
 	}
-	return nil
+	delete(w.runs, key)
+}
+
+func (w *buildWatched) dropLocked(token string) {
+	delete(w.tokens, token)
+	delete(w.changed, token)
+	delete(w.worker, token)
+}
+
+func (t *BuildTester) retire(s Staging) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	for _, push := range s.Pushes {
+		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
+	}
 }
 
 func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time, map[string]buildObserved) {
@@ -233,7 +261,7 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, t
 		}
 	}
 	mark, read := w.reads[key]
-	due := !read || mark.listed < w.listed || !mark.again.IsZero() && now.After(mark.again)
+	due := !read || mark.listed < w.listed || !mark.again.IsZero() && !now.Before(mark.again)
 	for _, j := range run.jobs {
 		due = due || w.changed[j.token]
 	}
