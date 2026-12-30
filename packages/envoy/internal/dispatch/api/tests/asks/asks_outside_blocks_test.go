@@ -463,10 +463,15 @@ func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T
 				t.Fatalf("the copy reads %s before the close, want copied_from= in it", before)
 			}
 
-			for _, status := range []string{"done", "todo"} {
+			move := func(status string) {
+				t.Helper()
 				alice.Must(t, rig.handler, route.method, route.path(issue.Key), map[string]any{route.member: status}, http.StatusOK)
 			}
-
+			move("done")
+			if closed := shown(); strings.Contains(closed, "copied_from=") {
+				t.Errorf("the copy reads %s while its issue is closed, want no closed question named as its source", closed)
+			}
+			move("todo")
 			if after := shown(); after != before {
 				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
 			}

@@ -49,9 +49,13 @@ func closeAndReopenWithAnOwedCopy(t *testing.T, sourceFirst bool, method string)
 			t.Fatal(err)
 		}
 	}
-	for _, document := range []string{source, copied} {
-		apitest.RequireTaken(t, "insert the decision", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
-			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end",
+	copier := map[string]any{"kind": "session", "id": "session-fedcba9876543210"}
+	for _, written := range []struct {
+		document string
+		author   map[string]any
+	}{{source, apitest.SessionActor()}, {copied, copier}} {
+		apitest.RequireTaken(t, "insert the decision", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+written.document+"/edits", map[string]any{
+			"actor": written.author, "ops": []map[string]string{{"op": "insert", "after": "end",
 				"markdown": ":::ask{#shared-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"}},
 		}), http.StatusOK)
 		settle()
@@ -97,7 +101,7 @@ func closeAndReopenWithAnOwedCopy(t *testing.T, sourceFirst bool, method string)
 	move("todo")
 	settle()
 	apitest.RequireLiveText(t, handler, copied, `#shared-decision state="open"`)
-	if ask := testserver.ReadBlockAsk(t, handler, apitest.RequireBlockAsk(t, handler, issue.Key, copied, "shared-decision")); ask.State != "open" || ask.Author.ID != apitest.SessionActor()["id"] {
+	if ask := testserver.ReadBlockAsk(t, handler, apitest.RequireBlockAsk(t, handler, issue.Key, copied, "shared-decision")); ask.State != "open" || ask.Author.ID != copier["id"] {
 		t.Errorf("the copy's ask after the reopen = %s by %+v, want it open by the block's own author", ask.State, ask.Author)
 	}
 	if ask := testserver.ReadBlockAsk(t, handler, asked); ask.State != "resolved" {

@@ -60,6 +60,7 @@ A replay of a stored success of a command run's plan review or reversal checks o
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
+An issue below a hidden issue of the tree under the path's issue counts as hidden there too, as in `changed`.
 A refusal that says only that the parent, the fold target or the changed issue was not found keeps its text, because it tells no more than the key that the caller named.
 A refusal that says that an issue of `blocked_by` or `needs` was not found comes with no reason for each caller who may not see every issue, whichever issue it names and also where that issue does not exist.
 It names the first issue of a list that was not found, so its text would tell a caller for fewer projects that an issue before it exists.
@@ -107,7 +108,8 @@ A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat nam
 Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
 A stored success removes the point.
-A stored refusal removes it only where the same attempt stored it and the refusal does not say that the outcome is unknown, because the refusal of a repeat tells nothing of what an earlier attempt did.
+A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
+So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
 A step whose process died, or that the broker did not answer, keeps its point and reads as `recovered`: it may have landed.
 The same step sent again under its key asks again and gets its answer.
 Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.

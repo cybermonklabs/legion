@@ -83,7 +83,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = store.WithRun(withOwnerVerified(ctx), "")
+	ctx = withOwnerVerified(ctx)
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
