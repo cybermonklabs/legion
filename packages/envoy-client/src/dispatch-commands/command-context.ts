@@ -2,7 +2,12 @@ import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion
 import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
-import { shownPictures, uploadPictures, withUploadedPictures } from "../dispatch-picture-tools";
+import {
+  shownPictures,
+  type UploadedPicture,
+  uploadPictures,
+  withUploadedPictures,
+} from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import { type CommandContext, optionalString, type SessionContext } from "./context";
@@ -56,7 +61,8 @@ export async function commandContext(
   };
   const uploadToOwner = (
     owner: string,
-    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>
+    upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
+    planned?: readonly UploadedPicture[]
   ) =>
     uploadPictures(
       pictures,
@@ -69,12 +75,13 @@ export async function commandContext(
             { cause: error }
           );
         }),
-      actor
+      actor,
+      planned
     );
-  const uploadTo = (to: Owner) =>
+  const uploadTo = (to: Owner, planned?: readonly UploadedPicture[]) =>
     to.kind === "project"
-      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload))
-      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload));
+      ? uploadToOwner(to.project, (upload) => client.projectArtifact(to.project, upload), planned)
+      : uploadToOwner(to.issue, (upload) => client.artifact(to.issue, upload), planned);
   const { hostSession } = session;
   return {
     ...session,

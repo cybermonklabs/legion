@@ -554,6 +554,8 @@ export async function runDispatchCli(
         tool: parsed.tool,
         args: checked.args,
         cwd: io.cwd,
+        owner: checked.owner,
+        pictures: checked.pictures,
         ...defined("uploadBytes", pathBytes),
         deadline,
         deadlineMs,

@@ -3601,6 +3601,8 @@ export class DispatchClient {
       form.set("precondition", JSON.stringify(input.precondition));
     if (input.delete_count !== undefined) form.set("delete_count", String(input.delete_count));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
+    if (input.expected_picture_ref !== undefined)
+      form.set("expected_picture_ref", input.expected_picture_ref);
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
   }

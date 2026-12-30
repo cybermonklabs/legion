@@ -3,11 +3,13 @@ package asking
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -51,14 +53,14 @@ func (a *Asks) Reword(
 		if err != nil {
 			return err
 		}
-		if err := RefuseRewording(current.Ask, edit, editor); err != nil {
+		if err := refuseRewording(current.Ask, edit, editor); err != nil {
 			return err
 		}
 		who := editor.Who
 		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
 			who = *editor.AsPerson
 		}
-		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
+		reworded.Ask, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, who)
 		reworded.Previous = model.NewAskEditPrevious(current.Ask)
 		return err
 	}); err != nil {
@@ -69,7 +71,15 @@ func (a *Asks) Reword(
 }
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
-func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
+func (a *Asks) RefuseRewording(ctx context.Context, q store.Queryer, ask asks.Ask, edit Edit, editor Editor) error {
+	if err := refuseRewording(ask, edit, editor); err != nil {
+		return err
+	}
+	_, err := a.rewording(ctx, q, ask, edit)
+	return err
+}
+
+func refuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")
@@ -81,21 +91,56 @@ func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
 	case ask.BlockID != nil && edit.Ref != nil:
 		return apicode.RefuseInput("ref", apicode.AskBlockText, "edit the :::ask block to change its references")
 	}
+	return nil
+}
+
+func (a *Asks) rewording(ctx context.Context, q store.Queryer, ask asks.Ask, edit Edit) (asks.Wording, error) {
+	if ask.BlockID == nil && ask.QuestionRef == nil && (edit.Question != nil || edit.Ref != nil) {
+		ref, err := a.heldLegacyRef(ctx, q, ask)
+		if err != nil {
+			return asks.Wording{}, err
+		}
+		ask.QuestionRef = ref
+	}
 	wording := edit.of(ask)
 	if edit.Ref != nil {
 		if err := RefuseEmptyQuestion(wording.Question); err != nil {
-			return err
+			return asks.Wording{}, err
 		}
 	}
-	return RefuseLongWording(wording.Question, wording.Options)
+	return wording, RefuseLongWording(wording.Question, wording.Options)
+}
+
+func (a *Asks) heldLegacyRef(ctx context.Context, q store.Queryer, ask asks.Ask) (*model.AskQuestionRef, error) {
+	ref := legacyRefFooter(ask.Question)
+	if ref == nil {
+		return nil, nil
+	}
+	reader := refs.NewReader(ctx, q, ask.Author, "ask", ask.ID, a.Origins)
+	mentions := reader.Mentions(ref.Target)
+	if len(mentions) != 1 {
+		return nil, nil
+	}
+	target, ok := refs.TargetOf(mentions[0].Ref)
+	if !ok {
+		return nil, nil
+	}
+	held, err := refs.HeldTargets(ctx, q, "ask", ask.ID)
+	if err != nil || !slices.Contains(held, target) {
+		return nil, err
+	}
+	return ref, nil
 }
 
 func ofAnotherSession(ask asks.Ask, who model.Actor) bool {
 	return who.Kind == "session" && !ask.Author.SameAs(who)
 }
 
-func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
-	wording := edit.of(ask)
+func (a *Asks) rewordHeld(ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
+	wording, err := a.rewording(ctx, tx, ask, edit)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
 	if ask.BlockID != nil {
 		if ask.BlockArtifactID == nil {
 			return asks.Ask{}, nil, fmt.Errorf("ask %q has block id without block artifact", ask.ID)
@@ -134,11 +179,23 @@ func (e Edit) of(ask asks.Ask) asks.Wording {
 		}
 		if e.Question != nil {
 			question = *e.Question
+			if ask.BlockID == nil {
+				_, pictures := splitQuestionPictures(ask.Question)
+				question = keepQuestionPictures(question, pictures)
+			}
 		}
 		if e.Ref != nil {
 			ref = *e.Ref
 		}
-		wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
+		if ask.BlockID != nil {
+			wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
+		} else {
+			wording.Question, wording.QuestionRef = questionWithRefBeforePictures(question, ref)
+			cleared := ref == "" && (e.Ref != nil || ask.QuestionRef != nil)
+			if cleared && legacyRefFooter(wording.Question) != nil {
+				wording.QuestionRef = &model.AskQuestionRef{}
+			}
+		}
 	}
 	if e.Options != nil {
 		wording.Options = *e.Options

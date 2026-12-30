@@ -83,6 +83,8 @@ export interface DryRunContext {
   readonly tool: string;
   readonly args: ToolArguments;
   readonly cwd: string;
+  readonly owner: OwnerResolution;
+  readonly pictures: readonly LocalPicture[];
   readonly uploadBytes?: Uint8Array<ArrayBuffer>;
   readonly client: () => DispatchClient;
   readonly deadline: AbortSignal;
@@ -242,7 +244,7 @@ export interface CommandContext extends SessionContext {
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
   writePictures(owner: Owner, text: string): Promise<string>;
-  uploadPictures(owner: Owner): Promise<UploadedPicture[]>;
+  uploadPictures(owner: Owner, planned?: readonly UploadedPicture[]): Promise<UploadedPicture[]>;
   readonly shown: Set<string> | undefined;
 }
 

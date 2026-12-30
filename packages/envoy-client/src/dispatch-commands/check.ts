@@ -11,11 +11,13 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import type { z } from "zod";
+import { askWordingProblem, withAskPictures } from "../dispatch-ask-input";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
+import { pictureLine } from "../dispatch-pictures";
 import { formatZodIssues } from "../tool-input-errors";
 import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
@@ -494,7 +496,8 @@ export async function resolveOwnerArguments(
     if (ref === null) {
       problems.push(
         itemRefProblem(refText) ??
-          ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") && !refText.startsWith("dispatch://")
+          ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
+          !refText.startsWith("dispatch://")
             ? "ref must be a dispatch:// reference"
             : refGrammarProblem)
       );
@@ -690,10 +693,19 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   problems.push(...argumentProblems(tool, owner.args));
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
+  const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
+  if (tool === "dispatch_ask" && typeof checkedArgs.question === "string" && pictures.length > 0) {
+    const minimum = withAskPictures(
+      checkedArgs.question,
+      pictures.map(({ name }) => pictureLine(name, "dispatch://x/artifact/x@v1"))
+    );
+    const problem = askWordingProblem(minimum, checkedArgs.options);
+    if (problem !== undefined) problems.push(problem);
+  }
   return {
     problems,
     owner,
-    args: parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args,
+    args: checkedArgs,
     pictures,
   };
 }

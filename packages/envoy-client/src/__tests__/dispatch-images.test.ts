@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -90,6 +90,7 @@ function dispatch(
       return answered ?? json({ id: "written-1", issue_key: "DSP-41", in_reply_to: null, ...body });
     }
     if (answered !== undefined) return answered;
+    if (method === "GET" && target.pathname.endsWith("/artifacts")) return json([]);
     if (method === "POST" && target.pathname.endsWith("/artifacts")) {
       const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
       const form = await new Response(sent, {
@@ -216,22 +217,22 @@ describe("sending pictures", () => {
   });
 
   test("sends the authored question and attachments beside the rendered question", async () => {
-    const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
-    const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/asks" && init.method === "POST"
-        ? json({ code: "CAP_EXCEEDED", error: over }, 400)
-        : undefined
-    );
+    const server = dispatch((pathname, init) => {
+      if (pathname !== "/api/v1/issues/DSP-41/asks" || init.method !== "POST") return undefined;
+      const { question } = JSON.parse(String(init.body)) as { question: string };
+      return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
+    });
     const shot = file("shot.png", PNG);
     const ref = "dispatch://DSP-41/message/0b6e0f4e-4e2c-4d55-9a7e-0e9b3a4c1d22";
     const question = "Look at this route.";
-    const options = [{ label: "Yes", description: "q".repeat(DISPATCH_EVENT_BODY_MAX) }];
+    const options = [{ label: "Yes", description: "Use the documented route." }];
 
-    const failure = await refusal(
-      run("dispatch_ask", { issue: "DSP-41", question, ref, options, images: [shot] }, server.fetchImpl)
+    await run(
+      "dispatch_ask",
+      { issue: "DSP-41", question, ref, options, images: [shot] },
+      server.fetchImpl
     );
 
-    expect(failure.message).toBe(over);
     expect(server.posted).toMatchObject([
       {
         question: `${question}\n\nRef: ${ref}\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)`,
@@ -271,7 +272,12 @@ describe("sending pictures", () => {
     const route = `/api/v1/asks/${id}`;
     const ref = "dispatch://DSP-42/artifact/southern-route-md";
     const question = `Will the route in ${ref}-draft stay open after dusk?`;
-    const original = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
+    const original = {
+      id,
+      issue_key: "DSP-41",
+      question: "Which route is open now?",
+      state: "open",
+    };
     const server = dispatch((pathname, init) => {
       if (pathname !== route) return undefined;
       if (init.method === "PATCH") {
@@ -380,7 +386,11 @@ describe("sending pictures", () => {
       });
 
       await refusal(
-        run("dispatch_edit_ask", { ask: id, ...ref, options: [{ label: "River" }] }, server.fetchImpl)
+        run(
+          "dispatch_edit_ask",
+          { ask: id, ...ref, options: [{ label: "River" }] },
+          server.fetchImpl
+        )
       );
 
       expect(server.requests.some((request) => request.startsWith("PATCH "))).toBe(true);

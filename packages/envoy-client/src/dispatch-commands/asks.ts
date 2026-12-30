@@ -7,12 +7,20 @@ import type {
   OpenAsk,
   Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix, referenceSpans } from "@legion/contracts";
+import {
+  ASK_URGENCIES,
+  DISPATCH_ASK_QUESTION_MAX_UNITS,
+  isIdPrefix,
+  pictureSyntax,
+  referenceSpans,
+} from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { askInputProblem } from "../dispatch-ask-input";
+import { askInputProblem, askWordingProblem, withAskPictures } from "../dispatch-ask-input";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { type UploadedPicture, withUploadedPictures } from "../dispatch-picture-tools";
+import { planPictureUploads } from "../dispatch-picture-tools";
+import { type LocalPicture, pictureAddresses, pictureLine } from "../dispatch-pictures";
+import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
@@ -29,6 +37,8 @@ import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   optionalBoolean,
   optionalNumber,
   optionalString,
@@ -38,7 +48,7 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
-import { anchor, resolveArtifact } from "./document-targets";
+import { anchor, documentTargets, resolveArtifact } from "./document-targets";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -308,14 +318,90 @@ async function previousAnswers(
 function questionForV1(
   question: string,
   ref: string | undefined,
-  pictures: readonly UploadedPicture[] = []
+  pictureLines: readonly string[] = []
 ) {
   const withRef =
     ref && !referenceSpans(question, "dispatch://").some(({ value }) => value === ref)
       ? `${question}\n\nRef: ${ref}`
       : question;
-  const rendered = withUploadedPictures(withRef, pictures);
+  const rendered = withAskPictures(withRef, pictureLines);
   return rendered === question ? { question } : { question: rendered, authored_question: question };
+}
+
+function legacyQuestionAttachments(stored: string, replacement: string) {
+  const boundary = stored.lastIndexOf("\n\n");
+  const final = (boundary < 0 ? stored : stored.slice(boundary + 2)).split("\n");
+  const pinned = final.map(
+    (line) => Array.from(line.matchAll(pictureSyntax())).find(([whole]) => whole === line)?.[1]
+  );
+  const hasPictures = pinned.every(
+    (ref) => ref !== undefined && parseDispatchRef(ref)?.kind === "artifact"
+  );
+  const beforePictures = hasPictures ? (boundary < 0 ? "" : stored.slice(0, boundary)) : stored;
+  const footer = /\n\nRef: (dispatch:\/\/\S+)$/.exec(beforePictures)?.[1];
+  const ref = footer && parseDispatchRef(footer) ? footer : undefined;
+  const mentionedPictures = new Set(pictureAddresses(replacement));
+  const pictures = hasPictures
+    ? final.filter((_, index) => !mentionedPictures.has(pinned[index] ?? ""))
+    : [];
+  return { ref, pictures };
+}
+
+async function planAskPictures(
+  client: DispatchClient,
+  owner: Owner,
+  args: ToolArguments,
+  photos: readonly LocalPicture[]
+) {
+  const planned = await planPictureUploads(client, owner, photos);
+  if (planned.length === 0) return planned;
+  const pictureLines = planned.map(({ name, ref }) => pictureLine(name, ref));
+  const preview = questionForV1(
+    stringArg(args, "question"),
+    optionalString(args, "ref"),
+    pictureLines
+  );
+  const problem = askWordingProblem(preview.question, args.options);
+  if (problem !== undefined) {
+    throw new ToolInputError("dispatch_ask", [problem], { aboutAFlag: false });
+  }
+  if (preview.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
+    const index = await client.readRoute("/api/v1");
+    const routes = "payload" in index ? asObject(index.payload)?.routes : undefined;
+    const supportsAuthoredLength =
+      Array.isArray(routes) &&
+      routes.some((value) => {
+        const route = asObject(value);
+        return route?.method === "PATCH" && route.path === "/api/v1/asks/{id}/reference";
+      });
+    if (!supportsAuthoredLength) {
+      throw new ToolInputError(
+        "dispatch_ask",
+        [
+          `CAP_EXCEEDED: This Dispatch server counts picture links toward its ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 code unit question limit. Shorten the question or use a newer server.`,
+        ],
+        { aboutAFlag: false }
+      );
+    }
+  }
+  return planned;
+}
+
+export async function askDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { args, owner, pictures } = context;
+  if (pictures.length === 0 || owner.owner === null) return { kind: "passed" };
+  try {
+    const client = context.client();
+    const targets = await documentTargets(client, owner);
+    await planAskPictures(client, targets.documentOwner(), args, pictures);
+    return { kind: "passed" };
+  } catch (error) {
+    if (error instanceof ToolInputError) return { kind: "refused", refusal: error };
+    return {
+      kind: "passed",
+      warning: `dispatch: warning: the dry run could not read picture versions: ${messageFor(error)}`,
+    };
+  }
 }
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -328,6 +414,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     documentOwner,
     resolveDocument,
     uploadPictures,
+    pictures: localPictures,
     issue,
   } = context;
   const question = stringArg(args, "question");
@@ -349,9 +436,14 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
   const ref = optionalString(args, "ref");
-  const pictures = await uploadPictures(owner);
+  const planned = await planAskPictures(client, owner, args, localPictures);
+  const pictures = await uploadPictures(owner, planned);
   const askInput = {
-    ...questionForV1(question, ref, pictures),
+    ...questionForV1(
+      question,
+      ref,
+      pictures.map(({ name, ref }) => pictureLine(name, ref))
+    ),
     ...(ref === undefined ? {} : { ref }),
     ...(pictures.length === 0 ? {} : { pictures }),
     ...(Array.isArray(options)
@@ -415,19 +507,29 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
   let current = read?.ask;
-  if (current === undefined && (given === undefined || ref !== undefined)) {
+  if (
+    current === undefined &&
+    (given === undefined || ref !== undefined || question !== undefined)
+  ) {
     current = (await client.getAsk(id)).ask;
   }
   const block = current?.block_artifact?.id;
-  if (ref !== undefined && (typeof current?.block_id === "string" || block !== undefined)) {
+  const blockBacked = typeof current?.block_id === "string" || block !== undefined;
+  if (ref !== undefined && blockBacked) {
     throw new ToolInputError(input.tool, [
       "ASK_BLOCK_TEXT: Edit the :::ask block to change its references.",
     ]);
   }
   const deleteCount =
     given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
+  const carried =
+    question === undefined || blockBacked
+      ? undefined
+      : legacyQuestionAttachments(current?.question ?? "", question);
   const editInput = {
-    ...(question === undefined ? {} : questionForV1(question, ref)),
+    ...(question === undefined
+      ? {}
+      : questionForV1(question, ref ?? carried?.ref, carried?.pictures)),
     ...(ref === undefined ? {} : { ref }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),

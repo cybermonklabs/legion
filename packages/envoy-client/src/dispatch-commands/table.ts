@@ -2,7 +2,7 @@ import type { dispatchToolSpecs } from "@legion/contracts";
 import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
-import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
+import { askCommand, askDryRun, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
 import { configCommand } from "./config";
 import type {
@@ -149,7 +149,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_architecture_sync: acting(architectureSyncCommand),
   dispatch_architecture_source: acting(architectureSourceCommand),
   dispatch_spec_source: acting(specSourceCommand),
-  dispatch_ask: acting(askCommand),
+  dispatch_ask: { ...acting(askCommand), dryRun: askDryRun },
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),
   dispatch_answer: acting(answerCommand),

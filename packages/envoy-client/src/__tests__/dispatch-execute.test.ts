@@ -737,22 +737,25 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([expect.objectContaining({ question, ref })]);
   });
 
-  test("reports Dispatch's refusal when the combined ask wording exceeds its limit", async () => {
+  test("sends the options alongside the authored question and attached reference", async () => {
     const ref = "dispatch://DSP-41/ask/ab";
     const question = "Can this be shipped?";
-    const options = [{ label: "Yes", description: "x".repeat(DISPATCH_EVENT_BODY_MAX) }];
-    const refusal =
-      `question and options is 21 characters over the ${DISPATCH_EVENT_BODY_MAX}-character ` +
-      `limit (${DISPATCH_EVENT_BODY_MAX + 21}/${DISPATCH_EVENT_BODY_MAX})`;
+    const options = [{ label: "Yes", description: "The crew can follow the chart." }];
     const requests: unknown[] = [];
     const fetchImpl = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      requests.push(JSON.parse(String(init?.body)));
-      return response({ code: "CAP_EXCEEDED", error: refusal }, 400);
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      return response(
+        routeAnswer("POST /api/v1/issues/{key}/asks", {
+          id: "ask-1",
+          issue_key: "DSP-41",
+          question: body.question,
+          urgency: "med",
+        })
+      );
     };
 
-    await expect(
-      executeAsk({ issue: "DSP-41", question, ref, options }, fetchImpl as typeof fetch)
-    ).rejects.toThrow(refusal);
+    await executeAsk({ issue: "DSP-41", question, ref, options }, fetchImpl as typeof fetch);
     expect(requests).toEqual([
       expect.objectContaining({
         question: `${question}\n\nRef: ${ref}`,
@@ -1186,6 +1189,9 @@ describe("executeDispatchTool", () => {
           });
         }
         if (/^\/api\/v1\/projects\/[^/]+\/artifacts$/.test(target.pathname)) return response([]);
+        if (target.pathname === "/api/v1/issues/DSP-41/artifacts" && init?.method === "GET") {
+          return response([]);
+        }
         if (target.pathname === "/api/v1/issues/DSP-41/artifacts" && init?.method === "POST") {
           return response(
             routeAnswer("POST /api/v1/issues/{key}/artifacts", {

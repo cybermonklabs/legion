@@ -9,6 +9,7 @@ import type {
   DispatchEvent,
 } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
@@ -20,7 +21,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "./dispatch-http";
-import { parseDispatchRef } from "./dispatch-owner";
+import { type Owner, parseDispatchRef } from "./dispatch-owner";
 import {
   type AgentArtifactRef,
   type DatedText,
@@ -86,21 +87,69 @@ async function localPicture(
 
 export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
 
+export async function planPictureUploads(
+  client: DispatchClient,
+  owner: Owner,
+  pictures: readonly LocalPicture[]
+): Promise<UploadedPicture[]> {
+  if (pictures.length === 0) return [];
+  const scope = owner.kind === "issue" ? owner.issue : owner.project;
+  const includeDeleted = { includeDeleted: true };
+  const artifacts =
+    owner.kind === "issue"
+      ? await client.listIssueArtifacts(scope, {}, includeDeleted)
+      : await client.listProjectArtifacts(scope, true, {}, includeDeleted);
+  const slots = new Map(
+    artifacts.map(({ name, slug, versions }) => [
+      slug,
+      { name, slug, version: versions?.at(-1)?.number ?? 0 },
+    ])
+  );
+  return pictures.map(({ name }) => {
+    const uploadName = goTrimSpace(name);
+    let slot =
+      slots.get(uploadName) ?? [...slots.values()].find((item) => item.name === uploadName);
+    if (slot === undefined) {
+      const slugPart = uploadName
+        .replace(/\u0130/g, "I")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-");
+      const base = slugPart.replace(/^-|-$/g, "") || "artifact";
+      let slug = base;
+      for (let suffix = 2; slots.has(slug); suffix++) slug = `${base}-${suffix}`;
+      slot = { name: uploadName, slug, version: 0 };
+      slots.set(slug, slot);
+    }
+    slot.version++;
+    return { name, ref: `dispatch://${scope}/artifact/${slot.slug}@v${slot.version}` };
+  });
+}
+
 export function withUploadedPictures(text: string, pictures: readonly UploadedPicture[]): string {
-  return withPictureLines(text, pictures.map(({ name, ref }) => pictureLine(name, ref)));
+  return withPictureLines(
+    text,
+    pictures.map(({ name, ref }) => pictureLine(name, ref))
+  );
 }
 
 export async function uploadPictures(
   pictures: readonly LocalPicture[],
   owner: string,
   upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
-  actor: Actor
+  actor: Actor,
+  planned?: readonly UploadedPicture[]
 ): Promise<UploadedPicture[]> {
   const uploads: UploadedPicture[] = [];
-  for (const picture of pictures) {
+  for (const [index, picture] of pictures.entries()) {
+    const expected = planned?.[index]?.ref;
     let uploaded: ArtifactUploadResponse;
     try {
-      uploaded = await upload({ name: picture.name, file: picture.file, actor });
+      uploaded = await upload({
+        name: picture.name,
+        file: picture.file,
+        actor,
+        ...(expected === undefined ? {} : { expected_picture_ref: expected }),
+      });
     } catch (error) {
       const earlier =
         uploads.length === 0
@@ -132,6 +181,12 @@ export async function uploadPictures(
       );
     }
     const ref = `dispatch://${owner}/artifact/${uploaded.artifact.slug}@v${uploaded.version.number}`;
+    if (expected !== undefined && ref !== expected) {
+      const uploaded = [...uploads.map((picture) => picture.ref), ref].join(", ");
+      throw new Error(
+        `images: Dispatch stored ${uploaded}. The planned picture address changed, so the ask was not sent.`
+      );
+    }
     uploads.push({ name: picture.name, ref });
   }
   return uploads;

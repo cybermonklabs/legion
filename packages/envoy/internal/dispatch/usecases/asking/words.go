@@ -2,6 +2,7 @@ package asking
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -9,10 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const questionRefPrefix = "\n\nRef: "
+
+var questionPictureLine = regexp.MustCompile(`^!\[(?:\\[\\\[\]\x60]|[^\\\[\]\x60\r\n])*\]\((dispatch://[^[:space:]()]+/artifact/[^[:space:]()]+@v[1-9][0-9]*)\)$`)
 
 // QuestionWithRef attaches a reference and marks where it added a footer, if the question did not cite it.
 func QuestionWithRef(question, target string) (string, *model.AskQuestionRef) {
@@ -42,6 +46,112 @@ func questionWithoutRef(question string, ref *model.AskQuestionRef) string {
 		return question
 	}
 	return question[:at] + rest
+}
+
+func legacyRefFooter(question string) *model.AskQuestionRef {
+	body, _ := splitQuestionPictures(question)
+	at := strings.LastIndex(body, questionRefPrefix)
+	if at < 0 {
+		return nil
+	}
+	target := body[at+len(questionRefPrefix):]
+	ref, valid := exactQuestionRef(target)
+	if !valid || ref.IsParty() || text.InCode(text.CodeRanges(body), at+2) {
+		return nil
+	}
+	return &model.AskQuestionRef{Target: target, FooterAt: &at}
+}
+
+func exactQuestionRef(target string) (text.Ref, bool) {
+	if !strings.HasPrefix(target, "dispatch://") || text.ReferenceAt(target, 0) != target {
+		return text.Ref{}, false
+	}
+	return text.LocateSpan(target, text.Origins{}, true)
+}
+
+func pictureAddress(line string) string {
+	match := questionPictureLine.FindStringSubmatch(line)
+	if match == nil {
+		return ""
+	}
+	target := match[1]
+	ref, valid := exactQuestionRef(target)
+	version, pinned := text.DocumentReferenceVersion(target)
+	if !valid || ref.Kind != "artifact" || !pinned || version == 0 {
+		return ""
+	}
+	return target
+}
+
+func splitQuestionPictures(question string) (body, pictures string) {
+	before, after := "", question
+	if at := strings.LastIndex(question, "\n\n"); at >= 0 {
+		before, after = question[:at], question[at+2:]
+	}
+	if !strings.HasPrefix(after, "![") {
+		return question, ""
+	}
+	for line := range strings.SplitSeq(after, "\n") {
+		if pictureAddress(line) == "" {
+			return question, ""
+		}
+	}
+	if text.InCode(text.CodeRanges(question), len(question)-len(after)) {
+		return question, ""
+	}
+	return before, after
+}
+
+func withQuestionPictures(question, pictures string) string {
+	if question == "" {
+		return pictures
+	}
+	if pictures == "" {
+		return question
+	}
+	return question + "\n\n" + pictures
+}
+
+func keepQuestionPictures(question, pictures string) string {
+	if pictures == "" {
+		return question
+	}
+	shown := make(map[string]bool)
+	if strings.Contains(question, "![") {
+		pmdoc.Walk(pmdoc.ReadForDisplay(question, pmdoc.DisplayLatest), func(node *pmdoc.Node) bool {
+			if image, ok := node.Attrs.Core.(pmdoc.ImageAttrs); ok {
+				shown[image.Src.Value()] = true
+			}
+			return true
+		})
+	}
+	var missing []string
+	for line := range strings.SplitSeq(pictures, "\n") {
+		if !shown[pictureAddress(line)] {
+			missing = append(missing, line)
+		}
+	}
+	if len(missing) == 0 {
+		return question
+	}
+	body, supplied := splitQuestionPictures(question)
+	if supplied != "" {
+		missing = append([]string{supplied}, missing...)
+	}
+	return withQuestionPictures(body, strings.Join(missing, "\n"))
+}
+
+func questionWithRefBeforePictures(question, target string) (string, *model.AskQuestionRef) {
+	rendered, ref := QuestionWithRef(question, target)
+	if ref == nil || ref.FooterAt == nil {
+		return rendered, ref
+	}
+	body, pictures := splitQuestionPictures(question)
+	if pictures == "" {
+		return rendered, ref
+	}
+	*ref.FooterAt = len(body)
+	return withQuestionPictures(body+questionRefPrefix+target, pictures), ref
 }
 
 // MaxQuestionUnits is the length of a new ask's question, in UTF-16 code units.

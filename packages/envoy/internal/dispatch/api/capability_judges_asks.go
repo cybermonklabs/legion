@@ -74,7 +74,7 @@ func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core
 	if err != nil {
 		return nil, err
 	}
-	if err := asking.RefuseRewording(stored, edit, editor); err != nil {
+	if err := s.AskUses().RefuseRewording(ctx, q, stored, edit, editor); err != nil {
 		return nil, err
 	}
 	if stored.BlockID != nil {

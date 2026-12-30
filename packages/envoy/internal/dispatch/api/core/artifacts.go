@@ -63,16 +63,17 @@ func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted
 }
 
 type artifactUploadInput struct {
-	name         string
-	content      []byte
-	precondition *model.EditPrecondition
-	deleteCount  *int64
-	contentType  string
-	summary      string
-	Supplied     *model.Actor `json:"-" dispatch:"private"`
-	blank        bool
-	file         bool
-	filePicker   bool
+	name               string
+	content            []byte
+	precondition       *model.EditPrecondition
+	deleteCount        *int64
+	contentType        string
+	expectedPictureRef string
+	summary            string
+	Supplied           *model.Actor `json:"-" dispatch:"private"`
+	blank              bool
+	file               bool
+	filePicker         bool
 }
 
 type ArtifactTarget struct {
@@ -407,14 +408,15 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
 	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
-		name:         name,
-		precondition: precondition,
-		deleteCount:  deleteCount,
-		contentType:  contentType,
-		summary:      strings.TrimSpace(r.FormValue("summary")),
-		Supplied:     input.Supplied,
-		file:         true,
-		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		name:               name,
+		precondition:       precondition,
+		deleteCount:        deleteCount,
+		contentType:        contentType,
+		expectedPictureRef: r.FormValue("expected_picture_ref"),
+		summary:            strings.TrimSpace(r.FormValue("summary")),
+		Supplied:           input.Supplied,
+		file:               true,
+		filePicker:         slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, header, true, nil
 }
 
@@ -741,6 +743,14 @@ func (s *Server) storeArtifact(
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+		}
+	}
+	if expected := input.expectedPictureRef; expected != "" {
+		actual := fmt.Sprintf("dispatch://%s/artifact/%s@v%d", target.RefPrefix(), artifact.Slug, version.Number)
+		if actual != expected {
+			s.WriteHandlerError(w, r, Errorf(apicode.PreconditionFailed,
+				"the upload would create %s, but the request names %s. Read the artifact versions before uploading again", actual, expected))
+			return
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
