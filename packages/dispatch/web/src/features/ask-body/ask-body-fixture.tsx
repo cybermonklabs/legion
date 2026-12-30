@@ -27,7 +27,7 @@ export function Body({
 }: {
   agentNames?: AgentNames;
   ask: Ask;
-  frame?: "block" | "card";
+  frame?: "block" | "card" | "outline";
   kindWords?: boolean;
   renderText?: AskTextRenderer;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
