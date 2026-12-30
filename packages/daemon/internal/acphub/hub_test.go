@@ -511,8 +511,8 @@ func TestAPartOfTheHistoryHoldsTheNewestLinesThatFit(t *testing.T) {
 			for _, l := range slices.Backward(lines) {
 				got = append(got, strings.TrimLeft(l.Update.Content.Text, "x"))
 			}
-			if len(lines) > 2 {
-				t.Fatalf("one part has %d lines of 400,000 bytes, want at most 1 MiB", len(lines))
+			if want := min(2, int(to)); len(lines) != want {
+				t.Fatalf("the part up to line %d has %d lines of 400,000 bytes, want %d: as many as 1 MiB holds", to, len(lines), want)
 			}
 			to = from - 1
 		}
@@ -1179,6 +1179,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		r.says("old")
 		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
 		r.hub.TurnStarted("9c41", "m-81")
+		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
 		asks := func(request string) {
@@ -1210,8 +1211,14 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			}
 		}
 
+		asks(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}`)
+		gets(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"agentCapabilities":{
+			"auth":{},"mcpCapabilities":{},"promptCapabilities":{},"sessionCapabilities":{},"_meta":{"dev.theorem.legion":{"version":1,
+				"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
+				"prompt":[],"notifications":[],"newSession":[],"loadSession":[]}}}}}`)
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
-		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/state":[]}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
+			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
@@ -1222,11 +1229,14 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			t.Fatalf("the stopped turns are %q, want 9c41", got)
 		}
 		r.hub.TurnEnded("9c41", "m-81", acp.StopReasonCancelled)
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"turn_complete","stopReason":"cancelled","messageId":"m-81","_meta":{"L/turn":"9c41"}},"_meta":{"L/line":3,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"turn_complete","stopReason":"cancelled","messageId":"m-81","_meta":{"L/turn":"9c41"}},"_meta":{"L/line":4,"L/at":946684800000}}}`)
+		if _, state := r.join("watch"); state.Meta.Turn != "" {
+			t.Fatalf("a join after the turn says that the turn %q runs, want none", state.Meta.Turn)
+		}
 		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":4,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
 		r.hub.Close("stopped")
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
 	})
 }
 
@@ -1321,27 +1331,6 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := opened(t)
-		watching, _ := r.join("watch")
-		r.hub.TurnStarted("turn-1", "m-1")
-		if began := watching.line(); began.Update.Kind != "_turn_started" || began.Update.Turn != "turn-1" || began.Update.Message != "m-1" {
-			t.Fatalf("got %+v, want the start of turn-1 for m-1", began)
-		}
-		if _, state := r.join("watch"); state.Meta.Turn != "turn-1" {
-			t.Fatalf("a join during the turn answered the turn %q, want turn-1", state.Meta.Turn)
-		}
-		r.hub.TurnEnded("turn-1", "m-1", acp.StopReasonCancelled)
-		if ended := watching.line(); ended.Update.Kind != "turn_complete" || ended.Update.Meta.Turn != "turn-1" || ended.Update.Message != "m-1" || ended.Update.Reason != "cancelled" {
-			t.Fatalf("got %+v, want the end of turn-1 as cancelled", ended)
-		}
-		if _, state := r.join("watch"); state.Meta.Turn != "" {
-			t.Fatalf("a join after the turn answered the turn %q, want none", state.Meta.Turn)
-		}
-	})
 }
 
 func TestAMessageComesOnceForAllTriesOfItsTurn(t *testing.T) {

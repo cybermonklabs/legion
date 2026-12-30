@@ -574,6 +574,8 @@ func TestAProgramThatHangsShowsWithinAMinute(t *testing.T) {
 		lines = append(lines, "the program: answers since "+time.Now().UTC().Format(time.RFC3339Nano))
 		v.wants(lines...)
 
+		r.turn("m-2", "And again.").next()
+		pass(time.Minute)
 		stuck = make(chan struct{})
 		hang.Store(true)
 		pass(time.Minute)
@@ -582,8 +584,8 @@ func TestAProgramThatHangsShowsWithinAMinute(t *testing.T) {
 		synctest.Wait()
 		v.mu.Lock()
 		defer v.mu.Unlock()
-		if again := v.lines[len(lines):]; len(again) != 2 || !strings.HasPrefix(again[0], "the program: silent") || !strings.HasPrefix(again[1], "the program: answers") {
-			t.Fatalf("after the second time that the program hung, the client has the new lines %q", again)
+		if again := slices.DeleteFunc(slices.Clone(v.lines[len(lines):]), func(line string) bool { return !strings.HasPrefix(line, "the program: ") }); len(again) != 2 || !strings.HasPrefix(again[0], "the program: silent") || !strings.HasPrefix(again[1], "the program: answers") {
+			t.Fatalf("after the program hung in a turn, the client has the new lines %q", again)
 		}
 	})
 }
@@ -672,48 +674,63 @@ func TestTheClientsHaveTheEndWhileAReportWaits(t *testing.T) {
 	})
 }
 
-type slow struct{ agentrun.Program }
-
-func (s slow) Update(update acpclient.Update) agentrun.Signal {
-	time.Sleep(time.Millisecond)
-	return s.Program.Update(update)
-}
-
 func TestTheLastLinesOfAProgramCome(t *testing.T) {
-	for name, holds := range map[string]bool{"no process is left": false, "a process that nobody ends has its output": true} {
+	for name, tc := range map[string]struct{ idle, holds bool }{
+		"in a turn":      {},
+		"without a turn": {idle: true},
+		"while a process that nobody ends has its output": {holds: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
-				r.wrap = func(program agentrun.Program) agentrun.Program { return slow{program} }
-				if holds {
+				if tc.holds {
 					r.host.holds = make(chan struct{})
 					defer close(r.host.holds)
 				}
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
+				var said []string
+				ends := func() {
 					var last strings.Builder
 					for i := range 1500 {
+						said = append(said, fmt.Sprint("out: ", i))
 						fmt.Fprintf(&last, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%d"}}}}`+"\n", r.opened, i)
 					}
 					r.host.writes(last.String())
 					r.host.die()
+				}
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					time.Sleep(time.Second)
+					ends()
 					return turn.Hold()
 				}
 				r.launch()
 				v := r.view("watch")
-				began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
 				from := time.Now()
+				var before, after []string
+				if tc.idle {
+					ends()
+				} else {
+					began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+					before = []string{"begins " + began.Turn + ` for "m-1"`, "in: Do it."}
+					after = []string{"ends " + began.Turn + " with _interrupted"}
+				}
 				if err := r.over(); !errors.Is(err, agentrun.ErrProgramEnded) {
 					t.Fatalf("the runner returned %v, want ErrProgramEnded", err)
 				}
 				if took := time.Since(from); took > 10*time.Second {
 					t.Errorf("the run ended after %s, want a few seconds", took)
 				}
-				want := []string{"begins " + began.Turn + ` for "m-1"`, "in: Do it."}
-				for i := range 1500 {
-					want = append(want, fmt.Sprint("out: ", i))
+				if !tc.idle {
+					v.wants(slices.Concat(before, said, after, []string{"over: program_ended"})...)
+					return
 				}
-				v.wants(append(want, "ends "+began.Turn+" with _interrupted", "over: program_ended")...)
+				synctest.Wait()
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				got := slices.DeleteFunc(slices.Clone(v.lines), func(line string) bool { return !strings.HasPrefix(line, "out: ") })
+				if !slices.Equal(got, said) {
+					t.Fatalf("the client has %d of the last %d lines", len(got), len(said))
+				}
 			})
 		})
 	}
