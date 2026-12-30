@@ -10,16 +10,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 )
 
-func (r *runner) refuses(m acphub.Message) *acp.RequestError {
-	if len(m.Blocks) == 0 || m.Blocks[0].Text == nil {
-		return nil
+func commandIn(blocks []acp.ContentBlock) string {
+	if len(blocks) == 0 || blocks[0].Text == nil {
+		return ""
 	}
-	command, found := strings.CutPrefix(strings.TrimSpace(m.Blocks[0].Text.Text), "/")
+	command, found := strings.CutPrefix(strings.TrimSpace(blocks[0].Text.Text), "/")
 	words := strings.Fields(command)
 	if !found || len(words) == 0 {
-		return nil
+		return ""
 	}
-	reason := r.program.Withholds()[strings.ToLower(words[0])]
+	return strings.ToLower(words[0])
+}
+
+func (r *runner) refuses(m acphub.Message) *acp.RequestError {
+	reason := r.program.Withholds()[commandIn(m.Blocks)]
 	if reason == "" {
 		return nil
 	}
@@ -28,11 +32,21 @@ func (r *runner) refuses(m acphub.Message) *acp.RequestError {
 }
 
 func (r *runner) offered(update acpclient.Update) json.RawMessage {
-	held := r.program.Withholds()
-	if len(held) == 0 || update.Typed == nil || update.Typed.Update.AvailableCommandsUpdate == nil {
+	if update.Typed == nil || update.Typed.Update.AvailableCommandsUpdate == nil {
 		return update.Raw
 	}
 	sent, commands := *update.Typed, *update.Typed.Update.AvailableCommandsUpdate
+	names := make(map[string]bool)
+	for _, command := range commands.AvailableCommands {
+		names[strings.ToLower(command.Name)] = true
+	}
+	r.mu.Lock()
+	r.commands = names
+	r.mu.Unlock()
+	held := r.program.Withholds()
+	if len(held) == 0 {
+		return update.Raw
+	}
 	commands.AvailableCommands = slices.DeleteFunc(slices.Clone(commands.AvailableCommands), func(command acp.AvailableCommand) bool {
 		return held[strings.ToLower(command.Name)] != ""
 	})

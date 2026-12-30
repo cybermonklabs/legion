@@ -50,13 +50,13 @@ const (
 //
 // Stop stops the turn, and no other. It returns at once.
 //
-// Steer puts a message into the turn that runs, and returns the outcome of legionacp.SteeringResult.
+// Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
 // before does not go in again. A line that Hub got before one of them returns reaches the client before
 // the answer.
 type Agent interface {
 	Stop(turn string)
-	Steer(ctx context.Context, message Message) (string, *acp.RequestError)
+	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
 }
 

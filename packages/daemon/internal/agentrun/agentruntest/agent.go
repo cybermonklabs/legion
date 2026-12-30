@@ -219,6 +219,17 @@ func (l *live) options() []any {
 	}}
 }
 
+func (l *live) offer() {
+	if len(l.agent.Commands) == 0 {
+		return
+	}
+	commands := make([]map[string]any, len(l.agent.Commands))
+	for i, name := range l.agent.Commands {
+		commands[i] = map[string]any{"name": name, "description": "does " + name}
+	}
+	l.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": commands})
+}
+
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
 		Session string             `json:"sessionId"`
@@ -249,13 +260,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
-		if len(l.agent.Commands) > 0 {
-			commands := make([]map[string]any, len(l.agent.Commands))
-			for i, name := range l.agent.Commands {
-				commands[i] = map[string]any{"name": name, "description": "does " + name}
-			}
-			l.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": commands})
-		}
+		l.offer()
 		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
 		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
@@ -266,6 +271,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.store = kept
 		l.total = 0
+		l.offer()
 		for _, row := range rows {
 			if row.Type == "cost-state" {
 				l.total = row.Cost

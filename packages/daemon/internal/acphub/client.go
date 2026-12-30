@@ -271,9 +271,7 @@ func (c *client) message(ctx context.Context, asked request) {
 	switch {
 	case refusal != nil:
 	case asked.Method == legionacp.MethodSteering:
-		var outcome string
-		outcome, refusal = c.hub.agent.Steer(ctx, message)
-		result = legionacp.SteeringResult{Outcome: outcome}
+		result, refusal = c.hub.agent.Steer(ctx, message)
 	default:
 		var reason acp.StopReason
 		reason, refusal = c.hub.agent.Prompt(ctx, message)

@@ -25,18 +25,18 @@ type message struct {
 	steered bool
 }
 
-func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.RequestError) {
+func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.SteeringResult, refusal *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
-		return "", refusal
+		return answer, refusal
 	}
 	m.Blocks = a.taken(m.Blocks)
 	for {
 		in, refusal := a.wentIn(ctx, m)
 		switch {
 		case refusal != nil:
-			return "", refusal
+			return answer, refusal
 		case in:
-			return legionacp.OutcomeInjected, nil
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 		}
 		a.mu.Lock()
 		changed, t := a.changed, a.turn
@@ -45,21 +45,26 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 			a.mu.Unlock()
 			continue
 		case a.free():
+			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
 			if a.journal.Message(m.ID).Dropped {
 				a.hub.MessageState(m.ID, legionacp.MessageDropped)
+				answer.Reason = legionacp.ReasonStopped
 			}
 			a.mu.Unlock()
-			return legionacp.OutcomePromptRequired, nil
+			return answer, nil
 		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
-				return "", refusal
+				return answer, refusal
 			}
 			continue
+		case a.commands[commandIn(m.Blocks)]:
+			a.mu.Unlock()
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
 		if err := a.failure(a.journal.Steer(m.ID)); err != nil {
 			a.mu.Unlock()
-			return "", internal(err)
+			return answer, internal(err)
 		}
 		a.messages[m.ID] = &message{actor: m.Actor, turn: t, going: true, steered: true}
 		session := a.session
@@ -79,9 +84,9 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 		a.mu.Unlock()
 		switch {
 		case took:
-			return legionacp.OutcomeInjected, nil
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 		case !errors.Is(err, acpclient.ErrIdle) && !errors.Is(err, acpclient.ErrNoSteering) && !errors.Is(err, acpclient.ErrSteerRefused):
-			return "", internal(err)
+			return answer, internal(err)
 		}
 	}
 }

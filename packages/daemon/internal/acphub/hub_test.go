@@ -76,11 +76,11 @@ func (s *stops) Stop(turn string) {
 	s.turns = append(s.turns, turn)
 }
 
-func (s *stops) Steer(_ context.Context, m acphub.Message) (string, *acp.RequestError) {
+func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.messages = append(s.messages, m)
-	return legionacp.OutcomeInjected, nil
+	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 }
 
 func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {

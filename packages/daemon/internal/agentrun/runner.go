@@ -174,6 +174,7 @@ type runner struct {
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	commands     map[string]bool
 	messages     map[string]*message
 }
 

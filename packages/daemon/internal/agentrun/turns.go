@@ -370,9 +370,13 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 	r.mu.Lock()
 	took, looked := slices.Clone(t.took), t.message == "" || t.shown
+	ran := t.ending != nil && t.ending.Reason != launcherwire.EndReasonInterrupted && r.commands[commandIn(t.blocks)]
 	r.mu.Unlock()
-	if looked {
+	switch {
+	case looked:
 		return t.message != "", true
+	case ran:
+		return r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, Sought{}), true
 	}
 	if len(took) == 0 {
 		message := r.journal.Message(t.message)
