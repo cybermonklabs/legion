@@ -349,6 +349,15 @@ func TestTheGateReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	if held := logs.Lines("dispatch: merge gate: Dispatch's CI record cannot decide a check"); held != "" {
 		t.Errorf("the gate logged a gap of a record of another head: %s", held)
 	}
+
+	r.github.Deliver(t, r.repo, ciEachHeadH3, apitest.CompletedRun(72, "go-checks", "failure"))
+	got, err = r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 72)
+	if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
+		t.Errorf("at #72's head, whose record holds a failed run, the gate answers %+v (%v); want read, failing c1", got, err)
+	}
+	if held := logs.Lines("dispatch: merge gate: read the listener's CI record at a head"); held != "" {
+		t.Errorf("the gate logged a read of the listener's record, which this deployment does not read: %s", held)
+	}
 }
 
 // TestTheRoutesReadsOfTwelveHeadsAskGitHubForNoCI: each read of c1 on the twelve-head rig answers,
@@ -805,6 +814,13 @@ func TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	}
 	if held := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); held != "" {
 		t.Errorf("the gate logged a gap of a record it takes no subject from: %s", held)
+	}
+
+	r.legacy.Set(r.repo, ciEachHeadH3, apitest.CompletedRun(72, "go-checks", "failure"))
+	r.legacy.Deliver(t, r.repo, 72, ciEachHeadH3)
+	got, err = r.gate.ResultsAt(t.Context(), r.issue, ciEachHeadH3, r.repo, r.base, 72)
+	if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"c1"}) {
+		t.Errorf("at #72's head, whose record holds a failed run, the gate answers %+v (%v); want read, failing c1", got, err)
 	}
 }
 

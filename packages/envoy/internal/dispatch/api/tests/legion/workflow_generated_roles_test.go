@@ -660,10 +660,9 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 			"readiness_revision": f.LaunchRevision(t, secondCheck),
 		}), http.StatusOK)
 	if !failLast {
-		if fault == creditProductionTwice {
-			apitest.WantStatus(t, "refuse crediting the first delivery's pass to the second",
-				f.Submit(t, secondCheck, secondBinding, secondWorker, facts), http.StatusBadRequest)
-		} else if fault != suppressProduction {
+		apitest.WantStatus(t, "refuse crediting the first delivery's pass to the second",
+			f.Submit(t, secondCheck, secondBinding, secondWorker, facts), http.StatusBadRequest)
+		if fault != creditProductionTwice && fault != suppressProduction {
 			facts.Commit = second.landed
 			f.ReportFor(t, secondCheck, secondBinding, secondWorker, facts)
 		}

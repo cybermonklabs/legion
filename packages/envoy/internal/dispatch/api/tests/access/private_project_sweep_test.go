@@ -93,7 +93,11 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
-	var reached, routes atomic.Int64
+	var routes atomic.Int64
+	reached := map[string]*atomic.Int64{}
+	for _, kind := range sweepKinds {
+		reached[kind] = new(atomic.Int64)
+	}
 	t.Run("each route", func(t *testing.T) {
 		for _, route := range projectWriteRoutes() {
 			t.Run(route, func(t *testing.T) {
@@ -114,15 +118,17 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 					if got := rig.SweepSend(t, apitest.ScopedToken, method, path); got.Code == apicode.ProjectScope.V1Name() {
 						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.Status, got.Code)
 					}
-					reached.Add(1)
+					reached[kind].Add(1)
 				}
 				routes.Add(1)
 			})
 		}
 	})
-	t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
-	if reached.Load() == 0 {
-		t.Fatal("the walk reached no route's project check")
+	t.Logf("the walk reached the project check of %d routes", routes.Load())
+	for _, kind := range sweepKinds {
+		if reached[kind].Load() == 0 {
+			t.Errorf("the walk reached the project check of no route of %s", kind)
+		}
 	}
 }
 

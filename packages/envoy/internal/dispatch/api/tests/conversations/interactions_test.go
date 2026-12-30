@@ -1248,7 +1248,9 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	}
 }
 
-// A resolved orphaned suggestion reopens like any resolved thread; the missing mark is not fatal.
+// An orphaned suggestion can be neither accepted nor rejected, since its mark is gone, so Resolve is
+// the one way to close it. Resolved, it reopens like any resolved thread; the missing mark is fatal
+// to neither.
 // The document service settles on a fake clock, which the test moves through the replacement's
 // settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
@@ -1275,6 +1277,20 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	resolved := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve orphaned suggestion: status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	stored := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+	if stored.Code != http.StatusOK {
+		t.Fatalf("read resolved suggestion: status=%d body=%s", stored.Code, stored.Body.String())
+	}
+	for _, got := range []model.Comment{
+		apitest.DecodeBody[model.Comment](t, resolved),
+		apitest.DecodeBody[struct {
+			Comment model.Comment `json:"comment"`
+		}](t, stored).Comment,
+	} {
+		if !got.Resolved || got.ResolvedBy == nil || got.ResolvedBy.ID != "alice" || got.Suggestion == nil || got.Suggestion.Accepted != nil {
+			t.Fatalf("resolved orphaned suggestion = %#v with suggestion %#v, want resolved by alice and undecided, in the answer and when read again", got, got.Suggestion)
+		}
 	}
 
 	reopened := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reopen", map[string]any{}, "alice")

@@ -291,7 +291,8 @@ func TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing(t *testing.T) 
 // presses on the agent card: Retry sends it in the mode it was written in, Use BTW instead sends
 // it in another, and both ask the listener for a session that is running now, because the
 // message asked for one. Each attempt is settled failed with the listener's own reason and the
-// listener stores nothing, so no `/model` line waits for the session to run again.
+// listener stores nothing, so no `/model` line waits for the session to run again. The same switch
+// to a session that is running is sent.
 func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
@@ -337,6 +338,20 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	}
 	if sends := listener.SentTo("s1"); len(sends) != 0 {
 		t.Fatalf("the listener stored %d sends for the refused switch and its retries, want none", len(sends))
+	}
+
+	live := apitest.PostAgentMessage(t, handler, "s2", map[string]any{
+		"body": "/model claude-opus", "delivery": "steer", "connected_only": true,
+	}, "alice")
+	if live.Code != http.StatusCreated {
+		t.Fatalf("the switch to a running session: status=%d body=%s", live.Code, live.Body.String())
+	}
+	running := apitest.DecodeBody[model.Message](t, live)
+	if attempts := testserver.MessageAttempts(t, database, running.ID); len(attempts) != 1 || attempts[0].State != "sent" {
+		t.Fatalf("the running session's attempts = %#v, want one sent attempt", attempts)
+	}
+	if sends := listener.SentTo("s2"); len(sends) != 1 || sends[0]["connected_only"] != true {
+		t.Fatalf("the switch's sends to the running session = %#v, want one carrying connected_only", sends)
 	}
 }
 

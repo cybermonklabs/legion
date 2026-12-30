@@ -360,15 +360,26 @@ func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
+// An acceptance carries neither to an ordinary commit on the accepted head nor to a merge of
+// another task's branch into it. The merge is there for the base that the gate sends the worker:
+// an ordinary commit is refused whatever base it sends.
 func TestTheMergeBotDoesNotCarryAcceptanceAcrossAnOwnCommit(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
 	accepted := h.Origin.SHA("p11")
 	passOwnerAcceptance(t, r, accepted)
 	requireAcceptanceReadiness(t, r, accepted, true)
-	own := h.Origin.Commit(t, h.Origin.Clone(t), accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
+	work := h.Origin.Clone(t)
+	own := h.Origin.Commit(t, work, accepted, "change after acceptance", map[string]string{"own.txt": "an own change\n"})
 	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, own, "open", r.issue)
 	requireAcceptanceReadiness(t, r, own, false)
+
+	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
+	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
+	merged := h.Origin.Git(t, work, "rev-parse", "HEAD")
+	h.Origin.Push(t, work, merged)
+	apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, mergewindowtest.Repo, 70, merged, "open", r.issue)
+	requireAcceptanceReadiness(t, r, merged, false)
 }
 
 func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {

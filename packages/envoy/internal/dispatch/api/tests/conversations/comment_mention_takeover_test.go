@@ -183,23 +183,24 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 // waits must not stack per mention: a comment mentioning several ended sessions has every try its
 // mentions make inside one take-over window, so the outcome of each is known well inside the
 // dispatch CLI's 60 s request abort, which a client retrying on a missing outcome would otherwise
-// hit. The span is the listener's own record of the tries the comment's mentions made, from the
-// first registry read to the last, each read on the server's clock: a fake at the window every
-// deployment runs, so neither the test's start of the request nor its wait for the answer counts.
+// hit. The order of the listener's registry reads shows it: each session is read before the last
+// read of the other. A span of time would show nothing, since the tries are paced by the database's
+// clock and the reads would be stamped on the server's, which the test holds.
 func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	var calls apitest.ListenerCalls
 	calls.On(clock)
 	var mu sync.Mutex
-	var reads []time.Time
+	var reads []string
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.Took()()
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 			mu.Lock()
-			reads = append(reads, clock.Now())
+			reads = append(reads, session)
 			mu.Unlock()
-			apitest.WriteSessionRecordAt(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), clock.Now())
+			apitest.WriteSessionRecordAt(t, w, `[]`, session, clock.Now())
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -218,7 +219,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	responses := apitest.PostMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Did either of you finish this?", "mentions": mentions,
 	})
-	const clientAbort = 60 * time.Second
 	testwait.Until(t, "the comment's attempts committed", func() (string, bool) {
 		var committed int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries`).Scan(&committed); err != nil {
@@ -249,15 +249,17 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	mu.Lock()
 	tries := slices.Clone(reads)
 	mu.Unlock()
-	var took time.Duration
-	if len(tries) > 0 {
-		took = tries[len(tries)-1].Sub(tries[0])
+	first, last := map[string]int{}, map[string]int{}
+	for at, session := range tries {
+		if _, read := first[session]; !read {
+			first[session] = at
+		}
+		last[session] = at
 	}
-	if took > api.ListenerTakeoverWindowForTest {
-		t.Fatalf("the comment mentioning %d ended sessions had its mentions make their listener tries over %v, want within %v: "+
-			"each mention waited out its own %v take-over window one after another, so the wait grows with every "+
-			"mention and the dispatch CLI's %v abort fires after the comment committed",
-			len(ended), took, api.ListenerTakeoverWindowForTest, api.ListenerTakeoverWindowForTest, clientAbort)
+	if len(first) != len(ended) || first[ended[1]] > last[ended[0]] || first[ended[0]] > last[ended[1]] {
+		t.Fatalf("the mentions of %v had the listener read %v, want each session read before the last read of the other: "+
+			"a mention that waits out its take-over window only after another's makes the wait grow with every mention",
+			ended, tries)
 	}
 }
 

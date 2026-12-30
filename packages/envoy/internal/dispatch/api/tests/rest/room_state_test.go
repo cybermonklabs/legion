@@ -348,6 +348,13 @@ func installRollbackTriggers(t *testing.T, database *store.Store) {
 	}
 }
 
+func clearRollbackWitness(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), `select setval('ta1_deferred_rollback_witness', 1, false)`); err != nil {
+		t.Fatalf("clear the deferred rollback trigger's witness: %v", err)
+	}
+}
+
 func requireDeferredRollback(t *testing.T, database *store.Store) {
 	t.Helper()
 	var fired bool
@@ -365,6 +372,7 @@ func setAbortRoomState(t *testing.T, database *store.Store, artifactID string, o
 	ctx := testwait.Context(t)
 	var stmt string
 	if on {
+		clearRollbackWitness(t, database)
 		stmt = `insert into ta1_abort_room_state (artifact_id) values ($1) on conflict do nothing`
 	} else {
 		stmt = `delete from ta1_abort_room_state where artifact_id = $1`
@@ -379,6 +387,7 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 	ctx := testwait.Context(t)
 	var stmt string
 	if on {
+		clearRollbackWitness(t, database)
 		stmt = `insert into ta1_abort_checkpoint_delete (artifact_id) values ($1) on conflict do nothing`
 	} else {
 		stmt = `delete from ta1_abort_checkpoint_delete where artifact_id = $1`
@@ -390,6 +399,7 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 
 func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
+	clearRollbackWitness(t, database)
 	if _, err := database.Pool.Exec(testwait.Context(t), `
 		insert into ta1_abort_other_writes (artifact_id) values ($1) on conflict do nothing
 	`, artifactID); err != nil {
