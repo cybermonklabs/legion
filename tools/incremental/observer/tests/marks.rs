@@ -1594,13 +1594,14 @@ fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
 #[test]
 fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
     let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
-    // It uses the file as it starts and once more. `U` stands for that.
-    let uses = ["ask a.txt", "ask ready", "ask a.txt"];
+    // It uses the file as it starts and once more. `U` stands for that, and `V` for the same while `two` is open: the process is then
+    // below both, so its start is over only once that was said for both.
+    let uses = |ready| vec!["ask a.txt", ready, "ask a.txt"];
     let cases: [Beside; 6] = [
-        ("before the first use", &["works one", "begin two", "make a.txt", "U", "end two"], &[], with_two),
+        ("before the first use", &["works one", "begin two", "make a.txt", "V", "end two"], &[], with_two),
         ("after the last use", &["works one", "U", "begin two", "make a.txt", "end two"], &[], with_two),
-        ("another file", &["works one", "begin two", "make b.txt", "U", "make b.txt", "end two"], same, &[]),
-        ("it only read it too", &["works one", "begin two", "read a.txt", "U", "read a.txt", "end two"], same, &[]),
+        ("another file", &["works one", "begin two", "make b.txt", "V", "make b.txt", "end two"], same, &[]),
+        ("it only read it too", &["works one", "begin two", "read a.txt", "V", "read a.txt", "end two"], same, &[]),
         ("it was over before", &["begin two", "make a.txt", "end two", "works one", "U"], same, &[]),
         ("nobody is beside it", &["works one", "U"], same, &[]),
     ];
@@ -1608,7 +1609,11 @@ fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
         let (scratch, mut settings) = ready(&format!("unchanged-at-once-{number}"));
         settings.accepted.push(observer::PLUG_IN.to_owned());
         let mut worker = start(&settings, &scratch.at);
-        let all = orders.iter().flat_map(|one| if *one == "U" { uses.to_vec() } else { vec![*one] });
+        let all = orders.iter().flat_map(|one| match *one {
+            "U" => uses("ask ready"),
+            "V" => uses("ask both"),
+            one => vec![one],
+        });
         for order in all.chain(["ask end"]) {
             assert_eq!(worker.ask(order), "ok", "{name}: {order}");
         }
