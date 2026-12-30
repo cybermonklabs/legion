@@ -249,7 +249,9 @@ func (s *state) open(ctx context.Context) {
 	database.FillFromBuilder(ctx)
 	database.FillHeld(ctx)
 	database.CountHeld(ctx)
-	database.FindTitle(ctx, os.Getenv("TITLE"))
+	database.FillKept(ctx)
+	database.FindTitle(ctx, os.Args[1])
+	database.Matches(os.Args[1])
 }
 `,
 		"internal/store/store.go": `package store
@@ -275,6 +277,13 @@ type held struct {
 
 func (h held) query(ctx context.Context) error { return h.pgx.QueryRow(ctx, h.sql) }
 
+type kept struct{ sql string }
+
+func (k kept) query(ctx context.Context, p *Pool) error {
+	statement := k.sql
+	return p.QueryRow(ctx, statement)
+}
+
 func (p *Pool) hold(sql string) held { return held{pgx: p.pgx, sql: sql} }
 
 func (p *Pool) QueryHeld(ctx context.Context, sql string) error { return p.hold(sql).query(ctx) }
@@ -284,12 +293,25 @@ type Store struct{ Pool *Pool }
 func (s *Store) FillHeld(ctx context.Context)  { s.Pool.QueryHeld(ctx, "insert into titles values (4)") }
 func (s *Store) CountHeld(ctx context.Context) { s.Pool.QueryHeld(ctx, "select count(*) from titles") }
 
+func (s *Store) FillKept(ctx context.Context) { s.keep(ctx, "insert into titles values (5)") }
+
+func (s *Store) keep(ctx context.Context, sql string) { kept{sql: sql}.query(ctx, s.Pool) }
+
 type title struct{ word string }
 
 func (s *Store) FindTitle(ctx context.Context, word string) { s.find(ctx, title{word: word}) }
 
 func (s *Store) find(ctx context.Context, t title) {
-	s.Pool.QueryRow(ctx, "select id from titles where word = '"+t.word+"'")
+	word := t.word
+	s.Pool.QueryRow(ctx, "select id from titles where word = '"+word+"'")
+}
+
+func (s *Store) Matches(word string) bool { return title{word: word} == title{word: "door"} }
+
+func (s *Store) LockTitle(ctx context.Context, t title) { s.lock(ctx, t.word) }
+
+func (s *Store) lock(ctx context.Context, word string) {
+	s.Pool.QueryRow(ctx, "select pg_advisory_lock(hashtext('"+word+"'))")
 }
 
 func (s *Store) Migrate(ctx context.Context)    { s.Pool.pgx.Exec(ctx, "create table titles (id int)") }
@@ -379,6 +401,7 @@ func Loop(ctx context.Context, pass func(context.Context)) {
 		"boot: s.store.FillTitles (started)",
 		"open: database.FillFromBuilder (in line)",
 		"open: database.FillHeld (in line)",
+		"open: database.FillKept (in line)",
 		"open: database.Migrate (in line)",
 		"open: database.Retitle (in line)",
 		"passes[titles].run: s.FillTitles (in line)",
