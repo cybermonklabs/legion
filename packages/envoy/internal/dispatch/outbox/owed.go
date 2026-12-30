@@ -19,12 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
 	owedReadBudget = 2 * time.Second
-	owedCursor     = "outbox_owed"
+	// A sample is dated at its read's start and served until the next read ends, so two reads and the
+	// rest between them must take less than the 30 s it lasts (oldestUnsentStale).
+	owedCountBudget = 12 * time.Second
+	owedCountRest   = 5 * time.Second
+	owedCursor      = "outbox_owed"
 )
 
 // Owed is the oldest thing the outbox still owes and where it still has to go: an unsent event, a
@@ -71,23 +74,11 @@ type owedReader struct {
 	tx       pgx.Tx
 	holders  *holderReads
 	counting bool
-	bounded  bool
-	first    int64
-	last     int64
-	helpers  [owedCountWorkers - 1]context.Context
 }
 
 func readOwed(ctx context.Context, deps Deps, budget time.Duration, read func(context.Context, *owedReader) error) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	var helpers [owedCountWorkers - 1]context.Context
-	for index := range helpers {
-		var err error
-		helpers[index], err = poolguard.ForConcurrentRead(ctx)
-		if err != nil {
-			return fmt.Errorf("prepare an independent snapshot reader: %w", err)
-		}
-	}
 	tx, err := cmp.Or(deps.UnsentReads, deps.Store.Pool).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin the snapshot: %w", err)
@@ -100,9 +91,7 @@ func readOwed(ctx context.Context, deps Deps, budget time.Duration, read func(co
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(budget)); err != nil {
 		return fmt.Errorf("bound the snapshot's statements: %w", err)
 	}
-	reader := newOwedReader(deps, tx)
-	reader.helpers = helpers
-	return read(ctx, reader)
+	return read(ctx, newOwedReader(deps, tx))
 }
 
 func newOwedReader(deps Deps, tx pgx.Tx) *owedReader {
@@ -225,13 +214,9 @@ func (r *owedReader) open(ctx context.Context) error {
 		if _, err := r.tx.Exec(ctx, "set local cursor_tuple_fraction = 1"); err != nil {
 			return err
 		}
-		bounds := ""
-		if r.bounded {
-			bounds = fmt.Sprintf(" and id >= %d and id <= %d", r.first, r.last)
-		}
 		query = eventRowsWithPayloadSQL(`(
 			select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
-			from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`+bounds+`
+			from events where published_at is null and (payload ->> 'pending') is distinct from 'true'
 			order by id
 		)`, "$1", owedCountColumns, owedCountPayload, owedCountRecordKey) + " order by r.id"
 	}

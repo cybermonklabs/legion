@@ -145,9 +145,8 @@ func BenchmarkTheBacklogRepeatedMissesUnderRequestLoad(b *testing.B) {
 			if arm == "hung_role_miss" {
 				deps.RoleClaims = silentRoleClaims{}
 			}
-			read, registry := servedBacklog(owedReadBudget)
+			read, registry := servedBacklog(owedCountBudget)
 			for attempt := range misses {
-				beganRead := time.Now()
 				if arm != "without_reader" {
 					read.readAt(b.Context(), deps, read.clock.Now())
 					if count := metricValue(b, registry, UnsentReadFailuresMetric); count != float64(attempt+1) || len(read.samples()) != 0 {
@@ -157,7 +156,7 @@ func BenchmarkTheBacklogRepeatedMissesUnderRequestLoad(b *testing.B) {
 						b.Fatalf("read %d has %v failures and %d sample groups, want a failed complete-sample read", attempt+1, count, len(read.samples()))
 					}
 				}
-				time.Sleep(max(0, oldestUnsentReadEvery-time.Since(beganRead)))
+				time.Sleep(owedCountRest)
 			}
 			close(stopLoad)
 			unlock()

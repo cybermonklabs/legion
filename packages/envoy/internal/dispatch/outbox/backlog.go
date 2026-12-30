@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -52,18 +53,31 @@ const owedRowsSQL = `
 
 func (r *owedReader) kinds(ctx context.Context) (map[string]unsentKind, error) {
 	r.counting = true
-	ranges, err := r.countRanges(ctx)
+	kinds, err := r.eventKinds(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("partition the count snapshot: %w", err)
+		return nil, err
 	}
-	var events int64
-	for _, bounds := range ranges {
-		events += bounds.count
+	if err := r.addPendingKinds(ctx, kinds); err != nil {
+		return nil, err
 	}
-	if events <= owedReadPage || len(ranges) < owedCountWorkers {
-		return r.serialKinds(ctx)
+	return kinds, nil
+}
+
+func (r *owedReader) eventKinds(ctx context.Context) (map[string]unsentKind, error) {
+	kinds := map[string]unsentKind{}
+	if err := r.each(ctx, owedReadPage, func(owed owedEvent) bool {
+		var counted []string
+		for _, to := range owed.destinations {
+			if !slices.Contains(counted, to.Kind) {
+				counted = append(counted, to.Kind)
+				kinds[to.Kind] = kinds[to.Kind].with(1, owed.event.event.CreatedAt)
+			}
+		}
+		return true
+	}); err != nil {
+		return nil, err
 	}
-	return r.parallelKinds(ctx, ranges)
+	return kinds, nil
 }
 
 func (r *owedReader) addPendingKinds(ctx context.Context, kinds map[string]unsentKind) error {
@@ -95,7 +109,7 @@ type backlog struct {
 }
 
 func newBacklog(c clock.Clock) *backlog {
-	return &backlog{clock: c, budget: owedReadBudget}
+	return &backlog{clock: c, budget: owedCountBudget}
 }
 
 func (b *backlog) register(registry *metrics.Registry, publishing func() bool) {
@@ -157,19 +171,11 @@ func (b *backlog) readAt(ctx context.Context, deps Deps, at time.Time) {
 }
 
 func (b *backlog) readEvery(ctx context.Context, deps Deps) {
-	ticks := clock.NewTicker(b.clock, oldestUnsentReadEvery, true)
-	defer ticks.Stop()
 	defer b.set(time.Time{}, nil)
-	for {
-		select {
-		case <-ctx.Done():
+	for ctx.Err() == nil {
+		b.readAt(ctx, deps, b.clock.Now())
+		if b.clock.Sleep(ctx, owedCountRest) != nil {
 			return
-		case <-ticks.C():
-			if ctx.Err() != nil {
-				return
-			}
-			b.readAt(ctx, deps, ticks.Took())
-			ticks.Next()
 		}
 	}
 }

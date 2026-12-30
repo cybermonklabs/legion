@@ -6,17 +6,15 @@ import (
 	"errors"
 	"reflect"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCountValidationFallsBackToTheOriginalPayloadInItsSnapshot(t *testing.T) {
@@ -71,101 +69,120 @@ func TestCountValidationFallsBackToTheOriginalPayloadInItsSnapshot(t *testing.T)
 	}
 }
 
-func TestPlanMemoizationSharesBatchesAndWaitsForCancellation(t *testing.T) {
+func TestPlanMemoizationReadsEachSourceOnce(t *testing.T) {
 	t.Parallel()
-	var calls atomic.Int64
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	read := memoizedPlanDependents(func(ctx context.Context, _ store.Queryer, sources []string) (map[string][]string, error) {
-		if calls.Add(1) == 1 {
-			close(entered)
-		}
-		select {
-		case <-release:
-			return map[string][]string{"source": {"dependent"}}, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	var batches [][]string
+	read := memoizedPlanDependents(func(_ context.Context, _ store.Queryer, sources []string) (map[string][]string, error) {
+		batches = append(batches, sources)
+		return map[string][]string{"source": {"dependent"}}, nil
 	})
-	var workers sync.WaitGroup
-	var first map[string][]string
-	var firstErr error
-	workers.Go(func() { first, firstErr = read(t.Context(), nil, []string{"source", "source", "empty"}) })
-	testwait.Receive(t, "the first source batch", entered)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if found, err := read(ctx, nil, []string{"source"}); !errors.Is(err, context.Canceled) || found != nil {
-		t.Fatalf("waiting reader ignored cancellation: %v, %v", found, err)
+	want := map[string][]string{"source": {"dependent"}, "empty": nil}
+	for _, sources := range [][]string{{"source", "source", "empty"}, {"source", "empty"}} {
+		if found, err := read(t.Context(), nil, sources); err != nil || !reflect.DeepEqual(found, want) {
+			t.Fatalf("the dependents of %v are %v, %v, want %v", sources, found, err, want)
+		}
 	}
-	close(release)
-	workers.Wait()
-	second, err := read(t.Context(), nil, []string{"source", "empty"})
-	if firstErr != nil || err != nil || calls.Load() != 1 || !reflect.DeepEqual(first, second) ||
-		!reflect.DeepEqual(second["source"], []string{"dependent"}) || len(second["empty"]) != 0 {
-		t.Fatalf("shared source result first=%v,%v second=%v,%v calls=%d", first, firstErr, second, err, calls.Load())
+	if !reflect.DeepEqual(batches, [][]string{{"source", "empty"}}) {
+		t.Fatalf("the sources were read in the batches %v, want each once in one batch", batches)
 	}
 }
 
-func TestParallelCountSQLFailureReturnsNoSampleAndAllConnections(t *testing.T) {
+func TestPlanMemoizationAnswersAFailedReadWithItsErrorAlone(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused")
+	read := memoizedPlanDependents(func(context.Context, store.Queryer, []string) (map[string][]string, error) {
+		return nil, refused
+	})
+	if found, err := read(t.Context(), nil, []string{"source"}); !errors.Is(err, refused) || found != nil {
+		t.Fatalf("a failed read answered %v, %v, want its error alone", found, err)
+	}
+}
+
+func TestCountPagesReadOneSnapshotAndCountPendingRowsOnce(t *testing.T) {
+	t.Parallel()
+	const events = 2*owedReadPage + 1
+	base := storetest.Open(t)
+	seedCountPages(t, base, events)
+	oweDelivery(t, base, nil, "pending", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if _, err := base.Pool.Exec(t.Context(), `insert into outbox_role_copy_expiries
+		(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, received_at)
+		select min(id), 'reviewer', 1, 1, 'key', now(), now(), now() from events`); err != nil {
+		t.Fatal(err)
+	}
+	gate := storetest.NewStatementGate()
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, "fetch forward ") },
+		func(context.Context, *pgx.Conn) {
+			for _, query := range []string{
+				"update events set published_at = now() where seq % 2 = 0",
+				"update issues set route = null where key = 'T-1'",
+				"update delivery_intents set state = 'sent'",
+				"update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'",
+			} {
+				if _, err := base.Pool.Exec(t.Context(), query); err != nil {
+					t.Errorf("write beside the first page: %v", err)
+				}
+			}
+		})
+	database := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = gate
+	})
+	requireUnsent(t, Deps{Store: database}, "in the snapshot before the writes",
+		map[string]int64{sendOwnerTopic: events, sendSession: events, sendIntent: 1, sendRoleKept: 1})
+	requireUnsent(t, Deps{Store: database}, "in a snapshot after the writes", map[string]int64{sendOwnerTopic: owedReadPage + 1})
+}
+
+func TestACountThatFailsAtItsLastReadServesNothing(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
-	seedCountPages(t, base, 4001)
-	trace := &countSnapshotTrace{}
-	allImports := make(chan struct{})
-	var imports atomic.Int64
-	trace.onImport = func(context.Context) {
-		if imports.Add(1) == 3 {
-			close(allImports)
-		}
-	}
-	trace.onFetch = func(ctx context.Context) {
-		select {
-		case <-allImports:
-		case <-ctx.Done():
-		}
-	}
-	database := countPool(t, base, 4, trace)
-	if _, err := base.Pool.Exec(t.Context(), `alter table delivery_intents rename to unreachable_delivery_intents`); err != nil {
+	seedCountPages(t, base, 3)
+	database := storetest.SingleConnection(t, base)
+	if _, err := base.Pool.Exec(t.Context(), `alter table outbox_role_copy_expiries rename to unreachable_role_copy_expiries`); err != nil {
 		t.Fatal(err)
 	}
 	var kinds map[string]unsentKind
-	err := readOwed(t.Context(), countDeps(t, database), ampleBudget, func(ctx context.Context, reader *owedReader) error {
+	err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
 		var err error
 		kinds, err = reader.kinds(ctx)
 		return err
 	})
 	var sqlErr *pgconn.PgError
-	if !errors.As(err, &sqlErr) || sqlErr.Code != "42P01" || kinds != nil {
-		t.Fatalf("required SQL failure lost its cause or returned kinds: %v, %v", err, kinds)
+	if !errors.As(err, &sqlErr) || sqlErr.Code != "42P01" || !strings.Contains(err.Error(), "count the pending deliveries and expired role copies") || kinds != nil {
+		t.Fatalf("the failed last read lost its cause or returned kinds: %v, %v", err, kinds)
 	}
-	requireCountImports(t, trace, 3)
-	if held := trace.held.Load(); held != 0 {
-		t.Fatalf("required lookup failure returned with %d unreleased connections", held)
+	if held := database.Pool.Stat().AcquiredConns(); held != 0 {
+		t.Fatalf("the failed read kept %d connections", held)
 	}
 	read, registry := servedBacklog(ampleBudget)
-	read.readAt(t.Context(), countDeps(t, database), time.Now())
-	requireBacklogSample(t, registry, "after a required lookup relation disappeared", false, 1)
+	read.readAt(t.Context(), Deps{Store: database}, read.clock.Now())
+	requireBacklogSample(t, registry, "after the last read failed", false, 1)
 }
 
-func TestCountRangeBoundariesPreserveEveryAgeWithPendingHoles(t *testing.T) {
+func TestCountPagesKeepTheOldestAgeAndLeaveOutPendingEvents(t *testing.T) {
 	t.Parallel()
-	base := storetest.Open(t)
-	seedCountPages(t, base, 4001)
-	if _, err := base.Pool.Exec(t.Context(), `update events set payload = '{"pending":true}' where seq in (1,1001,2001,3001)`); err != nil {
-		t.Fatal(err)
+	database := storetest.Open(t)
+	seedCountPages(t, database, 2*owedReadPage+1)
+	oldest := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	for _, query := range []string{
+		`update events set payload = '{"pending":true}' where seq in (1, 1000, 1001, 2001)`,
+		`update events set created_at = '2026-11-30 00:00:00+00' where seq = 1500`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
 	}
-	trace := &countSnapshotTrace{}
-	database := countPool(t, base, 4, trace)
-	got := unsentKinds(t, countDeps(t, database))
-	oldest := time.Date(2026, 12, 1, 0, 0, 0, int(2*time.Millisecond), time.UTC)
-	want := map[string]unsentKind{sendOwnerTopic: {count: 3997, since: oldest}, sendSession: {count: 3997, since: oldest}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("range boundaries with pending holes returned %v, want %v", got, want)
+	got := unsentKinds(t, Deps{Store: database})
+	for _, kind := range []string{sendOwnerTopic, sendSession} {
+		if one := got[kind]; one.count != 2*owedReadPage-3 || !one.since.Equal(oldest) {
+			t.Fatalf("%s counts %d events since %s, want %d since %s, on the second page", kind, one.count, one.since, 2*owedReadPage-3, oldest)
+		}
 	}
-	requireCountImports(t, trace, 3)
+	if len(got) != 2 {
+		t.Fatalf("the count names %v, want the owner's topic and the session alone", got)
+	}
 }
 
-func TestCountRangeAndCursorAvoidPublishedHistoryScans(t *testing.T) {
+func TestTheCountCursorAvoidsPublishedHistoryScans(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
 	seedIssue(t, base, "T-1", new("session:s1"))
@@ -175,8 +192,8 @@ func TestCountRangeAndCursorAvoidPublishedHistoryScans(t *testing.T) {
 		        case when n = 20002 then '{"pending":true}'::jsonb else '{"body":"count"}'::jsonb end,
 		        true, case when n between 2 and 20001 then now() end,
 		        timestamptz '2026-12-01 00:00:00+00' + n * interval '1 millisecond'
-		 from generate_series(1, 24002) n`,
-		`update issues set last_seq = 24002 where key = 'T-1'`,
+		 from generate_series(1, 21002) n`,
+		`update issues set last_seq = 21002 where key = 'T-1'`,
 		`analyze events`,
 	} {
 		if _, err := base.Pool.Exec(t.Context(), query); err != nil {
@@ -185,35 +202,19 @@ func TestCountRangeAndCursorAvoidPublishedHistoryScans(t *testing.T) {
 	}
 	trace := &statementTracer{}
 	database := tracedStore(t, base, trace)
-	if err := readOwed(t.Context(), countDeps(t, database), ampleBudget, func(ctx context.Context, reader *owedReader) error {
-		ranges, err := reader.countRanges(ctx)
-		if err != nil {
+	if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
+		reader.counting = true
+		if err := reader.open(ctx); err != nil {
 			return err
 		}
-		var count int64
-		for _, bounds := range ranges {
-			count += bounds.count
+		if _, err := reader.tx.Exec(ctx, "close "+owedCursor); err != nil {
+			return err
 		}
-		if len(ranges) != 4 || count != 4001 {
-			t.Fatalf("range boundaries include published or pending rows: ranges=%v count=%d", ranges, count)
+		cursors := trace.matching("declare " + owedCursor)
+		if len(cursors) != 1 {
+			t.Fatalf("the count declared %d cursors, want one", len(cursors))
 		}
-		reader.counting, reader.bounded = true, true
-		for _, bounds := range ranges {
-			reader.first, reader.last = bounds.first, bounds.last
-			if err := reader.open(ctx); err != nil {
-				return err
-			}
-			if _, err := reader.tx.Exec(ctx, "close "+owedCursor); err != nil {
-				return err
-			}
-		}
-		rangeStatements, cursorStatements := trace.matching("ntile(4)"), trace.matching("declare "+owedCursor)
-		if len(rangeStatements) != 1 || len(cursorStatements) != 4 {
-			t.Fatalf("expected actual range and all four cursor statements, found %d and %d", len(rangeStatements), len(cursorStatements))
-		}
-		for _, statement := range append(rangeStatements, cursorStatements...) {
-			requireCountHistoryPlan(t, reader.tx, statement)
-		}
+		requireCountHistoryPlan(t, reader.tx, cursors[0])
 		return nil
 	}); err != nil {
 		t.Fatal(err)

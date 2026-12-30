@@ -387,10 +387,9 @@ The three share one module, which pins their dependency versions, and one image;
   A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
   That projection loads each stored payload once, by an empty-path extraction inside the row's one-row lateral read, since each JSON operator on the stored column would load a large body again.
   Selected-plan dependents are read by page through the same plan decoder and newest-plan comparison that scalar callers use.
-  The count can use four read-only transactions importing one snapshot, one page of 1,000 events each, with one read-local role cache and a global limit of sixteen bucket reads.
-  Helper admission gets five milliseconds on the outbox clock; any acquisition failure with a live parent returns admitted helpers before counting serially.
-  The configured store pool skips idle health pings only for optional helper admission, refuses custom preparation hooks and new connections there, and preserves ordinary acquisition policy.
-  BEGIN, snapshot import and required reads use the parent deadline; their errors cancel and join the whole read before it returns nothing.
+  The count reads its events by pages of 1,000, resolves each role once in a read, and asks at most sixteen role holders at once.
+  A read of the count gets 12 s, and the next starts 5 s after it ends.
+  A sample is dated at its read's start and served until the next read ends, so two reads and the 5 s between them must take less than the 30 s after which it counts as missing.
 
 - The oldest-item sampler uses that same resolver, with the role windows captured from the running product in the rig's existing configuration record.
   It refuses a missing captured value, an invalid duration or a different product commit before opening credentials.

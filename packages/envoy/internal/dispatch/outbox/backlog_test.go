@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -552,7 +553,8 @@ func TestTheBacklogCountsUnreadableEventsAndExpiredCopies(t *testing.T) {
 
 // With one session's copies blocked, /metrics counts all 50 events under session and their age rises
 // from tick to tick while the outbox keeps trying; once the block lifts and the outbox drains, both
-// read 0. A process that gave the hold up serves nothing.
+// read 0. A read of 7 s leaves a whole 5 s before the next one starts. A process that gave the hold
+// up serves nothing.
 func TestTheBacklogOnMetricsRisesAndDrains(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -560,7 +562,8 @@ func TestTheBacklogOnMetricsRisesAndDrains(t *testing.T) {
 	fake := clocktest.New(databaseNow(t, database))
 	publisher := &recordingPublisher{failTopic: contracts.LegacyAgentSubject("s1")}
 	registry := metrics.New()
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Listen: database.Pool.Listener, Metrics: registry}))
+	gate := storetest.NewStatementGate()
+	outbox := New(withHeldRoles(Deps{Store: database, UnsentReads: storetest.Traced(t, database.Pool, gate, nil), Publisher: publisher, Broker: events.NewBroker(), Listen: database.Pool.Listener, Metrics: registry}))
 	outbox.backlog.clock, outbox.backlog.budget = fake, ampleBudget
 	written := messagesOn(t, database, "T-1", 50)
 	if _, err := database.Pool.Exec(t.Context(), `update events set created_at = $1`, fake.Now()); err != nil {
@@ -569,12 +572,12 @@ func TestTheBacklogOnMetricsRisesAndDrains(t *testing.T) {
 	stop := runOn(t, outbox)
 	defer func() { stop() }()
 
-	next := fake.Now().Add(oldestUnsentReadEvery)
+	next := fake.Now().Add(owedCountRest)
 	tick := func() (count, age float64) {
 		t.Helper()
 		fake.AwaitArmedAt(t, "the tick after the backlog's read", next)
 		fake.Set(next)
-		next = next.Add(oldestUnsentReadEvery)
+		next = next.Add(owedCountRest)
 		fake.AwaitArmedAt(t, "the tick after that one", next)
 		return metricValue(t, registry, UnsentMetric+`{destination="session"}`), metricValue(t, registry, UnsentAgeMetric+`{destination="session"}`)
 	}
@@ -589,6 +592,26 @@ func TestTheBacklogOnMetricsRisesAndDrains(t *testing.T) {
 	if count, age := tick(); count != 0 || age != 0 {
 		t.Fatalf("drained, the session count is %v and its age %v, want 0 and 0", count, age)
 	}
+
+	const slow = 7 * time.Second
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == owedRowsSQL },
+		func(context.Context, *pgx.Conn) { fake.Advance(slow) })
+	requireLastRead := func(state string, began time.Time) {
+		t.Helper()
+		if at, want := metricValue(t, registry, UnsentReadAtMetric), float64(began.UnixMilli())/1000; at != want {
+			t.Fatalf("%s: the last read began at %v, want %v", state, at, want)
+		}
+	}
+	began := next
+	fake.Advance(owedCountRest)
+	next = began.Add(slow + owedCountRest)
+	if armed := fake.AwaitArmed(t, "the rest after a read of 7 s", 1); !armed[0].Equal(next) {
+		t.Fatalf("a read that began at %v and took %v is followed by one due at %v, want %v", began, slow, armed[0], next)
+	}
+	requireLastRead("in the rest after a read of 7 s", began)
+	due := next
+	tick()
+	requireLastRead("once that rest ended", due)
 	stop()
 	stop = func() {}
 	requireBacklogSample(t, registry, "after the outbox stopped", false, metricValue(t, registry, UnsentReadFailuresMetric))

@@ -172,7 +172,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
-	ConfigureOptionalReadAdmission(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -188,7 +187,6 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
-		optionalReads:    true,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {

@@ -178,8 +178,7 @@ type Deps struct {
 	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
 	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
 	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
-	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both), and
-	// optional count-helper admission (owedCountAcquire). Nil is
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,

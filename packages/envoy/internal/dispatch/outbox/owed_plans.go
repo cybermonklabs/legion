@@ -2,55 +2,34 @@ package outbox
 
 import (
 	"context"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type owedPlanRead struct {
-	done   chan struct{}
-	issues []string
-	err    error
-}
-
 func memoizedPlanDependents(read func(context.Context, store.Queryer, []string) (map[string][]string, error)) func(context.Context, store.Queryer, []string) (map[string][]string, error) {
-	var mu sync.Mutex
-	cached := map[string]*owedPlanRead{}
+	cached := map[string][]string{}
 	return func(ctx context.Context, q store.Queryer, sources []string) (map[string][]string, error) {
+		found := make(map[string][]string, len(sources))
 		var missing []string
-		entries := make(map[string]*owedPlanRead, len(sources))
-		mu.Lock()
 		for _, source := range sources {
-			entry := cached[source]
-			if entry == nil {
-				entry = &owedPlanRead{done: make(chan struct{})}
-				cached[source] = entry
+			if _, seen := found[source]; seen {
+				continue
+			}
+			issues, known := cached[source]
+			if !known {
 				missing = append(missing, source)
 			}
-			entries[source] = entry
+			found[source] = issues
 		}
-		mu.Unlock()
-		if len(missing) > 0 {
-			found, err := read(ctx, q, missing)
-			mu.Lock()
-			for _, source := range missing {
-				entry := cached[source]
-				entry.issues, entry.err = found[source], err
-				close(entry.done)
-			}
-			mu.Unlock()
+		if len(missing) == 0 {
+			return found, nil
 		}
-		found := make(map[string][]string, len(entries))
-		for source, entry := range entries {
-			select {
-			case <-entry.done:
-				if entry.err != nil {
-					return nil, entry.err
-				}
-				found[source] = entry.issues
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+		answered, err := read(ctx, q, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, source := range missing {
+			cached[source], found[source] = answered[source], answered[source]
 		}
 		return found, nil
 	}

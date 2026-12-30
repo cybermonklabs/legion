@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -36,8 +37,6 @@ var (
 		"source of the role-claim RTT, explicitly observed or assumed")
 	backlogMaxBodyBytes = flag.Int("backlog-max-body-bytes", 0,
 		"the measured maximum comment body bytes for the peak-page cases")
-	backlogNonbodyBytes = flag.Int("backlog-nonbody-bytes", 0,
-		"captured retained nonbody payload bytes for the parallel heap fixture")
 	backlogRequestWorkers = flag.Int("backlog-request-workers", 0,
 		"concurrent request workers in the repeated-miss load measurement")
 	backlogPoolSize = flag.Int("backlog-pool-size", 0,
@@ -127,51 +126,172 @@ func measureBacklog(b *testing.B, database *store.Store, deps Deps, want map[str
 	b.ReportMetric(float64(slowest.Milliseconds()), "ms/slowest")
 }
 
-func measureCountBacklog(b *testing.B, deps Deps, want map[string]int64, trace *countSnapshotTrace, imports int) {
-	b.Helper()
-	var slowest time.Duration
-	for b.Loop() {
-		trace.mu.Lock()
-		trace.imports = nil
-		trace.mu.Unlock()
-		readBegan := time.Now()
-		got := unsentCounts(b, deps)
-		took := time.Since(readBegan)
-		requireCountImports(b, trace, imports)
-		if !maps.Equal(got, want) {
-			b.Fatalf("the read counted %v, want %v", got, want)
-		}
-		b.Logf("a whole read with %d snapshot imports took %s", imports, took)
-		slowest = max(slowest, took)
-	}
-	b.ReportMetric(float64(slowest.Milliseconds()), "ms/slowest")
-}
-
 // BenchmarkTheBacklogReadOf100000MixedEvents measures marked and unmarked reads with forty roles
 // per page, person and session authors, pending mentions and task dependencies.
 func BenchmarkTheBacklogReadOf100000MixedEvents(b *testing.B) {
 	requireBacklogInputs(b)
-	for _, arm := range countBenchmarkArms {
-		b.Run(fmt.Sprintf("marked=%v,path=%s", arm.marked, arm.path), func(b *testing.B) {
-			marked := arm.marked
-			const issues, each = 1000, 100
+	for _, marked := range []bool{true, false} {
+		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) {
 			database := storetest.Open(b)
-			seedMixedBacklog(b, database, issues, each, marked)
-			holders := make(map[string]string, issues)
-			for n := range issues {
-				holders[fmt.Sprintf("reader-%d", n+1)] = fmt.Sprintf("holder-%d", n+1)
-			}
-			_, buckets := farHolders(b, *backlogNATSRTT, holders)
-			trace := &countSnapshotTrace{}
-			measured := benchmarkCountPool(b, database, arm.connections, trace)
-			measureCountBacklog(b, Deps{
-				Store: measured, RoleClaims: buckets, Sessions: buckets,
+			seedMixedCountBacklog(b, database, marked)
+			_, buckets := farHolders(b, *backlogNATSRTT, mixedHolders())
+			measureBacklog(b, database, Deps{
+				Store: farStore(b, database, *backlogPostgresRTT), RoleClaims: buckets, Sessions: buckets,
 				TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 			}, map[string]int64{
 				sendOwnerTopic: 100000, sendRoleForward: 90000,
 				sendIntent: 79000, sendTaskDependency: 1000,
-			}, trace, arm.imports)
+			})
 		})
+	}
+}
+
+const (
+	drainPoll  = 20 * time.Millisecond
+	drainStall = 2 * time.Minute
+)
+
+type backlogDrain struct {
+	took, slowestRead, longestGap time.Duration
+	reads                         int
+}
+
+// BenchmarkTheBacklogReadBesideADrain publishes 100,000 mixed events to a real stream twice, with
+// the backlog served from its first cold read on and with no backlog reader. A mention's delivery
+// settles with no listener behind it, so its send costs the relay's write alone.
+func BenchmarkTheBacklogReadBesideADrain(b *testing.B) {
+	requireBacklogInputs(b)
+	for _, marked := range []bool{true, false} {
+		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) {
+			var read, alone backlogDrain
+			for b.Loop() {
+				read = drainMixedBacklog(b, marked, true)
+				alone = drainMixedBacklog(b, marked, false)
+			}
+			b.Logf("%d reads, the slowest %s; the longest stretch without a sample %s, a %s window without one: %v; drained in %s beside the reads and %s without them",
+				read.reads, read.slowestRead, read.longestGap, oldestUnsentStale, read.longestGap >= oldestUnsentStale, read.took, alone.took)
+			b.ReportMetric(0, "ns/op")
+			b.ReportMetric(float64(read.reads), "reads")
+			b.ReportMetric(read.slowestRead.Seconds(), "slowest_read_seconds")
+			b.ReportMetric(read.longestGap.Seconds(), "longest_gap_seconds")
+			b.ReportMetric(read.took.Seconds(), "drain_with_reads_seconds")
+			b.ReportMetric(alone.took.Seconds(), "drain_without_reads_seconds")
+		})
+	}
+}
+
+func drainMixedBacklog(b *testing.B, marked, reading bool) backlogDrain {
+	b.Helper()
+	const unsent = 100000
+	base := storetest.Open(b)
+	seedMixedCountBacklog(b, base, marked)
+	proxy, buckets := farHolders(b, *backlogNATSRTT, mixedHolders())
+	client, err := envoybustest.Connect([]string{proxy.URL()})
+	if err != nil {
+		b.Fatalf("connect the publisher through the proxy: %v", err)
+	}
+	b.Cleanup(func() { envoybustest.Close(b, client) })
+	database := farStore(b, base, *backlogPostgresRTT)
+	if err := database.Pool.OpenRelay(); err != nil {
+		b.Fatalf("open the relay's pool: %v", err)
+	}
+	pool, err := database.Pool.Outbox()
+	if err != nil {
+		b.Fatalf("open the outbox's pool: %v", err)
+	}
+	published, eventsPublished := publishedCounter()
+	deps := Deps{
+		Store: &store.Store{Pool: pool}, UnsentReads: database.Pool, IntentStore: database,
+		Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+		RoleClaims: buckets, Sessions: buckets, Intents: settleMentionSent(database),
+		TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
+		EventsPublished:    eventsPublished,
+	}
+	registry := metrics.New()
+	if reading {
+		deps.Metrics = registry
+	}
+
+	var drain backlogDrain
+	var count, sample float64
+	began := time.Now()
+	progressed, sampled := began, began
+	defer runOn(b, New(deps))()
+	for count < unsent {
+		time.Sleep(drainPoll)
+		now := time.Now()
+		if got := metricValue(b, published, EventsPublishedMetric); got > count {
+			count, progressed = got, now
+		}
+		if now.Sub(progressed) > drainStall {
+			var left int
+			var failure string
+			if err := base.Pool.QueryRow(b.Context(), `select count(*), coalesce(min(publish_error), '') from events
+				where published_at is null`).Scan(&left, &failure); err != nil {
+				b.Fatal(err)
+			}
+			b.Fatalf("the drain published nothing for %s with %d events left: %s", drainStall, left, failure)
+		}
+		if !reading {
+			continue
+		}
+		if failures := metricValue(b, registry, UnsentReadFailuresMetric); failures != 0 {
+			b.Fatalf("%v reads failed or passed their budget of %s, after %v events were published", failures, owedCountBudget, count)
+		}
+		served := metricValue(b, registry, UnsentReadAtMetric)
+		if served == 0 {
+			if sample != 0 {
+				b.Fatalf("the backlog's sample disappeared after %v events were published", count)
+			}
+			continue
+		}
+		now = time.Now()
+		drain.longestGap = max(drain.longestGap, now.Sub(sampled))
+		sampled = now
+		if served == sample {
+			continue
+		}
+		sample = served
+		took := now.Sub(time.UnixMilli(int64(math.Round(served * 1000))))
+		b.Logf("a read answered in %s, after %v events were published", took, count)
+		if took > owedCountBudget+drainPoll {
+			b.Fatalf("a read took %s, past its budget of %s", took, owedCountBudget)
+		}
+		drain.reads++
+		drain.slowestRead = max(drain.slowestRead, took)
+	}
+	drain.took = time.Since(began)
+	if reading && drain.reads == 0 {
+		b.Fatalf("no read answered in the %s of the drain", drain.took)
+	}
+	var left int
+	if err := base.Pool.QueryRow(b.Context(), `select (select count(*) from events where published_at is null) +
+		(select count(*) from delivery_intents where state = 'pending')`).Scan(&left); err != nil {
+		b.Fatal(err)
+	}
+	if left != 0 {
+		b.Fatalf("the drain left %d events and deliveries unsent", left)
+	}
+	return drain
+}
+
+func settleMentionSent(database *store.Store) model.RelayFunc {
+	return func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+		if err := turn.Await(ctx); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		turn.Release(true)
+		if _, err := database.Pool.Exec(store.OnRelayPool(ctx), `
+			with settled as (
+				update delivery_intents set state = $2, settled_at = now() where id = $1 and state = 'pending'
+				returning post_id, target, attempt
+			)
+			update comment_deliveries d set state = $3 from settled s
+			where d.comment_id = s.post_id and d.target = s.target and d.attempt = s.attempt`,
+			intent.ID, model.IntentSent, model.DeliveryStateSent); err != nil {
+			return model.IntentOutcome{}, err
+		}
+		return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
 	}
 }
 

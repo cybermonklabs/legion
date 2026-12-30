@@ -273,24 +273,6 @@ Under a cut the pool refuses each connection that it hands out and each copy, be
 `Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
-**An optional count helper uses an idle connection without admission I/O.**
-`Pool.BeginOptionalReadTx(ctx, acquireCtx)` admits one existing connection under `acquireCtx`, then starts a repeatable-read, read-only transaction under `ctx`.
-The caller sets the admission deadline; the outbox uses five milliseconds for each of its three helpers.
-`store.Open` configures this policy before opening the pool.
-A caller that opens a pgx pool directly must call `ConfigureOptionalReadAdmission(config)` after its final configuration and before `pgxpool.NewWithConfig`, then wrap that pool with `NewPoolWithConfiguredOptionalReads(opened, decorators...)`.
-Copies of that configuration retain the policy, and repeated configuration preserves ordinary hook calls and their order.
-`NewPool` conservatively refuses optional reads because it cannot establish that precondition on an open pool.
-
-Only the marked optional admission skips `ShouldPing`; ordinary acquisitions retain the caller's policy or pgx's default of pinging after more than one second idle.
-Optional admission refuses a pool with `PrepareConn` or `BeforeAcquire` before acquiring, and refuses a cold pool.
-If an idle connection is taken by another caller, the marked `BeforeConnect` hook refuses new connection establishment before network I/O.
-Such a constructor attempt can increment pgx's new-connection counter without opening a socket.
-Every pre-BEGIN acquisition failure is an `OptionalReadAcquireError`.
-With a live parent the outbox releases all admitted helpers before counting serially.
-BEGIN, snapshot import and required read failures fail the complete sample; in particular a stale idle backend first discovered at BEGIN is a required failure.
-The admission path keeps the pool's decorators and transaction guard, uses no separate pool and acquires at most one connection per helper.
-`BeginTxWithAcquireBound` keeps its existing ordinary acquisition behavior for callers that require it.
-
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
