@@ -185,7 +185,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 		first  = "FIRST_LOGIN"
 		second = "SECOND_LOGIN"
 	)
-	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss"} {
+	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss", "metadata reaches the hard end"} {
 		t.Run(route, func(t *testing.T) {
 			start := time.Now()
 			hardEnd := start.Add(time.Second)
@@ -225,13 +225,16 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			m.Minters[policy.TypeGoogleLogin] = TypeMinter{
 				Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					calls = append(calls, "mint "+req.Name)
-					if req.Name == first {
+					if req.Name == first && route != "metadata reaches the hard end" {
 						fixed.Set(hardEnd)
 					}
 					return secrets.Minted{Value: "fixture-access-token"}, nil
 				},
 				Metadata: func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
 					calls = append(calls, "check "+req.Name)
+					if route == "metadata reaches the hard end" {
+						fixed.Set(hardEnd)
+					}
 					return secrets.Metadata{CheckMints: true}, nil
 				},
 			}
@@ -252,6 +255,9 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			want := []string{"mint FIRST_LOGIN"}
 			if route == "session Airlock check" {
 				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
+			}
+			if route == "metadata reaches the hard end" {
+				want = []string{"check FIRST_LOGIN"}
 			}
 			if !slices.Equal(calls, want) {
 				t.Fatalf("provider calls at the hard end = %q, want %q (release error %v)", calls, want, err)
