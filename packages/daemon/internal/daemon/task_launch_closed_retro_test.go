@@ -383,21 +383,13 @@ type pacedTurn struct {
 	at      time.Time
 }
 
-func (p *pacedLaunchRig) waitsItsTurn() pacedTurn {
+func (p *pacedLaunchRig) closeReachesTheMachine() *supervise.Machine {
 	p.t.Helper()
-	clock := &heldClock{at: time.Now().UTC()}
-	p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
-	p.w.life = p.ctx
-	p.deliverSettled()
 	machine, unpin, found, err := p.sup.MachineOf(p.ctx, p.launch().Claim)
 	if err != nil || !found {
-		p.t.Fatalf("the paced retro's claim: found %t, %v", found, err)
+		p.t.Fatalf("the waiting retro's claim: found %t, %v", found, err)
 	}
 	unpin()
-	waiting := machine.View().WakeWaiting
-	if waiting == nil {
-		p.t.Fatal("the retro waits for no turn before the close")
-	}
 	p.w.records = projectRecords{Store: record.NewStore(), project: "LEGION", overMoved: func(issue string, left bool) {
 		p.sup.takeOverMove(p.ctx, issue, left)
 		testwait.Until(p.t, "the retro's machine to take the close", func() (struct{}, bool) {
@@ -406,6 +398,20 @@ func (p *pacedLaunchRig) waitsItsTurn() pacedTurn {
 		})
 		machine.Wait()
 	}}
+	return machine
+}
+
+func (p *pacedLaunchRig) waitsItsTurn() pacedTurn {
+	p.t.Helper()
+	clock := &heldClock{at: time.Now().UTC()}
+	p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+	p.w.life = p.ctx
+	p.deliverSettled()
+	machine := p.closeReachesTheMachine()
+	waiting := machine.View().WakeWaiting
+	if waiting == nil {
+		p.t.Fatal("the retro waits for no turn before the close")
+	}
 	return pacedTurn{machine: machine, clock: clock, at: waiting.At}
 }
 
@@ -489,6 +495,7 @@ func TestAClosedIssuesRetroLeavesTheSessionOfAnotherModel(t *testing.T) {
 			}
 			p.restartFrom(worker)
 			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+			p.closeReachesTheMachine()
 			p.takeTheVerifiedClose()
 			p.runTheClosesStops()
 			spawns, resumes, launch := len(p.rt.CallsOf("Spawn")), len(p.rt.CallsOf("Resume")), p.launch()
