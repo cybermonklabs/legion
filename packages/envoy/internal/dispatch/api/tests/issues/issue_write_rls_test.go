@@ -473,7 +473,10 @@ func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.
 			mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
 			apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", new(1))
 			apitest.SeedIssueWriteRow(t, database, "PUB-1", "PRIV-1", "triage", "B", nil)
-			apitest.SeedExec(t, database, "seed dependency carried by recovery", `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
+			apitest.SeedIssueWriteRow(t, database, "PRIV-2", "PUB-1", "triage", "C", new(2))
+			apitest.SeedIssueWriteRow(t, database, "PUB-2", "PRIV-2", "triage", "D", nil)
+			apitest.SeedExec(t, database, "seed dependencies carried by recovery", `insert into issue_links (issue_key, kind, target_key) values
+				('PUB-1', 'blocked_by', 'PRIV-1'), ('PUB-2', 'blocked_by', 'PRIV-2')`)
 			path, method := write.path, write.method
 			body := write.body("todo", map[string]any{"include_children": true, "expected_sequence": 0})
 			const key = "status-recovery-under-current-viewer"
@@ -484,7 +487,19 @@ func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.
 			}
 			first := send()
 			apitest.RequireTaken(t, "original keyed status change", first, http.StatusOK)
-			if !strings.Contains(first.Body.String(), "PRIV-1") {
+			changedIn := func(answer core.StatusChangeAnswerForTest) (keys []string, below model.Issue) {
+				for _, entry := range answer.Changed {
+					keys = append(keys, entry.Key)
+					if entry.Key == "PUB-2" && entry.Issue != nil {
+						below = *entry.Issue
+					}
+				}
+				slices.Sort(keys)
+				return keys, below
+			}
+			keys, below := changedIn(apitest.DecodeBody[core.StatusChangeAnswerForTest](t, first))
+			if !strings.Contains(first.Body.String(), "PRIV-1") || !slices.Equal(keys, []string{"PRIV-2", "PUB-1", "PUB-2"}) ||
+				!slices.Equal(below.BlockedBy, []string{"PRIV-2"}) || below.Parent == nil || *below.Parent != "PRIV-2" || below.PriorityFrom == nil || *below.PriorityFrom != "PRIV-2" {
 				t.Fatalf("authorized original answer has no relationship to project on replay: %s", first.Body)
 			}
 			apitest.LoseAnswer(t, database, key)
@@ -493,11 +508,13 @@ func TestStatusChangeReplayProjectsRelationshipsWithTheCurrentViewer(t *testing.
 			before := apitest.LastEventID(t, database)
 			replay := send()
 			apitest.RequireTaken(t, "replay a committed status change", replay, http.StatusOK)
-			if !apitest.Replayed(replay) || strings.Contains(replay.Body.String(), "PRIV-1") {
+			if !apitest.Replayed(replay) || strings.Contains(replay.Body.String(), "PRIV-") {
 				t.Fatalf("recovery answer was not projected under the current viewer: %s", replay.Body)
 			}
 			answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replay)
-			if answer.Issue.ResolvedPriority == nil || *answer.Issue.ResolvedPriority != 1 || len(answer.Changed) == 0 {
+			keys, below = changedIn(answer)
+			if answer.Issue.ResolvedPriority == nil || *answer.Issue.ResolvedPriority != 1 || !slices.Equal(keys, []string{"PUB-1", "PUB-2"}) ||
+				below.ResolvedPriority == nil || *below.ResolvedPriority != 2 {
 				t.Fatalf("recovery projection removed a visible value or committed change: %s", replay.Body)
 			}
 			if after := apitest.LastEventID(t, database); after != before {
