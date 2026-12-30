@@ -499,6 +499,64 @@ func (h *host) proxy(path, version string, files map[string]string) {
 
 // Go starts the packages of a binary in the order of their names where their imports allow it, so a module such as
 // github.com/… starts before the hook.
+// A function without a body can hold no mark, so nothing says which test called it.
+func TestDoubtAnotherFunctionOfTheRuntimeBehindAName(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"p.go": "package project\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\nfunc want() string { return \"yes no\" }\n",
+			"p_test.go": `package project
+
+import (
+	"context"
+	"runtime/pprof"
+	"testing"
+)
+
+func TestLabel(t *testing.T) {
+	pprof.Do(context.Background(), pprof.Labels("of", "the test"), func(context.Context) {
+		mine := label()
+		put(nil)
+		after := label()
+		put(mine)
+		got := map[bool]string{true: "yes", false: "no"}
+		if got := got[mine != nil] + " " + got[after != nil]; got != want() {
+			t.Error(got)
+		}
+	})
+}
+`,
+		},
+		test: "TestLabel",
+		sees: editing("p.go", `"yes no"`, `"no no"`),
+		miss: editing("p.go", "put runtime/pprof.runtime_setProfLabel", "put runtime/pprof.runtime_getProfLabel"),
+	}.run(t)
+}
+
+// Three functions of the runtime are known. With a fourth one nobody knows what a test can ask, so none is kept.
+func TestAFourthFunctionOfTheRuntimeBehindANameKeepsNoTest(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\ntype stack struct{ of []uintptr }\n\n//go:linkname stacks runtime.pprof_goroutineProfileWithLabels\nfunc stacks(p []stack, labels []unsafe.Pointer) (n int, ok bool)\n",
+		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) { put(label()) }\n",
+	})
+	engine, store := program(t), t.TempDir()
+	held := false
+	for range 6 {
+		if held, _ = h.keptBy(engine, store, "TestLabel"); held {
+			break
+		}
+	}
+	if !held {
+		t.Fatal("with the three known ones the test is never kept")
+	}
+	h.write("fourth.go", "package project\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n")
+	for range 2 {
+		lines, said, err := h.try("run", engine, store)
+		if err != nil || !strings.HasPrefix(lines[0], "ran ") || !strings.Contains(said, "joins declarations by //go:linkname in fourth.go") {
+			t.Errorf("with a fourth one: %v\n%s\n%s", err, strings.Join(lines, "\n"), said)
+		}
+	}
+}
+
 func TestDoubtAVariableThatAModuleReadsAsItStarts(t *testing.T) {
 	doubt{
 		files: map[string]string{
