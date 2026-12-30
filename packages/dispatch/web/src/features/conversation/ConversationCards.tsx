@@ -41,7 +41,12 @@ import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import { agentThreadOf, type ReplyTarget, replyTargets } from "./composer-model";
+import {
+  agentThreadOf,
+  type BeginReply,
+  type ReplyTarget,
+  replyTargets,
+} from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
@@ -363,7 +368,7 @@ export function CommentTurn({
   onEditingChange: (id: string | undefined) => void;
   onPhoneThreadToggle?: () => void;
   onPin: () => void;
-  onReply: (target: ReplyTarget) => boolean;
+  onReply: BeginReply;
   onRetryAction: () => void;
   pendingAction: boolean;
   pinned: boolean;
@@ -447,7 +452,7 @@ export function CommentTurn({
         reply === undefined
           ? commentReplyTarget(item, agentText, issueKey)
           : replyToReplyTarget(reply, item.root.id, party, issueKey);
-      if (onReply(target)) {
+      if (onReply(target, "quote")) {
         quoteInto(isPhone ? phoneThreadComposerKey(sendKey) : sendKey, blocks);
       }
       return;
@@ -483,7 +488,8 @@ export function CommentTurn({
           item.root.moved === true || party !== undefined
             ? {
                 disabled: replyDisabled,
-                press: (reply) => onReply(replyToReplyTarget(reply, item.root.id, party, issueKey)),
+                press: (reply) =>
+                  onReply(replyToReplyTarget(reply, item.root.id, party, issueKey), "press"),
                 quote: (reply, blocks) => quoteReply(blocks, reply),
               }
             : undefined
@@ -539,7 +545,7 @@ export function CommentTurn({
             comment={item.root.id}
             disabled={replyDisabled}
             onClick={() => {
-              if (onReply(commentReplyTarget(item, agentText, issueKey)) && !isPhone) {
+              if (onReply(commentReplyTarget(item, agentText, issueKey), "press") && !isPhone) {
                 setExpanded(true);
               }
             }}

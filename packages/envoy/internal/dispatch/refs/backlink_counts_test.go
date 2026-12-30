@@ -511,10 +511,10 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				viewKind, _ := movedPostTarget(toKind, "")
+				viewKind, _ := MovedPostTarget(toKind, "")
 				viewIDs := make([]string, len(ids))
 				for index, id := range ids {
-					_, viewIDs[index] = movedPostTarget(toKind, id)
+					_, viewIDs[index] = MovedPostTarget(toKind, id)
 				}
 				want := map[string]int{}
 				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {

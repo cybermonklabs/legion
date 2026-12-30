@@ -16,6 +16,7 @@ go_test(
         "lens_artifact_id_test.go",
         "lens_catalogue_test.go",
         "lens_gone_race_test.go",
+        "lens_moved_post_test.go",
         "lens_read_kinds_test.go",
         "lens_read_test.go",
         "lens_removed_item_block_test.go",
