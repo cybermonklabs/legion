@@ -100,8 +100,10 @@ var (
 
 var (
 	// UnderInput refuses an under that names no node an ask or a comment of the issue may be
-	// written under. A malformed address, a missing node, a deleted post, a node of another issue
-	// and a node the writer cannot read get the same words, so the refusal cannot show which.
+	// written under, and an after (on an ask, a comment or a requirement or check op) that names
+	// no node right under that under. A malformed address, a missing node, a deleted post, a node
+	// of another issue and a node the writer cannot read get the same words, so the refusal cannot
+	// show which.
 	UnderInput = both("UNDER_INPUT", http.StatusBadRequest, "An under, after or responds_to names no place in the issue's conversation tree that the caller can read: under no node of the issue, after no node right under under, responds_to no ask or comment right under the same node, and a comment no message; the error says which addresses the member takes, so send one of those.")
 )
 

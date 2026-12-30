@@ -182,7 +182,7 @@ func (c cvSeed) node(n cvNode) string {
 		tuple(graphstore.AttributeText, graphstore.KindValue, n.text),
 	}
 	if n.rank != "" {
-		tuples = append(tuples, tuple("rank", graphstore.KindValue, n.rank))
+		tuples = append(tuples, tuple(graphstore.AttributePlace, graphstore.KindValue, n.rank))
 	}
 	for _, name := range slices.Sorted(maps.Keys(n.fields)) {
 		tuples = append(tuples, tuple(name, graphstore.KindValue, n.fields[name]))
@@ -946,10 +946,10 @@ func TestConversationRefusesACursorOnceARequirementMoved(t *testing.T) {
 	}{
 		{"the page's last node moves under a later post", func(c cvSeed, root, later string, _ []string, last string) { moveTo(c, last, root, later) }},
 		{"a node after the page moves before its last node", func(c cvSeed, _, _ string, ids []string, _ string) {
-			c.value("requirement", ids[204], "rank", "0", cvAt(300))
+			c.value("requirement", ids[204], graphstore.AttributePlace, "0", cvAt(300))
 		}},
 		{"a node of the page moves after its last node", func(c cvSeed, _, _ string, ids []string, _ string) {
-			c.value("requirement", ids[10], "rank", "b", cvAt(300))
+			c.value("requirement", ids[10], graphstore.AttributePlace, "b", cvAt(300))
 		}},
 	} {
 		t.Run(move.name, func(t *testing.T) {
@@ -1520,7 +1520,7 @@ func TestConversationPutsTheChildrenOfANodeInOneOrder(t *testing.T) {
 	rank := func(kind, name, value string) {
 		t.Helper()
 		apitest.SeedExec(t, c.database, "give a node its place", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ($1, $2, 'rank', 'value', $3, statement_timestamp(), $4::jsonb, 0, true)`, kind, ids[name], value, cvAgent)
+			values ($1, $2, 'place', 'value', $3, statement_timestamp(), $4::jsonb, 0, true)`, kind, ids[name], value, cvAgent)
 	}
 	read := func(when string, names ...string) {
 		t.Helper()

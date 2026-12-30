@@ -211,7 +211,7 @@ func (s conversationSeeder) nodes() {
 		select n.kind, n.id, v.kind, v.to_kind, v.to_id, n.at, $2::jsonb, 0, true
 		from conversation_nodes n cross join lateral (values
 			('of_issue', 'issue', $1::text), ('part_of', n.parent_kind, n.parent_id), ('text', 'value', 'A spec line of ' || n.id),
-			('rank', 'value', 'a0'), ('state', 'value', 'proposed'), ('visibility', 'value', 'project'), ('project', 'value', 'CONV')
+			('place', 'value', 'a0'), ('state', 'value', 'proposed'), ('visibility', 'value', 'project'), ('project', 'value', 'CONV')
 		) v(kind, to_kind, to_id)
 		union all
 		select n.kind, n.id, v.kind, v.to_kind, v.to_id, n.at, $2::jsonb, 0, true

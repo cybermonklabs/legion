@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,6 +22,8 @@ import (
 var underNodeKinds = []string{graphstore.KindRequirement, graphstore.KindCheck}
 
 var UnderRefusal = apicode.Refusal{Condition: apicode.UnderNamesNoNode, Code: apicode.UnderInput}
+
+var AfterRefusal = apicode.Refusal{Condition: apicode.AfterNamesNoSibling, Code: apicode.UnderInput}
 
 type underPlace struct{ kind, id, ref string }
 
@@ -61,6 +64,9 @@ func (s *Server) underReaderOf(ctx context.Context, caller model.Actor) (model.A
 }
 
 func commentUnderInput(owner Owner, input CommentInput) (CommentInput, error) {
+	if input.After != nil && input.Under == nil {
+		return input, Errorf(apicode.InvalidComment, "after places the comment among the nodes under its under: send under with it")
+	}
 	if input.Under == nil {
 		return input, nil
 	}
@@ -182,6 +188,58 @@ func underGraphNode(ctx context.Context, q store.Queryer, issue, kind, id string
 		return nil, nil
 	}
 	return &underPlace{kind: kind, id: id, ref: "dispatch://" + kind + "/" + id}, nil
+}
+
+func underParent(under string) (kind, id string) {
+	kind, id, _, _ = underTarget(under, underNodeKinds)
+	return kind, id
+}
+
+// afterKey is the place key of the node kind/id among the nodes that stand right under the node
+// under names, right after the node after names, or "" where after is nil and the node stands at
+// the time it was made. An after that names neither under's node nor a node right under it that
+// every reader of the issue sees is 400 UNDER_INPUT.
+func afterKey(ctx context.Context, q store.Queryer, issue, under string, after *string, kind, id string, at time.Time) (string, error) {
+	if after == nil {
+		return "", nil
+	}
+	what := "an " + kind
+	if kind == graphstore.KindComment {
+		what = "a " + kind
+	}
+	refused := Errorf(apicode.UnderInput, "%s", conversationnodes.AfterRefused(what, under, *after))
+	parentKind, parentID := underParent(under)
+	place := graphstore.TreePlace{ParentKind: parentKind, ParentID: parentID}
+	if afterKind, afterID := underParent(*after); afterKind == parentKind && afterID == parentID {
+		place.AfterKind, place.AfterID = parentKind, parentID
+	} else {
+		afterKind, afterID, ok, err := conversationnodes.AfterNode(ctx, q, issue, *after)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", refused
+		}
+		place.AfterKind, place.AfterID = afterKind, afterID
+	}
+	key, found, err := graphstore.PlaceRank(ctx, q, place, kind, id, at)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", refused
+	}
+	return key, nil
+}
+
+func afterRank(
+	ctx context.Context, q store.Queryer, who model.Actor, issue, under string, after *string, kind, id string, at time.Time,
+) ([]graphstore.Tuple, error) {
+	key, err := afterKey(ctx, q, issue, under, after, kind, id, at)
+	if err != nil || key == "" {
+		return nil, err
+	}
+	return []graphstore.Tuple{graphstore.RankTuple(kind, id, key, who, at, graphstore.NoEvent)}, nil
 }
 
 func underNodeNames(items []string, kinds []string) string {

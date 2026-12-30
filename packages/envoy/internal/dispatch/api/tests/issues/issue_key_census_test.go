@@ -670,6 +670,14 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"under": "dispatch://$"})),
 			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
 				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
@@ -739,6 +747,11 @@ func issueKeyBodyRows() []issueKeyRow {
 		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			only(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+			}}})),
+		answered("POST /api/v2/issues/{key}/node-operations", "ops[].after", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"after": "dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40",
 			}}})),
 	)
 	return rows

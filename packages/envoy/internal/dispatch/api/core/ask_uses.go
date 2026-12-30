@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -55,12 +57,16 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	return lock, err
 }
 
-func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under) (*asks.Under, error) {
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
 	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &under.Address)
 	if err != nil || place == nil {
 		return nil, err
 	}
-	return &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref}, nil
+	rank, err := afterKey(ctx, tx, issue, under.Address, under.After, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	return &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}, nil
 }
 
 func (s askServer) RefuseDeleted(document *asks.Document) error {

@@ -10,6 +10,13 @@
         }
       ]
     },
+    "after": {
+      "description": "With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "anchor": {
       "anyOf": [
         {

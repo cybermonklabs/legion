@@ -196,7 +196,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		}
 		n.Attributes = map[string]string{}
 		for key, value := range stored {
-			if key == "text" || key == "rank" {
+			if key == "text" || key == "rank" || key == attributePlace {
 				continue
 			}
 			var text string

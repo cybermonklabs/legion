@@ -22,10 +22,12 @@ type NewAsk struct {
 	Under *Under
 }
 
-// Under is the dispatch:// address that a new ask names as the node it is written under, and the
-// reader whose sight judges it: an address of a node that reader may not read names nothing.
+// Under is the dispatch:// address that a new ask names as the node it is written under, the
+// address of the node right above its place among the nodes under that node or nil, and the reader
+// whose sight judges them: an address of a node that reader may not read names nothing.
 type Under struct {
 	Address string
+	After   *string
 	Reader  model.Actor
 }
 
@@ -53,7 +55,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		if ask.Under != nil && ask.Owner.IssueKey != nil {
-			if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under); err != nil {
+			if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under, opening.ID, opening.At); err != nil {
 				return err
 			}
 		}
