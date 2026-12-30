@@ -11,11 +11,15 @@ interface ListedPull {
   readonly id?: number;
 }
 
-interface Answer extends ListedPull {
+interface PullRead extends ListedPull {
+  readonly html_url?: string;
+  readonly number?: number;
+}
+
+interface Answer extends PullRead {
   readonly check_runs?: readonly { readonly pull_requests?: readonly ListedPull[] }[];
   readonly check_suites?: readonly { readonly pull_requests?: readonly ListedPull[] }[];
   readonly error?: string;
-  readonly number?: number;
 }
 
 let fake: Subprocess<"ignore", "pipe", "inherit"> | undefined;
@@ -89,22 +93,19 @@ async function runListedPull(repository: string, commit: string): Promise<Listed
   return body.check_runs?.[0]?.pull_requests?.[0];
 }
 
-const forkAndBase = {
+const forkAndBase = (fork: Record<string, unknown>) => ({
   "acme/widgets": {
-    check_runs: {
-      [sha("c")]: [run({ pull_requests: [96] })],
-      [sha("d")]: [run({ pull_requests: [96], pull_requests_base: "upstream/widgets" })],
-    },
-    check_suites: {
-      [sha("c")]: [suite({ pull_requests: [96] })],
-      [sha("d")]: [suite({ pull_requests: [96], pull_requests_base: "upstream/widgets" })],
-    },
-    commit_pulls: { [sha("f")]: [96, "upstream/widgets#4"] },
+    ...fork,
     database_id: 300_001,
-    pulls: { "96": pull({ base_repo: "upstream/widgets" }) },
+    pulls: { "96": pull({ base_repo: "upstream/widgets" }), "97": pull() },
   },
   "upstream/widgets": { database_id: 300_002, pulls: { "4": pull() } },
-};
+});
+
+const checksOf = (check: (fields: Record<string, unknown>) => object) => ({
+  [sha("c")]: [check({ pull_requests: [96] })],
+  [sha("d")]: [check({ pull_requests: [96], pull_requests_base: "upstream/widgets" })],
+});
 
 test("a pull read answers the id the drivers derive from the repository id and the number", async () => {
   const seed = await call("PUT", "/__fixture/repos", {
@@ -116,11 +117,18 @@ test("a pull read answers the id the drivers derive from the repository id and t
   expect(read.body.base?.repo?.id).toBe(256_001);
 });
 
+test("a fork pull's read answers both ids from the base it names", async () => {
+  expect((await call("PUT", "/__fixture/repos", forkAndBase({}))).status).toBe(200);
+  const read = await call("GET", "/repos/acme/widgets/pulls/96");
+  expect(read.body.base?.repo?.id).toBe(300_002);
+  expect(read.body.id).toBe(pullRequestIdOf(300_002, 96));
+});
+
 test.each([
-  ["check suite", listedPull],
-  ["check run", runListedPull],
-])("a %s's pull list takes both ids from the base the check names", async (_, listed) => {
-  expect((await call("PUT", "/__fixture/repos", forkAndBase)).status).toBe(200);
+  ["check suite", { check_suites: checksOf(suite) }, listedPull],
+  ["check run", { check_runs: checksOf(run) }, runListedPull],
+])("a %s's pull list takes both ids from the base the check names", async (_, checks, listed) => {
+  expect((await call("PUT", "/__fixture/repos", forkAndBase(checks))).status).toBe(200);
   const unnamed = await listed("acme/widgets", sha("c"));
   expect(unnamed?.base?.repo?.id).toBe(300_001);
   expect(unnamed?.id).toBe(pullRequestIdOf(300_001, 96));
@@ -128,16 +136,18 @@ test.each([
   const direct = await call("GET", "/repos/acme/widgets/pulls/96");
   expect(named?.base?.repo?.id).toBe(300_002);
   expect(named?.id).toBe(pullRequestIdOf(300_002, 96));
-  expect(direct.body.base?.repo?.id).toBe(300_002);
   expect(direct.body.id).toBe(named?.id);
 });
 
 test("a commit's pull list answers each pull with the ids of its own base", async () => {
-  expect((await call("PUT", "/__fixture/repos", forkAndBase)).status).toBe(200);
-  const { body } = await call<Answer[]>("GET", `/repos/acme/widgets/commits/${sha("f")}/pulls`);
-  expect(body.map(({ base, id, number }) => [number, base?.repo?.id, id])).toEqual([
-    [96, 300_002, pullRequestIdOf(300_002, 96)],
-    [4, 300_002, pullRequestIdOf(300_002, 4)],
+  const seed = forkAndBase({ commit_pulls: { [sha("f")]: [96, "upstream/widgets#4", 97] } });
+  expect((await call("PUT", "/__fixture/repos", seed)).status).toBe(200);
+  const read = await call<PullRead[]>("GET", `/repos/acme/widgets/commits/${sha("f")}/pulls`);
+  expect(read.status).toBe(200);
+  expect(read.body.map(({ base, html_url, id }) => [html_url, base?.repo?.id, id])).toEqual([
+    ["https://github.com/acme/widgets/pull/96", 300_002, pullRequestIdOf(300_002, 96)],
+    ["https://github.com/upstream/widgets/pull/4", 300_002, pullRequestIdOf(300_002, 4)],
+    ["https://github.com/acme/widgets/pull/97", 300_001, pullRequestIdOf(300_001, 97)],
   ]);
 });
 
@@ -186,13 +196,19 @@ test("a rename keeps the pull id of a repository seeded with no database id", as
     "upstream/widgets": { pulls: { "3": pull() } },
   });
   expect(seed.status).toBe(200);
-  const before = (await call("GET", "/repos/upstream/widgets/pulls/3")).body.id;
-  expect(before).toBeNumber();
+  const ids = (upstream: string) =>
+    Promise.all(
+      [`/repos/${upstream}/pulls/3`, "/repos/acme/fork/pulls/3"].map(
+        async (path) => (await call("GET", path)).body.id
+      )
+    );
+  const before = await ids("upstream/widgets");
+  expect(before[0]).toBeNumber();
+  expect(before[1]).toBe(before[0]);
   const renamed = await call("POST", "/__fixture/repos/rename", {
     from: "upstream/widgets",
     to: "upstream/gadgets",
   });
   expect(renamed.status).toBe(200);
-  expect((await call("GET", "/repos/upstream/gadgets/pulls/3")).body.id).toBe(before);
-  expect((await call("GET", "/repos/acme/fork/pulls/3")).body.id).toBe(before);
+  expect(await ids("upstream/gadgets")).toEqual(before);
 });
