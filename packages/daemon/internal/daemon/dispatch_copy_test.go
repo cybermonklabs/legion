@@ -107,15 +107,17 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
+			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
 		}}, 1)
 		w.consumers = bootClaimConsumers(t, pool)
+		w.taskIssues = &taskIssueQueue{work: w}
 		seedWaitingRoot(t, pool, waiter, "A")
 		if _, err := pool.Exec(context.Background(), `insert into dispatch_issue_refills (project) values ($1)`, "CAPTURE"); err != nil {
 			t.Fatalf("mark CAPTURE for the refill: %v", err)
 		}
 
-		if err := w.reconcile(context.Background()); err != nil {
-			t.Fatalf("the boot's reconcile of the listing: %v", err)
+		if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+			t.Fatalf("the production boot's reconcile of the listing: %v", err)
 		}
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
@@ -123,6 +125,10 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 		if got := copied(t, pool, blocker); got.status != "in_progress" || got.statusSeq != 6 {
 			t.Fatalf("the copy holds %s %q at %d, want in_progress at the listed 6", blocker, got.status, got.statusSeq)
+		}
+		if got := copied(t, pool, other); got.status != "done" || !slices.Equal(got.blockers, []string{"OTHER-1"}) || got.blockersSeq != 5 {
+			t.Fatalf("the copy holds %s %q waiting on %q at %d, want done waiting on OTHER-1 at the listed 5: the boot asked Dispatch nothing of it, so the refill keeps the listing's blockers",
+				other, got.status, got.blockers, got.blockersSeq)
 		}
 		if marks := refillMarks(t, pool); marks["CAPTURE"] == "" {
 			t.Fatalf("the refill marks = %q, want CAPTURE's stamped by the boot that refilled", marks)
@@ -262,6 +268,12 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
 			body = []json.RawMessage{}
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow"):
+			// A Dispatch from before typed admission has no workflow route: admission keeps the
+			// copy's blockers (admit.Admission.UsesTypedAdmission).
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodPatch && !v2 && issue != nil:

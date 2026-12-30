@@ -455,7 +455,7 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 		for _, key := range []string{"LEGION-1", "LEGION-2", "OTHER-1"} {
 			put(tx, key)
 		}
-		removed, refilled, err := records.TakeDispatchRefill(t.Context(), tx, "LEGION")
+		removed, refilled, err := records.TakeDispatchRefill(t.Context(), tx, "LEGION", nil)
 		must(t, err)
 		if refilled || len(removed) != 0 {
 			t.Fatalf("a refill of LEGION with no mark = %v, %v; want nothing removed and false", removed, refilled)
@@ -466,7 +466,7 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 
 		_, err = tx.Exec(t.Context(), `insert into dispatch_issue_refills (project) values ('LEGION'), ('OTHER')`)
 		must(t, err)
-		removed, refilled, err = records.TakeDispatchRefill(t.Context(), tx, "LEGION")
+		removed, refilled, err = records.TakeDispatchRefill(t.Context(), tx, "LEGION", map[string]int64{"LEGION-1": 1, "LEGION-2": 1})
 		must(t, err)
 		if want := []string{"LEGION-1", "LEGION-2"}; !refilled || !reflect.DeepEqual(removed, want) {
 			t.Fatalf("a refill of LEGION with its mark = %v, %v; want %v and true", removed, refilled, want)
@@ -483,7 +483,7 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 		}
 
 		put(tx, "LEGION-3")
-		removed, refilled, err = records.TakeDispatchRefill(t.Context(), tx, "LEGION")
+		removed, refilled, err = records.TakeDispatchRefill(t.Context(), tx, "LEGION", nil)
 		must(t, err)
 		if refilled || len(removed) != 0 {
 			t.Fatalf("a second refill of LEGION = %v, %v; want nothing removed and false", removed, refilled)
@@ -491,6 +491,47 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 		if got, want := held(tx), []string{"LEGION-3", "OTHER-1"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the copy after a second refill = %v, want %v", got, want)
 		}
+	})
+}
+
+func TestARefillKeepsEachRowANewerReadingWroteAboveTheListedSequence(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		for key, seq := range map[string]int64{"LEGION-1": 4, "LEGION-2": 2, "LEGION-3": 1, "LEGION-4": 9} {
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: key, Project: "LEGION", Seq: seq,
+				Status: Carry("done"), CancelledCloseSeq: 3, Applied: true}))
+		}
+		generation, err := records.BeginDispatchRecovery(ctx, tx, "LEGION", "listing")
+		must(t, err)
+		must(t, records.StageDispatchRecovery(ctx, tx, generation, []DispatchReading{{Key: "LEGION-1", Seq: 3, Status: Carry("todo")}}))
+		must(t, records.PublishDispatchRecovery(ctx, tx, generation))
+		_, err = tx.Exec(ctx, `insert into dispatch_issue_refills (project) values ('LEGION')`)
+		must(t, err)
+
+		// The listing shows LEGION-1 and LEGION-2 at 2 and LEGION-3 at 1, and does not show LEGION-4.
+		removed, refilled, err := records.TakeDispatchRefill(ctx, tx, "LEGION", map[string]int64{"LEGION-1": 2, "LEGION-2": 2, "LEGION-3": 1})
+		must(t, err)
+		if want := []string{"LEGION-2", "LEGION-3", "LEGION-4"}; !refilled || !reflect.DeepEqual(removed, want) {
+			t.Fatalf("LEGION's refill = %v, %v; want %v and true: a row at or below its listed sequence leaves, and so does a row the listing does not show",
+				removed, refilled, want)
+		}
+		kept := func(when string) {
+			t.Helper()
+			rows, err := records.DispatchIssues(ctx, tx, "LEGION")
+			must(t, err)
+			var applied int64
+			must(t, tx.QueryRow(ctx, `select applied_seq from dispatch_issues where key = 'LEGION-1'`).Scan(&applied))
+			if len(rows) != 1 || rows[0].Key != "LEGION-1" || rows[0].Seq != 4 || rows[0].Status != "done" || rows[0].CancelledCloseSeq != 3 || applied != 4 {
+				t.Fatalf("LEGION's copy %s = %+v, LEGION-1 applied at %d; want only LEGION-1, done at 4, cancelled at 3 and applied at 4: a reading newer than the listing wrote it",
+					when, rows, applied)
+			}
+		}
+		kept("after its refill")
+		must(t, records.PutDispatchIssues(ctx, tx, []DispatchReading{{Key: "LEGION-1", Project: "LEGION", Seq: 2, Status: Carry("done")}}))
+		kept("after the listing's older reading")
 	})
 }
 
@@ -526,7 +567,7 @@ func TestARefillDiscardsItsProjectsRecoveryGenerationsAndNoOtherProjects(t *test
 		}
 		_, err := tx.Exec(ctx, `insert into dispatch_issue_refills (project) values ('LEGION')`)
 		must(t, err)
-		removed, refilled, err := records.TakeDispatchRefill(ctx, tx, "LEGION")
+		removed, refilled, err := records.TakeDispatchRefill(ctx, tx, "LEGION", map[string]int64{"LEGION-1": 5, "LEGION-9": 7})
 		must(t, err)
 		if want := []string{"LEGION-1", "LEGION-9"}; !refilled || !reflect.DeepEqual(removed, want) {
 			t.Fatalf("LEGION's refill = %v, %v; want %v and true: the base row and the published reading both leave", removed, refilled, want)

@@ -158,7 +158,14 @@ func carriedOr[T any](value Carried[T], none T) T {
 	return none
 }
 
-func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) ([]string, bool, error) {
+// TakeDispatchRefill takes the project's refill mark if it is open, and then empties the project's
+// copy for the boot's listing to write again. listed gives the sequence at which that listing shows
+// each issue. A row above that sequence stays: Dispatch's sequence only grows, so only a reading
+// newer than the listing, taken by the same boot, can have written it. A row at or below the
+// sequence leaves, so the listing writes it again. The project's preparing and published recovery
+// generations are discarded, so that no fold writes their older readings back. removed names each
+// issue whose row or published reading leaves.
+func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string, listed map[string]int64) ([]string, bool, error) {
 	tag, err := tx.Exec(ctx, `update dispatch_issue_refills set refilled_at = now()
 		where project = $1 and refilled_at is null`, project)
 	if err != nil {
@@ -167,14 +174,22 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	if tag.RowsAffected() == 0 {
 		return nil, false, nil
 	}
-	rows, err := tx.Query(ctx, `with published as (
-			select key from published_dispatch_recovery_rows where project = $1
+	keys, seqs := make([]string, 0, len(listed)), make([]int64, 0, len(listed))
+	for key, seq := range listed {
+		keys, seqs = append(keys, key), append(seqs, seq)
+	}
+	rows, err := tx.Query(ctx, `with newer as (
+			select held.key from dispatch_issues held
+			join unnest($2::text[], $3::bigint[]) as listed (key, seq) on listed.key = held.key
+			where held.project = $1 and held.dispatch_seq > listed.seq
+		), published as (
+			select key from published_dispatch_recovery_rows where project = $1 and key not in (select key from newer)
 		), discarded as (
 			update dispatch_recovery_generations set state = 'discarded' where project = $1 and state in ('preparing', 'published')
 		), removed as (
-			delete from dispatch_issues where project = $1 returning key
+			delete from dispatch_issues where project = $1 and key not in (select key from newer) returning key
 		)
-		select key from removed union select key from published order by key`, project)
+		select key from removed union select key from published order by key`, project, keys, seqs)
 	if err != nil {
 		return nil, false, fmt.Errorf("empty the Dispatch copy of %s: %w", project, err)
 	}
