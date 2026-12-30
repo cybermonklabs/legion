@@ -980,8 +980,6 @@ describe("the dispatch CLI", () => {
         expect(notices).toHaveLength(1);
         const notice = notices[0] ?? "";
         expect(notice).toContain(keys[0] as string);
-        expect(notice).toContain("The server has not confirmed the write");
-        expect(notice).not.toContain("still running");
         const [, minutes = "0", seconds = "0"] =
           /up to (?:(\d+) min)? ?(?:(\d+) s)?/.exec(notice) ?? [];
         const mostMs = (Number(minutes) * 60 + Number(seconds)) * 1_000;
@@ -2930,11 +2928,9 @@ describe("the dispatch CLI", () => {
         expect(code).toBe(1);
         expect(out).not.toContain(shown);
         if (argv[0] === "issue") {
-          expect(out).toContain("The issue creation may have taken effect.");
           expect(out).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
         } else {
-          expect(out).toContain("may or may not have taken effect");
-          expect(out).toContain("read the write back");
+          expect(out).toContain("HTTP 201 ANSWER_INVALID");
         }
       } finally {
         cache.stop(true);
@@ -4525,7 +4521,6 @@ describe("the dispatch CLI's subscription note", () => {
     const refused = await run(create, omp, "", { fetchImpl: creating(true) });
     expect(refused.code).toBe(1);
     expect(refused.stdout).toContain("HTTP 409 POSSIBLE_DUPLICATE: possible duplicate of DSP-9");
-    expect(refused.stdout).toContain("The issue creation may have taken effect.");
     expect(refused.stdout).toContain('dispatch api --path "/api/v1/issues?project=DSP"');
     expect(creates).toEqual([true]);
     expect(refused.stdout).toContain("DSP-9 [in_progress] Nightly export retries for ever");

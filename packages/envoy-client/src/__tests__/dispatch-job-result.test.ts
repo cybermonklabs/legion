@@ -175,9 +175,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
       write_outcome_unknown: code,
       status,
       read_back,
-      advice:
-        "Use a signed-in credential authorized to read this project before submitting another write.",
     })}\n`;
+
+  function outcomeOnly(stdout: string): string {
+    const { advice, ...outcome } = JSON.parse(stdout) as Record<string, unknown>;
+    expect(advice).toEqual(expect.any(String));
+    return `${JSON.stringify(outcome)}\n`;
+  }
 
   async function realSettled<T>(what: string, promise: PromiseLike<T>): Promise<T> {
     const deadline = realTimeDeadline("realSettled");
@@ -494,7 +498,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("an echoed KEY_COMMITTED response gives read-back and exits 1", async () => {
     dispatchAnswer = () => keyCommitted();
     const { code, stdout, stderr } = await runJob(record, jobEnvironment());
-    expect({ code, stdout, stderr }).toEqual({
+    expect({ code, stdout: outcomeOnly(stdout), stderr }).toEqual({
       code: 1,
       stdout: unknown("KEY_COMMITTED", 409),
       stderr: "",
@@ -510,7 +514,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       unkeyed = named === "";
       dispatchAnswer = () => keyCommitted(named === "" ? undefined : named);
       const { code, stdout, stderr } = await runJob(record, jobEnvironment());
-      expect({ code, stdout, stderr }, named).toEqual({
+      expect({ code, stdout: outcomeOnly(stdout), stderr }, named).toEqual({
         code: 1,
         stdout: unknown("KEY_COMMITTED", 409),
         stderr: "",
@@ -574,7 +578,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         { ...jobEnvironment(), DISPATCH_URL: proxy.url },
         oneAttempt
       );
-      expect(ran).toEqual({
+      expect({ ...ran, stdout: outcomeOnly(ran.stdout) }).toEqual({
         code: 1,
         stdout: unknown("ECONNRESET"),
         stderr: "",
@@ -614,7 +618,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         : keyCommitted();
     try {
       const ran = await runJob(record, { ...jobEnvironment(), DISPATCH_URL: proxy.url });
-      expect(ran).toEqual({
+      expect({ ...ran, stdout: outcomeOnly(ran.stdout) }).toEqual({
         code: 1,
         stdout: unknown("KEY_COMMITTED", 409),
         stderr: "",
@@ -673,7 +677,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         );
         expect({
           code: ran.code,
-          stdout: ran.stdout,
+          stdout: outcomeOnly(ran.stdout),
           stderr: ran.stderr,
           posts,
           withinTheBound: ran.ms !== undefined && ran.ms <= 1_000,
@@ -739,7 +743,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         );
         expect({
           code: ran.code,
-          stdout: ran.stdout,
+          stdout: outcomeOnly(ran.stdout),
           stderr: ran.stderr,
           posts: seen.posts,
         }).toEqual({
@@ -811,7 +815,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
             read_back: readBack,
           });
         } else {
-          expect(ran.stdout).toBe(unknown("HTTP_409", 409));
+          expect(outcomeOnly(ran.stdout)).toBe(unknown("HTTP_409", 409));
         }
       } finally {
         server.stop(true);
@@ -861,7 +865,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           ...jobEnvironment(),
           DISPATCH_URL: `http://127.0.0.1:${server.port}`,
         });
-        expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
+        expect({ code: ran.code, stdout: outcomeOnly(ran.stdout), posts: seen.posts }).toEqual({
           code: 1,
           stdout: unknown(code, Number(status.slice(0, 3))),
           posts: 1,
@@ -873,11 +877,13 @@ describe("dispatch result --project, as a CI job writes it", () => {
   }
 
   for (const [name, quotaFirst, status, body, replayed, outcome] of [
-    ["invalid 201", false, 201, {}, false, "ANSWER_INVALID"],
-    ["first quota then invalid 201", true, 201, {}, false, "FIRST_QUOTA"],
+    ["invalid 201", undefined, 201, {}, false, "ANSWER_INVALID"],
+    ["first quota then invalid 201", "ordinary", 201, {}, false, "FIRST_QUOTA"],
+    ["ambiguous quota then invalid 201", "duplicate", 201, {}, false, "HTTP_429"],
+    ["ambiguous quota then a matching 201", "duplicate", 201, stored, false, undefined],
     [
       "committed key",
-      false,
+      undefined,
       409,
       { code: "KEY_COMMITTED", error: "the saved answer was lost" },
       false,
@@ -885,7 +891,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ],
     [
       "replayed result without an answer",
-      false,
+      undefined,
       201,
       { code: "ANSWER_NOT_KEPT", error: "the saved answer was too large" },
       true,
@@ -893,14 +899,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
     ],
     [
       "first quota then committed key",
-      true,
+      "ordinary",
       409,
       { code: "KEY_COMMITTED", error: "the saved answer was lost" },
       false,
       "FIRST_QUOTA",
     ],
   ] as const) {
-    test(`result answer over a socket: ${name} ends without confirmation`, async () => {
+    test(`result answer over a socket: ${name}`, async () => {
       useRowGuard(30_000);
       const attempts: Omit<Seen, "body" | "dpop">[] = [];
       const replies: number[] = [];
@@ -919,10 +925,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
           });
           if (quotaFirst && attempts.length === 1) {
             replies.push(429);
-            return Response.json(
-              { code: "FIRST_QUOTA", error: "the gateway could not confirm this write" },
-              { status: 429, headers: { "Retry-After": "1" } }
-            );
+            const quotaBody =
+              quotaFirst === "duplicate"
+                ? '{"error":"Wait before retrying","code":"FIRST_QUOTA","code":"BROKER_TOKEN_RATE_LIMITED"}'
+                : '{"error":"Wait before retrying","code":"FIRST_QUOTA"}';
+            return new Response(quotaBody, {
+              status: 429,
+              headers: { "Content-Type": "application/json", "Retry-After": "1" },
+            });
           }
           replies.push(status);
           const headers = new Headers();
@@ -953,13 +963,18 @@ describe("dispatch result --project, as a CI job writes it", () => {
         });
         expect(attempts).toEqual(quotaFirst ? [first, first] : [first]);
         expect(replies).toEqual(quotaFirst ? [429, status] : [status]);
-        expect(ran.code, ran.stdout + ran.stderr).toBe(1);
-        expect(JSON.parse(ran.stdout)).toMatchObject({
-          write_outcome_unknown: outcome,
-          status: quotaFirst ? 429 : status,
-          read_back: `dispatch api --path "${path}?commit=${SPEC_COMMIT}&check=p-1"`,
-        });
-        expect(ran.stdout).not.toContain("landed_without_answer");
+        if (outcome === undefined) {
+          expect(ran.code, ran.stdout + ran.stderr).toBe(0);
+          expect(JSON.parse(ran.stdout)).toEqual(stored);
+        } else {
+          expect(ran.code, ran.stdout + ran.stderr).toBe(1);
+          expect(JSON.parse(ran.stdout)).toMatchObject({
+            write_outcome_unknown: outcome,
+            status: quotaFirst ? 429 : status,
+            read_back: `dispatch api --path "${path}?commit=${SPEC_COMMIT}&check=p-1"`,
+          });
+          expect(ran.stdout).not.toContain("landed_without_answer");
+        }
       } finally {
         server.stop(true);
       }
@@ -1013,7 +1028,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           ...jobEnvironment(),
           DISPATCH_URL: `http://127.0.0.1:${server.port}`,
         });
-        expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
+        expect({ code: ran.code, stdout: outcomeOnly(ran.stdout), posts: seen.posts }).toEqual({
           code: 1,
           stdout: unknown("ANSWER_INVALID", 201),
           posts: 1,
@@ -1032,7 +1047,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         ...jobEnvironment(),
         DISPATCH_URL: `http://127.0.0.1:${server.port}`,
       });
-      expect({ code: ran.code, stdout: ran.stdout, posts: seen.posts }).toEqual({
+      expect({ code: ran.code, stdout: outcomeOnly(ran.stdout), posts: seen.posts }).toEqual({
         code: 1,
         stdout: unknown("ANSWER_INVALID", 204),
         posts: 1,
@@ -1088,7 +1103,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         expect(written.map(({ body }) => body)).toEqual([
           { commit: SPEC_COMMIT, check: "p-1", verdict: "pass" },
         ]);
-        expect(ran.stdout).toBe(unknown("HTTP_302", 302));
+        expect(outcomeOnly(ran.stdout)).toBe(unknown("HTTP_302", 302));
       } finally {
         proxy.stop(true);
       }
@@ -1189,7 +1204,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         withinTheBound: true,
       });
       expect(stdout, name).toContain(name);
-      expect(stdout).toBe(unknown(name, 503));
+      expect(outcomeOnly(stdout)).toBe(unknown(name, 503));
       expect(posts()).toBe(3);
       sameResultRequest();
     }
@@ -1223,7 +1238,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       stderr: "",
       posts: clientAsks,
     });
-    expect(stdout).toBe(unknown("PROOF_STORE_UNAVAILABLE", 503));
+    expect(outcomeOnly(stdout)).toBe(unknown("PROOF_STORE_UNAVAILABLE", 503));
   });
 
   for (const [code, answer] of turnedAway) {
@@ -1271,7 +1286,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         expect(render.mock.calls).toEqual([[{ code: "FIRST_QUOTA", status: 429, readBack }]]);
         expect(ran.code).toBe(1);
         expect(ran.stderr).toBe("");
-        expect(ran.stdout).toBe(unknown("FIRST_QUOTA", 429));
+        expect(outcomeOnly(ran.stdout)).toBe(unknown("FIRST_QUOTA", 429));
         if (process.env.DISPATCH_ADVICE_REVIEW === "1") {
           console.log(JSON.stringify({ result_advice: ran.stdout }));
         }
@@ -1388,7 +1403,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     );
     expect({
       code: ran.code,
-      stdout: ran.stdout,
+      stdout: outcomeOnly(ran.stdout),
       stderr: ran.stderr,
       atTheBound: ran.ms === 3_000,
     }).toEqual({
@@ -1446,7 +1461,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
     expect({
       code: ran.code,
-      stdout: ran.stdout,
+      stdout: outcomeOnly(ran.stdout),
       stderr: ran.stderr,
       askedAgain: askedAt.length > 1,
       askedInReserve: askedAt.filter((at) => at > lastAsk),
@@ -1472,7 +1487,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
     expect({
       code: ran.code,
-      stdout: ran.stdout,
+      stdout: outcomeOnly(ran.stdout),
       stderr: ran.stderr,
       askedAt,
       askedInReserve: askedAt.filter((at) => at > lastAsk),
@@ -1500,7 +1515,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
     expect({
       code: ran.code,
-      stdout: ran.stdout,
+      stdout: outcomeOnly(ran.stdout),
       stderr: ran.stderr,
       asks: askedAt.length,
       retriedAfterItsWait: askedAt[1] !== undefined && askedAt[1] >= 750 && askedAt[1] <= 1_250,
@@ -1530,7 +1545,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
     expect({
       code: ran.code,
-      stdout: ran.stdout,
+      stdout: outcomeOnly(ran.stdout),
       stderr: ran.stderr,
       asks: askedAt.length,
       askedInReserve: askedAt.filter((at) => at > lastAsk),
@@ -1605,7 +1620,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       );
       expect({
         code: ran.code,
-        stdout: ran.stdout,
+        stdout: outcomeOnly(ran.stdout),
         stderr: ran.stderr,
         askedAgain: proxy.connects.length >= 2,
         withinTheBound: ran.ms !== undefined && ran.ms < 5_000,
@@ -1639,7 +1654,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       );
       expect({
         code: ran.code,
-        stdout: ran.stdout,
+        stdout: outcomeOnly(ran.stdout),
         stderr: ran.stderr,
         connects: proxy.connects.length,
       }).toEqual({
@@ -1670,7 +1685,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "airlock: a request to this host carries the grant's placeholder as its one Authorization header, DPoP <placeholder>; this one does not, so nothing was sent (answer 7f3a)";
     dispatchAnswer = airlockRefusal(403, "NO_PLACEHOLDER", `${words} ${PLACEHOLDER}`);
     const { code, stdout, stderr } = await runJob(record, jobEnvironment());
-    expect({ code, stdout, stderr, posts: posts() }).toEqual({
+    expect({ code, stdout: outcomeOnly(stdout), stderr, posts: posts() }).toEqual({
       code: 1,
       stdout: unknown("HTTP_403", 403),
       stderr: "",
@@ -1719,21 +1734,21 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "a 502 after the write was sent, for the whole bound",
         broke,
         1,
-        (out) => out === unknown("HTTP_502", 502),
+        (out) => outcomeOnly(out) === unknown("HTTP_502", 502),
         true,
       ],
       [
         "a 407 with an unverified proxy code ends the write before another attempt",
         () => (posts() <= 1 ? cut() : storedAnswer()),
         1,
-        (out) => out === unknown("HTTP_407", 407),
+        (out) => outcomeOnly(out) === unknown("HTTP_407", 407),
         false,
       ],
       [
         "a 407 of a grant that ended while Dispatch held the write, for the whole bound",
         cut,
         1,
-        (out) => out === unknown("HTTP_407", 407),
+        (out) => outcomeOnly(out) === unknown("HTTP_407", 407),
         false,
       ],
       [
@@ -1744,7 +1759,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           "airlock: dispatch.example: dial tcp: connection refused"
         ),
         1,
-        (out) => out === unknown("HTTP_502", 502),
+        (out) => outcomeOnly(out) === unknown("HTTP_502", 502),
         true,
       ],
     ];
@@ -1789,12 +1804,17 @@ describe("dispatch result --project, as a CI job writes it", () => {
         0,
         (out) => JSON.stringify(JSON.parse(out)) === JSON.stringify(stored),
       ],
-      ["for the whole bound", unreadable, 1, (out) => out === unknown("HTTP_503", 503)],
+      [
+        "for the whole bound",
+        unreadable,
+        1,
+        (out) => outcomeOnly(out) === unknown("HTTP_503", 503),
+      ],
       [
         "Dispatch's own 503, the control",
         () => Response.json({ code: "UNAVAILABLE", error: "internal" }, { status: 503 }),
         1,
-        (out) => out === unknown("UNAVAILABLE", 503),
+        (out) => outcomeOnly(out) === unknown("UNAVAILABLE", 503),
       ],
     ];
     for (const [name, answer, wanted, printed] of rows) {
@@ -2045,7 +2065,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
               headers: { [AIRLOCK_FORWARDED]: "false", [AIRLOCK_CODE]: "NO_PLACEHOLDER" },
             });
           const result = await runJob(record, jobEnvironment());
-          expect(result.stdout).toBe(unknown("HTTP_403", 403));
+          expect(outcomeOnly(result.stdout)).toBe(unknown("HTTP_403", 403));
           return result;
         },
       ],
@@ -2058,7 +2078,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           const result = await runJob(record, jobEnvironment(), oneAttempt);
           expect(result.code).toBe(1);
           expect(posts() - before).toBe(1);
-          expect(result.stdout).toBe(unknown("HTTP_500", 500));
+          expect(outcomeOnly(result.stdout)).toBe(unknown("HTTP_500", 500));
           return result;
         },
       ],

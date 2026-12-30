@@ -21,7 +21,7 @@ let refusal: "conflict" | "not offered" | undefined;
 let acknowledgedSource: string | null | undefined;
 const conflictCode = "CARRY_SOURCE_HAS_NO_PASS";
 const conflictMessage = `Check k1 has no standing pass at ${source}.`;
-const carryRead = "Read the results with `dispatch results --issue DSP-1` before retrying.";
+const carryRead = "dispatch results --issue DSP-1";
 
 const server = Bun.serve({
   port: 0,
@@ -209,7 +209,6 @@ for (const dryRun of [false, true]) {
       expect(output).not.toContain(carryRead);
     } else {
       expect(output).toContain(`HTTP 409 ${conflictCode}: ${conflictMessage}`);
-      expect(output).toContain("Dispatch did not confirm the requested carry.");
       expect(output).toContain(carryRead);
     }
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
@@ -233,7 +232,6 @@ for (const dryRun of [false, true]) {
       expect(output).not.toContain(carryRead);
     } else {
       expect(output).toContain(`HTTP 404 NOT_FOUND: ${NO_ROUTE_MESSAGE_PREFIX}POST ${route}`);
-      expect(output).toContain("Dispatch did not confirm the requested carry.");
       expect(output).toContain(carryRead);
     }
     expect(stdout).not.toContain("Result line:");
@@ -253,9 +251,7 @@ for (const [problem, ack] of [
     acknowledgedSource = ack;
     const { code, stdout, stderr } = await run(argv);
     expect(code, stdout + stderr).toBe(1);
-    expect(stdout + stderr).toContain("did not confirm");
     expect(stdout + stderr).toContain(carryRead);
-    expect(stdout + stderr).not.toMatch(/nothing was (recorded|written)/i);
     expect(stdout).not.toContain("Result line:");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);
   });

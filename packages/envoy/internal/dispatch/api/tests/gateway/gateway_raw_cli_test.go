@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,8 +313,15 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 
 func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 	t.Parallel()
-	for _, substitute := range []bool{false, true} {
-		t.Run(fmt.Sprintf("substitute=%t", substitute), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, external string
+		substitute     bool
+	}{
+		{"ascii", "acme/widgets#73", false},
+		{"status-substituted", "acme/widgets#73", true},
+		{"unicode", "ACME/Wİdgets.git#73", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			const repo = "acme/widgets"
 			const path = "/api/v1/issues"
@@ -332,6 +340,7 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 			}
 			apitest.SeedExec(t, rig.Database, "set up an import from before the typed creation fact", `update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`, rig.Issue.Key)
 			verified := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			body["external"] = tc.external
 			issueCount := func() int {
 				var n int
 				if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issues where project_key = $1`, project).Scan(&n); err != nil {
@@ -364,11 +373,15 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				found := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "reimport and commit opening reference verification", answer, http.StatusOK))
+				if !slices.Contains(found.ExternalLinks, model.ExternalLink{URL: "https://github.com/acme/widgets/issues/73", Kind: "github_issue"}) ||
+					answer.Header().Get("X-Dispatch-Write-Receipt") == "" {
+					t.Errorf("the existing import did not return a bound reply for the canonical link: %v", found.ExternalLinks)
+				}
 				opening := testserver.ReadOriginalPullWorkflow(t, rig).OpeningPullRequest
 				if found.Key != rig.Issue.Key || found.Title != body["title"] || opening == nil || opening.Repository != repo || opening.Number != 73 || opening.RepositoryID == 0 || opening.PullID == 0 || issueCount() != before {
 					t.Errorf("committed import read before delivery: key=%s title=%q opening=%+v issue count=%d", found.Key, found.Title, opening, issueCount())
 				}
-				if substitute {
+				if tc.substitute {
 					attempt.DeliveredStatus = http.StatusCreated
 				}
 				attempts = append(attempts, attempt)
@@ -384,7 +397,7 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 				t.Fatalf("want one origin import, one opening pull lookup, no new issue and its project read-back: ingress=%d issue count=%d->%d pull lookups=%d read exit=%d key found=%t",
 					len(attempts), before, issueCount(), verified.Load(), read.Code, strings.Contains(read.Stdout, rig.Issue.Key))
 			}
-			if substitute {
+			if tc.substitute {
 				if output := run.Stdout + run.Stderr; run.Code != 1 || !strings.Contains(output, "201") || !strings.Contains(output, readPath) {
 					t.Errorf("want status-only substitution to be unknown with a project read-back: %s", run)
 				}

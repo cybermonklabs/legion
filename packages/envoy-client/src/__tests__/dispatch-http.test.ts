@@ -2863,6 +2863,67 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
+  test.each(["refusal", "receipt"] as const)(
+    "a saved report paces a duplicate-member 429 before a %s",
+    async (next) => {
+      const run = "00000000-0000-4000-8000-000000000abc";
+      const input = {
+        launch: 2,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        summary: "Checked the integration.",
+      };
+      const body = JSON.stringify(input);
+      const key = "saved-report-key";
+      const session = "ses_checker";
+      const receipt = {
+        id: "00000000-0000-4000-8000-000000000def",
+        issue: "DSP-1",
+        run,
+        launch: input.launch,
+        session,
+        summary: input.summary,
+        body: "",
+        status: "accepted" as const,
+      };
+      const quota = new Response(
+        '{"error":"Try again later","code":"FIRST_QUOTA","code":"BROKER_TOKEN_RATE_LIMITED"}',
+        { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "2" } }
+      );
+      const answer =
+        next === "receipt"
+          ? Response.json(receipt, { headers: { "Idempotency-Key": key } })
+          : refusal(401, "UNAUTHORIZED");
+      const { fetchImpl, requests } = fakeFetch([quota, answer]);
+      const { state, writeRetry } = fakeClock();
+      const report = retryClient(fetchImpl, writeRetry).reportWorkflowRun(
+        "DSP-1",
+        run,
+        input,
+        undefined,
+        key,
+        { body, session, recovering: true }
+      );
+
+      if (next === "receipt") {
+        await expect(report).resolves.toEqual(receipt);
+      } else {
+        const error = await report.catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ status: 429, code: "HTTP_429" });
+        expect(writeOutcomeUnknown(error)).toBe(true);
+      }
+      expect(state.waits).toHaveLength(1);
+      expect(state.waits[0]).toBeGreaterThanOrEqual(2_000);
+      expect(keysOf(requests)).toEqual([key, key]);
+      expect(requests.map(({ url, init }) => [url, init.method, init.body])).toEqual(
+        Array.from({ length: 2 }, () => [
+          `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`,
+          "PUT",
+          body,
+        ])
+      );
+    }
+  );
+
   test("a task report keeps the first 429 code after a later 429 body breaks", async () => {
     const run = "00000000-0000-4000-8000-000000000abc";
     const input = {

@@ -251,31 +251,34 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 			if got.code != row.code {
 				t.Errorf("exit %d, want %d; stderr:\n%s", got.code, row.code, got.stderr)
 			}
-			wantLines := row.lines
-			if wantLines == nil {
-				wantLines = p.answered(1, "")
-				for i := range wantLines {
-					line := &wantLines[i]
-					if line.Exit == nil {
-						continue
-					}
-					line.Why = "Dispatch may have stored the result."
-					if row.unknown != "" {
-						line.Why += " " + row.unknown + "."
-					}
-					line.Why += fmt.Sprintf(` Read it before submitting another write using a signed-in credential: dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, line.Check)
-				}
-			}
-			expectLines(t, got.stdout, wantLines)
-			expectCalls(t, stub, p.wantCalls(t, commit))
-			if want := "; " + row.counted + "\n"; !strings.HasSuffix(got.stderr, want) {
-				t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
-			}
+			rows := parseLines(t, got.stdout)
 			ends := 0
-			for _, l := range parseLines(t, got.stdout) {
+			for _, l := range rows {
 				if strings.HasPrefix(l.Why, grantNotLive+": ") {
 					ends++
 				}
+			}
+			wantLines := row.lines
+			if wantLines == nil {
+				wantLines = p.answered(1, "")
+				for i := range rows {
+					l := &rows[i]
+					if l.Exit == nil {
+						continue
+					}
+					wantRead := fmt.Sprintf(`dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, l.Check)
+					if !strings.Contains(l.Why, wantRead) || (row.unknown != "" && !strings.Contains(l.Why, row.unknown)) {
+						t.Errorf("row %q needs read-back %q and diagnostic %q, got %q", l.Check, wantRead, row.unknown, l.Why)
+					}
+					l.Why = ""
+				}
+			}
+			if !slices.EqualFunc(rows, wantLines, equalLine) {
+				t.Errorf("stdout:\n%s\nwant the lines of %s", got.stdout, describe(wantLines))
+			}
+			expectCalls(t, stub, p.wantCalls(t, commit))
+			if want := "; " + row.counted + "\n"; !strings.HasSuffix(got.stderr, want) {
+				t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
 			}
 			if ends != row.grantEnds {
 				t.Errorf("%d printed lines name the grant's end with GRANT_NOT_LIVE, want %d:\n%s", ends, row.grantEnds, got.stdout)

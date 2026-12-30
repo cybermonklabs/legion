@@ -3514,7 +3514,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
           "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
           "\n\nFor GET, the command retries OVERLOADED, EDIT_QUEUE_FULL, DATABASE_BUSY and REQUEST_TIMEOUT. " +
           "Raw writes make one application send, including document edits that carry a whole-document condition. " +
-          "For other raw writes, a matching inactive-token refusal marks a renewable credential stale for the next invocation. " +
+          "On v1 issue creation and v1 document edit routes, a complete inactive-token refusal marks a renewable credential stale for the next invocation. " +
           "\n\nAn unconfirmed write exits 1 and prints its observed HTTP status and safe code where available. " +
           "For issue creation, status changes and document edits, follow the read-back command before making another write. For other routes, read the affected resource. " +
           "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +

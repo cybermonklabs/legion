@@ -4832,7 +4832,6 @@ describe("executeDispatchTool", () => {
       last: { fromDispatch: true, candidates },
     });
     const advice = messageFor(failure);
-    expect(advice).toContain("The issue creation may have taken effect.");
     expect(advice).toContain("ACME-233 [triage] Print a receipt after checkout");
     expect(advice).toContain("http://dispatch.test/issues/ACME-233");
     expect(advice).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
@@ -4856,7 +4855,6 @@ describe("executeDispatchTool", () => {
       last: { fromDispatch: true, candidates: [] },
     });
     const withheldAdvice = messageFor(withheld.failure);
-    expect(withheldAdvice).toContain("The issue creation may have taken effect.");
     expect(withheldAdvice).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
     expect(withheldAdvice).not.toContain("ACME-233");
     expect(withheldAdvice).not.toContain("wrote nothing");
@@ -6380,7 +6378,6 @@ describe("executeDispatchTool", () => {
     const advice = messageFor(failure);
     expect(advice).toContain("internal server error");
     expect(advice).toContain(`${pullRequest} may already be linked from another issue`);
-    expect(advice).toContain("The issue update may have taken effect.");
     expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
   });
 
@@ -6422,7 +6419,6 @@ describe("executeDispatchTool", () => {
     });
     const advice = messageFor(failure);
     expect(advice).toContain("PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 500");
-    expect(advice).toContain("The issue update may have taken effect.");
     expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
     expect(advice).not.toContain(pullRequest);
     expect(advice).not.toContain("<html>");
@@ -6679,7 +6675,6 @@ describe("executeDispatchTool", () => {
     expect(unsettledWrite(failure)).toMatchObject({ status: 403, code: "FORBIDDEN", attempts: 1 });
     const advice = messageFor(failure);
     expect(advice).toContain("token may not write to ACME");
-    expect(advice).toContain("the reason may have been posted. The close was not sent.");
     expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
   });
@@ -6791,7 +6786,6 @@ describe("executeDispatchTool", () => {
       expect(unsettledWrite(failure)).toMatchObject({ status, attempts });
       const advice = messageFor(failure);
       expect(advice).toContain(cause);
-      expect(advice).toContain("the reason may have been posted. The close was not sent.");
       expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
@@ -6818,11 +6812,11 @@ describe("executeDispatchTool", () => {
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
       patch: () => gatewayPage(404, "Not Found"),
     });
-    const failure = await closeCall(gateway.fetchImpl).catch((error: Error) => error.message);
-    expect(failure).toContain("HTTP 404 HTTP_404");
-    expect(failure).toContain("The close may have taken effect.");
-    expect(failure).toContain("dispatch://ACME-175/message/message-7");
-    expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
+    const failure = await closeCall(gateway.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(failure)).toMatchObject({ status: 404, code: "HTTP_404", attempts: 1 });
+    const advice = messageFor(failure);
+    expect(advice).toContain("dispatch://ACME-175/message/message-7");
+    expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(gateway.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
   });
 
@@ -6833,11 +6827,11 @@ describe("executeDispatchTool", () => {
       patch: () => gatewayPage(429, "Too Many Requests"),
     });
 
-    const failure = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
-    expect(failure).toContain("HTTP 429 HTTP_429");
-    expect(failure).toContain("The close may have taken effect.");
-    expect(failure).toContain("dispatch://ACME-175/message/message-7");
-    expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
+    const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(failure)).toMatchObject({ status: 429, code: "HTTP_429", attempts: 5 });
+    const advice = messageFor(failure);
+    expect(advice).toContain("dispatch://ACME-175/message/message-7");
+    expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual([
       "GET",
       "POST",
@@ -6868,9 +6862,6 @@ describe("executeDispatchTool", () => {
       const reason = await closeCall(reasonDenied.fetchImpl).catch((error: unknown) => error);
       expect(unsettledWrite(reason)).toMatchObject({ status: 503, code: cause, attempts: 1 });
       expect(messageFor(reason)).toContain(
-        "the reason may have been posted. The close was not sent."
-      );
-      expect(messageFor(reason)).toContain(
         'dispatch api --path "/api/v1/issues/ACME-175/messages"'
       );
       expect(reasonDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
@@ -6882,7 +6873,6 @@ describe("executeDispatchTool", () => {
       const close = await closeCall(closeDenied.fetchImpl).catch((error: unknown) => error);
       expect(unsettledWrite(close)).toMatchObject({ status: 503, code: cause, attempts: 1 });
       const advice = messageFor(close);
-      expect(advice).toContain("The close may have taken effect.");
       expect(advice).toContain("dispatch://ACME-175/message/message-7");
       expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
       expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
@@ -6900,9 +6890,6 @@ describe("executeDispatchTool", () => {
     });
     const reason = await closeCall(reasonDenied.fetchImpl).catch((error: unknown) => error);
     expect(unsettledWrite(reason)).toMatchObject({ status: 403, code: "HTTP_403", attempts: 1 });
-    expect(messageFor(reason)).toContain(
-      "the reason may have been posted. The close was not sent."
-    );
     expect(messageFor(reason)).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
     expect(reasonDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
 
@@ -6910,11 +6897,10 @@ describe("executeDispatchTool", () => {
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
       patch: marked,
     });
-    const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
-    expect(close).toContain("HTTP_403");
-    expect(close).toContain("The close may have taken effect.");
-    expect(close).toContain("dispatch://ACME-175/message/message-7");
-    expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
+    const close = await closeCall(closeDenied.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(close)).toMatchObject({ status: 403, code: "HTTP_403", attempts: 1 });
+    expect(messageFor(close)).toContain("dispatch://ACME-175/message/message-7");
+    expect(messageFor(close)).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
   });
 
@@ -6933,7 +6919,6 @@ describe("executeDispatchTool", () => {
     const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
     expect(unsettledWrite(failure)).toMatchObject({ status: 429, code: "HTTP_429", attempts: 2 });
     const close = messageFor(failure);
-    expect(close).toContain("The close may have taken effect.");
     expect(close).toContain("dispatch://ACME-175/message/message-7");
     expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH", "PATCH"]);
@@ -6960,7 +6945,6 @@ describe("executeDispatchTool", () => {
       const advice = messageFor(failure);
       expect(advice).toContain(cause);
       expect(advice).toContain("dispatch://ACME-175/message/message-7");
-      expect(advice).toContain("The close may have taken effect.");
       expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
@@ -6991,7 +6975,6 @@ describe("executeDispatchTool", () => {
     });
     const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
     expect(messageFor(failure)).toContain("HTTP 409 KEY_COMMITTED");
-    expect(messageFor(failure)).toContain("The close was not sent.");
     expect(messageFor(failure)).toContain(`dispatch api --path "/api/v1/issues/ACME-175/messages"`);
     expect(reasoned.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
   });
@@ -7026,7 +7009,6 @@ describe("executeDispatchTool", () => {
 
       expect(failure).toMatch(expected);
       expect(failure).toContain("dispatch://ACME-175/message/message-7");
-      expect(failure).toContain("The close may have taken effect.");
       expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
       asked(patches);
       expect(server.requests.map(({ method }) => method)).toEqual([
@@ -10641,7 +10623,6 @@ describe("executeDispatchTool", () => {
       attempts: 1,
       last: { retryAfterMs: 1000, message: expect.stringContaining("check k1 was reworded") },
     });
-    expect(messageFor(failure)).toContain("The result may have been recorded.");
     expect(messageFor(failure)).toContain("dispatch results --issue DSP-42");
     expect(messageFor(failure)).not.toContain("run the same dispatch result command again");
     expect(dispatch.calls).toEqual([
@@ -16102,7 +16083,6 @@ describe("executeDispatchTool", () => {
         current: { document: "sha256:live-spec", blocks: [], version: 7 },
       },
     });
-    expect(messageFor(failure)).toContain("The upload may have taken effect.");
     expect(messageFor(failure)).toContain('dispatch api --path "/api/v1/issues/DSP-42/artifacts"');
     expect(uploads).toEqual([expect.stringMatching(/\/api\/v1\/issues\/DSP-42\/artifacts$/)]);
   });

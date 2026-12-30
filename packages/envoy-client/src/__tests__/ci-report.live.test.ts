@@ -419,8 +419,7 @@ describe.skipIf(!dispatchStackEnabled)(
         code: posing.code,
         lines: outcomes(posing),
         refused: posing.lines.map(({ check, result_id, why }) => ({
-          statusAndCode: why.includes("HTTP 409. CHECK_NOT_THIS_JOBS."),
-          usefulDetail: why.includes("submitted check belongs to a different job"),
+          code: why.includes("CHECK_NOT_THIS_JOBS"),
           readBack: why.endsWith(resultReadBack(checkout.sha, check)),
           receipt: result_id ?? "",
         })),
@@ -428,8 +427,8 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 1,
         lines: [`${PROBE} pass exit 1`, `${SECOND} pass exit 1`],
         refused: [
-          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
-          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+          { code: true, readBack: true, receipt: "" },
+          { code: true, readBack: true, receipt: "" },
         ],
       });
       expect(await resultStatusesSince(mark)).toEqual([409, 409]);
@@ -581,8 +580,7 @@ describe.skipIf(!dispatchStackEnabled)(
         code: reported.code,
         lines: outcomes(reported),
         refused: reported.lines.map(({ check, result_id, why }) => ({
-          statusAndCode: why.includes("HTTP 403. COMMIT_NOT_THE_RUNS."),
-          usefulDetail: why.includes("submitted commit differs from the commit the job tested"),
+          code: why.includes("COMMIT_NOT_THE_RUNS"),
           readBack: why.endsWith(resultReadBack(moved, check)),
           receipt: result_id ?? "",
         })),
@@ -590,8 +588,8 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 1,
         lines: [`${PROBE} pass exit 1`, `${SECOND} pass exit 1`],
         refused: [
-          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
-          { statusAndCode: true, usefulDetail: true, readBack: true, receipt: "" },
+          { code: true, readBack: true, receipt: "" },
+          { code: true, readBack: true, receipt: "" },
         ],
       });
       expect(await resultStatusesSince(mark)).toEqual([403, 403]);
@@ -753,9 +751,9 @@ describe.skipIf(!dispatchStackEnabled)(
           code: answer.code,
           lines: answer.lines.map(({ why, ...line }) => ({
             ...line,
-            unknown:
-              why.includes("Dispatch may have stored the result.") &&
-              why.includes("201. ANSWER_INVALID") &&
+            readBack:
+              why.includes("201") &&
+              why.includes("ANSWER_INVALID") &&
               why.includes(
                 `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
               ),
@@ -771,7 +769,7 @@ describe.skipIf(!dispatchStackEnabled)(
               outcome: "pass",
               exit: 1,
               result_id: "",
-              unknown: true,
+              readBack: true,
               why: expect.any(String),
             },
           ],

@@ -1395,7 +1395,14 @@ async function writeAnswer(
     throw error;
   });
   const typed = isJson(response);
-  const json = parsedJson(response, text, credentials);
+  let json: ParsedJson;
+  try {
+    json = parsedJson(response, text, credentials);
+  } catch (error) {
+    if (!writes || response.status !== 429 || !(error instanceof DuplicateJsonKeyError))
+      throw error;
+    json = undefined;
+  }
   const refusal = writeRefusalIn(json);
   return {
     response,

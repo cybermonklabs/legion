@@ -20,12 +20,19 @@ export function canonicalReportUUID(value: string): string | undefined {
   return CANONICAL_UUID.test(text) && text !== ZERO_UUID ? text : undefined;
 }
 
+export function lowerExternalRepoPart(part: string): string {
+  // Go lowercases each rune separately and maps U+0130 to ASCII i.
+  return Array.from(goTrimSpace(part), (rune) =>
+    rune === "\u0130" ? "i" : rune.toLowerCase()
+  ).join("");
+}
+
 function repoOf(raw: string): string | undefined {
   const match = /^([^/\t\n\f\r ]+)\/([^/\t\n\f\r #]+)$/.exec(goTrimSpace(raw));
   if (match?.[1] === undefined || match[2] === undefined) return undefined;
-  // Go lowercases U+0130 to ASCII i without adding a combining dot.
-  const lower = (part: string) => goTrimSpace(part).replaceAll("\u0130", "i").toLowerCase();
-  const repository = parseGitHubRepository(`${lower(match[1])}/${lower(match[2])}`);
+  const repository = parseGitHubRepository(
+    `${lowerExternalRepoPart(match[1])}/${lowerExternalRepoPart(match[2])}`
+  );
   return repository === undefined ? undefined : `${repository.owner}/${repository.name}`;
 }
 

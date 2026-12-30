@@ -3,7 +3,7 @@ import { type NativeJsonSource, readNativeJson } from "@legion/contracts/dispatc
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { WRITE_ROWS } from "./dispatch-write-rows";
-import { canonicalReportUUID } from "./workflow-report-facts";
+import { canonicalReportUUID, lowerExternalRepoPart } from "./workflow-report-facts";
 
 export const RAW_WRITE_REQUEST_HEADER = "X-Dispatch-Write-Request";
 const RAW_WRITE_RECEIPT_HEADER = "X-Dispatch-Write-Receipt";
@@ -79,9 +79,9 @@ function externalURLs(external: string): readonly string[] | undefined {
   const reference = EXTERNAL_REF.exec(input);
   if (reference?.[0] !== input || reference[1] === undefined || reference[2] === undefined)
     return undefined;
-  const repository = `${goTrimSpace(reference[1]).toLowerCase()}/${goTrimSpace(reference[2])
-    .toLowerCase()
-    .replace(/\.git$/, "")}`;
+  const owner = lowerExternalRepoPart(reference[1]);
+  const name = lowerExternalRepoPart(reference[2]).replace(/\.git$/, "");
+  const repository = `${owner}/${name}`;
   return [
     `https://github.com/${repository}/issues/${reference[3]}`,
     `https://github.com/${repository}/pull/${reference[3]}`,

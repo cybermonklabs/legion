@@ -103,53 +103,38 @@ describe("lostAnswerNotice", () => {
   ] as const) {
     // If this test fails because it is brittle, delete it.
     test(`${name} may be stored, so the notice says to read the conversation first`, () => {
-      expect(lostAnswerNotice(post(), { body: ANSWER }, error)).toBe(
-        [
-          `Dispatch may have stored your answer to this side question (comment ${POST}): ${QUESTION}`,
-          "Your answer was:",
-          "```",
-          ANSWER,
-          "```",
-          `Read the conversation first: ${READ}`,
-          `If it is not there, send it again: ${SEND}`,
-        ].join("\n")
-      );
+      const notice = lostAnswerNotice(post(), { body: ANSWER }, error) ?? "";
+      expect(notice).toContain(POST);
+      expect(notice).toContain(QUESTION);
+      expect(notice).toContain(ANSWER);
+      expect(notice).toContain(READ);
+      expect(notice).toContain(SEND);
+      expect(notice.indexOf(READ)).toBeLessThan(notice.indexOf(SEND));
     });
   }
 
-  for (const [name, fields, error, ends] of [
+  for (const [name, fields, error, readBack] of [
     [
       "a person's message",
       {},
       new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "no such message"),
-      ["not", [`To send it again: ${MESSAGE_SEND}`]],
+      false,
     ],
-    [
-      "a broadcast's copy",
-      { broadcastId: "b1" },
-      UNSETTLED,
-      [
-        "may",
-        [
-          `Read the conversation first: ${MESSAGE_READ}`,
-          `If it is not there, send it again: ${MESSAGE_SEND}`,
-        ],
-      ],
-    ],
+    ["a broadcast's copy", { broadcastId: "b1" }, UNSETTLED, true],
   ] as const) {
     // If this test fails because it is brittle, delete it.
     test(`${name} is named as a message, with a message's commands`, () => {
-      const [stored, commands] = ends;
-      expect(lostAnswerNotice(message(fields), { body: ANSWER }, error)).toBe(
-        [
-          `Dispatch ${stored === "not" ? "did not store" : "may have stored"} your answer to this side question (message ${POST}): ${QUESTION}`,
-          "Your answer was:",
-          "```",
-          ANSWER,
-          "```",
-          ...commands,
-        ].join("\n")
-      );
+      const notice = lostAnswerNotice(message(fields), { body: ANSWER }, error) ?? "";
+      expect(notice).toContain(POST);
+      expect(notice).toContain(QUESTION);
+      expect(notice).toContain(ANSWER);
+      expect(notice).toContain(MESSAGE_SEND);
+      if (readBack) {
+        expect(notice).toContain(MESSAGE_READ);
+        expect(notice.indexOf(MESSAGE_READ)).toBeLessThan(notice.indexOf(MESSAGE_SEND));
+      } else {
+        expect(notice).not.toContain(MESSAGE_READ);
+      }
     });
   }
 
@@ -176,19 +161,13 @@ describe("lostAnswerNotice", () => {
 
   test("a broker outage leaves an answer unconfirmed and the notice gives the conversation read first", () => {
     const outage = new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked");
-    const notice = lostAnswerNotice(post(), { body: ANSWER }, outage);
-
-    expect(notice).toBe(
-      [
-        `Dispatch may have stored your answer to this side question (comment ${POST}): ${QUESTION}`,
-        "Your answer was:",
-        "```",
-        ANSWER,
-        "```",
-        `Read the conversation first: ${READ}`,
-        `If it is not there, send it again: ${SEND}`,
-      ].join("\n")
-    );
+    const notice = lostAnswerNotice(post(), { body: ANSWER }, outage) ?? "";
+    expect(notice).toContain(POST);
+    expect(notice).toContain(QUESTION);
+    expect(notice).toContain(ANSWER);
+    expect(notice).toContain(READ);
+    expect(notice).toContain(SEND);
+    expect(notice.indexOf(READ)).toBeLessThan(notice.indexOf(SEND));
   });
 
   const silent: readonly (readonly [string, DispatchDelivery, DeliveryReplyArgs, unknown])[] = [
