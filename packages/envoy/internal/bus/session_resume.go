@@ -76,7 +76,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 // ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	return s.resumeFloorBy(ctx, sessionID, streamID, s.client.LastStoredMessage)
+	return s.resumeFloorBy(ctx, sessionID, streamID, s.client.lastStoredMessageOnce)
 }
 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
