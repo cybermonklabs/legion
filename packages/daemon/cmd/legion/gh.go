@@ -28,10 +28,21 @@ import (
 const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
-	return runGhWithOwnerCheck(ctx, args, stdout, stderr, nil)
+	return runGhWithPolicy(ctx, args, stdout, stderr, nil)
 }
 
-func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.Writer, check func(string) error) (status int) {
+type ghCallPolicy struct {
+	checkOwner  func(string) error
+	mayHaveSent bool
+}
+
+func (p *ghCallPolicy) maySend() {
+	if p != nil {
+		p.mayHaveSent = true
+	}
+}
+
+func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Writer, policy *ghCallPolicy) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
 	env := clicmd.EnvironmentOf(environ)
@@ -59,6 +70,7 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 			ghroute.PrintRefusal(stderr, err)
 			return 2
 		}
+		policy.maySend()
 		return runGitCredential(call.forkReads(ctx), args[2:], stdout, stderr)
 	}
 	beforeGh, stopHangup := hangupCancels(ctx)
@@ -70,6 +82,7 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 		}
 	}()
 	if read, ok := sharedCheckVisibilityRead(args, env); ok {
+		policy.maySend()
 		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr, call)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
@@ -81,7 +94,14 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
+	if policy != nil {
+		if _, err := exec.LookPath(gh); err != nil {
+			ghroute.PrintRefusal(stderr, ghRunError(gh, err))
+			return 2
+		}
+	}
 	if lookup, ok := sharedCheckParentLookup(args, env); ok {
+		policy.maySend()
 		return answerParentLookup(beforeGh, started, environ, wrapper, args, lookup, os.Stdout, os.Stderr, call)
 	}
 	helpEnv := ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
@@ -147,8 +167,8 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
-	if check != nil {
-		if err := check(call.owner); err != nil {
+	if policy != nil {
+		if err := policy.checkOwner(call.owner); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -195,6 +215,7 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 		if target.PrivateNamesGraphQL {
 			privateNodes = ghPrivateNodes(gh, ghCallDir(env, target), environ, relays)
 		}
+		policy.maySend()
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:                args,
 			FileArguments:       target.FileArguments,
@@ -260,6 +281,7 @@ func runGhWithOwnerCheck(ctx context.Context, args []string, stdout, stderr io.W
 		return status
 	}
 	steps.write(ghStepGh)
+	policy.maySend()
 	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, call)
 	relays.close()
 	if status != 0 {

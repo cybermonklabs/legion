@@ -66,17 +66,12 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 				return 2
 			}
 			root := filepath.Join(os.TempDir(), "gh-"+strconv.Itoa(os.Getuid()))
-			return readCIFile(ctx, root, args, stdout, stderr, func(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-				blocked := false
-				status := runGhWithOwnerCheck(ctx, args, stdout, stderr, func(owner string) error {
-					err := checkCIFileBudget(root, owner, stderr)
-					blocked = err != nil
-					return err
-				})
-				if blocked {
-					return ciFileNotSent
-				}
-				return status
+			return readCIFile(ctx, root, args, stdout, stderr, func(ctx context.Context, args []string, stdout, stderr io.Writer) ciFileResult {
+				policy := ghCallPolicy{checkOwner: func(owner string) error {
+					return checkCIFileBudget(root, owner, stderr)
+				}}
+				status := runGhWithPolicy(ctx, args, stdout, stderr, &policy)
+				return ciFileResult{status: status, mayHaveSent: policy.mayHaveSent}
 			})
 		}, stdout, own),
 		newLeakCheckCommand(own),

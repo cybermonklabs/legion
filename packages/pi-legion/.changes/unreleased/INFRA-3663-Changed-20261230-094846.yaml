@@ -1,0 +1,5 @@
+kind: Changed
+body: Bundled agents use the role prompt's CI download instructions when their brief supplies them, including the shared file cache in issue pods.
+time: 2026-12-30T09:48:46Z
+custom:
+    Issue: INFRA-3663

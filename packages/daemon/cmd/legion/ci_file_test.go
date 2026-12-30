@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCIFileRepeats(t *testing.T) {
+	t.Setenv("LEGION_GH_OWNERS_DIR", "")
 	for _, test := range []struct {
 		kind             string
 		newIDs, requests int
@@ -34,7 +39,7 @@ func TestCIFileRepeats(t *testing.T) {
 				idsByEndpoint[args[len(args)-1]] = id
 			}
 			counts := make(map[string]int)
-			fetch := func(_ context.Context, args []string, out, _ io.Writer) int {
+			fetch := func(_ context.Context, args []string, out, _ io.Writer) ciFileResult {
 				endpoint := args[len(args)-1]
 				id := idsByEndpoint[endpoint]
 				if id == "" || !slices.Equal(args, test.args(id)) {
@@ -42,7 +47,7 @@ func TestCIFileRepeats(t *testing.T) {
 				}
 				counts[endpoint]++
 				fmt.Fprintf(out, "\x00\x1b\xfffixture:%s\n", id)
-				return 0
+				return ciFileResult{}
 			}
 			for n := range test.requests {
 				id := strconv.Itoa(n%test.newIDs + 1)
@@ -66,10 +71,11 @@ func TestCIFileRepeats(t *testing.T) {
 }
 
 func TestCIFileConcurrentAndFailedRequests(t *testing.T) {
+	t.Setenv("LEGION_GH_OWNERS_DIR", "")
 	dir := t.TempDir()
 	counts := make(map[string]int)
 	var mu sync.Mutex
-	fetch := func(_ context.Context, args []string, out, stderr io.Writer) int {
+	fetch := func(_ context.Context, args []string, out, stderr io.Writer) ciFileResult {
 		endpoint := args[len(args)-1]
 		mu.Lock()
 		counts[endpoint]++
@@ -77,10 +83,10 @@ func TestCIFileConcurrentAndFailedRequests(t *testing.T) {
 		if endpoint == "repos/acme/other/actions/artifacts/7/zip" {
 			io.WriteString(out, "partial")
 			io.WriteString(stderr, "download failed")
-			return 9
+			return ciFileResult{status: 9, mayHaveSent: true}
 		}
 		io.WriteString(out, "complete binary\x00")
-		return 0
+		return ciFileResult{}
 	}
 	var calls sync.WaitGroup
 	for range 4 {
@@ -101,5 +107,44 @@ func TestCIFileConcurrentAndFailedRequests(t *testing.T) {
 	want := map[string]int{"repos/acme/other/actions/artifacts/7/zip": 1, "repos/acme/project/actions/artifacts/7/zip": 1}
 	if !maps.Equal(counts, want) {
 		t.Errorf("requests %v, want %v", counts, want)
+	}
+}
+
+func TestCIFileRecordsAbandonedClaimAndReadsLateCopy(t *testing.T) {
+	t.Setenv("LEGION_GH_OWNERS_DIR", "")
+	root := t.TempDir()
+	copyPath := filepath.Join(root, "acme", "widgets", "job-123.log")
+	claim := copyPath + ".claim"
+	if err := os.MkdirAll(claim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(claim, past, past); err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(context.Context, []string, io.Writer, io.Writer) ciFileResult {
+		t.Fatal("a claim that may have sent a request was retried")
+		return ciFileResult{status: 1}
+	}
+	args := []string{"job-log", "acme/widgets", "123"}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		var body, diagnostic bytes.Buffer
+		status := readCIFile(ctx, root, args, &body, &diagnostic, fetch)
+		cancel()
+		if status != 1 || body.Len() != 0 || !strings.Contains(diagnostic.String(), "timed out waiting for the download") {
+			t.Fatalf("abandoned claim: status %d, body %q, diagnostic %q", status, &body, &diagnostic)
+		}
+		now := time.Now()
+		if err := os.Chtimes(claim, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(copyPath, []byte("late download"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var body, diagnostic bytes.Buffer
+	if status := readCIFile(t.Context(), root, args, &body, &diagnostic, fetch); status != 0 || body.String() != "late download" {
+		t.Fatalf("late download: status %d, body %q, diagnostic %q", status, &body, &diagnostic)
 	}
 }
