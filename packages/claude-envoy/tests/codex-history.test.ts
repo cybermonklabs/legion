@@ -393,6 +393,61 @@ describe("a Codex rollout whose older rows are past the replay", () => {
   })
 })
 
+test("a Codex turn that failed shows one notice with Codex's own error words, live, after a restart and on a page of earlier turns, and a turn that completed shows none", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const inbox = join(directory, "inbox")
+  const words =
+    '{"error":{"message":"the provider refused the turn","type":"invalid_request_error"}}'
+  const ended = (ordinal: number, turnId: string, error?: object) =>
+    JSON.stringify({
+      ordinal,
+      payload: { turn_id: turnId, type: "task_complete", ...(error && { error }) },
+      timestamp: new Date(AFTER_KINDS - 10 + ordinal).toISOString(),
+      type: "event_msg",
+    })
+  await writeFile(
+    path,
+    rollout([
+      ended(1, "clean"),
+      ended(2, "refused", { codex_error_info: "other", message: words }),
+      ...padding(AGENT_STREAM_LIMITS.historyMessages + 5),
+    ]),
+  )
+  const notice = {
+    eventKind: "notice",
+    id: "e:codex-line-2",
+    parts: [
+      { text: `Codex reply failed${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      { text: words, type: "text" },
+    ],
+  }
+  const failures = (frames: readonly RowFrame[]) =>
+    frames.filter((frame) => frame.kind === "message" && frame.message.id.startsWith("e:"))
+  const read = async () => {
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, inbox)
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      return {
+        live: failures(rows(host.frames())),
+        paged: failures(older(await host.pages(replay.earlier))),
+        replayed: failures(rows(replay.frames)),
+      }
+    } finally {
+      await host.stop()
+    }
+  }
+  for (const seen of [await read(), await read()]) {
+    expect(seen.live).toHaveLength(1)
+    expect(seen.live[0]).toMatchObject({ kind: "message", message: notice })
+    expect(seen.replayed).toEqual([])
+    expect(seen.paged).toHaveLength(1)
+    expect(seen.paged[0]).toMatchObject({ kind: "message", message: notice })
+  }
+})
+
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
