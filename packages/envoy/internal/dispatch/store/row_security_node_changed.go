@@ -3,8 +3,6 @@ package store
 import (
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const nodeChangedKeysHead = `-- 20261230165500_node_changed_event_keys.up.sql: an event about an issue's requirements and checks takes the keys of its issue.
@@ -23,7 +21,7 @@ func eventsOfEveryProject(judged []string) string {
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool {
-		return kind == model.NodeChangedEventType
+		return kind == "node.changed"
 	}))
 	classes["events"] = events
 	return classes
