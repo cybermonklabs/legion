@@ -62,23 +62,32 @@ func (r consumerRun) remember(metadata *jetstream.MsgMetadata, decoded decodedMe
 	}
 }
 
-func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) bool {
+func (r consumerRun) appliedCopy(ctx context.Context, metadata *jetstream.MsgMetadata, position *streamPosition, decoded decodedMessage) (bool, error) {
 	if decoded.EventID == "" || factApplies(decoded.Fact, false) {
-		return false
+		return false, nil
 	}
-	seq, held := r.applied.appliedFrom(decoded.Source, decoded.EventID)
-	if !held || seq == metadata.Sequence.Stream {
-		return false
+	_, wake := decoded.Fact.(ListenerWake)
+	if seq, held := r.applied.appliedFrom(decoded.Source, decoded.EventID); !wake && (!held || seq == metadata.Sequence.Stream) {
+		return false, nil
 	}
 	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
 	defer cancel()
-	var applied bool
+	records, source, eventID := record.NewStore(), storetext.Text(decoded.Source), storetext.Text(decoded.EventID)
+	var ended bool
 	err := store.Transact(read, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if applied, err = record.NewStore().Processed(ctx, tx, storetext.Text(decoded.Source), storetext.Text(decoded.EventID)); err != nil || !applied {
+		if wake {
+			ended, err = records.ProcessedOrDiscarded(ctx, tx, r.spec.Project, wakeConsumerNames(r.spec.Project), source, eventID)
+		} else {
+			ended, err = records.Processed(ctx, tx, source, eventID)
+		}
+		if err != nil || !ended {
 			return err
 		}
 		return position.record(ctx, tx)
 	})
-	return err == nil && applied
+	if err != nil && wake {
+		return false, err
+	}
+	return err == nil && ended, nil
 }

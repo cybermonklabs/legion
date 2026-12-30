@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,34 +14,31 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/natsgrant"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type fixedNaming struct {
-	js     jetstream.JetStream
-	pool   store.TxPool
-	spec   ConsumerSpec
-	remade *remadeFailures
-
-	marker struct {
-		sync.Mutex
-		reconnects uint64
-		converted  error
-	}
+	js        jetstream.JetStream
+	pool      store.TxPool
+	spec      ConsumerSpec
+	remade    *remadeFailures
+	fromStart []string
 }
 
-func newFixedNaming(js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
+func newFixedNaming(js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, rows []natsgrant.DaemonConsumer) *fixedNaming {
 	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
-	f.marker.reconnects = js.Conn().Stats().Reconnects
+	for _, row := range rows {
+		if row.FromStart {
+			f.fromStart = append(f.fromStart, row.Name)
+		}
+	}
 	return f
 }
 
 func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	if err := f.rereadMarker(ctx); err != nil {
-		return nil, err
-	}
-	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config)
+	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config, slices.Contains(f.fromStart, config.Durable))
 }
 
 func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
@@ -60,7 +58,34 @@ func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.Consume
 	return consumer.CachedInfo(), nil
 }
 
-func (f *fixedNaming) watch(ctx context.Context) error {
+func (f *fixedNaming) watch(context.Context) error { return nil }
+
+func (f *fixedNaming) close() {}
+
+type unconvertedNaming struct {
+	*fixedNaming
+
+	marker struct {
+		sync.Mutex
+		reconnects uint64
+		converted  error
+	}
+}
+
+func newUnconvertedNaming(fixed *fixedNaming) *unconvertedNaming {
+	f := &unconvertedNaming{fixedNaming: fixed}
+	f.marker.reconnects = fixed.js.Conn().Stats().Reconnects
+	return f
+}
+
+func (f *unconvertedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if err := f.rereadMarker(ctx); err != nil {
+		return nil, err
+	}
+	return f.fixedNaming.open(ctx, config)
+}
+
+func (f *unconvertedNaming) watch(ctx context.Context) error {
 	ticker := time.NewTicker(markerCheckEvery)
 	defer ticker.Stop()
 	for {
@@ -78,14 +103,12 @@ func (f *fixedNaming) watch(ctx context.Context) error {
 	}
 }
 
-func (f *fixedNaming) close() {}
-
 const (
 	markerCheckEvery = 250 * time.Millisecond
 	markerReadBound  = 30 * time.Second
 )
 
-func (f *fixedNaming) rereadMarker(ctx context.Context) error {
+func (f *unconvertedNaming) rereadMarker(ctx context.Context) error {
 	f.marker.Lock()
 	converted, seen := f.marker.converted, f.marker.reconnects
 	f.marker.Unlock()

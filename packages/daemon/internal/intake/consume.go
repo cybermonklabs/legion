@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
@@ -253,7 +254,7 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	switch {
 	case err == nil:
 		start := before.AckFloor.Stream + 1
-		if predecessor.Dispatch && before.Config.FilterSubject == predecessor.Filter {
+		if before.Config.FilterSubject == predecessor.Filter {
 			start = 1
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
@@ -286,11 +287,16 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
+	rows, err := natsgrant.DaemonConsumers(spec.Project)
+	if err != nil {
+		return nil, err
+	}
+	fixed := newFixedNaming(js, pool, spec, remade, rows)
 	if spec.Names == consumernames.ModeFixed {
 		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
 			return nil, err
 		}
-		return newFixedNaming(js, pool, spec, remade), nil
+		return newUnconvertedNaming(fixed), nil
 	}
 	records, ok := pool.(Pool)
 	if !ok {
@@ -304,7 +310,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		names.close()
 		return nil, err
 	}
-	return names, nil
+	return newFreshNaming(names, fixed, rows), nil
 }
 
 func (c *Consumers) Close() {
@@ -471,13 +477,13 @@ func sameTime(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
-func openConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func openConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, fromStart bool) (jetstream.Consumer, error) {
 	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) {
 		return js.Consumer(ctx, notificationStream, config.Durable)
 	})
 	eventline.APIError("openConsumer", "CONSUMER.INFO", err)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
-		return createConsumer(ctx, js, pool, spec, remade, config)
+		return createConsumer(ctx, js, pool, spec, remade, config, fromStart)
 	}
 	if err != nil {
 		return nil, err
@@ -491,12 +497,18 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	return consumer, err
 }
 
-func createConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
-	if err != nil {
-		return nil, err
+func createConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, fromStart bool) (jetstream.Consumer, error) {
+	var start time.Time
+	var stored bool
+	if !fromStart {
+		var err error
+		if start, stored, err = storedStreamTime(ctx, pool, config.Durable); err != nil {
+			return nil, err
+		}
 	}
 	switch {
+	case fromStart:
+		config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverAllPolicy, nil, 0
 	case stored:
 		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 			return nil, err
@@ -1258,6 +1270,11 @@ func intakeSubject(project, subject string) string {
 			return plain
 		}
 	}
+	if strings.HasPrefix(subject, legionSubjectPrefix) {
+		if own, err := listenerwire.ProjectWakeSubject(project, false); err == nil && subject == own {
+			return legionWakeSubject
+		}
+	}
 	return subject
 }
 
@@ -1382,7 +1399,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	position := run.position(metadata, mayHaveFailed)
 
-	if run.appliedCopy(work, metadata, position, decoded) {
+	ended, err := run.appliedCopy(work, metadata, position, decoded)
+	if err != nil {
+		stop()
+		return run.failed(ctx, message, metadata, decoded, nakOutcome("read whether the wake is applied or discarded",
+			"nak the wake whose state was not read", err))
+	}
+	if ended {
 		stop()
 		logDuplicate(log, decoded, metadata.Consumer, metadata.NumDelivered)
 		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
@@ -1729,6 +1752,14 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 
 func dispatchConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonDispatch)
+}
+
+func wakeConsumerNames(project string) []string {
+	return []string{
+		consumernames.DaemonConsumerName(project, consumernames.DaemonWake),
+		consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake),
+		consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateWake),
+	}
 }
 
 func githubConsumerName(project string) string {

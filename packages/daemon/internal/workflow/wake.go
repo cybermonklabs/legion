@@ -45,7 +45,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
-		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
+		return intake.Result{Unspent: fact.Kind != intake.ListenerWakeRole}, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
