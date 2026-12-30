@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
@@ -21,8 +20,7 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
+  hostRecord,
   type RecordProjection,
   type RecordView,
   type RowReference,
@@ -53,6 +51,10 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 export type HandledOutcome = ConfirmedOutcome;
 
 export type RecordHost = Pick<PiApi, "appendEntry">;
+
+export type CardIdentity = HandledIdentity & {
+  readonly endedSubagentMessages?: readonly HandledIdentity[];
+};
 
 type SessionManager = SessionContext["sessionManager"];
 
@@ -139,55 +141,47 @@ const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
 
 interface CardKeys {
-  readonly event?: string | undefined;
+  readonly events: readonly (string | undefined)[];
   readonly dedupe?: string | undefined;
   readonly publication?: string | undefined;
   readonly person?: string | undefined;
 }
 
-const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
-  ...(event === undefined ? [] : [`event:${event}`]),
+const keysOf = ({ events, dedupe, publication, person }: CardKeys): readonly string[] => [
+  ...events.flatMap((event) => (event === undefined ? [] : [`event:${event}`])),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
   ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
+
+const identityKeys = (identity: HandledIdentity): readonly string[] =>
+  keysOf({
+    events: [identity.eventId, ...(identity.moreEventIds ?? [])],
+    dedupe: identity.dedupeKey,
+    publication: identity.publicationDigest,
+    person: identity.person?.id,
+  });
+
+function moreEventIds(kept: unknown): readonly string[] {
+  const ids = field(kept, "moreEventIds");
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
 
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
   return [
     ...keysOf({
-      event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+      events: [
+        stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+        ...moreEventIds(kept),
+      ],
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
     }),
-    ...endedSubagentMessages(kept).flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
-      keysOf({
-        event: eventId,
-        dedupe: dedupeKey,
-        publication: publicationDigest,
-        person: person?.id,
-      })
-    ),
+    ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];
-}
-
-export function hostRecord<Kind extends HostRecordKind>(
-  binding: Binding,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  recordedAt: number
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: kind !== "hand-over",
-    ...binding,
-    id: randomUUID(),
-    recordedAt,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
 }
 
 function isForeign(binding: Binding, record: unknown): boolean {
@@ -236,6 +230,7 @@ interface Fold {
   olderEntries: number;
   used: boolean;
   copiedThrough: number;
+  olderCopiedThrough: number;
   failure: Extract<HostRead<never>, { kind: "unavailable" }> | undefined;
 }
 
@@ -254,6 +249,7 @@ export interface JournalSurvey {
   readonly olderEntries: number;
   readonly used: boolean;
   readonly copiedThrough: number;
+  readonly olderCopiedThrough: number;
 }
 
 export interface EntryRecords {
@@ -299,6 +295,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     olderEntries: 0,
     used: false,
     copiedThrough: -1,
+    olderCopiedThrough: -1,
     failure: undefined,
   });
 
@@ -358,6 +355,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         (receipt !== undefined && field(receipt, "host_records") !== true)
       ) {
         into.olderEntries += 1;
+        const writer = stringField(field(entry, "data"), "session_id");
+        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
       }
       return;
     }
@@ -466,13 +465,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     );
 
   const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
-    const keys = keysOf({
-      event: identity.eventId,
-      dedupe: identity.dedupeKey,
-      publication: identity.publicationDigest,
-      person: identity.person?.id,
-    });
-    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
+    const cards = new Set(identityKeys(identity).flatMap((key) => into.cardsByKey.get(key) ?? []));
     return [...cards].flatMap((stored): ShownRow[] =>
       cardIdentities(binding.sessionId, stored.entry).map((shown) => ({ shown, stored }))
     );
@@ -669,10 +662,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     async survey() {
       const walked = await walk(binding);
       if (walked.kind !== "found") return walked;
-      const { cards, tagged, olderEntries, used, copiedThrough } = walked.value;
+      const { cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough } = walked.value;
       return {
         kind: "found",
-        value: { entries, cards, tagged, olderEntries, used, copiedThrough },
+        value: { entries, cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough },
       };
     },
     effectOf: (row) => effectOf(binding, row),
