@@ -53,6 +53,7 @@ type Held struct {
 
 type ownership struct {
 	Held
+	takes    []uint64
 	revision uint64
 }
 
@@ -193,13 +194,40 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 	return held, err
 }
 
+// TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
+// only a move of this process: its Keep took the free document, or it gave the document up. No
+// other process can have opened the document then. After any other change it answers ErrFenced.
+func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	judged := claim.standing
+	standing, err := Read(ctx, q, judged.Room)
+	if err != nil {
+		return Held{}, err
+	}
+	took := judged.Owner != o.process && standing.Owner == o.process && standing.Fence == judged.Fence+1
+	gaveUp := judged.Owner == o.process && standing.Owner == "" && standing.Fence == judged.Fence
+	if !took && !gaveUp {
+		return Held{}, ErrFenced
+	}
+	return o.Take(ctx, q, Claim{standing})
+}
+
 // ForgetTake drops the ownership that the Take of held gained, once the transaction of that Take
 // can no longer commit. Its rollback frees the fence, which another Take can then gain, so
-// ForgetTake keeps the document as held where another Take at that fence was recorded, in either
-// order. It also spares an ownership that the row gave this process before the Take.
+// ForgetTake keeps the document as held until every recorded Take at that fence is forgotten, in
+// any order. It also spares an ownership that the row gave this process before the Take.
 func (o *Owners) ForgetTake(held Held) {
-	if held.take != 0 {
-		o.forgetHeld(held)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	last := o.held[held.room]
+	at := slices.Index(last.takes, held.take)
+	if at < 0 {
+		return
+	}
+	last.takes = slices.Delete(last.takes, at, at+1)
+	if len(last.takes) == 0 {
+		delete(o.held, held.room)
+	} else {
+		o.held[held.room] = last
 	}
 }
 
@@ -315,7 +343,7 @@ func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) erro
 	if !owns {
 		return nil
 	}
-	return o.releaseHeld(ctx, q, held.Held, held)
+	return o.releaseHeld(ctx, q, held.Held, held.revision)
 }
 
 // ReleaseIf gives up only the ownership of this process that fence names in the row, also one it has
@@ -327,18 +355,14 @@ func (o *Owners) ReleaseIf(ctx context.Context, q store.Queryer, room string, fe
 		return nil
 	}
 	o.mu.Lock()
-	before, owns := o.held[room]
+	revision := o.held[room].revision
 	o.mu.Unlock()
-	held := before.Held
-	if !owns || held.fence != fence {
-		held = Held{room: room, process: o.process, fence: fence}
-	}
-	return o.releaseHeld(ctx, q, held, before)
+	return o.releaseHeld(ctx, q, Held{room: room, process: o.process, fence: fence}, revision)
 }
 
-func (o *Owners) releaseHeld(ctx context.Context, q store.Queryer, held Held, before ownership) error {
+func (o *Owners) releaseHeld(ctx context.Context, q store.Queryer, held Held, revision uint64) error {
 	o.mu.Lock()
-	if o.active[held.room] != 0 || o.held[held.room] != before {
+	if o.active[held.room] != 0 || o.held[held.room].revision != revision {
 		o.mu.Unlock()
 		return nil
 	}
@@ -388,7 +412,7 @@ func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room 
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if err := o.releaseHeld(ctx, q, held.Held, held); err != nil {
+		if err := o.releaseHeld(ctx, q, held.Held, held.revision); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -406,8 +430,11 @@ func (o *Owners) record(held Held) bool {
 	switch {
 	case !owns || held.fence > last.fence:
 		last = ownership{Held: held}
+		if held.take != 0 {
+			last.takes = []uint64{held.take}
+		}
 	case held.fence == last.fence && held.take != 0:
-		last.take = o.takes
+		last.takes = append(last.takes, held.take)
 	}
 	last.revision = o.takes
 	o.held[held.room] = last
@@ -425,7 +452,7 @@ func (o *Owners) forget(room string, fence int64) {
 func (o *Owners) forgetHeld(held Held) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.held[held.room].Held == held {
+	if o.held[held.room].fence == held.fence {
 		delete(o.held, held.room)
 	}
 }

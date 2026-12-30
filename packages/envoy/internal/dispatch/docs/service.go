@@ -1018,10 +1018,7 @@ func (s *Service) giveUpRooms(ctx context.Context) {
 			s.log().Warn("dispatch: give up the document rooms at shutdown", "error", err)
 		}
 	}
-	select {
-	case <-s.compactions.done:
-	case <-releasing.Done():
-	}
+	s.compactions.awaitStopped(releasing)
 	_ = closing.WaitContext(releasing)
 	flushing, cancel := context.WithTimeout(ctx, shutdownFlushLimit)
 	defer cancel()

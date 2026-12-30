@@ -84,9 +84,6 @@ func (r *roomLockWaits) retryUnderLock(ctx context.Context, retry *list.Element,
 }
 
 func (r *roomLockWaits) tryUnderLock(ctx context.Context, wait time.Duration, lock, held func(tx pgx.Tx) error) (locked bool, err error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
 	if err := r.lockWaits.Acquire(ctx, 1); err != nil {
 		return false, err
 	}

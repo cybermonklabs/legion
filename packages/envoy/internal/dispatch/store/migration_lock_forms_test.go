@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -284,7 +285,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 		release()
 		ended = testwait.Receive(t, "a migration to end after "+name+" was free", done)
 	}
-	refused := ReadSQLState(ended).Is("55P03") && strings.Contains(ended.Error(), "could not obtain lock")
+	refused := ReadSQLState(ended).Is(pgerrcode.LockNotAvailable) && strings.Contains(ended.Error(), "could not obtain lock")
 	beside := fmt.Sprintf("while another connection holds %s in %s mode", name, mode)
 	switch several := trace.several(standing); {
 	case waited && holding != "":
@@ -295,7 +296,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 		return []string{fmt.Sprintf("holds %s after it was refused %s", holding, name)}
 	case !several && refused:
 		return []string{fmt.Sprintf("is refused at once %s, the one relation that it locks, want it to wait", beside)}
-	case !several && ended != nil && !ReadSQLState(ended).Is("55P03"):
+	case !several && ended != nil && !ReadSQLState(ended).Is(pgerrcode.LockNotAvailable):
 		return []string{fmt.Sprintf("ended with %v after it waited for %s", ended, name)}
 	}
 	return nil

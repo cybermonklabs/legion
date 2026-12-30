@@ -122,8 +122,8 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stamp, generation, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
+	stamp, generation, err := p.loadStored(ctx, room, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
 		}
@@ -158,7 +158,7 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return loaded.loadResult(), nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, 0, err
 	}
@@ -173,7 +173,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 
 const beginStoredRead = "begin isolation level repeatable read read only; "
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -189,7 +189,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 	}
 	head := persistence.Version(stored.stamp.Version)
 	if head == 0 {
-		if err := tx.Commit(ctx); err != nil {
+		if err := store.Commit(ctx, tx); err != nil {
 			return DocumentStamp{}, 0, fmt.Errorf("commit document load: %w", err)
 		}
 		return stored.stamp, stored.generation, nil
@@ -201,7 +201,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 		}
 	}
 	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
-		return use(head, updates, cuts)
+		return use(ctx, head, updates, cuts)
 	}); err != nil {
 		return DocumentStamp{}, 0, err
 	}
@@ -505,7 +505,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -710,6 +710,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
 	held, err := p.owners.Take(ctx, tx, claim)
+	if errors.Is(err, roomowner.ErrFenced) {
+		held, err = p.owners.TakeAgain(ctx, tx, claim)
+	}
 	ledgerFrom(ctx).tookOwnership(tx, held)
 	if errors.Is(err, roomowner.ErrFenced) {
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)

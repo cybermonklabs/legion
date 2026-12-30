@@ -124,14 +124,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		wroteClosedStates = closedStates.repairLive(tree)
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	var rebuilt renderedTree
+	if markdown == nil {
+		rebuilt.tree = tree
+		rebuilt.markdown, rebuilt.offsets, err = renderTreeWithOffsets(tree)
+	} else {
+		rebuilt, err = wholeDocumentRendering(tree, s.stillWorkingIn(ctx))
+	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	tree, canonical, offsets := rebuilt.tree, rebuilt.markdown, rebuilt.offsets
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
 		latestTree, err := latest.stored().Tree()
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
@@ -172,6 +176,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
+	s.logDroppedImageLinks(artifactID, rebuilt.droppedLinks)
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
 	if wroteClosedStates {
@@ -245,7 +250,7 @@ func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID s
 		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
 	}
 	if claim.Owner() == s.processID && !s.roomBus.Connected() && !s.roomBus.Alone() {
-		return roomowner.Claim{}, roomOwnerUnanswered, nil
+		return roomowner.Claim{}, roomOwnerCutOff, nil
 	}
 	return claim, "", nil
 }
@@ -269,6 +274,7 @@ const (
 	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
 	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
+	roomOwnerCutOff     = "is owned by this Dispatch process, which has lost its connection to the other processes, so it may be open in one of them"
 	roomRebuilding      = "is being rebuilt by another request now"
 	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"
 	readAgainFirst      = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"

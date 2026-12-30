@@ -5,6 +5,8 @@ package docs
 import (
 	"context"
 	"fmt"
+	"math"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/reearth/ygo/provider/websocket"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -657,6 +661,171 @@ func TestASocketWhoseDocumentGoesDuringItsRoomsLoadIsRefused(t *testing.T) {
 				t.Fatal("task A holds a room of the document once it refused the browser")
 			}
 		})
+	}
+}
+
+func newRereadWorkRig(t *testing.T) (rig *lostSignalRig, awaitWork func(work string)) {
+	t.Helper()
+	const caughtUp = math.MaxInt64
+	worked := make(chan struct{}, 1)
+	rig = newLostSignalRig(t, func(rig *lostSignalRig) {
+		reread := rig.taskA.roomReread
+		reread.work = roomwork.New(roomWorkLimit, mergeRoomWork, func(ctx context.Context, key roomWorkKey, work roomWork) {
+			reread.perform(ctx, key, work)
+			if work.head == caughtUp {
+				worked <- struct{}{}
+			}
+		})
+	})
+	return rig, func(work string) {
+		t.Helper()
+		rig.taskA.roomReread.put(roomWorkKey{room: rig.artifactID}, roomWork{head: caughtUp})
+		testwait.Receive(t, "the reread to end "+work, worked)
+	}
+}
+
+func (rig *lostSignalRig) oweSettlement(t *testing.T) {
+	t.Helper()
+	if err := rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
+		return markSettlementPending(ctx, tx, []string{rig.artifactID}, nil, false, true, nil, false)
+	}); err != nil {
+		t.Fatalf("mark the document as one that owes its settlement: %v", err)
+	}
+}
+
+func (rig *lostSignalRig) settleOnTaskA(t *testing.T) settleOutcome {
+	t.Helper()
+	state := rig.taskA.lockState(rig.artifactID)
+	generation := state.roomGeneration
+	rig.taskA.unlockState(rig.artifactID, state)
+	return rig.taskA.settleRoomWithin(testwait.Context(t), rig.artifactID, generation, true)
+}
+
+func TestARetiredDocumentSettlesInTheRoomItsSettlementLoads(t *testing.T) {
+	t.Parallel()
+	rig, awaitRereadWork := newRereadWorkRig(t)
+	if err := rig.retireOnTaskB(); err != nil {
+		t.Fatalf("retire the document on task B: %v", err)
+	}
+	rig.oweSettlement(t)
+	if err := rig.taskA.Evict(testwait.Context(t), rig.artifactID); err != nil {
+		t.Fatalf("close the room: %v", err)
+	}
+	rig.taskA.afterSettleWarm = func(string) { awaitRereadWork("the work that the load gave it") }
+	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, rig.clock.Now().Add(issueSettleBudget)); err != nil {
+		t.Fatalf("settle the retired document: %v", err)
+	}
+	requireNoPendingSettlement(t, rig.taskA, rig.artifactID, "after the settlement of the retired document")
+}
+
+func TestAPageCannotStayInTheRoomThatAGoneDocumentsSettlementLoads(t *testing.T) {
+	t.Parallel()
+	for _, page := range []struct {
+		name, change   string
+		goneOnceLoaded bool
+		joinsLate      bool
+	}{
+		{name: "retired", change: "retirement"},
+		{name: "deleted as it settles", change: "deletion", goneOnceLoaded: true},
+		{name: "removed as it settles", change: "removal", goneOnceLoaded: true},
+		{name: "retired, and the page joins once it settled", change: "retirement", joinsLate: true},
+	} {
+		t.Run(page.name, func(t *testing.T) {
+			t.Parallel()
+			change := lostChangeNamed(t, page.change)
+			admitted, join := make(chan struct{}), make(chan struct{})
+			admit, letJoin := sync.OnceFunc(func() { close(admitted) }), sync.OnceFunc(func() { close(join) })
+			rig := newLostSignalRig(t, func(rig *lostSignalRig) {
+				authorize := rig.taskA.srv.Authorize
+				rig.taskA.srv.Authorize = func(r *http.Request) (websocket.ConnectionConfig, bool) {
+					config, ok := authorize(r)
+					admit()
+					<-join
+					return config, ok
+				}
+			})
+			testcleanup.Add(t, letJoin)
+			if err := rig.taskA.Evict(testwait.Context(t), rig.artifactID); err != nil {
+				t.Fatalf("close the room: %v", err)
+			}
+			rig.oweSettlement(t)
+			dialing := connectBrowserAsync(rig.serverA.URL, rig.artifactID, "alice")
+			testwait.Receive(t, "alice's page to pass its last check of the document", admitted)
+			goes := func() {
+				if err := change.commit(t, rig); err != nil {
+					t.Errorf("commit the %s on task B: %v", page.change, err)
+				}
+			}
+			if !page.goneOnceLoaded {
+				goes()
+			}
+			var alice dialedBrowser
+			rig.taskA.afterSettleWarm = func(string) {
+				if page.goneOnceLoaded {
+					goes()
+				}
+				if !page.joinsLate {
+					letJoin()
+					alice = testwait.Receive(t, "alice's page to join the room that the settlement loaded", dialing)
+				}
+			}
+
+			if outcome := rig.settleOnTaskA(t); outcome.next != settleEnded || outcome.err != nil {
+				t.Fatalf("the settlement ended with next %v and error %v, want it to end well", outcome.next, outcome.err)
+			}
+
+			if page.joinsLate {
+				letJoin()
+				alice = testwait.Receive(t, "alice's page to be answered", dialing)
+			} else if alice.peer == nil {
+				t.Fatalf("alice's page never joined the room, so nothing here is tested: %v", alice.err)
+			}
+			if alice.peer != nil {
+				testcleanup.Add(t, alice.peer.Close)
+				requireEnds(t, &docstest.Peer{Peer: alice.peer}, page.change+", with the signal lost and the reread off")
+			}
+			testwait.Eventually(t, "task A to close the room, with the signal lost and the reread off", func() bool {
+				return rig.taskA.srv.GetDoc(rig.artifactID) == nil
+			})
+		})
+	}
+}
+
+func TestASettlementOfARetiredDocumentThatFailsKeepsItsRoomForItsRetry(t *testing.T) {
+	t.Parallel()
+	rig, awaitRereadWork := newRereadWorkRig(t)
+	rig.oweSettlement(t)
+	if err := rig.retireOnTaskB(); err != nil {
+		t.Fatalf("retire the document on task B: %v", err)
+	}
+	if err := rig.taskA.Evict(testwait.Context(t), rig.artifactID); err != nil {
+		t.Fatalf("close the room: %v", err)
+	}
+	rig.taskA.beforeSettleCommit = func(string) {
+		var ended int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where pg_terminate_backend(pid)) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and state = 'idle in transaction'
+		`).Scan(&ended); err != nil || ended != 1 {
+			t.Errorf("end the settlement's connection before its commit: %d ended, %v", ended, err)
+		}
+	}
+
+	outcome := rig.settleOnTaskA(t)
+	rig.taskA.followUpSettlement(rig.artifactID, outcome)
+
+	if outcome.next != settleRetry {
+		t.Fatalf("the settlement ended with next %v and error %v, want one that tries again", outcome.next, outcome.err)
+	}
+	awaitRereadWork("the work that the settlement gave it")
+	if rig.taskA.srv.GetDoc(rig.artifactID) == nil {
+		t.Fatal("task A closed the room of a settlement that tries again")
+	}
+	state := rig.taskA.lockState(rig.artifactID)
+	armed := rig.taskA.isSettleTimerArmed(state.settle)
+	rig.taskA.unlockState(rig.artifactID, state)
+	if !armed {
+		t.Fatal("the settlement that tries again has no timer")
 	}
 }
 

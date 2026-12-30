@@ -98,7 +98,7 @@ func capRebuildRefused(kind capRebuildKind, cause string) error {
 	switch cause {
 	case roomOpenHere, roomOpenElsewhere:
 		next = words.closeThen
-	case roomOwnerUnanswered:
+	case roomOwnerUnanswered, roomOwnerCutOff:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",

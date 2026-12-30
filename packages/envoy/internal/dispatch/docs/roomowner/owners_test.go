@@ -1090,6 +1090,22 @@ func TestForgettingARolledBackTakeSparesEveryOtherOwnership(t *testing.T) {
 			owns: true,
 		},
 		{
+			name: "a later take reused the fence and rolled back too",
+			take: func(t *testing.T, owners *roomowner.Owners, room string) roomowner.Held {
+				first := begin(t, database)
+				held := takeOn(t, owners, first, judge(t, owners, database, room), nil)
+				rollback(t, first)
+				later := begin(t, database)
+				again := takeOn(t, owners, later, judge(t, owners, database, room), nil)
+				owners.ForgetTake(held)
+				if !owners.Owns(room) {
+					t.Fatal("forgetting the rolled-back take forgot the later one too")
+				}
+				rollback(t, later)
+				return again
+			},
+		},
+		{
 			name: "a later take reused the fence before the lost answer was recorded",
 			take: func(t *testing.T, owners *roomowner.Owners, room string) roomowner.Held {
 				tx := begin(t, database)
