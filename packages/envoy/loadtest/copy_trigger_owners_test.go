@@ -384,7 +384,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 
 func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2]string]bool {
 	t.Helper()
-	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers))
+	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyWrittenVersionTriggers))
 	if err != nil {
 		t.Fatalf("read the triggers the multiply pauses: %v", err)
 	}
