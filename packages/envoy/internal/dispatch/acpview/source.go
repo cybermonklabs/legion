@@ -171,12 +171,11 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 		select {
 		case reason = <-ended:
 		case <-c.conn.Delivered():
-			select {
-			case reason = <-ended:
-			default:
-				return nil, agentstream.ErrNoAnswer
-			}
+			close(ended)
+			reason = <-ended
 		case <-reply.Done():
+		}
+		if reason == "" {
 			return nil, agentstream.ErrNoAnswer
 		}
 	}

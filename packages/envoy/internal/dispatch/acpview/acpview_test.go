@@ -1,15 +1,18 @@
 package acpview
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -905,10 +908,15 @@ func TestLinesThatALostConnectionStillHeldAreNotLost(t *testing.T) {
 	}
 }
 
-func TestAReplayWhileTheConnectionIsLostWaits(t *testing.T) {
+func TestAViewWhoseConnectionIsLostShowsNothing(t *testing.T) {
 	t.Parallel()
-	if answer, lists := (&view{source: newSource(t, startLauncher(t), agentstream.NewMemory())}).replay(); answer != nil || lists != nil {
+	lost := &view{source: newSource(t, startLauncher(t), agentstream.NewMemory())}
+	if answer, lists := lost.replay(); answer != nil || lists != nil {
 		t.Errorf("a view without a conversation replayed %s", answer)
+	}
+	lost.send()
+	if lost.sent != 0 {
+		t.Errorf("a view without a conversation sent its lines up to %d", lost.sent)
 	}
 }
 
@@ -1046,25 +1054,48 @@ func TestAStop(t *testing.T) {
 	}
 }
 
+type readAtOnce struct {
+	io.ReadWriteCloser
+	from *atomic.Bool
+	rest io.Reader
+}
+
+func (r *readAtOnce) Read(b []byte) (int, error) {
+	if r.rest == nil && r.from.Load() {
+		rest, _ := io.ReadAll(r.ReadWriteCloser)
+		r.rest = bytes.NewReader(rest)
+	}
+	if r.rest != nil {
+		return r.rest.Read(b)
+	}
+	return r.ReadWriteCloser.Read(b)
+}
+
 func TestAStopThatIsTheLastThingAnAgentConfirms(t *testing.T) {
 	t.Parallel()
-	l := startLauncher(t)
-	l.say(programSession, turnStarted("t1"))
-	source := newSource(t, l, agentstream.NewMemory())
-	go func() {
-		testwait.Eventually(t, "the stop reaches the agent", func() bool {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			return len(l.cancels) == 1
-		})
-		for range 500 {
-			l.say(programSession, said("m1", "On the way. "))
+	for range 20 {
+		l := startLauncher(t)
+		l.say(programSession, turnStarted("t1"))
+		source := newSource(t, l, agentstream.NewMemory())
+		var stopped atomic.Bool
+		dial := source.dial
+		source.dial = func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+			rw, err := dial(ctx, sessionID)
+			return &readAtOnce{ReadWriteCloser: rw, from: &stopped}, err
 		}
-		l.say(programSession, turnEnded("t1", "cancelled"))
-		l.dropClients()
-	}()
-	if answer, err := source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1", "person:ana@example.com"); err != nil || !strings.Contains(string(answer), string(agentstream.Stopped)) {
-		t.Errorf("the stop answered %s, %v, want %s", answer, err, agentstream.Stopped)
+		go func() {
+			testwait.Eventually(t, "the stop reaches the agent", func() bool {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				return len(l.cancels) == 1
+			})
+			stopped.Store(true)
+			l.say(programSession, append(slices.Repeat([]string{said("m1", "On the way. ")}, 200), turnEnded("t1", "cancelled"))...)
+			l.dropClients()
+		}()
+		if answer, err := source.Interrupt(t.Context(), t.Context(), dispatchSession, "t1", "person:ana@example.com"); err != nil || !strings.Contains(string(answer), string(agentstream.Stopped)) {
+			t.Fatalf("the stop answered %s, %v, want %s", answer, err, agentstream.Stopped)
+		}
 	}
 }
 
