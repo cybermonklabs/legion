@@ -25,7 +25,7 @@ func removeQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, inst
 
 const missingQualifiedNeedActivation = "the deployment has not confirmed that every Dispatch process"
 
-// A schema-26 plan writer adds no qualified need while an earlier process serves. Its departure
+// A schema-27 plan writer adds no qualified need while an earlier process serves. Its departure
 // alone still leaves the gate closed. After certification, the same selection is taken.
 //
 //nolint:paralleltest // it installs a process-wide document writer schema.
@@ -33,7 +33,7 @@ func TestPlanSelectionAddsNoNeedIntoAnotherIssueWhileAnEarlierBuildServes(t *tes
 	tour := testserver.NewRouteTour(t)
 	producer := testserver.NewDependencyPlanIssue(t, tour, "work")
 	consumer := testserver.NewDependencyPlanIssue(t, tour, "work")
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	earlier := apitest.RegisterQualifiedNeedFixtureProcess(t, tour.Database, 22)
 	candidate := uuid.NewString()
 	task := apitest.GraphTask("work", producer.Need("work"))
@@ -62,7 +62,7 @@ func TestPlanSelectionKeepsAHeldNeedIntoAnotherIssueWhileAnEarlierBuildServes(t 
 	producer := testserver.NewDependencyPlanIssue(t, tour, "work")
 	other := testserver.NewDependencyPlanIssue(t, tour, "work")
 	consumer := testserver.NewDependencyPlanIssue(t, tour, "work")
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	apitest.RegisterQualifiedNeedFixtureProcess(t, tour.Database, 22)
 	testserver.SeedHeldQualifiedNeed(t, tour.Database, consumer, producer)
 	candidate := consumer.Plan

@@ -3,11 +3,14 @@
 package access_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 const writeGuardParts = 8
@@ -48,7 +51,7 @@ func requireDrivenWrites(t *testing.T, part int) {
 				sent := world.setUp(t, drive, true)
 				world.server.AwaitWork(t)
 				compatibilityRequirePremortemInputs(t, world.tour, drive.route)
-				answer := world.Serve(t, drive.route, sent)
+				answer := world.Serve(t, drive.route, namingAHiddenIssue(sent))
 				world.server.AwaitWork(t)
 				if answer.Code != drive.status {
 					t.Fatalf("%s by the caller of its drive answers %d %s, want %d", drive.name, answer.Code, answer.Body, drive.status)
@@ -56,6 +59,21 @@ func requireDrivenWrites(t *testing.T, part int) {
 			})
 		}
 	}
+}
+
+func namingAHiddenIssue(sent testserver.TourRequest) testserver.TourRequest {
+	body, ok := sent.Body.(map[string]any)
+	if !ok {
+		return sent
+	}
+	body = maps.Clone(body)
+	for _, field := range []string{"body", "question", "text"} {
+		if text, ok := body[field].(string); ok && text != "" && !json.Valid([]byte(text)) {
+			body[field] = "This follows " + compatibilityUnrelated + "-1.\n\n" + text
+		}
+	}
+	sent.Body = body
+	return sent
 }
 
 func TestEachWriteAListedCredentialTakesIsTakenOnTheRequestPool(t *testing.T) {

@@ -7,15 +7,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightOwnForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility},
-		Resource:   "capability-checks", Kind: core.KindComputationForAPI, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
+		Sight:    core.SightOwnForAPI,
+		Resource: "capability-checks", Kind: core.KindComputationForAPI, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +
 			"name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the " +
 			"call's arguments that name an object to the reference the caller would send, unresolved; policy maps its " +

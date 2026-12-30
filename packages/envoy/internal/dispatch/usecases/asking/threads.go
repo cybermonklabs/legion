@@ -42,8 +42,8 @@ type Showing struct {
 	// its trees where Trees is set.
 	AskAt, ThreadAt func(index int) string
 	Trees           bool
-	// Refused is what Snapshot gives its read.
-	Refused error
+	// WithoutRoutes leaves the routes of the threads out. Snapshot tells its read so.
+	WithoutRoutes bool
 }
 
 // Shown are the asks of a case.
@@ -96,7 +96,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, reader.Who, shown.Threads, c.IsOne(), show)
+		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }
@@ -164,24 +164,23 @@ func (e *RoutesRefused) Error() string { return e.Err.Error() }
 
 func (e *RoutesRefused) Unwrap() error { return e.Err }
 
-func againWithoutRefusedRoutes(read func(refused error) error) error {
-	err := read(nil)
-	if _, refused := errors.AsType[*RoutesRefused](err); refused {
-		return read(err)
+func againWithoutRefusedRoutes(read func(withoutRoutes bool) error) error {
+	err := read(false)
+	if _, refused := errors.AsType[*RoutesRefused](err); !refused {
+		return err
 	}
-	return err
+	return read(true)
 }
 
 // Snapshot runs read, which shows asks in tx, over one snapshot of the database, with what caller may
-// see there. Where PostgreSQL
-// does not prepare the look-up of the routes, read runs again over a new snapshot with that refusal,
-// so that all it answers is of one time.
-func (a *Asks) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer, refused error) (Shown, error)) (Shown, error) {
+// see there. Where PostgreSQL does not prepare the look-up of the routes, read runs again over a new
+// snapshot without them, so that all it answers is of one time.
+func (a *Asks) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer, withoutRoutes bool) (Shown, error)) (Shown, error) {
 	var shown Shown
-	err := againWithoutRefusedRoutes(func(refused error) error {
+	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
 		return a.Reads.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer) error {
 			var err error
-			shown, err = read(ctx, tx, viewer, refused)
+			shown, err = read(ctx, tx, viewer, withoutRoutes)
 			return err
 		})
 	})
@@ -194,21 +193,23 @@ func (a *Asks) Snapshot(ctx context.Context, caller model.Actor, read func(ctx c
 // Completing says how the replies to asks are completed.
 type Completing struct {
 	Who model.Actor
+	// Viewer, where it is not nil, is the access that chose the asks. The replies are shown by it, and
+	// otherwise by what the request read of its caller.
+	Viewer *model.Viewer
 	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
 	// list reads all the same, so that what it sends does not follow from what it holds.
 	OfOne bool
-	// Routed asks for the Routes of the asks' issues. Where Refused is the RoutesRefused of an earlier
-	// try, they are not looked up again, and have failed.
-	Routed  bool
-	Refused error
+	// Routed asks for the Routes of the asks' issues.
+	Routed bool
 	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
 	At    func(index int) string
 	Trees bool
 }
 
-func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor, threads *Threads, ofOne bool, show Showing) (err error) {
+func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
-	completing := Completing{Who: who, OfOne: ofOne, Trees: show.Trees, At: func(int) string { return "" }}
+	completing.At = func(int) string { return "" }
+	routed := false
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
 		places := make([]string, len(threads.Replies.All))
 		for index, id := range threads.ids {
@@ -222,16 +223,16 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 		completing.At = func(index int) string { return places[index] }
 	} else if !past {
 		for _, history := range threads.of {
-			completing.Routed = completing.Routed || history.Route != nil
+			routed = routed || history.Route != nil
 		}
 	}
-	complete := func(refused error) error {
-		completing.Refused = refused
+	complete := func(withoutRoutes bool) error {
+		completing.Routed = routed && !withoutRoutes
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
 	}
 	if tx != nil {
-		return complete(show.Refused)
+		return complete(show.WithoutRoutes)
 	}
 	return againWithoutRefusedRoutes(complete)
 }
