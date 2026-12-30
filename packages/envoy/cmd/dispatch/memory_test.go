@@ -867,7 +867,7 @@ func requireWriteLimits(t *testing.T) {
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
 			chunk := strings.Repeat(shape.chunk, shape.chunksAnInsert)
 			growth := map[string]any{"op": "insert", "after": shape.after, "markdown": chunk}
-			server := memory.startWriter(t)
+			server := memory.startIndexWokenWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
 			refused, taken := false, 0
 			var refusal []byte
@@ -890,6 +890,9 @@ func requireWriteLimits(t *testing.T) {
 			})
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
+			}
+			if taken == 0 {
+				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(chunk), refusal)
 			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
 			text := server.text(t, issue.PrimaryArtifactID)

@@ -114,6 +114,7 @@ type memoryServer struct {
 	readingCtx    context.Context
 	database      *store.Store
 	writer        bool
+	indexWoken    bool
 
 	pid       int
 	testName  string
@@ -143,6 +144,17 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 	if err := server.awaitReady(t); err != nil {
 		t.Fatal(err)
 	}
+	return server
+}
+
+// startIndexWokenWriter is startWriter with the block-index worker run on wake
+// (DISPATCH_TEST_BLOCK_INDEX_WAKE, as twobuild_excerpts_test.go wakes it), so unindexed can wake
+// the worker while the harness holds the block-index lease and see the lease turn that attempt
+// away. The worker still runs its boot pass and each due pass; a wake adds an attempt.
+func (h *memoryHarness) startIndexWokenWriter(t *testing.T) *memoryServer {
+	t.Helper()
+	server := h.startWriter(t, "DISPATCH_TEST_HOOKS=1", blockIndexWakeSetting+"=1")
+	server.indexWoken = true
 	return server
 }
 
@@ -670,8 +682,16 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 	return peak
 }
 
+// unindexed runs during with the block-index lease held, so the server's block-index worker
+// cannot index inside it. Before during, it wakes the worker and requires the worker to report
+// that attempt skipped for the lease: a worker that took another lease, or none, would index
+// inside the window at its next pass, and at the 30-second cadence that pass may never fall in
+// the window, so the check after during would pass without the lease holding anything off.
 func (p *memoryServer) unindexed(t *testing.T, during func()) {
 	t.Helper()
+	if !p.indexWoken {
+		t.Fatalf("%s holds the block-index lease over a window on a server whose block-index worker no wake reaches, so no attempt the lease blocks can be seen: start it with startIndexWokenWriter", p.testName)
+	}
 	release, err := p.holdBlockIndexLease()
 	if err != nil {
 		reportMemoryWindowError(t, "", err)
@@ -682,12 +702,51 @@ func (p *memoryServer) unindexed(t *testing.T, during func()) {
 			t.Error(err)
 		}
 	}()
+	if err := p.blockedIndexAttempt(); err != nil {
+		t.Fatal(err)
+	}
 	opened := time.Now()
 	written := p.output.Len()
 	during()
 	if err := noBlockIndexPass(p.outputFrom(written), opened); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// blockedLeaseLine is the line duty.Exclusive writes when an attempt finds its lease held
+// (duty/exclusive.go), for the block-index lease, in slog's text form or its default form.
+var blockedLeaseLine = regexp.MustCompile(`dispatch duty: leased pass skipped"? lease=` + regexp.QuoteMeta(docs.BlockIndexLease) + `(?:\s|$)`)
+
+// ranIndexLeaseLine is the line duty.Exclusive writes after a pass under a block-index lease ran.
+var ranIndexLeaseLine = regexp.MustCompile(`dispatch duty: leased pass ran"? lease=` + regexp.QuoteMeta(docs.BlockIndexLease) + `\S*`)
+
+// blockedIndexAttempt wakes the server's block-index worker while the harness holds the
+// block-index lease and waits until the worker reports an attempt skipped for that lease. A pass
+// the worker runs instead fails at once.
+func (p *memoryServer) blockedIndexAttempt() error {
+	written := p.output.Len()
+	woke := time.Now()
+	if _, err := p.database.Pool.Exec(p.waitCtx, `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+		return fmt.Errorf("wake the block-index worker: %w", err)
+	}
+	return waitForMemory(p.waitCtx, p.testName, "the block-index worker, woken while the harness holds its lease, to find the lease held", func() (string, bool, error) {
+		logged := p.outputFrom(written)
+		if line, found := blockIndexPassIn(logged, woke); found {
+			return "", false, fmt.Errorf("the block-index worker indexed while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
+		}
+		if ran := ranIndexLeaseLine.FindString(logged); ran != "" {
+			return "", false, fmt.Errorf("the block-index worker ran a pass while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, ran)
+		}
+		if blockedLeaseLine.MatchString(logged) {
+			return "", true, nil
+		}
+		select {
+		case <-p.exited:
+			return "", false, fmt.Errorf("the server exited before its block-index worker tried a pass:\n%s", p.outputTail())
+		default:
+		}
+		return "what the server wrote since the wake: " + tailOf(logged), false, nil
+	})
 }
 
 func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
