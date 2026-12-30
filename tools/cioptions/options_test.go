@@ -540,6 +540,9 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 
 // This test checks what the candidate's option generator installs while pull-request CI
 // still uses the comparison base's setup-bazel. The canary checks what the sandbox mounts.
+// The fixture names no runner, so the sandbox must give each action a hostname the fixture
+// maps: a hostname that only a nameserver resolves costs Bazel's musl git a 5 s resolver timeout
+// per lookup inside a network namespace.
 func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
 	mountDir := t.TempDir()
@@ -551,10 +554,22 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	if len(fixture) == 0 {
 		t.Fatal("hosts fixture is empty")
 	}
+	mapsLocalhost := false
+	for _, line := range strings.Split(string(fixture), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		if fields := strings.Fields(line); len(fields) > 1 && slices.Contains(fields[1:], "localhost") {
+			mapsLocalhost = true
+		}
+	}
+	if !mapsLocalhost {
+		t.Fatal("hosts fixture does not map localhost, the hostname --sandbox_fake_hostname gives each sandboxed action")
+	}
 	sum := sha256.Sum256(fixture)
 	digest := fmt.Sprintf("%x", sum[:6])
 	installed := filepath.Join(mountDir, "hosts-"+digest)
 	expectedLines := []string{
+		"build --sandbox_fake_hostname",
+		"build --test_env=LEGION_SANDBOX_HOSTNAME=localhost",
 		"build --sandbox_add_mount_pair=" + installed + ":/etc/hosts",
 		"build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=" + digest,
 	}
@@ -564,12 +579,15 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	}
 	var lines []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "--sandbox_add_mount_pair=") || strings.Contains(line, "--test_env=LEGION_SANDBOX_HOSTS_DIGEST=") {
-			lines = append(lines, line)
+		for _, option := range []string{"--sandbox_fake_hostname", "LEGION_SANDBOX_HOSTNAME", "--sandbox_add_mount_pair=", "--test_env=LEGION_SANDBOX_HOSTS_DIGEST="} {
+			if strings.Contains(line, option) {
+				lines = append(lines, line)
+				break
+			}
 		}
 	}
 	if !slices.Equal(lines, expectedLines) {
-		t.Fatalf("sandbox-rc.sh wrote hosts options %q, want %q", lines, expectedLines)
+		t.Fatalf("sandbox-rc.sh wrote hostname and hosts options %q, want %q", lines, expectedLines)
 	}
 	contents, err := os.ReadFile(installed)
 	if err != nil {

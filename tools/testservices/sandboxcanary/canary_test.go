@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,37 @@ func TestSandboxHostsMatchMountDigest(t *testing.T) {
 	if !bytes.Equal(mounted, fixture) {
 		t.Errorf("/etc/hosts differs from the committed fixture %s", runfile)
 	}
+}
+
+// The mounted hosts file names no runner, so the sandbox's hostname must be one it maps. Else
+// each lookup of it goes to a nameserver that no action in a network namespace reaches, and
+// Bazel's musl git waits out a 5 s resolver timeout for every reflog entry and default identity.
+func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
+	want, configured := os.LookupEnv("LEGION_SANDBOX_HOSTNAME")
+	if !configured {
+		t.Skip("LEGION_SANDBOX_HOSTNAME is unset. The sandbox hostname check is inactive. Pull-request CI takes its sandbox options from the comparison base.")
+	}
+	if want == "" {
+		t.Fatal("LEGION_SANDBOX_HOSTNAME is empty")
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("read the hostname: %v", err)
+	}
+	if hostname != want {
+		t.Fatalf("the sandbox hostname is %q, want %q from LEGION_SANDBOX_HOSTNAME", hostname, want)
+	}
+	hosts, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		t.Fatalf("read /etc/hosts: %v", err)
+	}
+	for _, line := range strings.Split(string(hosts), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		if fields := strings.Fields(line); len(fields) > 1 && slices.Contains(fields[1:], hostname) {
+			return
+		}
+	}
+	t.Errorf("/etc/hosts maps no address to the sandbox hostname %q:\n%s", hostname, hosts)
 }
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {
