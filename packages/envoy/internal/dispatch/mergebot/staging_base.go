@@ -89,7 +89,17 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 	if accepted.valid() && predecessorState != BuildPending && predecessorState != result.State {
 		return nil
 	}
-	return append(files, buildBaseFilesOf(accepted, result)...)
+	files = append(files, buildBaseFilesOf(accepted, result)...)
+	if len(files) == 0 && t.Manager != nil {
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: BuildArchNative}}
+		if err := t.Settings.bindJobRequest(s, 1, &job.req); err == nil {
+			job.req.Commit = s.BaseSHA
+			if job.body, err = t.Settings.renderJob(job.req); err == nil {
+				_, _, _ = t.Manager.CreateJob(ctx, job.body)
+			}
+		}
+	}
+	return files
 }
 
 func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {
