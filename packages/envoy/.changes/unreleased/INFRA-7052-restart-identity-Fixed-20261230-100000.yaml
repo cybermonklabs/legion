@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session that stops and returns while a relay restart makes its consumer again now gets every
+  message from the start that it asks for. The restart could delete the consumer that the session
+  had just been given at another listener, or put one in its place that starts later, and a start
+  left by a failed restart could move the session later. The restart now deletes only the consumer
+  that it read, and a registration no longer keeps a consumer that starts later than the session
+  asks. The same holds for a session that asks for an earlier start while NATS still makes its
+  consumer: it was told the later start of that create, and now it is told its own start and gets
+  every message from there. The session can be handed again a message that it had finished.
+time: 2026-12-30T10:00:00Z
+custom:
+  Issue: INFRA-7052

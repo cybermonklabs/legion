@@ -911,6 +911,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
 		return nil, err
 	}
+	delivery.consumers.SetOwed(m.owedSince)
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
 	m.moves.epoch = m.bindEpoch
@@ -1616,6 +1617,11 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // once the consumer has been missing for relayMissingBound. While a create of it is unanswered
 // (bus.SessionConsumers.CreateUnderWay), the relay looks without that bound.
 //
+// Between its delete and its create the restart asks owedSince for the start that a registration
+// made meanwhile was promised, and creates the consumer no later than that. It asks too where it
+// finds a consumer after a create that brought no answer, since a registration can have been answered
+// an earlier start than the consumer's while that create was under way (startInFlight).
+//
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
 // filter it sets, on the plan it is about to store, through that plan's write (registerPass): so
@@ -1797,6 +1803,23 @@ func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) (settl
 		return false, err
 	}
 	return !consumers.CreateUnderWay(run.sessionID), nil
+}
+
+func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bus.ConsumerRead) (uint64, error) {
+	entry, err := m.sessions.RefreshFromLeader(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	order, named := recordedOrder(entry, read.Created)
+	// A registration can be answered before its create lands, and its record then names no consumer.
+	// Only the record's own time tells whether such a record came after the read.
+	if order > 0 || !named && entry.UpdatedAt >= read.At.UnixMilli() {
+		return entry.ConsumerStart, nil
+	}
+	return 0, nil
 }
 
 func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {

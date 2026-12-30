@@ -1316,9 +1316,13 @@ func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption
 }
 
 func registerInBackground(rig *sessionConsumerRig, sessionID string, answers chan<- *httptest.ResponseRecorder) {
+	subscribeInBackground(rig, consumerRegistration(sessionID, "epoch-1"), answers)
+}
+
+func subscribeInBackground(rig *sessionConsumerRig, body string, answers chan<- *httptest.ResponseRecorder) {
 	go func() {
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", body))
 		answers <- recorder
 	}()
 }
@@ -1422,6 +1426,64 @@ func TestACreateThatFailedAfterItsAnswerIsMadeAgainAtTheAnsweredStartAndShowsThe
 	}
 	if got := held.creates.Load(); got != 2 {
 		t.Fatalf("the clean registration sent another create: got %d creates, want the failed one and its recreation", got)
+	}
+}
+
+func TestASessionThatAsksForAnEarlierStartWhileItsCreateIsInFlightGetsIt(t *testing.T) {
+	t.Parallel()
+	lostCreate := errors.New("the hub lost the create in this test")
+	for _, row := range []struct {
+		name, sessionID string
+		fail            error
+		unread          bool
+	}{
+		{name: "its create lands", sessionID: "ses_earlier_landed"},
+		{name: "its create fails", sessionID: "ses_earlier_failed", fail: lostCreate},
+		{name: "its create lands and the repair cannot read the consumer", sessionID: "ses_earlier_unread", unread: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, clock, _, start := heldCreateRig(t)
+			sessionID, delivery, streamID := row.sessionID, rig.deps.consumers, rig.streamID(t)
+			landed := make(chan string, 1)
+			delivery.afterLand = func(id string) { landed <- id }
+			delivery.beforeRepairPlan = func() {
+				if row.unread {
+					delivery.consumers.SetInfoFault(func(string) error { return errors.New("the consumer read faulted") })
+					return
+				}
+				awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+			}
+			rig.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+			asked := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+			later := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+			held := holdCreates(t, rig, sessionID, row.fail)
+			answers := make(chan *httptest.ResponseRecorder, 1)
+			subscribeInBackground(rig, consumerResumeRegistration(sessionID, "epoch-1", streamID, asked), answers)
+			testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+			clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+			clock.Advance(consumerCreateGrace)
+			first := decodeSubscribed(t, "the registration whose create is held", testwait.Receive(t, "the registration's answer while its create is held", answers))
+			requireLateCreateAnswer(t, first, sessionID, streamID, later)
+
+			again := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-2", streamID, asked-1))
+			requireLateCreateAnswer(t, again, sessionID, streamID, asked)
+			held.let()
+			testwait.Receive(t, "the create's landing to return", landed)
+			delivery.beforeRepairPlan = nil
+			delivery.consumers.SetInfoFault(nil)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+			if row.unread || row.fail != nil {
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+			}
+			if got := rig.entry(t, sessionID).ConsumerStart; got != asked {
+				t.Errorf("the record of %s names the start %d, want %d", sessionID, got, asked)
+			}
+			if got := rig.startSeq(t, sessionID); got != asked {
+				t.Fatalf("the consumer of %s starts at %d, want %d, the start that the session asked for when it returned", sessionID, got, asked)
+			}
+			rig.awaitPending(t, sessionID, 2)
+		})
 	}
 }
 

@@ -129,8 +129,8 @@ func (m *sessionRelays) expiryStarting(sessionID string) bool {
 // answer. The second counts for a live session only: nobody reads the consumer of a session that ended, so its create can
 // stay under way for ever.
 func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsumerStart, creating bool) {
-	if held := m.delivery.inFlight(sessionID); held != nil {
-		return held.start, true
+	if start, creating := m.delivery.startInFlight(sessionID, 0); creating {
+		return start, true
 	}
 	if m.delivery == nil {
 		return bus.SessionConsumerStart{}, false
@@ -138,7 +138,8 @@ func (m *sessionRelays) expiryCreating(sessionID string) (start bus.SessionConsu
 	if _, state := m.sessions.Lookup(sessionID); state != session.Live {
 		return bus.SessionConsumerStart{}, false
 	}
-	return m.delivery.consumers.StartUnderWay(sessionID)
+	start, creating = m.delivery.consumers.StartUnderWay(sessionID)
+	return startNoLater(start, m.delivery.keptStart(sessionID).start), creating
 }
 
 func (m *sessionRelays) expiryStarted(sessionID string) (started, relayed bool) {

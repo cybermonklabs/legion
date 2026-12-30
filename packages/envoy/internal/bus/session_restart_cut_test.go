@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -571,5 +573,189 @@ func TestARestartAfterAChangeOfLeaderStartsAtItsConsumersOwnStart(t *testing.T) 
 			}
 			requireNext(t, pullOnACluster(t, consumers, tc.session), unseen, "the session's first message; a start from the server's own floor delivers the ones stored before the session's start")
 		})
+	}
+}
+
+func confirmedThenHeld(t *testing.T, owner *Client, consumers *SessionConsumers, session, subject string) uint64 {
+	t.Helper()
+	publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), "so that the floor is above 0")
+	confirmed, held := publishStored(t, owner, subject, "confirmed"), publishStored(t, owner, subject, "held")
+	pull := pullSession(t, consumers, session)
+	if err := requireNext(t, pull, confirmed, "the message the session confirms").Ack(); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	requireNext(t, pull, held, "the message the restart finds awaiting an ack")
+	pull.Stop()
+	waitForAckFloor(t, consumers, session, confirmed)
+	waitForAckPending(t, consumers, session, 1)
+	waitForStoredState(t, owner, session)
+	return confirmed
+}
+
+func TestARestartKeepsTheConsumerOfASessionThatReturnedAfterItsRead(t *testing.T) {
+	t.Parallel()
+	owner, other := sessionConsumersOnStream(t)
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	restarting, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the listener that restarts: %v", err)
+	}
+	t.Cleanup(restarting.Close)
+	restarting.ackWait = pastTheDeadline(t)
+	ctx := testwait.Context(t)
+	const session = "ses_returned_after_a_restarts_read"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := other.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	confirmed := confirmedThenHeld(t, owner, other, session, filters[0])
+
+	record := proxy.WithholdPublishAck(Stream, lastSeqOf(t, other)+1)
+	restarted := make(chan error, 1)
+	go func() {
+		_, err := restarting.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push"))
+		restarted <- err
+	}()
+	testwait.Receive(t, "the restart to wait for the answer to its resume record", record.Held())
+	if _, err := other.Delete(ctx, session, nil); err != nil {
+		t.Fatalf("stop the session at the other listener: %v", err)
+	}
+	returned, err := other.Ensure(ctx, session, filters, confirmed)
+	if err != nil || !returned.Created || returned.StartSeq != confirmed {
+		t.Fatalf("control: the session's return at the other listener = %+v, %v; want a new consumer that starts at %d", returned, err, confirmed)
+	}
+	waitForStoredState(t, owner, session)
+	record.Release()
+	if err := testwait.Receive(t, "the restart to end", restarted); err != nil {
+		t.Fatalf("the restart: %v", err)
+	}
+
+	requireConsumerStart(t, other, session, confirmed, "the session asked for its confirmed message again")
+	if created := consumerInfo(t, other, session).Created; !created.Equal(returned.CreatedAt) {
+		t.Errorf("the consumer of %s was created at %s, want %s: the restart replaced a consumer that it did not read", session, created, returned.CreatedAt)
+	}
+}
+
+func TestAStartThatAFailedRestartLeftStartsNoSessionLaterThanItAsks(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_returned_after_a_failed_restart"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	confirmed := confirmedThenHeld(t, owner, consumers, session, filters[0])
+	restartWhoseCreateFails(t, consumers, session, filters)
+	if _, err := anotherListener(t).Delete(ctx, session, nil); err != nil {
+		t.Fatalf("stop the session at another listener: %v", err)
+	}
+	if left, ok := consumers.pendingStart(fixedName(t, session)); !ok || left <= confirmed {
+		t.Fatalf("control: the failed restart left the start %d, %t; want one after %d", left, ok, confirmed)
+	}
+	if _, err := consumers.Ensure(ctx, session, filters, confirmed); err != nil {
+		t.Fatalf("the session's return: %v", err)
+	}
+	requireConsumerStart(t, consumers, session, confirmed, "the session asked for its confirmed message again")
+}
+
+type lostRestart struct {
+	consumers, observer *SessionConsumers
+	relay               *testnats.UnansweredRelay
+	fake                *clocktest.Fake
+	replaced            time.Time
+	confirmed           uint64
+	owed                uint64
+	asked               []ConsumerRead
+}
+
+func newLostRestart(t *testing.T, session string, filters []string) *lostRestart {
+	t.Helper()
+	owner, observer := sessionConsumersOnStream(t)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	r := &lostRestart{observer: observer, relay: relay, fake: fake,
+		consumers: sessionConsumersOn(relayedClient(t, relay, WithClock(fake), withLossAtOnce()), 0, nil)}
+	r.consumers.ackWait = observer.ackWait
+	r.consumers.SetOwed(func(_ context.Context, _ string, read ConsumerRead) (uint64, error) {
+		r.asked = append(r.asked, read)
+		return r.owed, nil
+	})
+	made, err := observer.Ensure(testwait.Context(t), session, filters, 0)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	r.replaced, r.confirmed = made.CreatedAt, confirmedThenHeld(t, owner, observer, session, filters[0])
+
+	r.loseCreateOf(t, session, "the restart", func(ctx context.Context) (SessionConsumerStart, error) {
+		return r.consumers.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push"))
+	})
+	return r
+}
+
+func (r *lostRestart) loseCreateOf(t *testing.T, session, what string, call func(ctx context.Context) (SessionConsumerStart, error)) {
+	t.Helper()
+	r.relay.Arm(1)
+	sent := r.fake.Now()
+	ctx, cancel := clock.WithShownTimeout(r.fake, testwait.Context(t), restartTimeLimit)
+	defer cancel()
+	lost := runCall(func() (SessionConsumerStart, error) { return call(ctx) })
+	awaitSent(t, r.relay, 1, "the create of "+what+", which no server answers")
+	moveTo(t, r.fake, sent.Add(restartTimeLimit), "the bound of "+what)
+	if start, err := lost.await(t, what+" to end at its bound"); !errors.Is(err, context.DeadlineExceeded) || !r.consumers.CreateUnderWay(session) {
+		t.Fatalf("control: %s, whose create no server answers, = %+v, %v, under way %t; want its deadline and the create under way", what, start, err, r.consumers.CreateUnderWay(session))
+	}
+}
+
+func (r *lostRestart) settles() { r.fake.Set(r.fake.Now().Add(unansweredCreateSettles)) }
+
+func TestALostCreateOfARestartKeepsWhatTheRestartRead(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_create_lost"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	r := newLostRestart(t, session, filters)
+	r.settles()
+	start, err := r.consumers.RestartAtFloor(testwait.Context(t), session, filters)
+	if err != nil || !start.Created || start.StartSeq != r.confirmed+1 {
+		t.Fatalf("the restart after the lost create = %+v, %v; want the consumer made at %d, after the confirmed message", start, err, r.confirmed+1)
+	}
+	if len(r.asked) != 2 || !r.asked[1].Created.Equal(r.replaced) || r.asked[1] != r.asked[0] {
+		t.Errorf("the restarts asked for registrations since %+v, want twice since the read of the consumer created at %s", r.asked, r.replaced)
+	}
+}
+
+func TestALostCreateLeavesAnEarlierPendingStart(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_create_lost_owed_earlier"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	r, ctx := newLostRestart(t, session, filters), testwait.Context(t)
+	r.owed = r.confirmed
+	if start, err := r.consumers.RestartAtFloor(ctx, session, filters); !errors.Is(err, ErrSessionConsumerCreating) {
+		t.Fatalf("control: the restart beside the unanswered create = %+v, %v; want ErrSessionConsumerCreating", start, err)
+	}
+	r.owed = 0
+	r.settles()
+	if start, err := r.consumers.RestartAtFloor(ctx, session, filters); err != nil || !start.Created {
+		t.Fatalf("the restart after the lost create = %+v, %v; want the consumer made", start, err)
+	}
+	requireConsumerStart(t, r.observer, session, r.confirmed, "the session asked for its confirmed message again")
+}
+
+func TestALostCreateOfARegistrationKeepsWhatAnEarlierRestartRead(t *testing.T) {
+	t.Parallel()
+	const session = "ses_return_create_lost"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	r := newLostRestart(t, session, filters)
+	r.settles()
+	r.loseCreateOf(t, session, "the session's return", func(ctx context.Context) (SessionConsumerStart, error) {
+		return r.consumers.Ensure(ctx, session, filters, r.confirmed)
+	})
+	r.settles()
+	if start, err := r.consumers.RestartAtFloor(testwait.Context(t), session, filters); err != nil || !start.Created {
+		t.Fatalf("the restart after the lost creates = %+v, %v; want the consumer made", start, err)
+	}
+	requireConsumerStart(t, r.observer, session, r.confirmed, "the session asked for its confirmed message again")
+	if len(r.asked) != 2 || r.asked[1] != r.asked[0] {
+		t.Errorf("the restarts asked for registrations since %+v, want twice since the read of the consumer created at %s", r.asked, r.replaced)
 	}
 }

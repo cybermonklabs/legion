@@ -144,17 +144,20 @@ type sessionDelivery struct {
 	// position - its resume point, or else what the stream holds for the session - rather than at
 	// the floor the restart read. Under the lock a restart that read the floor and failed after its
 	// delete or create leaves that floor pending, and the next call that finds the consumer missing,
-	// a registration's create or the relay's retry, creates it there
-	// (bus.SessionConsumers.RestartAtFloor), so in this process no restart loses the session's
-	// position. A registration's hold runs on past its consumer call, until the session's entry
-	// is written (register, deleteConsumer), so a delete of this listener's, which reads that
+	// a registration's create or the relay's retry, creates it there, or at an earlier start that the
+	// registration asks for (bus.SessionConsumers.RestartAtFloor), so in this process no restart
+	// loses the session's position. A registration's hold runs on past its consumer call, until the
+	// session's entry is written (register, deleteConsumer), so a delete of this listener's, which reads that
 	// entry from the leader of the bucket's stream, can read the bucket neither before that
 	// write nor after the entry it reads was replaced. The lock and the
 	// pending start are this listener's alone: a second
 	// listener (a rolling deploy's other task, or the one a session re-registers through) can still
 	// create the consumer in that window at the session's resume point, or at what the stream holds
 	// for the session, or run its own restart's calls between this one's, and across two tasks the
-	// delete's own read of the bucket narrows that window rather than closing it.
+	// delete's own read of the bucket narrows that window rather than closing it. A restart closes it
+	// from both sides: it creates the consumer no later than a registration made meanwhile was
+	// promised (owedSince), and that registration's repair makes a consumer that starts later again
+	// (repairRegistered).
 	locks           sessionLocks
 	deleteMu        sync.Mutex
 	deletes         inflight
@@ -264,13 +267,15 @@ func (m *sessionDelivery) clk() clock.Clock {
 // listener wrote since.
 //
 // The repair is the delete's own, down to the call (repairRegistered): the consumer's filters are
-// judged by the call that writes them (bus.SessionConsumers.Ensure sends nothing where the live
-// consumer is already what the row asks for), so this listener holds no second judgement of them
+// judged by the call that writes them (bus.SessionConsumers.EnsureNoLater sends nothing where the
+// live consumer is already what the row asks for), so this listener holds no second judgement of them
 // and reads no consumer configuration of its own. floor is what this registration's own
 // consumer call read (bus.SessionConsumerStart), the last floor anyone read of the consumer, and
-// it holds the start of a create as it does for the delete's repair; a consumer the stream holds
-// keeps its own position whatever start the call names, so what a repair of it changes is the
-// filter.
+// it holds the start of a create as it does for the delete's repair. The consumer that the record
+// names keeps its own position, so what a repair of it changes is the filter. A consumer that starts
+// later than the record's start is another call's, such as a relay's restart on another listener,
+// and is made again (bus.SessionConsumers.EnsureNoLater). Where the repair ends unconfirmed, the
+// next registration here holds the session to the same start (keepUnconfirmed).
 //
 // ctx bounds the repair: it carries the registration's deadline and not its client's cancel
 // (registerPass), so the repair ends inside the registration's budget (registrationBudgetOr), but
@@ -307,8 +312,15 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 			m.rewriteAfterCreate(ctx, d, sessionID)
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
+			m.keepUnconfirmed(sessionID, floor.seq, repair)
 			return repair
 		}
+	}
+}
+
+func (m *sessionDelivery) keepUnconfirmed(sessionID string, floor uint64, repair repairResult) {
+	if !repair.confirmed && !repair.gone {
+		m.keepStart(sessionID, keptCreate{start: floor + 1})
 	}
 }
 
@@ -351,10 +363,11 @@ const (
 )
 
 // repairRegistered makes sessionID's consumer what the bucket's newest record and interest row
-// ask for (registeredTarget): one consumer call creates it where it is gone, sets its filter
-// where the live one is not what the row builds, and sends nothing where it is already that,
-// which is every repair of a session nothing raced (bus.SessionConsumers.Ensure, whose answer
-// says which of the three it did). after names what this repair follows, for the log. It also
+// ask for (registeredTarget): one consumer call creates it where it is gone, makes it again where
+// another call's consumer starts later than the record's start, sets its filter where the live one
+// is not what the row builds, and sends nothing where it is already that, which is every repair of
+// a session nothing raced (bus.SessionConsumers.EnsureNoLater, whose answer says which of these it
+// did). after names what this repair follows, for the log. It also
 // reports whether a pass found the bucket holding no record of the session (registeredRecordGone),
 // which the landing of a create reads as a session gone since its registration (land).
 //
@@ -425,7 +438,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.afterRepairPlan != nil {
 			m.afterRepairPlan()
 		}
-		start, err := m.consumers.Ensure(ctx, sessionID, want.filter, want.start)
+		start, err := m.consumers.EnsureNoLater(ctx, sessionID, want.filter, want.start)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
 		switch {
@@ -531,13 +544,13 @@ const (
 // record's start is the sequence that registration's own answer promised the session, so nothing
 // the answer named is skipped, and the floor is what the session has acked since, so nothing it
 // has acked is offered again. The floor counts only where the record names the creation time of the
-// consumer it was read from (session.SessionEntry.ConsumerCreatedAt): a session whose record names
+// consumer it was read from (recordedOrder): a session whose record names
 // another consumer may have asked for what lies between its start and the floor again. So a floor
 // read from no consumer never counts, nor does any floor where the record names no creation time,
 // and the start is then the record's own, which offers the session again what it has acked since. A
 // record naming no start leaves the start to the consumer call, which then creates the consumer at
-// the first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
-// passes is a caller's start to that call, so a create lowers it to the floor the session's
+// the first message the stream holds for the session (bus.SessionConsumers.EnsureNoLater). The start
+// this passes is a caller's start to that call, so a create lowers it to the floor the session's
 // resume record holds plus one when that is lower and that resume record names the stream's
 // identity, and clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
@@ -577,7 +590,7 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredHeld, nil
 	}
 	start := entry.ConsumerStart
-	if !floor.created.IsZero() && floor.created.Equal(entry.ConsumerCreatedAt) {
+	if order, named := recordedOrder(entry, floor.created); named && order == 0 {
 		start = max(start, floor.seq+1)
 	}
 	filter, err := m.storedRowFilter(ctx, d.registry, sessionID, topics)
@@ -587,6 +600,19 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
 	return registeredConsumer{filter: filter, start: start, revision: revision}, registeredTargetBuilt, nil
+}
+
+// recordedOrder compares the consumer that a session's record names with the one that a call read, by
+// their creation times, since each consumer of a session has the same name: 0 is the same consumer,
+// and 1 is one that was created after it. named is false where one of the two times is not known.
+// After a delete, the position that the call read counts only for the same consumer
+// (registeredTarget), and the record's own start can lower that position only for a later one
+// (owedSince).
+func recordedOrder(entry session.SessionEntry, read time.Time) (order int, named bool) {
+	if entry.ConsumerCreatedAt.IsZero() || read.IsZero() {
+		return 0, false
+	}
+	return entry.ConsumerCreatedAt.Compare(read), true
 }
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
@@ -715,7 +741,10 @@ func versionPart(version string, i int) (int, bool) {
 // stream's first sequence is answered gap: true too (bus.SessionConsumerStart.Gap): what it would
 // have delivered from that start has aged out of the stream or been discarded. A consumer the call
 // found keeps its own position, and its answer reads a gap only for a resume point of another
-// stream or one past the stream's end.
+// stream or one past the stream's end. The exception is a consumer that starts later than the
+// session is owed (owedBefore): a relay's restart can make one after the session's stop, so where
+// the bucket holds no registration of the session, or a failed create left it an answered start,
+// the consumer is made again at the start that the session is owed.
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -762,10 +791,11 @@ func versionPart(version string, i int) (int, bool) {
 // (bus.SessionConsumers.Prepare), the create is sent on a goroutine of its own, and a create
 // still in flight after the grace is answered with that start and its gap, and lands on its own
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
-// answers with that same start, and the gap that start and its own resume point give (resumeGap),
-// so no second create is sent. The next registration recovers a failed create at the answered
-// start, adopting a consumer that appeared meanwhile or creating it (keptCreate). d is the
-// listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
+// answers with that same start, or with the earlier one that it asks for (startInFlight), and the
+// gap that start and its own resume point give (resumeGap), so no second create is sent. A create
+// that brought no answer is told the same way (startingAnswer). The next registration recovers a
+// failed create at the answered start, adopting a consumer that appeared meanwhile or creating it
+// (keptCreate). d is the listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
 //
 // Whether a start or a resume point below the stream's first sequence is a gap is for
@@ -846,12 +876,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
-	if creating := m.inFlight(body.SessionID); creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
+	if start, creating := m.startInFlight(body.SessionID, startSeq); creating {
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
-		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
+		return m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, true, toldResume), nil, unlock
 	}
 	filter := sessionConsumerFilter(body.SessionID, topics)
 	kept := m.keptStart(body.SessionID)
@@ -863,6 +893,8 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
 		if start, underWay := m.consumers.StartUnderWay(body.SessionID); underWay {
+			start = startNoLater(startNoLater(start, startSeq), kept.start)
+			m.keepStart(body.SessionID, keptCreate{start: start.StartSeq, cause: kept.cause})
 			gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 			if err != nil {
 				return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
@@ -873,10 +905,21 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
-	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+	prepare := func() (err error) {
+		if start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped); err != nil || create != nil || start.Created {
+			return err
+		}
+		owed, err := m.owedBefore(ctx, d, body.SessionID, start.StartSeq, startSeq, kept.start)
+		if err == nil && owed > 0 {
+			start, err = m.consumers.EnsureNoLater(ctx, body.SessionID, filter, owed)
+		}
+		mayHaveWritten = mayHaveWritten || err != nil
+		return err
+	}
+	if err := m.retryLeaderless(ctx, body.SessionID, func() error {
+		err := prepare()
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			err = prepare()
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
@@ -885,19 +928,18 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
-	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
+	answered := start
+	if create == nil {
+		m.granted()
+		m.consumerCounts.registered(body.SessionID, start.Created)
+	} else if start, creating := m.startInFlight(body.SessionID, startSeq); creating {
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(start))
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
 			return sessionDeliveryOutcome{}, refusal, unlock
 		}
-		return m.consumerAnswer(body.SessionID, streamID, epoch, creating.start, gap, true, toldResume), nil, unlock
-	}
-	answered := start
-	if create == nil {
-		m.granted()
-		m.consumerCounts.registered(body.SessionID, start.Created)
+		return m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, true, toldResume), nil, unlock
 	} else {
 		answered = create.Start
 	}
@@ -913,7 +955,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
-		if kept.start > 0 {
+		if kept.cause != "" {
 			outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 		}
 		return outcome, nil, unlock
@@ -925,10 +967,28 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
-	if kept.start > 0 {
+	if kept.cause != "" {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 	}
 	return outcome, nil, unlock
+}
+
+func (m *sessionDelivery) owedBefore(ctx context.Context, d *listenerDeps, sessionID string, found, asked, kept uint64) (uint64, error) {
+	owed := cmp.Or(min(asked, kept), asked, kept)
+	if owed == 0 || found <= owed {
+		return 0, nil
+	}
+	if kept > 0 && found > kept {
+		return owed, nil
+	}
+	if d == nil {
+		return 0, nil
+	}
+	entry, err := d.sessions.RefreshFromLeader(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) || err == nil && entry.Delivery != session.DeliveryConsumer {
+		return owed, nil
+	}
+	return 0, err
 }
 
 func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resume *listenerwire.SubscribeResume, toldResume *session.ToldResumePoint, streamID string, lastSeq uint64, start bus.SessionConsumerStart) (bool, error) {
@@ -989,11 +1049,11 @@ type consumerCreate struct {
 	detached    bool
 }
 
-// keptCreate is the start a create of a session's consumer was fixed at, and its registration
-// answered, when that create failed after the answer (land) or was cut off before it (sendCreate),
-// and the failure. The session's next registration uses that start for recovery
-// (bus.SessionConsumers.Prepare's kept), so the session is never started later than it was told, and
-// its answer warns of the failure.
+// keptCreate is the start that a registration answered and could not confirm: its create failed
+// after the answer (land) or was cut off before it (sendCreate), and cause is the failure, or its
+// repair ended unconfirmed (keepUnconfirmed), and cause is empty. The session's next registration
+// starts the consumer no later than that (bus.SessionConsumers.Prepare's kept, owedBefore), and its
+// answer warns of a failed create.
 type keptCreate struct {
 	start uint64
 	cause string
@@ -1013,6 +1073,30 @@ func (m *sessionDelivery) inFlight(sessionID string) *consumerCreate {
 	m.createsMu.Lock()
 	defer m.createsMu.Unlock()
 	return m.creates[sessionID]
+}
+
+// startInFlight is the start that sessionID is told while its create is in flight. A registration that
+// asks for an earlier start, asked, is promised that one: the create's landing reads it from the
+// session's record and makes the consumer again there (land), and a create that fails keeps it.
+func (m *sessionDelivery) startInFlight(sessionID string, asked uint64) (start bus.SessionConsumerStart, creating bool) {
+	if m == nil {
+		return bus.SessionConsumerStart{}, false
+	}
+	m.createsMu.Lock()
+	defer m.createsMu.Unlock()
+	create := m.creates[sessionID]
+	if create == nil {
+		return bus.SessionConsumerStart{}, false
+	}
+	create.start = startNoLater(create.start, asked)
+	return create.start, true
+}
+
+func startNoLater(start bus.SessionConsumerStart, asked uint64) bus.SessionConsumerStart {
+	if asked > 0 && asked < start.StartSeq {
+		start.StartSeq, start.AckFloor, start.Gap = asked, asked-1, asked < start.FirstSeq
+	}
+	return start
 }
 
 func (m *sessionDelivery) consumerCreating(sessionID string) bool {
@@ -1080,7 +1164,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 	m.createsMu.Unlock()
 	switch {
 	case detached:
-		return m.consumerAnswer(sessionID, streamID, epoch, creating.start, gap, true, toldResume), nil
+		return m.consumerAnswer(sessionID, streamID, epoch, create.Start, gap, true, toldResume), nil
 	case creating.err != nil:
 		if start, underWay := m.consumers.StartUnderWay(sessionID); underWay {
 			m.keepStart(sessionID, keptCreate{start: start.StartSeq, cause: creating.err.Error()})
@@ -1105,7 +1189,9 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 // of the consumer within the end of the bound kept for it (consumerCreateInfoShare): a consumer
 // the stream holds is a create that landed, which reports the consumer created (Created) unless
 // another call made it: the server answered ErrConsumerExists, or the consumer starts at another
-// start than the create's. It then records how the create ended and closes done; where the
+// start than the create's. Such a consumer's earlier start becomes the registration's. A later one
+// does not: the registration keeps its own start and names no consumer, so that the repair after it
+// makes the consumer again there. It then records how the create ended and closes done; where the
 // registration answered before that (detached), it takes the create out of flight, keeping the
 // start of one that failed for the session's next registration (keptCreate) in the same step, so a
 // registration finds either the create in flight or its kept start, and lands it.
@@ -1131,8 +1217,12 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			if start := info.Config.OptStartSeq; start != create.Start.StartSeq {
 				m.logger.Warn("session consumer created by another call first, at a start of its own",
 					slog.String("session_id", sessionID), slog.Uint64("fixed_start", create.Start.StartSeq), slog.Uint64("consumer_start", start))
-				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
+				if start > create.Start.StartSeq {
+					landed.CreatedAt = time.Time{}
+				} else {
+					landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
+				}
 			}
 			landed.Created = created
 		}
@@ -1174,13 +1264,15 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)
+	floor := repairFloor{seq: creating.landed.AckFloor, created: creating.landed.CreatedAt}
 	for {
-		repair := m.repairRegistered(locked, d, sessionID, repairFloor{seq: creating.landed.AckFloor, created: creating.landed.CreatedAt}, repairAfterCreate)
+		repair := m.repairRegistered(locked, d, sessionID, floor, repairAfterCreate)
 		if repair.gone {
 			unlock()
 			return
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
+			m.keepUnconfirmed(sessionID, min(floor.seq, creating.start.AckFloor), repair)
 			break
 		}
 	}

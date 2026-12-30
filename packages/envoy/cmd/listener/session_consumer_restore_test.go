@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -447,6 +449,40 @@ func TestAnAckFloorCountsOnlyForTheConsumerThatTheSessionsRecordNames(t *testing
 	}
 }
 
+func TestARestartCountsTheStartOfARecordOnlyWhereItCameAfterTheRestartsRead(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	const sessionID, recordStart = "ses_owed_since_the_read", uint64(3)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	created := rig.entry(t, sessionID).ConsumerCreatedAt
+	if created.IsZero() {
+		t.Fatalf("the record of %s names no consumer", sessionID)
+	}
+	for _, row := range []struct {
+		name         string
+		recorded     time.Time
+		writtenAfter time.Duration
+		want         uint64
+	}{
+		{"a record that names a consumer created a nanosecond later", created.Add(time.Nanosecond), -time.Hour, recordStart},
+		{"a record that names the consumer that was read", created, time.Hour, 0},
+		{"a record that names a consumer created a nanosecond earlier", created.Add(-time.Nanosecond), time.Hour, 0},
+		{"a record that names no consumer, written after the read", time.Time{}, time.Millisecond, recordStart},
+		{"a record that names no consumer, written before the read", time.Time{}, -time.Millisecond, 0},
+	} {
+		entry := rig.entry(t, sessionID)
+		entry.ConsumerStart, entry.ConsumerCreatedAt = recordStart, row.recorded
+		if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+			t.Fatalf("%s: write the record: %v", row.name, err)
+		}
+		written := time.UnixMilli(rig.entry(t, sessionID).UpdatedAt)
+		owed, err := rig.relays.owedSince(testwait.Context(t), sessionID, bus.ConsumerRead{Created: created, At: written.Add(-row.writtenAfter)})
+		if err != nil || owed != row.want {
+			t.Errorf("%s: the restart owes the session the start %d, %v; want %d", row.name, owed, err, row.want)
+		}
+	}
+}
+
 func (rig *sessionConsumerRig) settle(t *testing.T, sessionID string, count int) {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -562,4 +598,182 @@ func awaitCachedTopics(t *testing.T, registry *store.Registry, sessionID string,
 		}
 		return true
 	})
+}
+
+type sessionUnderARestart struct {
+	id          string
+	restarting  *relayRig
+	other       *sessionConsumerRig
+	asked, held uint64
+}
+
+func newSessionUnderARestart(t *testing.T, sessionID string) sessionUnderARestart {
+	t.Helper()
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	restarting := newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)
+	restarting.relays.clock = clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
+	other := newSessionConsumerRigWithConnectionsAt(t, client, url, url, nil, nil, time.Now)
+
+	agent := contracts.LegacyAgentSubject(sessionID)
+	restarting.store(t, contracts.LegacyAgentSubject(sessionID+"_bystander"))
+	restarting.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	confirmed := restarting.store(t, agent)
+	restarting.settle(t, sessionID, 1)
+	held := restarting.store(t, agent)
+	pullAsAnEndedListener(t, restarting, sessionID, held)
+	leavePullRequest(t, restarting, sessionID)
+	awaitAckState(t, restarting.consumers, sessionID, 1, confirmed)
+	s := sessionUnderARestart{id: sessionID, restarting: restarting, other: other, asked: confirmed, held: held}
+	s.awaitStored(t)
+	return s
+}
+
+func (s sessionUnderARestart) awaitStored(t *testing.T) {
+	t.Helper()
+	awaitSessionConsumerStored(t, s.other.harness.client.Conn, s.id)
+}
+
+func (s sessionUnderARestart) restart(ctx context.Context) {
+	if _, pull, _ := s.restarting.relays.restart(ctx, &relayRun{sessionID: s.id, resume: make(chan uint64, 1)}); pull != nil {
+		pull.Stop()
+	}
+}
+
+func (s sessionUnderARestart) returnsAt(t *testing.T, start uint64) string {
+	t.Helper()
+	return consumerResumeRegistration(s.id, "epoch-2", s.other.streamID(t), start-1)
+}
+
+func (s sessionUnderARestart) requireRestartedLater(t *testing.T) {
+	t.Helper()
+	if start := s.other.startSeq(t, s.id); start != s.held {
+		t.Fatalf("control: the restart made the consumer of %s at %d, want %d, the message that awaits an ack", s.id, start, s.held)
+	}
+	s.awaitStored(t)
+}
+
+func (s sessionUnderARestart) requireAsked(t *testing.T) {
+	t.Helper()
+	if start := s.other.startSeq(t, s.id); start != s.asked {
+		t.Fatalf("the consumer of %s starts at %d, want %d, the start that the session asked for when it returned", s.id, start, s.asked)
+	}
+	s.other.awaitHeld(t, s.id, 2)
+}
+
+func TestARestartWhoseDeleteTakesAReturnedSessionsConsumerMakesItAtTheStartAsked(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		unnamed         bool
+	}{
+		{name: "the session's record names the consumer that the delete takes", sessionID: "ses_returned_under_a_delete"},
+		{name: "the session's record names no consumer yet", sessionID: "ses_returned_unnamed", unnamed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSessionUnderARestart(t, row.sessionID)
+			ctx := testwait.Context(t)
+			returned := false
+			s.restarting.deps.consumers.consumers.SetDeleteSendFault(func(string) error {
+				if returned {
+					return nil
+				}
+				returned = true
+				s.other.deregister(t, s.id, "")
+				s.other.subscribe(t, s.returnsAt(t, s.asked))
+				if row.unnamed {
+					entry, err := s.other.harness.sessions.RefreshFromLeader(ctx, s.id)
+					if err != nil {
+						t.Fatalf("read the record of %s: %v", s.id, err)
+					}
+					entry.ConsumerCreatedAt = time.Time{}
+					if err := s.other.harness.sessions.Put(s.id, entry); err != nil {
+						t.Fatalf("write the record of %s without its consumer: %v", s.id, err)
+					}
+				}
+				s.awaitStored(t)
+				return nil
+			})
+			s.restart(ctx)
+			if !returned {
+				t.Fatalf("control: the restart of %s sent no delete", s.id)
+			}
+			s.requireAsked(t)
+		})
+	}
+}
+
+func TestASessionThatReturnsAfterARestartMadeItsConsumerStartsWhereItAsks(t *testing.T) {
+	t.Parallel()
+	s := newSessionUnderARestart(t, "ses_returned_after_a_create")
+	stopped := false
+	s.restarting.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		if !stopped {
+			stopped = true
+			s.other.deregister(t, s.id, "")
+		}
+		return nil
+	})
+	s.restart(testwait.Context(t))
+	if !stopped {
+		t.Fatalf("control: the restart of %s sent no delete", s.id)
+	}
+	s.requireRestartedLater(t)
+	s.other.subscribe(t, s.returnsAt(t, s.asked))
+	s.requireAsked(t)
+}
+
+func TestASessionWhoseCreateMeetsTheConsumerOfARestartStartsWhereItAsks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sessionID string
+		unconfirmed     bool
+	}{
+		{name: "its registration confirms the consumer", sessionID: "ses_returned_beside_a_create"},
+		{name: "its registration cannot confirm the consumer, and its next one asks for a later start", sessionID: "ses_returned_unconfirmed", unconfirmed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSessionUnderARestart(t, row.sessionID)
+			ctx := testwait.Context(t)
+			remade := holdCreates(t, s.restarting.sessionConsumerRig, s.id, nil)
+			restarted := make(chan struct{})
+			go func() {
+				defer close(restarted)
+				s.restart(ctx)
+			}()
+			testwait.Receive(t, "the restart to send its create", remade.entered)
+			s.other.deregister(t, s.id, "")
+			returning := holdCreates(t, s.other, s.id, nil)
+			answered := postAsync(s.other, "/v1/interests/subscribe", s.returnsAt(t, s.asked))
+			testwait.Receive(t, "the returning session's registration to send its create", returning.entered)
+			remade.let()
+			testwait.Receive(t, "the restart to end", restarted)
+			s.requireRestartedLater(t)
+
+			delivery := s.other.deps.consumers
+			if row.unconfirmed {
+				delivery.beforeRepairPlan = func() {
+					delivery.consumers.SetInfoFault(func(string) error { return errors.New("the consumer read faulted") })
+				}
+			}
+			returning.let()
+			if status := testwait.Receive(t, "the returning session's registration to answer", answered); status != http.StatusOK {
+				t.Fatalf("the returning session's registration answered %d, want 200", status)
+			}
+			if row.unconfirmed {
+				delivery.beforeRepairPlan = nil
+				delivery.consumers.SetInfoFault(nil)
+				next := s.other.subscribe(t, s.returnsAt(t, s.held))
+				if slices.ContainsFunc(next.Warnings, func(warning string) bool { return strings.Contains(warning, "consumer create for") }) {
+					t.Errorf("the next registration of %s warns %q, and no create failed", s.id, next.Warnings)
+				}
+			}
+			if start := s.other.entry(t, s.id).ConsumerStart; start != s.asked {
+				t.Errorf("the record of %s names the start %d, want %d", s.id, start, s.asked)
+			}
+			s.requireAsked(t)
+		})
+	}
 }

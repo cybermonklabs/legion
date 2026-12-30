@@ -2747,6 +2747,69 @@ func TestAReadThatFindsTheConsumerSettlesItsUnansweredCreate(t *testing.T) {
 	}
 }
 
+func TestALaterConsumerOfAnotherCallStandsUntilAnUnansweredCreateSettles(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		call          func(ctx context.Context, c *unansweredCreate, told uint64) (SessionConsumerStart, error)
+	}{
+		{"a registration's repair", "ses_create_beside_a_later_one_repaired", func(ctx context.Context, c *unansweredCreate, told uint64) (SessionConsumerStart, error) {
+			return c.consumers.EnsureNoLater(ctx, c.session, c.subjects, told)
+		}},
+		{"a relay's restart", "ses_create_beside_a_later_one_restarted", func(ctx context.Context, c *unansweredCreate, _ uint64) (SessionConsumerStart, error) {
+			return c.consumers.RestartAtFloor(ctx, c.session, c.subjects)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, ctx := newUnansweredCreate(t, row.session), testwait.Context(t)
+			told, _ := c.consumers.StartUnderWay(c.session)
+			c.consumers.SetOwed(func(context.Context, string, ConsumerRead) (uint64, error) { return told.StartSeq, nil })
+			publishStored(t, c.observer.client, c.subjects[0], "from the start that the session was told")
+			later := publishStored(t, c.observer.client, c.subjects[0], "from the other call's start")
+			standing, err := c.observer.Ensure(ctx, c.session, c.subjects, later)
+			if err != nil || standing.StartSeq != later || later <= told.StartSeq {
+				t.Fatalf("control: the other call's consumer = %+v, %v; want one at %d, past the told start %d", standing, err, later, told.StartSeq)
+			}
+			waitForStoredState(t, c.observer.client, c.session)
+
+			if start, err := row.call(ctx, c, told.StartSeq); !errors.Is(err, ErrSessionConsumerCreating) || !c.consumers.CreateUnderWay(c.session) {
+				t.Errorf("%s beside the unanswered create = %+v, %v, under way %t; want ErrSessionConsumerCreating and the create under way", row.name, start, err, c.consumers.CreateUnderWay(c.session))
+			}
+			info, err := c.observer.Info(ctx, c.session)
+			if err != nil || !info.Created.Equal(standing.CreatedAt) {
+				t.Fatalf("the other call's consumer reads %+v, %v while the create can still be made; want it untouched", info, err)
+			}
+			if start, kept, err := c.consumers.KeepListed(ctx, c.session, c.subjects, info); err != nil || kept {
+				t.Errorf("KeepListed beside the unanswered create = %+v, %t, %v; want the consumer left to a restart", start, kept, err)
+			}
+
+			c.fake.Set(c.sent.Add(unansweredCreateSettles))
+			if start, err := row.call(ctx, c, told.StartSeq); err != nil || !start.Created {
+				t.Fatalf("%s once the create can no longer be made = %+v, %v; want the consumer made again", row.name, start, err)
+			}
+			requireConsumerStart(t, c.observer, c.session, told.StartSeq, "the start that the session was told")
+		})
+	}
+}
+
+func TestALostCreateAsksOnlyForARegistrationThatCameAfterIt(t *testing.T) {
+	t.Parallel()
+	c := newUnansweredCreate(t, "ses_create_lost_asks")
+	var asked []ConsumerRead
+	c.consumers.SetOwed(func(_ context.Context, _ string, read ConsumerRead) (uint64, error) {
+		asked = append(asked, read)
+		return 0, nil
+	})
+	c.fake.Set(c.sent.Add(unansweredCreateSettles))
+	if start, err := c.consumers.RestartAtFloor(testwait.Context(t), c.session, c.subjects); err != nil || !start.Created {
+		t.Fatalf("the restart after the lost create = %+v, %v; want the consumer made", start, err)
+	}
+	if len(asked) != 1 || !asked[0].Created.Equal(c.sent) || !asked[0].At.Equal(c.sent) {
+		t.Errorf("the restart asked for registrations since %+v, want once, since %s, when the lost create was sent", asked, c.sent)
+	}
+}
+
 type unansweredRead struct {
 	name   string
 	owner  *Client
