@@ -42,6 +42,7 @@ type IDRoute struct {
 	NoNotFound      bool
 	BlockNotFound   apicode.Code
 	Reason          string
+	Opaque          bool
 }
 
 func Resolves(route IDRoute) bool { return route.Kind != "" || route.Blocks }
@@ -74,7 +75,7 @@ func (rule ScopeRule) String() string {
 type RouteDecl struct {
 	Method      string
 	Pattern     string
-	Sight       sightClass
+	Sight       SightClassForAPI
 	OwnerRules  []store.OwnerRule
 	Description string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
@@ -222,7 +223,7 @@ func ThreadPageDescription(entries, filters string) string {
 		contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, entries, filters)
 }
 
-type registeredDecl struct {
+type RegisteredDecl struct {
 	Decl RouteDecl `json:"-" dispatch:"private"`
 	Ref  RouteRef  `json:"-" dispatch:"private"`
 }
@@ -232,14 +233,14 @@ type RegisteredRow struct {
 	Ref RouteRef `json:"-" dispatch:"private"`
 }
 
-func (pair RouteRegistries) SortedDeclarations() []registeredDecl {
-	var declared []registeredDecl
+func (pair RouteRegistries) SortedDeclarations() []RegisteredDecl {
+	var declared []RegisteredDecl
 	for _, registry := range []*routeRegistry{pair.Api, pair.V1Legacy} {
 		for index, decl := range registry.declarations() {
-			declared = append(declared, registeredDecl{Decl: decl, Ref: RouteRef{Module: registry.Module, Index: index}})
+			declared = append(declared, RegisteredDecl{Decl: decl, Ref: RouteRef{Module: registry.Module, Index: index}})
 		}
 	}
-	slices.SortFunc(declared, func(left, right registeredDecl) int { return byPatternThenMethod(left.Decl, right.Decl) })
+	slices.SortFunc(declared, func(left, right RegisteredDecl) int { return byPatternThenMethod(left.Decl, right.Decl) })
 	return declared
 }
 

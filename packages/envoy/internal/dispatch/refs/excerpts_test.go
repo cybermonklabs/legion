@@ -469,7 +469,7 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		held[3]: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	}
 
-	moved, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
+	moved, _, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
 	if err != nil {
 		t.Fatalf("work out what version 2 moves: %v", err)
 	}
