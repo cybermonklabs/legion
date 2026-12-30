@@ -3,12 +3,12 @@
 # must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -159,7 +159,7 @@
- 	}
- 	var id *string
+@@ -163,7 +163,7 @@
  	reading := s.Access.Reading()
--	if err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, projects, l.Identity, lasts+reserve, requested, l.Member,
-+	if err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, projects, l.Identity, lasts, requested, l.Member,
- 		judged, reading.Known()).Scan(append([]any{&id}, reading.Into()...)...); err != nil {
- 		return "", fmt.Errorf("sessionlist: hold the session's list: %w", err)
+ 	write := logindb.Write{
+ 		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+-		Args: []any{session, logindb.NewID(), l.Access, projects, l.Identity, lasts + reserve, requested, l.Member, judged, reading.Known()},
++		Args: []any{session, logindb.NewID(), l.Access, projects, l.Identity, lasts, requested, l.Member, judged, reading.Known()},
+ 		Read: logindb.Row(append([]any{&id}, reading.Into()...)...),
  	}
+ 	if err := write.Send(ctx, s.Pool, s.Writes); err != nil {

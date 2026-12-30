@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  After a restart of the hub, a session on the mail path `native` no longer waits for a database commit of
+  its own. The auth service writes the paths and the lists of projects of all sign-ins that wait at the same
+  moment in one transaction, so a wave of sign-ins on `native` ends about as soon as one on `legacy`. A
+  sign-in that comes alone goes out at once, and none is answered before its rows are stored. A statement
+  that the database refuses keeps out its own session alone. A sign-in waits for its commit as long as its
+  1.5 s allow, not only for 0.2 s, also on `legacy`, so a disk that stands still for half a second refuses
+  no sign-in that comes alone. While it waits it takes none of the 64 places for decisions, so
+  services and sessions that write nothing get in beside it. The regular deletion of old paths and lists
+  leaves a row that a sign-in has locked to its next round, and no longer takes many seconds for 1,000 rows
+  where PostgreSQL has kept a plan from the time when the table was small.
+time: 2026-12-30T18:10:00Z
+custom:
+    Issue: INFRA-9351
