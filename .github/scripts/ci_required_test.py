@@ -350,12 +350,31 @@ class RequiredTest(RequiredFixture):
         self.write('bazel/sh/BUILD.bazel')
         self.write('scripts/e2e/lib/BUILD.bazel')
         self.write('bazel/sh/deadline.sh')
+        self.write('bazel/go/BUILD.bazel')
+        self.write('bazel/go/services.bzl')
+        self.write('bazel/nats/BUILD.bazel')
+        self.write('bazel/patches/BUILD.bazel')
+        self.write('bazel/postgres/BUILD.bazel')
+        self.write('packages/envoy/scripts/BUILD')
+        self.write('packages/envoy/scripts/child/BUILD')
         base = self.commit()
         with contextlib.chdir(self.root):
+            guard = {'//scripts:broker_role_inputs_test'}
             for path, tests in (
                 ('bazel/sh/deadline.sh', {'//scripts:dispatch_broker_role_test'}),
-                ('scripts/e2e/lib/BUILD.bazel', {'//scripts:broker_role_inputs_test'}),
-                ('bazel/sh/timed_service.bzl', {'//scripts:broker_role_inputs_test'}),
+                ('scripts/e2e/lib/BUILD.bazel', guard),
+                ('bazel/sh/timed_service.bzl', guard),
+                ('bazel/go/services.bzl', guard),
+                ('bazel/nats/BUILD.bazel', guard),
+                ('bazel/postgres/BUILD.bazel', guard),
+                ('BUILD.bazel', guard),
+                ('bazel/go/BUILD.bazel', guard),
+                ('bazel/patches/service.patch', guard),
+                ('packages/envoy/scripts/BUILD', guard),
+                ('packages/envoy/scripts/lib/service.bzl', guard),
+                ('packages/envoy/scripts/child/BUILD', set()),
+                ('packages/envoy/scripts/child/service.bzl', set()),
+                ('pkg/BUILD.bazel', set()),
                 ('scripts/e2e/lib/unrelated.sh', set()),
             ):
                 self.write(path, 'changed')

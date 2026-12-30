@@ -15,10 +15,12 @@ def _broker_runfiles_impl(ctx):
         for links in (runfiles.symlinks, runfiles.root_symlinks):
             linked.extend([link.target_file for link in links.to_list()])
     files = depset(direct = linked, transitive = [runfiles.files for runfiles in providers])
-    paths = [file.short_path for file in files.to_list() if not file.short_path.startswith("../")]
+    workspace = [file for file in files.to_list() if not file.short_path.startswith("../")]
     manifest = ctx.actions.declare_file(ctx.label.name + ".json")
-    ctx.actions.write(manifest, json.encode(sorted(paths)))
-    return [DefaultInfo(files = depset([manifest]))]
+    packages = ctx.actions.declare_file(ctx.label.name + ".packages.json")
+    ctx.actions.write(manifest, json.encode(sorted([file.short_path for file in workspace])))
+    ctx.actions.write(packages, json.encode(sorted({file.owner.package: True for file in workspace})))
+    return [DefaultInfo(files = depset([manifest, packages]))]
 
 broker_runfiles = rule(
     implementation = _broker_runfiles_impl,

@@ -5,6 +5,14 @@ import unittest
 
 
 class BrokerInputsTest(unittest.TestCase):
+    def test_guard_covers_runfile_owners_and_rule_packages(self):
+        directory = Path(__file__).absolute().parent
+        owners = json.loads((directory / 'broker_role_runfiles.packages.json').read_bytes())
+        rules = {'', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh',
+                 'bazel/tools', 'plugins/pi-dispatch'}
+        selector = runpy.run_path(str(directory.parent / '.github/scripts/ci-required.py'))
+        self.assertEqual([], sorted((set(owners) | rules) - selector['BROKER_DECLARATION_PACKAGES']))
+
     def test_manifest_names_backing_files_for_both_kinds_of_link_in_both_providers(self):
         manifest = Path(__file__).absolute().with_name('broker_link_runfiles.json')
         self.assertEqual([

@@ -45,6 +45,14 @@ GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/sr
 DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
 DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
 
+BROKER_DECLARATION_PACKAGES = {
+    '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
+    'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
+    'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
+    'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
+}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
@@ -143,11 +151,10 @@ def changed_inputs(base, head):
             continue
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
-        if path in ('scripts/e2e/lib/BUILD', 'scripts/e2e/lib/BUILD.bazel', 'bazel/sh/timed_service.bzl'):
-            script_tests.add('broker_role_inputs_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -162,6 +169,8 @@ def changed_inputs(base, head):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
+            if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
+                script_tests.add('broker_role_inputs_test')
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
