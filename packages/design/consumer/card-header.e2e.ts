@@ -172,8 +172,9 @@ const LIMITS: readonly {
     },
   },
   {
-    rule: "Pin stands in the head, and in More below",
-    rem: 28,
+    rule: "Pin stands in a Conversation page head, and in More below",
+    rem: 37,
+    surface: "&host=conversation",
     drawn: async (page, card, full) => {
       const inHead = place(card, "actions").getByRole("button", { name: "Pin" });
       await (full ? expect(inHead).toBeVisible() : expect(inHead).toHaveCount(0));
@@ -281,6 +282,10 @@ for (const [head, query, share] of NARROWEST_HEADS) {
       .soft(right, `the parts stay inside the head: ${widths}`)
       .toBeLessThanOrEqual(line.right - drawn.padding + 0.5);
     const issue = drawn.parts.find((part) => part.name === "issue");
+    test.info().annotations.push({
+      type: "widths",
+      description: `${head}: issue ${issue?.width ?? 0} of ${width * share}: ${widths}`,
+    });
     expect
       .soft(
         issue?.width ?? 0,
@@ -329,7 +334,6 @@ test("on a phone the mark and the issue have a line of their own, the kind at it
   await expect(actions.getByRole("button", { name: "Assign to me" })).toHaveCount(0);
   await expect(actions.getByRole("button", { name: "Pin" })).toHaveCount(0);
   await expect(await inMore(page, card, "Assign to me")).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeVisible();
 });
 
 test("an ordinary phone card keeps eight pixels of padding above and below its two lines", async ({
@@ -647,7 +651,7 @@ test.describe("coarse pointer", () => {
   });
 
   for (const [width, least] of [
-    [1024, 7],
+    [1024, 6],
     [390, 6],
   ] as const) {
     test(`at ${width} px a finger presses each control of the head over 44 by 44 px, clear of the others`, async ({

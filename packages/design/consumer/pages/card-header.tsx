@@ -56,6 +56,7 @@ export function Page() {
   const head = params.get("head");
   const settled = head === "settled" || head === "restore";
   const pane = params.get("host") === "pane" || head === "restore";
+  const conversation = params.get("host") === "conversation";
   const word = states[current];
   const urgency = {
     level: inherited && priority === null ? (0 as const) : priority,
@@ -189,15 +190,19 @@ export function Page() {
               label: head === "restore" ? "Move to Inbox" : "Dismiss",
               onPress: () => setResult(head === "restore" ? "Moved to Inbox" : "Dismissed"),
             },
-            pin: {
-              kind: "button",
-              label: pinned ? "Unpin" : "Pin",
-              pressed: pinned,
-              onPress: () => {
-                setPinned((value) => !value);
-                setResult(pinned ? "Unpinned" : "Pinned");
-              },
-            },
+            ...(conversation
+              ? {
+                  pin: {
+                    kind: "button" as const,
+                    label: pinned ? "Unpin" : "Pin",
+                    pressed: pinned,
+                    onPress: () => {
+                      setPinned((value) => !value);
+                      setResult(pinned ? "Unpinned" : "Pinned");
+                    },
+                  },
+                }
+              : {}),
             more: {
               kind: "menu",
               label: "More",

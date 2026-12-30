@@ -326,8 +326,8 @@ const GIVES_WAY = {
     inMenu: "md:@min-card-head-assign/cardhead:hidden",
   },
   pin: {
-    inHead: "md:not-empty:@min-card-head-pin/cardhead:flex",
-    inMenu: "md:@min-card-head-pin/cardhead:hidden",
+    inHead: "md:not-empty:@min-[28rem]/cardhead:flex",
+    inMenu: "md:@min-[28rem]/cardhead:hidden",
   },
 } as const;
 

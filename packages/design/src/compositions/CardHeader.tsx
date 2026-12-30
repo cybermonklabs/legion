@@ -357,7 +357,7 @@ function HeadButton({
 
 const GIVES_WAY = {
   assign: "md:@min-card-head-assign/cardhead:flex",
-  pin: "md:@min-card-head-pin/cardhead:flex",
+  pin: "md:@min-card-head-tight/cardhead:flex",
 } as const;
 
 type GivenWay = keyof typeof GIVES_WAY;
