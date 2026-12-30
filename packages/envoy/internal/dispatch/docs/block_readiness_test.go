@@ -215,35 +215,6 @@ func TestBlockReadinessAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) 
 	}
 }
 
-// The projection reads a cold document as the text read does and leaves nothing behind: no room,
-// no preload for a socket's load, no socket admission. A writable answer grants nothing, so a
-// socket opened after the fleet changes is decided afresh.
-func TestBlockReadinessCreatesNoRoomPreloadOrGrant(t *testing.T) {
-	t.Parallel()
-	writer, artifactID := seedIndexedShipAsk(t, "ship")
-	service := newTestServiceOn(t, writer.store)
-	requireAdmission(t, currentReadiness(t, service, artifactID, "ship"), "writable", "", "")
-	if rooms := service.srv.Rooms(); len(rooms) != 0 {
-		t.Fatalf("readiness opened rooms %v", rooms)
-	}
-	service.preloads.Range(func(room, _ any) bool {
-		t.Errorf("readiness offered a preload for %v", room)
-		return true
-	})
-	service.schemaAdmissions.mu.Lock()
-	admissions := len(service.schemaAdmissions.sockets)
-	service.schemaAdmissions.mu.Unlock()
-	if admissions != 0 {
-		t.Fatalf("readiness recorded %d socket admissions", admissions)
-	}
-	fleetProcess(t, service, 0, 0, 0)
-	server := newTestServer(t, service)
-	query := page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
-	if socket, authenticated := admission(t, server.URL, artifactID, query, query.Get("schema_version")); socket || authenticated {
-		t.Fatalf("a later socket took the earlier readiness as a grant: socket=%t token=%t", socket, authenticated)
-	}
-}
-
 // The projection reads a cold document as the text read does: the first read of a stored state
 // folds its history once into the read cache and loads it no other way, and a press after it
 // decodes nothing, where a socket's admission loads the history every time it opens.

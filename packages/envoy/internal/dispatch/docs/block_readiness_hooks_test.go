@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// These readiness tests open a socket through newAdmissionServer, which stages a block in pmdoc's
-// schema manifest through a test hook, so they build under testhooks with it.
+// These readiness tests open a socket through newAdmissionServer or admission, which build under
+// testhooks (newAdmissionServer stages a block in pmdoc's schema manifest through a test hook), so
+// they build under testhooks with them.
 
 // Comparing before retirement keeps the socket itself as the oracle for otherwise, without
 // changing its refusal of a retired document.
@@ -83,5 +84,34 @@ func TestBlockReadinessDoesNotOfferWritesToReadOnlyPerson(t *testing.T) {
 		if string(got.Admission.State) != want {
 			t.Fatalf("read-only caller %t: readiness = %q, want %q", caller.ReadOnly, got.Admission.State, want)
 		}
+	}
+}
+
+// The projection reads a cold document as the text read does and leaves nothing behind: no room,
+// no preload for a socket's load, no socket admission. A writable answer grants nothing, so a
+// socket opened after the fleet changes is decided afresh.
+func TestBlockReadinessCreatesNoRoomPreloadOrGrant(t *testing.T) {
+	t.Parallel()
+	writer, artifactID := seedIndexedShipAsk(t, "ship")
+	service := newTestServiceOn(t, writer.store)
+	requireAdmission(t, currentReadiness(t, service, artifactID, "ship"), "writable", "", "")
+	if rooms := service.srv.Rooms(); len(rooms) != 0 {
+		t.Fatalf("readiness opened rooms %v", rooms)
+	}
+	service.preloads.Range(func(room, _ any) bool {
+		t.Errorf("readiness offered a preload for %v", room)
+		return true
+	})
+	service.schemaAdmissions.mu.Lock()
+	admissions := len(service.schemaAdmissions.sockets)
+	service.schemaAdmissions.mu.Unlock()
+	if admissions != 0 {
+		t.Fatalf("readiness recorded %d socket admissions", admissions)
+	}
+	fleetProcess(t, service, 0, 0, 0)
+	server := newTestServer(t, service)
+	query := page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
+	if socket, authenticated := admission(t, server.URL, artifactID, query, query.Get("schema_version")); socket || authenticated {
+		t.Fatalf("a later socket took the earlier readiness as a grant: socket=%t token=%t", socket, authenticated)
 	}
 }
