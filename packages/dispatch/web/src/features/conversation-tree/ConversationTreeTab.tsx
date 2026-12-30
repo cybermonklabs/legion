@@ -224,6 +224,43 @@ export default function ConversationTreeTab({
     });
   }, []);
 
+  const [showing, setShowing] = useState<{ id: string; into: boolean } | null>(null);
+  const showRow = useCallback((id: string, into = false) => {
+    const { rows } = treeNow.current;
+    if (!rows.has(id)) return;
+    setFolded((before) => {
+      let after: Set<string> | undefined;
+      for (let up = rows.get(id)?.parent; up != null; up = rows.get(up)?.parent) {
+        if (!before.has(up)) continue;
+        after ??= new Set(before);
+        after.delete(up);
+      }
+      return after ?? before;
+    });
+    setZoom((now) => {
+      if (into) return id;
+      for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
+        if (at === now) return now;
+      }
+      return null;
+    });
+    setSelected(id);
+    setShowing({ id, into });
+  }, []);
+  useLayoutEffect(() => {
+    if (showing === null || !itemOf.has(showing.id)) return;
+    const element = document.getElementById(rowDomId(showing.id));
+    if (element === null) return;
+    setShowing(null);
+    if (!showing.into) {
+      focusRow(showing.id, true);
+      return;
+    }
+    element.focus({ preventScroll: true });
+    (tab?.querySelector("[data-tree-crumbs]") ?? element).scrollIntoView({ block: "start" });
+    afterOwnScroll.current();
+  }, [focusRow, itemOf, showing, tab]);
+
   useLayoutEffect(() => {
     if (cameBack === null || !itemOf.has(cameBack)) return;
     setCameBack(null);
@@ -321,19 +358,14 @@ export default function ConversationTreeTab({
 
   const shownTarget = useRef<string | null>(null);
   useEffect(() => {
-    if (!visible || target === null || target === shownTarget.current) return;
-    if (!tree.rows.has(target)) return;
+    if (target === null) {
+      shownTarget.current = null;
+      return;
+    }
+    if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    setFolded((before) => {
-      const after = new Set(before);
-      for (let row = tree.rows.get(target)?.parent; row != null; row = tree.rows.get(row)?.parent) {
-        after.delete(row);
-      }
-      return after.size === before.size ? before : after;
-    });
-    setSelected(target);
-    requestAnimationFrame(() => focusRow(target, true));
-  }, [focusRow, target, tree.rows, visible]);
+    showRow(target);
+  }, [showRow, target, tree.rows, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {
@@ -983,6 +1015,7 @@ export default function ConversationTreeTab({
           : "own",
     enter,
     folded,
+    show: showRow,
     leave: () => {
       if (editing === null) return;
       hands.leave(editing.row);
@@ -1038,7 +1071,7 @@ export default function ConversationTreeTab({
     const picked = link?.getAttribute("data-tree-select");
     if (picked != null) {
       event.preventDefault();
-      select(picked);
+      showRow(picked);
       return;
     }
     const cited = target.closest<HTMLElement>("[data-dispatch-ref]");
@@ -1046,10 +1079,7 @@ export default function ConversationTreeTab({
     if (address != null) {
       event.preventDefault();
       const id = tree.byAddress.get(`dispatch://${address[1]}/${address[2]}`);
-      if (id !== undefined) {
-        select(id);
-        document.getElementById(rowDomId(id))?.scrollIntoView({ block: "center" });
-      }
+      if (id !== undefined) showRow(id);
       return;
     }
     if (target.closest('[role="option"], [role="listbox"]') !== null) return;
@@ -1095,27 +1125,7 @@ export default function ConversationTreeTab({
     if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
   };
 
-  const pick = (id: string) => {
-    let parent = tree.rows.get(id)?.parent ?? null;
-    if (parent !== null) {
-      setFolded((before) => {
-        const after = new Set(before);
-        while (parent !== null) {
-          after.delete(parent);
-          parent = tree.rows.get(parent)?.parent ?? null;
-        }
-        return after.size === before.size ? before : after;
-      });
-    }
-    zoomTo(id);
-    setSelected(id);
-    requestAnimationFrame(() => {
-      const element = document.getElementById(rowDomId(id));
-      element?.focus({ preventScroll: true });
-      (tab?.querySelector("[data-tree-crumbs]") ?? element)?.scrollIntoView({ block: "start" });
-      afterOwnScroll.current();
-    });
-  };
+  const pick = (id: string) => showRow(id, true);
 
   if (read.error !== null && read.nodes.length === 0) {
     return (

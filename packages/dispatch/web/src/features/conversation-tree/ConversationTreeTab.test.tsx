@@ -114,6 +114,7 @@ async function withTree(
     readonly client: QueryClient;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
+    readonly retarget: (target: string | null) => void;
   }) => Promise<void>,
   { isClosed = false }: { readonly isClosed?: boolean } = {}
 ): Promise<void> {
@@ -144,14 +145,16 @@ async function withTree(
     return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
-  const view = render(
+  const drawn = (target: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} />
+        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
         <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
   );
+  const view = render(drawn(null));
+  const retarget = (target: string | null) => view.rerender(drawn(target));
   const row = (id: string): HTMLElement => {
     const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
     if (found === null) throw new Error(`the tree draws no row ${id}`);
@@ -159,7 +162,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ client, row, user });
+    await body({ client, retarget, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -1225,6 +1228,124 @@ test("a row that cites another row of this tree draws the words and the press go
     await pick(user, row(R3));
     await user.click(cited);
     await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
+  });
+});
+
+function citingTheFirstRule(): ConversationPage {
+  const page = nodesWithACheckOfTwoRequirements();
+  return {
+    ...page,
+    nodes: page.nodes.map((node) => {
+      if (node.id === IDS.r3) {
+        return {
+          ...node,
+          text: `It follows [the first rule](${R1_ADDRESS}) above.`,
+          text_tree: undefined,
+        };
+      }
+      if (node.id === IDS.r2) {
+        return {
+          ...node,
+          text: `It holds as [the first check](${C1_ADDRESS}) runs.`,
+          text_tree: undefined,
+        };
+      }
+      return node;
+    }),
+  };
+}
+
+const linkIn = (element: HTMLElement, selector: string): Promise<HTMLElement> =>
+  waitFor(() => {
+    const found = element.querySelector<HTMLElement>(selector);
+    if (found === null) throw new Error(`the row draws no link ${selector}`);
+    return found;
+  });
+
+const CITED = `[data-dispatch-ref="${R1_ADDRESS}"]`;
+const SERVED = `[data-tree-select="${R1}"]`;
+const HELD = `check/${HELD_CHECK}`;
+
+async function foldAndZoom(
+  user: ReturnType<typeof userEvent.setup>,
+  row: (id: string) => HTMLElement,
+  zoom: string
+): Promise<void> {
+  await pick(user, row(Q1));
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(drawnRows()).not.toContain(R1));
+  await pick(user, row(zoom));
+  await user.keyboard(".");
+  await waitFor(() => expect(drawnRows()[0]).toBe(zoom));
+}
+
+test.each([
+  ["a reference in the words", R3, CITED],
+  ["a Serves link", HELD, SERVED],
+])(
+  "%s to a row in a folded branch outside the zoom unfolds it, leaves the zoom and puts the focus on the row, by a press and by Enter on the link",
+  async (_, from, selector) => {
+    const given = server();
+    given.page = citingTheFirstRule();
+    await withTree(given, async ({ row, user }) => {
+      await foldAndZoom(user, row, POST);
+      await pick(user, row(from));
+      await user.click(await linkIn(row(from), selector));
+      await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+      expect(row(R1).getAttribute("aria-selected")).toBe("true");
+      expect(crumbs(), "the zoom is left").toEqual([]);
+
+      await foldAndZoom(user, row, POST);
+      await pick(user, row(from));
+      const link = await linkIn(row(from), selector);
+      act(() => link.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+      expect(crumbs()).toEqual([]);
+      expect(
+        document.querySelector("[data-tree-line]"),
+        "Enter on the link opened no row"
+      ).toBeNull();
+      expect(given.sent).toEqual([]);
+    });
+  }
+);
+
+test("a link to a row inside the zoom keeps the zoom; Enter on a row itself still opens a line under it", async () => {
+  const given = server();
+  given.page = citingTheFirstRule();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(Q1));
+    await user.keyboard(".");
+    await waitFor(() => expect(drawnRows()[0]).toBe(Q1));
+    await pick(user, row(R1));
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    await pick(user, row(R2));
+    await user.click(await linkIn(row(R2), `[data-dispatch-ref="${C1_ADDRESS}"]`));
+    await waitFor(() => expect(document.activeElement).toBe(row(C1)));
+    expect(drawnRows()[0]).toBe(Q1);
+    expect(drawnRows(), "the zoom stays: the post outside it is not drawn").not.toContain(POST);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
+  });
+});
+
+test("a row opened from another tab is unfolded, drawn outside the zoom and focused, and the same row opens again after the reader went away", async () => {
+  const given = server();
+  given.page = citingTheFirstRule();
+  await withTree(given, async ({ retarget, row, user }) => {
+    await foldAndZoom(user, row, POST);
+    retarget(R1);
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+    expect(crumbs()).toEqual([]);
+
+    retarget(null);
+    await foldAndZoom(user, row, POST);
+    retarget(R1);
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+    expect(crumbs()).toEqual([]);
   });
 });
 

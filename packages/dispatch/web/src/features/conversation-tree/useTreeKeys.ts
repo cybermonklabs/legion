@@ -28,6 +28,7 @@ export interface TreeKeys {
   readonly mayWrite: boolean;
   readonly select: (id: string) => void;
   readonly selected: string | null;
+  readonly show: (id: string) => void;
   readonly shown: readonly string[];
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
@@ -35,6 +36,14 @@ export interface TreeKeys {
   readonly moveRow: (id: string, way: "indent" | "outdent") => void;
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
+}
+
+const OWN_CONTROL =
+  'a[href], button, input, select, textarea, summary, [role="link"], [role="button"]';
+
+function onOwnControl(): boolean {
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active.matches(OWN_CONTROL);
 }
 
 function inAnswer(): boolean {
@@ -62,7 +71,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     if (id !== undefined) select(id);
   };
   const goTo = (wanted: (row: TreeRow) => boolean) => {
-    const { select, selected, tree, zoomTo } = keys();
+    const { selected, show, tree } = keys();
     const order = tree.order;
     const at = selected === null ? -1 : order.indexOf(selected);
     const found =
@@ -76,21 +85,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       });
     if (found === undefined) return;
     clearWords();
-    const { folded, toggleFold, zoom } = keys();
-    for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
-      if (folded.has(up)) toggleFold(up, true);
-    }
-    if (zoom !== null && zoom !== found) {
-      const inside = (() => {
-        for (let up = tree.rows.get(found)?.parent; up != null; up = tree.rows.get(up)?.parent) {
-          if (up === zoom) return true;
-        }
-        return false;
-      })();
-      if (!inside) zoomTo(null);
-    }
-    select(found);
-    requestAnimationFrame(() => select(found));
+    show(found);
   };
   const waiting = (): TreeRow | undefined => {
     const row = current();
@@ -263,6 +258,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {
         if (!keys().editing) keys().enter();
       },
+      when: () => !onOwnControl(),
     },
     {
       effect: "moves nothing",
