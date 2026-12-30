@@ -198,7 +198,7 @@ func emptyKeysOf(ctx context.Context, pool *store.Pool, table string, columns ma
 		if err != nil {
 			return err
 		}
-		return withChecksAside(ctx, tx, table, func() error {
+		return func(write func() error) error { return write() }(func() error {
 			if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s where %s", quoteIdent(table), strings.Join(sets, ", "), where)); err != nil {
 				return err
 			}
