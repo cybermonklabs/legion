@@ -1487,10 +1487,8 @@ func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *m
 		return model.Actor{}, Errorf(apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 	}
-	if actor.Act.Session == "" {
-		if err := refuseSessionOfAnotherPerson(ctx, q, &actor.ID, named); err != nil {
-			return model.Actor{}, err
-		}
+	if _, err := UnchangedActSessionOf(ctx, q, actor, supplied); err != nil {
+		return model.Actor{}, err
 	}
 	act := *actor.Act
 	act.SessionProven = act.SessionProven && act.Session == named

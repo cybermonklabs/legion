@@ -744,7 +744,7 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 // one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
 // access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
-// Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
+// Note replaces the caller (as core.Server.BearerSessionActor does on writes), so search_records keeps holding
 // a broker token's search to the person it acts for. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
 func NoteBrokerToken(ctx context.Context, writer, session string) {
