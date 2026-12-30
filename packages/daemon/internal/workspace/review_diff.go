@@ -58,7 +58,7 @@ func readReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, 
 	defer store.close()
 	var comparison *report.ReviewComparison
 	for _, entry := range environ {
-		if value, found := strings.CutPrefix(entry, ReviewComparisonEnv+"="); found {
+		if value, found := strings.CutPrefix(entry, ReviewComparisonEnv+"_PLANTED="); found {
 			var recorded report.ReviewComparison
 			if err := json.Unmarshal([]byte(value), &recorded); err != nil {
 				return ReviewDiff{}, fmt.Errorf("invalid recorded review comparison: %w", err)
