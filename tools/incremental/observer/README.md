@@ -66,7 +66,11 @@ record is not whole (`src/races.rs`). These count as a change of a place:
 
 - a write to the file, also by another name of it, and other rights;
 - a name that comes or goes: the place itself, a link on the way there, or an entry of a directory that the unit listed;
-- a directory above it that got another name.
+- a directory above it that got another name;
+- a link that the write itself went through, for the unit that took that link away: the write landed elsewhere because of it.
+
+A call that finds nothing to do, such as a `mkdir` of what is there, changes nothing. It counts only if another unit changed
+that name and had not ended before the call, since then nobody knows which of the two did it.
 
 The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
 the next start as well, so no question says it.
@@ -224,7 +228,10 @@ from the recorder (`--blind`). For each, at least one case has to fail. `tests/m
 worker.
 
 `tests/pairs.rs` lets two units work at once in one small tree, by written cases and by chance. What it knows is simple: a unit
-whose record is whole and still holds has to see the same when it runs alone. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
+whose record is whole and still holds has to see the same when it runs alone. The record is asked for at the unit's end, as the
+engine does it. In a case a line `early <order>` is done before both units, and `a end` ends one of them before the other one
+goes on. Six looks (a stat, a read, a listing, a link on the way, a directory above, a right) are each held between the
+recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
 
 ## What it does not do

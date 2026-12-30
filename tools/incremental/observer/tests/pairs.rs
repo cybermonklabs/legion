@@ -667,6 +667,9 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         // From a directory that is gone, the kernel still gets to the one above.
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f", "write r/d1/f 1"),
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read /proc/self/cwd/../../d1/f", "write r/d1/f 1"),
+        // Nothing was there, neither where the link led nor where it leads now, but there the unit makes something itself.
+        ("a mkdir r/d2/m; a stat r/l/m", "remove r/l; symlink d2 r/l"),
+        ("a write r/d2/m 1; a read r/ll/m", "remove r/l; symlink d2 r/l"),
     ] {
         let (is_kept, saw, now) = cases.after(orders, change);
         assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
