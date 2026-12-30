@@ -229,6 +229,10 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
+	if launch, launched := read.launch(); launched && (launch.ProcessGeneration != 0 || launch.Session != "") || len(launchesOf("Resume", implementer)) != 0 {
+		t.Fatalf("the task launch once the turn ended, while the implementer's process still runs in tree %s = %+v (found %t) with resumes %+v; want nothing bound to that process and nothing started",
+			rootKey, launch, launched, launchesOf("Resume", implementer))
+	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
 		t.Fatalf("the architect's launches = %+v; want one, in tree %s", spawns, childKey)
@@ -242,8 +246,37 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if !launched || launch.Claim != implementer || len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the task launch once the implementer stopped = %+v (found %t) with resumes %+v; want its session resumed once, in tree %s", launch, launched, resumes, childKey)
 	}
-	if got := machine.Claim(); got.Tree != childKey {
-		t.Fatalf("the implementer's claim names tree %s, want %s", got.Tree, childKey)
+	relaunched := machine.Claim()
+	if relaunched.Tree != childKey {
+		t.Fatalf("the implementer's claim names tree %s, want %s", relaunched.Tree, childKey)
+	}
+	ends := func() int {
+		var n int
+		for _, call := range rt.CallsOf("Stop") {
+			if call.Locator.Claim == implementer {
+				n++
+			}
+		}
+		for _, call := range rt.CallsOf("Release") {
+			if call.Released.Claim == implementer {
+				n++
+			}
+		}
+		return n
+	}
+	ended := ends()
+	const late = "an end of the old tree that reaches the outbox after the relaunch"
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "end_session", Tree: rootKey,
+		Role: claim.RoleImplementer, Generation: 1, Reason: late, CutsTurn: true, Release: true}, clock))
+	run("the old tree's late end")
+	var left int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and payload->>'reason' = $2`, childKey, late).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the old tree's late end left %d rows, %v; want it run", left, err)
+	}
+	if got := machine.Claim(); ends() != ended || got.RunsNothing() || got.Generation != relaunched.Generation || got.Tree != childKey ||
+		len(launchesOf("Resume", implementer)) != 1 {
+		t.Fatalf("the implementer after the old tree's late end = %+v with %d stops and releases and %d resumes since its relaunch; want its one relaunched process in tree %s kept",
+			got, ends()-ended, len(launchesOf("Resume", implementer))-1, childKey)
 	}
 }
 

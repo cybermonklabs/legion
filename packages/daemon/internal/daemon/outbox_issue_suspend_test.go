@@ -684,7 +684,9 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		stopController := rig.api.loop(t, rig.api.reconcile)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's architect start")
-		launch, launched := read.launch()
+		childArchitect := rig.storedClaim(mustClaimToken(t, child.Key, claim.RoleArchitect))
+		pod := rig.api.podUIDOf(child.sandbox)
+		launch, launched, launchErr := read.tryLaunch()
 		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
@@ -696,8 +698,18 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if !launched || launch.Claim != planner {
 			t.Fatalf("the read of the re-entered child's tasks launched %+v (found %t), want its attempt launched on the planner %s", launch, launched, planner)
 		}
-		if got := rig.storedClaim(planner); got.LastStartRow != 0 || got.SessionFile != "" || got.Locator == nil || got.State == supervise.StateFailed {
-			t.Fatalf("the re-entered child's planner = %+v, want a fresh process its task launch started, with no outbox start recorded against it", got)
+		if got := rig.storedClaim(planner); got.LastStartRow != 0 || got.SessionFile != "" || got.Tree != rig.root.Key {
+			t.Fatalf("the re-entered child's planner = %+v, want a fresh claim in tree %s that its task launch started, with no outbox start recorded against it", got, rig.root.Key)
+		}
+		const noLauncher = "wait for its role launcher"
+		if launchErr == nil || !strings.Contains(launchErr.Error(), noLauncher) || pod == "" || rig.api.podUIDOf(child.sandbox) != pod ||
+			childArchitect.Tree != rig.root.Key || !strings.Contains(childArchitect.LastStartFailure, noLauncher) {
+			t.Fatalf("the planner's task launch = %v into pod %q of %s, after the architect's launch in tree %s ended %q in pod %q; want both launches to reach the launchers of one pod of the Sandbox in tree %s, which this rig does not run",
+				launchErr, rig.api.podUIDOf(child.sandbox), child.sandbox, childArchitect.Tree, childArchitect.LastStartFailure, pod, rig.root.Key)
+		}
+		if label, mode := rig.api.label(child.sandbox, "legion.dev/tree"), rig.api.mode(child.sandbox); label != rig.root.Key || mode != "Running" ||
+			strings.Contains(rig.logs.String(), "relabelling a sandbox for its issue's new tree") {
+			t.Fatalf("the re-entered child's Sandbox after its planner's task launch is in tree %q and %s, want it kept in its root's tree %s, Running and never relabelled", label, mode, rig.root.Key)
 		}
 		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
@@ -1013,18 +1025,25 @@ func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, 
 
 func (r *taskRead) launch() (store.SavedTaskLaunch, bool) {
 	r.t.Helper()
+	launch, found, err := r.tryLaunch()
+	if err != nil {
+		r.t.Fatalf("apply the read of %s's tasks with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.grant.Attempt, r.task.ID, err)
+	}
+	return launch, found
+}
+
+func (r *taskRead) tryLaunch() (store.SavedTaskLaunch, bool, error) {
+	r.t.Helper()
 	r.snapshot.Revision++
 	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: r.task.ID, Key: r.task.ID, Role: r.task.Role, TeamRun: r.grant.TeamRun,
 		Attempt: r.grant.Attempt, LaunchReady: true, ReadinessRevision: r.snapshot.Revision}}
 	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: r.grant.Attempt, TaskKey: r.task.ID, TeamRun: r.grant.TeamRun, Current: true, Definition: r.task}}
-	if err := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil); err != nil {
-		r.t.Fatalf("apply the read of %s's tasks with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.grant.Attempt, r.task.ID, err)
-	}
+	applied := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil)
 	launch, found, err := r.w.bootStore.LatestTaskLaunch(r.ctx, r.snapshot.Issue, r.task.ID, r.grant.Attempt)
 	if err != nil {
 		r.t.Fatalf("read the launch of %s attempt %s: %v", r.snapshot.Issue, r.grant.Attempt, err)
 	}
-	return launch, found
+	return launch, found, applied
 }
 
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
