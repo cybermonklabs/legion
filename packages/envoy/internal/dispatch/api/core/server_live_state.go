@@ -2,6 +2,7 @@ package core
 
 import (
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ type ServerLiveState struct {
 	LiveSockets         LiveSocketSet       `json:"-" dispatch:"private"`
 	UpgradedLiveSockets atomic.Int64        `json:"-" dispatch:"private"`
 	SocketAccess        store.AccessChanges `json:"-" dispatch:"private"`
+	SocketAccessRefresh sync.WaitGroup      `json:"-" dispatch:"private"`
 	LiveKinds           map[string]LiveKind `json:"-" dispatch:"private"`
 
 	NatsExit NatsExitWait `json:"-" dispatch:"private"`
@@ -23,5 +25,5 @@ type ServerLiveState struct {
 	LiveChecksAwaitingUpgrade atomic.Int64                               `json:"-" dispatch:"private"`
 	RoomReadsStarted          atomic.Int64                               `json:"-" dispatch:"private"`
 	RoomReadsAnswered         atomic.Int64                               `json:"-" dispatch:"private"`
-	TestHooks                 *TestHookFanout                            `json:"-" dispatch:"private"`
+	Hooks                     ServerHooks                                `json:"-" dispatch:"private"`
 }

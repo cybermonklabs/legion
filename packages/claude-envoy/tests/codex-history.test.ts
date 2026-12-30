@@ -30,9 +30,11 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { CODEX_CALLS_KEPT } from "../src/codex/codex-tool-kinds"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
+import { withoutToolFields } from "./codex-tool-fields"
 
 const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
@@ -362,6 +364,33 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       }
     }
   })
+
+  test("keeps each row's kind on its page, after a restart too", () => {
+    for (const read of [pages, restartedPages]) {
+      const paged = new Map(older(read).map((frame): [string, RowFrame] => [keyOf(frame), frame]))
+      const kindOf = (key: string) => {
+        const frame = paged.get(key)
+        return frame?.kind === "message" ? (frame.message.eventKind ?? null) : "missing"
+      }
+      expect(
+        [
+          "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
+          "e:user-bundle:1",
+          "e:local-image-unread-input:1",
+          "e:codex-line-65",
+          "e:idle-envoy",
+          "e:realtime-delegation",
+        ].map((key) => [key, kindOf(key)]),
+      ).toEqual([
+        ["e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", "notice"],
+        ["e:user-bundle:1", "notice"],
+        ["e:local-image-unread-input:1", "notice"],
+        ["e:codex-line-65", "compaction"],
+        ["e:idle-envoy", null],
+        ["e:realtime-delegation", null],
+      ])
+    }
+  })
 })
 
 test("brings in one page the rows a replay's byte budget leaves out, from the rows its ring holds", async () => {
@@ -485,7 +514,9 @@ test("a call Codex records as failed says failed live and on a page of earlier t
     expect(calls.filter((key) => !paged.includes(key))).toEqual([])
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
-    expect(all.map(shown)).toEqual([...live.values()])
+    expect(all.map(withoutToolFields).map(shown)).toEqual([
+      ...shownByKey(host.frames().map(withoutToolFields)).values(),
+    ])
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()
@@ -557,7 +588,20 @@ test("a result drawn again after its row left the replay's window keeps its plac
     const pages = await host.pages(replay.earlier)
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
-    expect(all.map(shown)).toEqual([...live.values()])
+    expect(all.map(withoutToolFields).map(shown)).toEqual([
+      ...shownByKey(host.frames().map(withoutToolFields)).values(),
+    ])
+    const described = all.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[part.toolCallId, part.kind]] : [],
+          )
+        : [],
+    )
+    expect(described.at(0)).toEqual(["background", "execute"])
+    expect(described.every(([, kind]) => kind === "execute")).toBe(true)
+    expect(described.length).toBeLessThan(CODEX_CALLS_KEPT)
+    expect(described.at(-1)).toEqual(["ok_309", "execute"])
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()
@@ -618,7 +662,9 @@ test("a result longer than a frame shows is cut the same way when its failure co
     expect(older(pages).map(keyOf)).toContain("t:background")
     const all = [...older(pages), ...rows(replay.frames)]
     expect(all.map(keyOf)).toEqual([...live.keys()])
-    expect(all.map(shown)).toEqual([...live.values()])
+    expect(all.map(withoutToolFields).map(shown)).toEqual([
+      ...shownByKey(host.frames().map(withoutToolFields)).values(),
+    ])
     expect(host.warnings).toEqual([])
   } finally {
     await host.stop()
@@ -756,7 +802,7 @@ test("a call's failure in one rollout does not reach a call of the same id in th
   }
 })
 
-test("a failure in the next rollout redraws no result of the rollout before", async () => {
+test("a failure in the next rollout redraws no result of the rollout before, and its record without a call there draws its own rows", async () => {
   const directory = directories()
   const doneFirst = join(directory, "done.jsonl")
   const failureNext = join(directory, "failure.jsonl")
@@ -772,7 +818,14 @@ test("a failure in the next rollout redraws no result of the rollout before", as
     expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(false)
     const before = host.frames().length
     await host.follow(failureNext, join(directory, "inbox"))
-    expect(rows(host.frames().slice(before)).map(keyOf)).toEqual([])
+    const after = rows(host.frames().slice(before))
+    expect(after.map(keyOf)).toEqual(["shell_fail", "t:shell_fail"])
+    const result = after.find((frame) => frame.kind === "tool-result")
+    expect(result?.kind === "tool-result" && result.result).toMatchObject({
+      isError: true,
+      output: "boom\n",
+      toolName: "exec_command",
+    })
   } finally {
     await host.stop()
   }

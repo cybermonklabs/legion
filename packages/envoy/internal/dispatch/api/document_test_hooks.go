@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -9,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const pauseParkedWait = 10 * time.Second
@@ -31,7 +34,7 @@ type residentRooms struct {
 }
 
 type liveAskAttributes struct {
-	Blocks map[string]map[string]any `json:"blocks"`
+	Blocks map[string]pmdoc.BlockValues `json:"blocks"`
 }
 
 type liveWritePauseState struct {
@@ -143,8 +146,9 @@ func (s *server) compactDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 type holdPersistenceInput struct {
-	Duration   string `json:"duration" required:"true"`
+	Duration   string `json:"duration,omitempty"`
 	UntilFlush bool   `json:"until_flush,omitempty"`
+	Release    bool   `json:"release,omitempty"`
 }
 
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +159,14 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	var input holdPersistenceInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if input.Release {
+		if err := hooks.ReleaseRoomPersistenceHold(r.PathValue("id")); err != nil {
+			core.WriteDocumentTestHookError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)

@@ -67,6 +67,15 @@ func (s *Service) keepOpenFlagSockets(instance *roomInstance) bool {
 	return keep
 }
 
+func (instance *roomInstance) markedDeleted() bool {
+	if instance == nil {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	return instance.delivery.deleted
+}
+
 func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()

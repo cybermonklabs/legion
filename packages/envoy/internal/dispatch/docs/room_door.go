@@ -69,7 +69,7 @@ func (s *Service) residentRoom(ctx context.Context, room string) (*crdt.Doc, err
 	return s.residentRoomWithHead(ctx, room, s.readStoredHeadAndDeletes)
 }
 
-func (s *Service) residentRoomWithHead(ctx context.Context, room string, readHead func(context.Context, string) (int64, int64, error)) (*crdt.Doc, error) {
+func (s *Service) residentRoomWithHead(ctx context.Context, room string, readHead func(context.Context, string) (historyHead, int64, error)) (*crdt.Doc, error) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
 		return nil, nil

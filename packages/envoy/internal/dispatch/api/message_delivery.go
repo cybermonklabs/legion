@@ -465,6 +465,7 @@ type pendingMessageDelivery struct {
 	urgency       *string
 	connectedOnly bool
 	frame         []byte
+	project       string
 	message       model.Message
 }
 
@@ -475,16 +476,16 @@ func (s *server) recordPendingMessageDelivery(
 	delivery string,
 	retry func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error,
 ) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message.IssueKey != nil {
+			_, err = s.LockIssue(ctx, tx, *message.IssueKey)
+		}
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
-			return err
-		}
-	}
 	var target string
 	var deleted bool
 	if message.IssueKey != nil {
@@ -596,17 +597,19 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
 			message, "message.created", message.Author, thread.Payload(message, model.ReferenceChanges{}),
 		),
-		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
+		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)
+	}
+	if message.IssueKey != nil {
+		if pending.project, _, err = core.IssueProject(ctx, tx, *message.IssueKey); err != nil {
+			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
+		}
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
@@ -692,7 +695,7 @@ func (s *server) planMessageReply(
 ) (messageReplyPlan, error) {
 	plan := messageReplyPlan{body: body}
 	if inReplyToBlock != nil {
-		repair, block, err := s.PlanReplyBlock(ctx, tx, who, refs.ItemMessage, message.ID, *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
+		repair, block, err := s.PlanReplyBlock(ctx, tx, who, core.AnsweredMessage(message.ID), *inReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, quote, occurrence)
 		if err != nil {
 			plan.refusal, err = deferredRefusal(err)
 			return plan, err
@@ -773,31 +776,26 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var message model.Message
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.deliveredMessage(ctx, tx, r.PathValue("id")); err != nil || message.IssueKey == nil {
+			return err
+		}
+		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = s.LoadMessage(ctx, tx, "", message.ID)
+		return err
+	})
+	if errors.Is(err, core.ErrMessageMissing) {
+		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.ErrMessageMissing)
+		return
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	message, err := s.deliveredMessage(r.Context(), tx, r.PathValue("id"))
-	if errors.Is(err, core.ErrMessageMissing) {
-		s.RefuseMissingMessage(w, r, tx, core.ErrMessageMissing)
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if message, err = s.LoadMessage(r.Context(), tx, "", message.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	if err := core.WithdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

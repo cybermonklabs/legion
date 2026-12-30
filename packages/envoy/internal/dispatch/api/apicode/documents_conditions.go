@@ -73,7 +73,7 @@ var (
 )
 
 var (
-	// DocumentOpenInRoom is the rebuild of a document a room holds open.
+	// DocumentOpenInRoom is a rebuild whose document may be held open by a room.
 	DocumentOpenInRoom = Condition{"document open in a room"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}

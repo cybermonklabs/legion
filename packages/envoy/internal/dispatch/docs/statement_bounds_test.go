@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -120,17 +121,19 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 // A booting process waits for the decision step's lock past the role's default statement_timeout:
 // the holder, another process running the step, may hold it longer, and a wait that default cut
 // would fail the boot during a roll. Here phase 1 owes an ask, and a second connection holds the
-// step's lock until the boot queues behind it. The boot's own batch then reads the
-// statement_timeout its wait ran under (lockWaitBounds), which must be none, where the role's
-// default is in force around it. The boot answers nil once the lock is let go, and the ask has
-// its node.
+// step's lock until the boot queues behind it. The boot's wait records the statement_timeout it
+// runs under, which must be none, where the role's default is in force around it: its sessions find
+// a pg_advisory_lock of the test's before Postgres's own, which records the setting and then takes
+// the real lock (recordedLockWaits). Their search_path names pg_catalog after the test's schema, since
+// Postgres searches pg_catalog first where a path does not name it. The boot answers nil once the
+// lock is let go, and the ask has its node.
 func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_lock($1)`}
-	traced := storetest.TracedStore(t, database, bounds)
+	bounds := recordLockWaits(t, database)
+	traced := bounds.store(t, nil)
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 
 	conn, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
@@ -362,7 +365,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	}
 }
 
-func blockAskIn(t *testing.T, database *store.Store, document, blockID string) model.Ask {
+func blockAskIn(t *testing.T, database *store.Store, document, blockID string) asks.Ask {
 	t.Helper()
 	ask, err := asks.Scan(database.Pool.QueryRow(context.Background(),
 		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, document, blockID))
@@ -636,6 +639,54 @@ func blockIndexServiceAtTheGiveUp(t *testing.T, database, traced *store.Store) *
 		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service
+}
+
+type recordedLockWaits struct{ database *store.Store }
+
+func recordLockWaits(t *testing.T, database *store.Store) recordedLockWaits {
+	t.Helper()
+	for _, statement := range []string{
+		`create schema lock_wait_bounds`,
+		`create table lock_wait_bounds.waits (wait bigserial primary key, milliseconds bigint not null)`,
+		`create function lock_wait_bounds.pg_advisory_lock(key bigint) returns void language plpgsql as $$
+		begin
+			insert into lock_wait_bounds.waits (milliseconds)
+			select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout';
+			perform pg_catalog.pg_advisory_lock(key);
+		end $$`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("record the statement_timeout of each lock wait: %v", err)
+		}
+	}
+	return recordedLockWaits{database: database}
+}
+
+func (w recordedLockWaits) store(t *testing.T, tracer pgx.QueryTracer) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = tracer
+		config.ConnConfig.RuntimeParams["search_path"] = "lock_wait_bounds, pg_catalog, public"
+	})
+}
+
+func (w recordedLockWaits) requireNone(t *testing.T, what string) {
+	t.Helper()
+	rows, err := w.database.Pool.Query(context.Background(), `select milliseconds from lock_wait_bounds.waits order by wait`)
+	if err != nil {
+		t.Fatalf("read the recorded lock waits: %v", err)
+	}
+	seen, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (time.Duration, error) {
+		var milliseconds int64
+		err := row.Scan(&milliseconds)
+		return time.Duration(milliseconds) * time.Millisecond, err
+	})
+	if err != nil {
+		t.Fatalf("read the recorded lock waits: %v", err)
+	}
+	if !slices.Equal(seen, []time.Duration{0}) {
+		t.Fatalf("%s ran under statement_timeout %v, want one wait, under none", what, seen)
+	}
 }
 
 type lockWaitBounds struct {

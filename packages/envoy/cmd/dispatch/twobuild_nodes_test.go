@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -134,30 +135,30 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		var ticks, steps []string
-		written := 0
-		for _, line := range current.serverLines() {
-			var count string
-			switch line.Message {
-			case "dispatch: block index":
-				ticks = append(ticks, line.Raw)
-				count, _ = line.Field("object_nodes")
-			case "dispatch: decisions step stated rows written before this release on the store":
-				if kind, _ := line.Field("kind"); kind == "artifact" {
-					steps = append(steps, line.Raw)
-					count, _ = line.Field("rows")
+		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			len(forTheTick)), func() (withOutput[string], bool) {
+			var ticks, steps []string
+			written := 0
+			for _, line := range current.serverLines() {
+				var count string
+				switch line.Message {
+				case "dispatch: block index":
+					ticks = append(ticks, line.Raw)
+					count, _ = line.Field("object_nodes")
+				case "dispatch: decisions step stated rows written before this release on the store":
+					if kind, _ := line.Field("kind"); kind == "artifact" {
+						steps = append(steps, line.Raw)
+						count, _ = line.Field("rows")
+					}
+				}
+				if nodes, err := strconv.Atoi(count); err == nil {
+					written += nodes
 				}
 			}
-			if nodes, err := strconv.Atoi(count); err == nil {
-				written += nodes
-			}
-		}
-		t.Logf("this build's block-index ticks: %q", ticks)
-		t.Logf("this build's decisions step's document rows: %q", steps)
-		if written < len(forTheTick) {
-			t.Errorf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-				written, len(forTheTick))
-		}
+			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q and the decisions step's document rows %q", written, ticks, steps),
+				current.Output), written >= len(forTheTick)
+		}).read
+		t.Logf("this build logged %s", logged)
 	})
 }
 

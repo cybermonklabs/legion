@@ -67,8 +67,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. Keep the statement in a
-// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
+// present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
@@ -194,6 +193,25 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
+}
+
+// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form.
+func ArgumentViewer(encoded []byte) (model.Viewer, error) {
+	var argument visibilityArgument
+	if err := json.Unmarshal(encoded, &argument); err != nil {
+		return model.Viewer{}, fmt.Errorf("read the statement's project access: %w", err)
+	}
+	viewer := model.Viewer{
+		Open: argument.Open, Restricted: !argument.Open, All: argument.All,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+	}
+	if argument.Person != nil {
+		viewer.Person = *argument.Person
+	}
+	if argument.Session != nil {
+		viewer.Session = *argument.Session
+	}
+	return viewer, nil
 }
 
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this

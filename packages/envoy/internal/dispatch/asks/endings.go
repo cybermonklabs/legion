@@ -175,7 +175,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	}
 	var changes model.ReferenceChanges
 	if ending.writesLinks {
-		at := refs.AskPartsAt(next.ask)
+		at := refs.AskPartsAt(next.ask.Wire())
 		if next.ask.State == StateOpen && ending.routeEvent {
 			at = ending.change.At
 		}
@@ -203,7 +203,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 }
 
 func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, previous *model.AskAnswer) any {
-	payload := model.NewAskEventPayload(ask, changes, scope)
+	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
 	payload.Restored = e.restores
 	if e.quiet {
 		payload.Quiet, payload.ThreadLogins = true, []string{}
@@ -219,37 +219,37 @@ func (e Ending) payload(ask Ask, changes model.ReferenceChanges, scope string, p
 }
 
 func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Ending, error) {
-	prior, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
+	state, answer, err := BeforeRemovalUnchecked(ctx, u.writes.Tx(), id)
 	if err != nil {
 		return Ending{}, err
 	}
-	ending.change = by(restored(prior.State, prior.Answer), ending.change.Who, ending.change.At)
+	ending.change = by(restored(state, answer), ending.change.Who, ending.change.At)
 	ending.event, ending.marksLinks = "ask.opened", true
-	if prior.State == StateAnswered {
+	if state == StateAnswered {
 		ending.event, ending.marksLinks = "ask.answered", false
 	}
 	return ending, nil
 }
 
-// BeforeRemovalUnchecked reads the ask as its last event before a removal of its block left it: open or
-// answered.
-func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (Ask, error) {
+// BeforeRemovalUnchecked reads the state and the answer that the ask had before a removal of its block,
+// from its last event before it: open or answered.
+func BeforeRemovalUnchecked(ctx context.Context, q store.Queryer, id string) (string, *model.AskAnswer, error) {
 	var payload []byte
 	if err := q.QueryRow(ctx, `
 		select payload from events
 		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
 		order by id desc limit 1
 	`, id).Scan(&payload); err != nil {
-		return Ask{}, fmt.Errorf("load ask state before retraction: %w", err)
+		return "", nil, fmt.Errorf("load ask state before retraction: %w", err)
 	}
-	var prior Ask
+	var prior model.Ask
 	if err := json.Unmarshal(payload, &prior); err != nil {
-		return Ask{}, fmt.Errorf("decode ask state before retraction: %w", err)
+		return "", nil, fmt.Errorf("decode ask state before retraction: %w", err)
 	}
 	if prior.State != StateOpen && prior.State != StateAnswered {
-		return Ask{}, fmt.Errorf("ask %q state before retraction is %q", id, prior.State)
+		return "", nil, fmt.Errorf("ask %q state before retraction is %q", id, prior.State)
 	}
-	return prior, nil
+	return prior.State, prior.Answer, nil
 }
 
 // SettlementRetractionReason begins the reason of a retraction that a document's settlement writes,

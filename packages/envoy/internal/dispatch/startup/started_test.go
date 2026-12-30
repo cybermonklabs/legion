@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -364,6 +365,15 @@ type announcement struct {
 	lists       BuildLists
 }
 
+func databaseNow(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
 func announcements(t *testing.T, database *store.Store) []announcement {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -687,5 +697,41 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	}
 	if !reflect.DeepEqual(built, fixture) {
 		t.Fatalf("built envelope = %+v\nwant the fixture %+v", built, fixture)
+	}
+}
+
+// A whole pass's read of whether any announcement is unpublished (passRead) is served by the partial
+// index of the unpublished rows (server_build_announcements_unpublished), so it costs the same
+// however many announcements the table holds: one a release, and none is ever deleted. With 2,000
+// published announcements analyzed, the plan of its statement names the index.
+func TestTheUnpublishedReadIsServedByItsPartialIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	for _, statement := range []string{
+		`insert into server_build_announcements (commit, published_at) select 'c' || n, now() from generate_series(1, 2000) n`,
+		`analyze server_build_announcements`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	rows, err := database.Pool.Query(ctx, `explain `+passRead, processes.LiveWindow.Seconds())
+	if err != nil {
+		t.Fatalf("explain the read of the announcements: %v", err)
+	}
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the plan: %v", err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "server_build_announcements_unpublished") {
+		t.Fatalf("the read of the announcements does not read server_build_announcements_unpublished:\n%s", strings.Join(plan, "\n"))
 	}
 }
