@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -303,7 +305,7 @@ func TestAnOutageJoinLocksItsIssueBeforeItsProject(t *testing.T) {
 	}
 }
 
-func TestAPrivateProjectsDaemonOpensItsOutageOnceItsPersonIsListed(t *testing.T) {
+func TestAPrivateProjectsDaemonOpensItsOutageOnceItsPersonOwnsIt(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
 	const owner = "outage-owner"
@@ -328,15 +330,18 @@ func TestAPrivateProjectsDaemonOpensItsOutageOnceItsPersonIsListed(t *testing.T)
 	}
 	refused := join("unlisted-join")
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() {
-		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 403 %s", apitest.BrokerTestProject, apitest.BrokerTestPerson, refused.Code, refused.Body.String(), apicode.ProjectScope.Name())
+		t.Fatalf("the daemon's join on private %s, which its person %s does not see: %d %s, want 403 %s", apitest.BrokerTestProject, apitest.BrokerTestPerson, refused.Code, refused.Body.String(), apicode.ProjectScope.Name())
 	}
 	if opened := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); opened != 0 {
 		t.Fatalf("the refused join left %d issues in %s, want none", opened, apitest.BrokerTestProject)
 	}
-	testserver.SeedMember(t, r.Database, r.Deps, apitest.BrokerTestPerson, "full", apitest.BrokerTestProject)
+	apitest.AccessWrite(t, r.Database, "give the project to the daemon's person", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, apitest.BrokerTestPerson, by)
+		return err
+	})
 	joined := join("private-join")
 	if joined.Code != http.StatusOK {
-		t.Fatalf("the daemon's join on private %s, its person %s listed: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())
+		t.Fatalf("the daemon's join on private %s, which its person %s owns: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())
 	}
 	if opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, joined); opened.Issue == "" ||
 		apitest.CountRows(t, r.Database, "select count(*) from issues where key=$1 and project_key=$2", opened.Issue, apitest.BrokerTestProject) != 1 {

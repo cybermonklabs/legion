@@ -5,12 +5,14 @@ package documents_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,22 +24,27 @@ import (
 // TestAProjectTokensWriteReadsTheProjectItNames: a token that names the private project writes a
 // lens on an issue of it, and moves that lens's state, for a person who may not read the project.
 // The same token's read of the lens answers as its person's own.
-func TestAProjectTokensWriteReadsTheProjectItNames(t *testing.T) {
+func TestALensInAPrivateProjectIsWrittenOnlyForAPersonWhoSeesTheProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
-	token := rig.NamingTokenOf(apitest.UnlistedPerson)
-	path := "/api/v1/issues/" + issue
-	invoked := rig.Send(t, token, http.MethodPost, path+"/lenses", map[string]any{
-		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
-	})
-	apitest.RequireTaken(t, "the lens that the token writes", invoked, http.StatusCreated)
+	invoke := func(token, issue string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+				"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
+			})
+		}
+	}
+	unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
+	rig.RefusedAsMissing(t, []string{issue}, http.StatusForbidden, apicode.ProjectScope.V1Name(), issue, apitest.MissingIssue,
+		invoke(unlisted, issue), invoke(unlisted, apitest.MissingIssue))
+	invoked := invoke(apitest.NamingToken, issue)()
+	apitest.RequireTaken(t, "the lens that the owner's token writes", invoked, http.StatusCreated)
 	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
-	apitest.RequireTaken(t, "the state that the token writes on its lens", rig.Send(t, token, http.MethodPost, apitest.StatePath(issue, lens.Address, "state"),
+	apitest.RequireTaken(t, "the state that the owner's token writes on its lens", rig.Send(t, apitest.NamingToken, http.MethodPost, apitest.StatePath(issue, lens.Address, "state"),
 		map[string]any{"state": graphstore.StateOvertaken}), http.StatusOK)
-	apitest.RequireTaken(t, "the token's read of the lens", rig.Send(t, token, http.MethodGet, "/api/v1/references?to="+lens.Address, nil), http.StatusNotFound)
 }
 
 // TestALensOnAHiddenResultIsNotPlacedOnItsIssue: a public issue's child in a private project records
