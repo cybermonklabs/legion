@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import importlib.util
 import json
@@ -584,37 +585,37 @@ service_test rule //packages/envoy/sub:smoke
                          result.stdout.splitlines())
 
 
-class GazelleInputsTest(unittest.TestCase):
-    def named(self, paths):
+class GazelleInputsTest(RequiredFixture):
+    def assert_named(self, paths):
+        for path in paths:
+            self.write(path)
+        self.git('add', '-A')
         inputs = runpy.run_path(str(SCRIPT))['GAZELLE_INPUTS']
-        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
-        with tempfile.TemporaryDirectory() as work:
-            for path in paths:
-                Path(work, path).parent.mkdir(parents=True, exist_ok=True)
-                Path(work, path).touch()
-            for args in (('init', '-q'), ('add', '-A')):
-                subprocess.run(['git', '-C', work, *args], env=env, check=True)
-            listed = subprocess.check_output(['git', '-C', work, 'ls-files', '-z', '--', *inputs], env=env, text=True)
-        return set(paths) & set(listed.split('\0'))
+        self.assertEqual(set(), set(paths) - set(self.git('ls-files', '-z', '--', *inputs).split('\0')))
 
     def test_gazelle_inputs_name_each_patch_of_gazelle_and_rules_go(self):
-        patches = {}
-        for block in re.findall(r'single_version_override\((.*?)\n\)', (REPO / 'MODULE.bazel').read_text(), re.S):
-            labels = re.findall(r'"//([^":]*):([^"]+)"', re.search(r'patches = \[(.*?)\]', block, re.S)[1])
-            patches[re.search(r'module_name = "([^"]+)"', block)[1]] = [f'{package}/{name}'.lstrip('/') for package, name in labels]
-        paths = patches['gazelle'] + patches['rules_go']
-        self.assertTrue(patches['gazelle'] and patches['rules_go'])
-        self.assertEqual(set(paths), self.named(paths))
+        patches = []
+        for statement in ast.parse((REPO / 'MODULE.bazel').read_text()).body:
+            call = getattr(statement, 'value', None)
+            if isinstance(call, ast.Call) and getattr(call.func, 'id', '') == 'single_version_override':
+                override = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
+                if override['module_name'] in ('gazelle', 'rules_go'):
+                    patches += override.get('patches', [])
+        self.assertTrue(patches)
+        self.assert_named(['/'.join(['tree', *filter(None, label.partition('//')[2].split(':'))]) for label in patches])
 
     def test_gazelle_inputs_name_each_file_type_of_gazelle_files(self):
-        rule = (REPO / 'bazel/go/all_files.bzl').read_text().partition('name = "gazelle_files",')[2]
-        globs = re.search(r'glob\(\s*\[(.*?)\],\s*exclude = \[(.*?)\]', rule, re.S).groups()
-        include, exclude = (re.findall(r'"([^"]+)"', part) for part in globs)
-        self.assertEqual(['**/testdata/**/*.go'], exclude)
+        calls = [{keyword.arg: keyword.value for keyword in node.keywords}
+                 for node in ast.walk(ast.parse((REPO / 'bazel/go/all_files.bzl').read_text())) if isinstance(node, ast.Call)]
+        [srcs] = [call['srcs'] for call in calls
+                  if 'srcs' in call and 'name' in call and ast.unparse(call['name']) == "'gazelle_files'"]
+        [exclude] = [keyword.value.left for keyword in srcs.keywords if keyword.arg == 'exclude']
+        self.assertEqual(['**/testdata/**/*.go'], ast.literal_eval(exclude))
         elsewhere = {'**/*.go', '**/BUILD', '**/BUILD.bazel'}
-        self.assertLess(elsewhere, set(include))
-        paths = [glob.replace('**/', prefix).replace('*', 'name') for glob in set(include) - elsewhere for prefix in ('', 'deep/dir/')]
-        self.assertEqual(set(paths), self.named(paths))
+        include = set(ast.literal_eval(srcs.args[0]))
+        self.assertLess(elsewhere, include)
+        self.assert_named([glob.replace('**/', prefix).replace('*', 'name')
+                           for glob in include - elsewhere for prefix in ('', 'deep/dir/')])
 
 
 class NativeVetTest(RequiredFixture):
