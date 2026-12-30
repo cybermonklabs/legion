@@ -37,8 +37,13 @@ func TestTaskWorkflowRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) 
 
 func TestTaskWorkflowProtectionColumnsAreReadable(t *testing.T) {
 	t.Parallel()
+	requireReadableProtection(t, taskWorkflowTables)
+}
+
+func requireReadableProtection(t *testing.T, tables []string) {
+	t.Helper()
 	database := openTestStore(t)
-	for _, table := range taskWorkflowTables {
+	for _, table := range tables {
 		for _, column := range rowSecurityStoredColumns(RowSecurityClasses, table) {
 			var readable bool
 			if err := database.Pool.QueryRow(t.Context(), `select has_column_privilege('dispatch_reader', ('public.' || $1)::regclass, $2, 'SELECT')`,

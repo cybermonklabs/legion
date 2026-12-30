@@ -16,8 +16,11 @@ var taskWorkflowTables = []string{
 	"workflow_task_slots", "workflow_task_take_requests", "workflow_task_waits",
 }
 
+var taskWorkflowRegistry RowSecurityList
+
 func init() {
 	configureTaskWorkflow(RowSecurityClasses)
+	taskWorkflowRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 }
 
 func configureTaskWorkflow(classes RowSecurityList) {
@@ -103,7 +106,7 @@ func RowSecurityTaskWorkflowMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := registryObjects()
+	names, texts, err := joinedObjects(taskWorkflowRegistry)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type stepIdentityInput struct {
@@ -416,23 +419,171 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
 	}
+	viewer, caller := viewerFrom(ctx)
+	if !caller || access.SeesEveryRow(viewer) {
+		return read, nil
+	}
+	if err := pgx.BeginTxFunc(ctx, q, readOneSnapshot, func(tx pgx.Tx) error {
+		return hideStepIdentities(ctx, tx, viewer, read.Tasks)
+	}); err != nil {
+		return model.IssueSteps{}, fmt.Errorf("read which identities in the steps of %s the caller sees: %w", key, err)
+	}
 	return read, nil
 }
 
-func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
-	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
+type firstStepRecords struct {
+	records []model.StepRecord
+	runs    int
+}
+
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int) (map[string]firstStepRecords, error) {
 	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	read := make(map[string]model.IssueSteps, len(keys))
+	planned := make(map[string][]string, len(plans))
+	for key, held := range plans {
+		if len(held.Versions) == 0 {
+			continue
+		}
+		tasks := held.Versions[len(held.Versions)-1].Plan.Tasks
+		planned[key] = make([]string, len(tasks))
+		for index, task := range tasks {
+			planned[key][index] = task.ID
+		}
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]firstStepRecords, len(keys))
 	for _, key := range keys {
-		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
+		tasks := issueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		read[key] = firstStepRecords{records: stepRecordsOf(tasks), runs: runs[key].Runs}
 	}
 	return read, nil
+}
+
+type stepIdentityName struct{ kind, id string }
+
+func namedStepPullRequest(step model.StepRecord) (stepIdentityName, bool) {
+	if step.Repo == nil || step.PullRequest == nil {
+		return stepIdentityName{}, false
+	}
+	return stepIdentityName{"pull request", fmt.Sprintf("%s#%d", *step.Repo, *step.PullRequest)}, true
+}
+
+var seenStepIdentitiesSQL = `
+	select 'session', seen.id from (` + access.RosterSessionsSQL + `) seen(id)
+	union all
+	select 'report', h.id::text from handoffs h
+	where h.id = any($3::uuid[]) and ` + access.IssueProjectClause("h.issue_key", "$2") + `
+	union all
+	select 'document', a.id::text from artifacts a
+	where a.id = any($4::uuid[]) and ` + access.DocumentClause("a", "$2") + `
+	union all
+	select 'project', named.key from unnest($5::text[]) named(key)
+	where not exists (select from projects p where p.key = named.key and not ` + access.ProjectClause("p.key", "$2") + `)
+	union all
+	select 'pull request', a.repo || '#' || a.number
+	from public.pull_request_items_admission($6::text[], $7::integer[]) a
+	where a.admitted`
+
+func hideListedStepIdentities(ctx context.Context, tx pgx.Tx, read map[string]firstStepRecords) error {
+	viewer, held := viewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return nil
+	}
+	tasks := make([]model.StepTask, 0, len(read))
+	for _, first := range read {
+		tasks = append(tasks, model.StepTask{Steps: first.records})
+	}
+	return hideStepIdentities(ctx, tx, viewer, tasks)
+}
+
+func hideStepIdentities(ctx context.Context, tx pgx.Tx, viewer model.Viewer, tasks []model.StepTask) error {
+	named := map[stepIdentityName]bool{}
+	ids := map[string][]string{}
+	name := func(kind, id string) {
+		if identity := (stepIdentityName{kind, id}); !named[identity] {
+			named[identity] = true
+			ids[kind] = append(ids[kind], id)
+		}
+	}
+	var repos []string
+	var numbers []int32
+	for _, task := range tasks {
+		if task.Document != nil {
+			name("document", task.Document.ArtifactID)
+		}
+		for _, step := range task.Steps {
+			if step.Session != "" {
+				name("session", step.Session)
+			}
+			if step.Report != nil {
+				name("report", *step.Report)
+			}
+			if step.PlanDocument != nil {
+				name("document", step.PlanDocument.ArtifactID)
+			}
+			for _, project := range legionclaim.RoleProjects(step.Agent) {
+				name("project", project)
+			}
+			if pull, held := namedStepPullRequest(step); held && !named[pull] {
+				named[pull] = true
+				if *step.PullRequest <= math.MaxInt32 {
+					repos, numbers = append(repos, *step.Repo), append(numbers, int32(*step.PullRequest))
+				}
+			}
+		}
+	}
+	if len(named) == 0 {
+		return nil
+	}
+	if err := store.SetViewer(ctx, tx, store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, seenStepIdentitiesSQL, ids["session"], access.VisibilityArgument(viewer), ids["report"], ids["document"], ids["project"], repos, numbers)
+	if err != nil {
+		return err
+	}
+	seen := make(map[stepIdentityName]bool, len(named))
+	var identity stepIdentityName
+	if _, err := pgx.ForEachRow(rows, []any{&identity.kind, &identity.id}, func() error {
+		seen[identity] = true
+		return nil
+	}); err != nil {
+		return err
+	}
+	unseen := func(document *model.StepPlanDocument) bool {
+		return document != nil && !seen[stepIdentityName{"document", document.ArtifactID}]
+	}
+	for at := range tasks {
+		if unseen(tasks[at].Document) {
+			tasks[at].Document = nil
+		}
+		for index := range tasks[at].Steps {
+			step := &tasks[at].Steps[index]
+			if !seen[stepIdentityName{"session", step.Session}] {
+				step.Session = ""
+			}
+			if step.Report != nil && !seen[stepIdentityName{"report", *step.Report}] {
+				step.Report = nil
+			}
+			if unseen(step.PlanDocument) {
+				step.PlanDocument = nil
+			}
+			if slices.ContainsFunc(legionclaim.RoleProjects(step.Agent), func(project string) bool {
+				return !seen[stepIdentityName{"project", project}]
+			}) {
+				step.Agent = ""
+			}
+			if pull, held := namedStepPullRequest(*step); held && !seen[pull] {
+				step.Repo, step.PullRequest = nil, nil
+			}
+		}
+	}
+	return nil
 }
 
 func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {

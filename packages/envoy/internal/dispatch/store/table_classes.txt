@@ -419,6 +419,10 @@ workflow_run_launches project repositories
 workflow_run_report_acceptances project repositories
 workflow_run_report_refusals project repositories
 workflow_run_reports project repositories
+workflow_step_counts project repositories
+workflow_step_fill server repositories
+workflow_step_groups project repositories
+workflow_step_order project repositories
 workflow_task_attempt_inputs project repositories
 workflow_task_attempts project repositories
 workflow_task_carried_heads link repositories

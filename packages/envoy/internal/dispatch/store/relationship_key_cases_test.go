@@ -110,6 +110,8 @@ func relationshipMoveSources(t *testing.T, database *Store) {
 		t.Fatal(err)
 	}
 	graphRelationshipExec(t, tx, `
+		update workflow_tuples set asserted = false
+			where from_kind = 'step' and from_id = 'relationship-placement' and kind = 'part_of' and to_kind = 'issue' and asserted;
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select kind, id, 'part_of', 'issue', 'MOVED-901', now(), '{"kind":"user","id":"surface@example.com"}', 0
 			from workflow_nodes where kind = 'step' and id = 'relationship-placement';

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Once something is hidden from a reader, the steps of an issue, in `include=steps` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, in `GET /issues/{key}/steps` of v1 and v2 and in `GET /api/v2/issues/{key}/step-tasks`, no longer name a session, a report, a plan document, a pull request or an agent that the reader may not see: `session` and `agent` are empty, `report`, `plan_document`, `repo` and `pull_request` are null, and so is a task's `document`. The steps, their order and `step_count` are unchanged, and so is every answer while nothing is hidden from the reader.
+  The tables that order and count an issue's steps now store the project of the issue and carry row-level security for the role `dispatch_app`. Their triggers run as the tables' owner, and `PUBLIC` may no longer execute the functions that keep them. The migration stops where a trigger on a table of another owner runs one of these functions. The message names each such trigger: remove it, then migrate again.
+  A write that would place a step on a second issue, or that makes a step gone or gives it a visibility other than `project`, is refused and changes nothing. To move a step, retract its placement before you add the new one.
+time: 2026-12-30T00:28:00Z
+custom:
+  Issue: INFRA-10020

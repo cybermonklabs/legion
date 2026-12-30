@@ -331,6 +331,27 @@ The three share one module, which pins their dependency versions, and one image;
   `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- Four tables keep the order and the count of an issue's recorded workflow steps for the issue lists.
+  A row of `workflow_step_order`, `workflow_step_groups` and `workflow_step_counts` takes the project of the issue that it names, and `dispatch_app` reads it only for a reader who sees that project.
+  `workflow_step_fill`, the cursor of the fill, belongs to the server, and `dispatch_app` reads no row of it.
+  Each function that keeps them runs as its owner and grants no `EXECUTE` to `PUBLIC`, so a write counts every step of its issue, whatever the writer may read.
+  A trigger that a login bound to one of them earlier would keep its owner's rights, so the migration that turns them over refuses to run beside one (`TestWorkflowStepMaintenanceRefusesATriggerBoundBeforeIt`).
+  `workflow_sync_step` refuses a second asserted `part_of` placement of a step, and a step that is gone or whose visibility is not `project`, since the count of an issue would then hold a step that a reader of the issue may not see.
+  The refusal undoes the write of the step or of its placement, so the three projections stay as they were.
+  A step moves to another issue when its old placement is retracted before the new one is asserted.
+  The trigger that counts runs on writes of the order's own columns alone, so a fill or a change of the protection columns counts nothing again.
+
+- `include=steps` on both issue lists and the three reads of one issue's steps clear each session, report, plan document, pull request and agent's name that Dispatch recorded in a step and that the reader may not see.
+  They share one function (`hideStepIdentities`), which judges each one alone and answers a target that it does not find as it answers a hidden one.
+  The answer to a write of a step is not judged: it goes to the Legion daemon of the issue's project, which records the steps, or to the assignee for a run that they made.
+  The name of an agent is hidden where a project in it exists and the reader does not see that project (`legionclaim.RoleProjects`).
+  The steps, their order, their commits and `step_count` stay as every reader of the issue gets them.
+
+- A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
+  PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires; the migration that gives a function its owner's rights first revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations and refuses existing bindings on another owner's tables.
+  A trigger in a transaction that has not committed is outside that catalog check.
+  A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.
