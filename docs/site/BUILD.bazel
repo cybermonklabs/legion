@@ -107,8 +107,6 @@ bun_script_test(
     overlay = API_GENERATED,
     services = ["postgres_bun"],
     store_in_copy = True,
-    # no-remote: the build runs on the machine that runs Bazel, not on an executor, which no run has
-    # shown it fits. Its inputs still come from the remote cache. test_tags drops no-remote-exec.
     tags = [
         "no-remote",
         "resources:memory:3800",
@@ -170,7 +168,6 @@ cipher_refusals_test(
     deps = _BROKER_COMMANDS,
 )
 
-# The required ci runs :build only with the build service; this keeps it off the service's executors.
 keeps_tag_test(
     name = "build_keeps_no_remote_test",
     size = "small",
