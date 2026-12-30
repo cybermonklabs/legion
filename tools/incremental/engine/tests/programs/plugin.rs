@@ -37,6 +37,8 @@ fn serve(units: &Value, run: fn(&str)) {
                 .map(|question| match question.as_object().and_then(|kind| kind.keys().next()).unwrap().as_str() {
                     "units" => json!({ "value": units }),
                     "may_keep" => json!("yes"),
+                    // The same as its runs say.
+                    "own" if question["own"] == json!(["k", "v"]) => json!("one"),
                     _ => json!({"value": {}}),
                 })
                 .collect();

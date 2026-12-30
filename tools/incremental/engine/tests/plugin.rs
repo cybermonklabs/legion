@@ -270,7 +270,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
     let again = scratch.store().records("u")[0].clone();
     assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
     scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "a doubt"));
+    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "a doubt"));
 }
 
 #[test]
@@ -712,7 +712,7 @@ fn only_complete_records_count_towards_the_newest_the_caller_asks_for() {
         scratch.write("out/text", &format!("made of {}", scratch.read("in")));
         let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out");
         if !whole.get() {
-            ran.complete = Complete::No("it read something nobody can see".to_owned());
+            ran.complete = Complete::No("it read something nobody can see".into());
         }
         ran
     };
@@ -998,7 +998,7 @@ fn a_run_that_nobody_observed_is_never_kept_even_where_the_known_questions_are_a
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "nobody saw"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "unseen", "nobody saw"), "{ends:?}");
     let says = |name: &str| {
         let mut ran = done(name, Vec::new());
         ran.observed_by = Some(Observer::Engine);
@@ -1320,7 +1320,10 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
     assert_eq!(ends["C"], KEPT);
     let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
-    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know.
+    let first = round(&["A", "B", "C"], 200);
+    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200)];
+    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
 }
 
 #[test]
@@ -1634,7 +1637,7 @@ fn units_whose_records_no_one_can_use_do_not_run_once_for_each_level() {
             if makes_a_name && name == "s7" {
                 scratch.write("new", "");
             }
-            ran.complete = Complete::No("a reason".to_owned());
+            ran.complete = Complete::No("a reason".into());
             ran
         };
         let mut plugin = Closures::new(units.collect(), |_, asked| yes(asked), run);
@@ -1691,7 +1694,8 @@ fn two_units_that_never_settle_end_the_run() {
     }
 }
 
-/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began.
+/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began. It goes back after each of
+/// the two. After the first it starts, and after the second it stays, since it ran: the next run starts it.
 #[test]
 fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let scratch = Scratch::new();
@@ -1719,10 +1723,13 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let mut plugin = Closures::new(Vec::new(), answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("list", "reads early");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(scratch.read("seen"), "early first", "{ends:?}");
     let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
-    assert_eq!(started, ["reads", "early", "reads", "late", "reads"]);
+    assert_eq!(started, ["reads", "early", "reads", "late"]);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("seen"), "early first late");
 }
 
 /// Units that another one makes: `maker` makes one for each word in `list`.

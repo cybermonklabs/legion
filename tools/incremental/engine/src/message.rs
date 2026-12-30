@@ -8,6 +8,7 @@
 
 use crate::clock::Said;
 use crate::place::Below;
+use crate::reason::{Excluded, Missing};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -73,8 +74,8 @@ impl<'de> Deserialize<'de> for Answer {
 pub enum Complete {
     /// Nothing is missing.
     Yes,
-    /// Why something may be missing.
-    No(String),
+    /// Why something may be missing. A message has only the words of it.
+    No(Missing),
     /// Nobody said it, so something may be missing.
     #[default]
     Unsaid,
@@ -84,7 +85,7 @@ impl Serialize for Complete {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Yes => to.serialize_bool(true),
-            Self::No(why) => to.serialize_str(why),
+            Self::No(missing) => to.serialize_str(&missing.why),
             Self::Unsaid => to.serialize_unit(),
         }
     }
@@ -101,8 +102,8 @@ impl<'de> Deserialize<'de> for Complete {
         }
         Ok(match Read::deserialize(from)? {
             Read::Said(true) => Self::Yes,
-            Read::Said(false) => Self::No("the plug-in says so".to_owned()),
-            Read::Why(why) => Self::No(why),
+            Read::Said(false) => Self::No("the plug-in says so".into()),
+            Read::Why(why) => Self::No(why.into()),
             Read::Unsaid(()) => Self::Unsaid,
         })
     }
@@ -637,6 +638,31 @@ pub enum Observer {
     User,
 }
 
+/// What a run changed where no output of it is, where it looked after that, and when it ran ([`Ran::own`]). A path is where the
+/// thing really is: its directory without a link on the way, then its name. It counts from the root, or from the root of the
+/// file system.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Own {
+    /// Each path that it made, changed, renamed or removed. A directory that it only made ends with `/`: what is below that
+    /// stays as it was. Any other path stands for all below it too. An output of the unit counts without being named here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Those of its own places at which it looked after that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
+    /// The directories that it made and listed after that: whoever makes or removes an entry there changes what it saw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listed: Vec<String>,
+    /// A moment before it did anything, in nanoseconds of the system clock. Where it is left out, the one counts at which the
+    /// engine gave the unit out: units of one request that run one after the other then all count as run at the same time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began: Option<u64>,
+    /// A moment after all that it did. Where it is left out, the one counts at which the engine heard of its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+}
+
 /// How a unit ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -673,6 +699,11 @@ pub struct Ran<Q = Question> {
     /// are no outputs: nothing is kept of them, nothing is put back, and two units may write the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<Below>,
+    /// The places that are its own doing and that no output of it stands for, where it looked at them after it had changed
+    /// them. A look at such a place is in no question of the record. Another unit that changed the place while this one ran
+    /// can have left what it found there: then nobody knows on what it rests, and its record is not used ([`crate::races`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Box<Own>>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
@@ -827,8 +858,8 @@ pub enum Kept {
 pub enum Why {
     /// It has no record.
     NoRecord,
-    /// The record may not be used, whatever is found today.
-    Excluded(String),
+    /// The record may not be used, whatever is found today: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+    Excluded(Excluded),
     /// The first question whose answer is not the same today.
     Changed {
         /// The question.

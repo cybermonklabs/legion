@@ -202,6 +202,9 @@ pub struct Project {
     /// What was read of the files that many compiles and steps use.
     pub(crate) digests: Digests,
     names: HashMap<String, usize>,
+    /// The answer of `lakeside` from which all this is, as it came.
+    said: String,
+    is_kept: bool,
     side: Mutex<Option<Side>>,
 }
 
@@ -214,22 +217,32 @@ struct Side {
 
 impl Side {
     fn ask<T: DeserializeOwned>(&mut self, request: &Value) -> Result<T> {
-        #[derive(Deserialize)]
-        struct Failed {
-            error: String,
-        }
+        Self::read(&self.ask_line(request)?)
+    }
+
+    /// The answer as it came, one line.
+    fn ask_line(&mut self, request: &Value) -> Result<String> {
         let gone = || Error::new("lakeside ended before it answered");
         writeln!(self.to.as_mut().ok_or_else(gone)?, "{request}").map_err(|_| gone())?;
         let mut line = String::new();
         if self.from.read_line(&mut line).map_err(|_| gone())? == 0 {
             return Err(gone());
         }
+        Ok(line)
+    }
+
+    /// What such an answer says.
+    fn read<T: DeserializeOwned>(line: &str) -> Result<T> {
+        #[derive(Deserialize)]
+        struct Failed {
+            error: String,
+        }
         if line.starts_with("{\"error\":") {
-            let failed: Failed = serde_json::from_str(&line)
+            let failed: Failed = serde_json::from_str(line)
                 .map_err(|error| Error::new(format!("lakeside gave no reply that can be read: {error}")))?;
             return Err(Error::new(failed.error));
         }
-        serde_json::from_str(&line)
+        serde_json::from_str(line)
             .map_err(|error| Error::new(format!("lakeside gave no reply that can be read: {error}")))
     }
 }
@@ -298,9 +311,38 @@ impl Project {
         let mut child = command.spawn().on(program.display())?;
         let (to, from) = (child.stdin.take(), child.stdout.take().expect("it is a pipe"));
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
-        let of: Loaded = side.ask(&json!({"load": null}))?;
+        let said = side.ask_line(&json!({"load": null}))?;
+        Self::of(Side::read(&said)?, said, Some(side), &cache)
+    }
+
+    /// The project at `root` as `lakeside` said it in an earlier run, for a run that begins with it while `lakeside` says it
+    /// anew ([`crate::kept`]). Nothing can be asked of `lakeside` through it.
+    ///
+    /// `None` where that answer can not serve. Where it lists no files of the toolchain, they have to be compared with the
+    /// manifest, and that writes below the cache. Where it lists them, one can have been written since. Then the answer of now
+    /// has another stamp, and all are looked at once the project is loaded ([`Files::found_another`]). A look here would only
+    /// find it sooner, and each run would pay for it.
+    pub fn kept(said: String, root: &Path, cache: &Path) -> Option<Self> {
+        let of: Loaded = Side::read(&said).ok()?;
+        if of.toolchain_files.is_none() || of.root.canonicalize().ok()? != root {
+            return None;
+        }
+        Self::of(of, said, None, cache).ok()
+    }
+
+    /// Whether this is what an earlier run kept ([`Project::kept`]).
+    pub fn is_kept(&self) -> bool {
+        self.is_kept
+    }
+
+    /// The answer of `lakeside` from which this project is.
+    pub fn said(&self) -> &str {
+        &self.said
+    }
+
+    fn of(of: Loaded, said: String, side: Option<Side>, cache: &Path) -> Result<Self> {
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
-        let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), &cache)?;
+        let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), cache)?;
         Ok(Self {
             toolchain: toolchain(&of.toolchain_graph, &of.toolchain_graph_sha256)?,
             toolchain_digest: toolchain_files.name(of.toolchain_digest),
@@ -325,7 +367,9 @@ impl Project {
             modules: of.modules,
             digests: Digests::default(),
             names,
-            side: Mutex::new(Some(side)),
+            said,
+            is_kept: side.is_none(),
+            side: Mutex::new(side),
         })
     }
 

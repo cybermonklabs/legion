@@ -1130,6 +1130,23 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_another_recorder_hears_later_was_not_left_and_hides_no_other() {
+        let mut spans = Spans::new(None, false, "process".to_owned());
+        let unit =
+            |lives_on| Unit { target: SHARED, ended: true, is_split: false, by: 1, at: 0, lives_on, start: None };
+        let (another, own) = ((-7, 5), (-8, 5));
+        spans.units.insert("both".to_owned(), unit(vec![another, own]));
+        spans.units.insert("one".to_owned(), unit(vec![another]));
+        let left =
+            |who: i32| Err(format!("mark: it left the process {who} running, which can still be at work for it"));
+        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [left(-7), left(-7)], "nobody heard it yet");
+        let other = mem::Heard::default();
+        other.hears(another.0, another.1);
+        spans.heard.hears(own.0, own.1);
+        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [Ok(SHARED), left(-8)]);
+    }
+
+    #[test]
     fn few_lists_hold_all_that_is_shared() {
         let mut spans = Spans::new(None, false, "process".to_owned());
         let mut given: HashMap<String, Vec<Item>> = HashMap::new();

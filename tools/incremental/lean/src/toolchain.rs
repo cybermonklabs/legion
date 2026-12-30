@@ -84,13 +84,19 @@ impl Files {
     /// Looks whether a file was written since the run began, and gives one that was. A file that was written stays written,
     /// though it is as before now: what ended meanwhile may come from the other bytes.
     pub fn written(&self) -> Option<&Path> {
-        let differs = |(path, stamp): &&(PathBuf, Stamp)| stamp_of(path).unwrap_or(GONE) != *stamp;
         if self.written.get().is_none()
-            && let Some((path, _)) = self.of.iter().find(differs)
+            && let Some(path) = self.found_another()
         {
-            return Some(self.written.get_or_init(|| path.clone()));
+            return Some(self.written.get_or_init(|| path.to_owned()));
         }
         self.written.get().map(PathBuf::as_path)
+    }
+
+    /// A file that has another stamp now than the one that this has of it. It looks at all of them, on several threads, and
+    /// says nothing of the run: [`Files::written`] does that.
+    pub fn found_another(&self) -> Option<&Path> {
+        let is_other = side_by_side(self.of.len(), |at| stamp_of(&self.of[at].0).unwrap_or(GONE) != self.of[at].1);
+        is_other.iter().position(|is_other| *is_other).map(|at| self.of[at].0.as_path())
     }
 }
 

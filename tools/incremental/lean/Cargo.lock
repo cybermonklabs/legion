@@ -90,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "incremental-engine",
  "libc",
+ "memchr",
  "serde",
  "serde_json",
  "sha2",

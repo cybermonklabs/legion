@@ -360,7 +360,18 @@ run_cmd do
 {}  unless (← System.FilePath.pathExists "shared/done") do
     IO.FS.writeFile "shared/done" "done"
 """.format
-LISTS = """import Lean.Elab.Command
+# The same for the rights to a file alone: one module sets them, and the other says whether it can open the file to write.
+SHUTS = """import Lean.Elab.Command
+
+run_cmd do
+  IO.FS.createDirAll "shared"
+  unless (← System.FilePath.pathExists "shared/one") do
+    IO.FS.writeFile "shared/one" "one"
+  IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {} }} }}
+  unless (← System.FilePath.pathExists "shared/done") do
+    IO.FS.writeFile "shared/done" "done"
+""".format
+WAITS = """import Lean.Elab.Command
 open Lean Elab Command
 
 run_cmd do
@@ -374,7 +385,12 @@ run_cmd do
       IO.sleep 100
   unless there do
     throwError "the mark of the other module never came"
-  logInfo m!"{(← dir.readDir).size}"
+"""
+OPENS = WAITS + """  match ← (discard <| IO.FS.Handle.mk (dir / "one") .readWrite).toBaseIO with
+  | .ok _ => logInfo "well"
+  | .error e => logInfo m!"{toString e}"
+"""
+LISTS = WAITS + """  logInfo m!"{(← dir.readDir).size}"
 """
 # Each way to put an empty file at a path so that Lean's record of the compile does not hold it, as `put`. No module then says who
 # wrote it, so nothing has the engine decide a module again that listed that directory before. Of the rename the
@@ -413,7 +429,7 @@ COUNTS = WITH + SAY('(← System.FilePath.readDir "shared").size')
 # the first holds all that it did. No record of a compile that renames is used.
 MARKS = '  unless ← System.FilePath.pathExists "box/mark" do\n    IO.FS.writeFile "box/mark" ""\n'
 MOVES = '  discard <| (IO.FS.rename "box/old" "box/new").toBaseIO\n'
-WAITS = "changed after it had run, and nothing starts twice in one run for that: the next run starts it"
+WAITS = "nothing starts twice in one run for that: the next run starts it"
 RAN_TWICE = "it ran twice in this run, and the second time what it wrote the first time was there"
 SECOND = "; it had run in this run already, and this was its second start"
 # This reads an output of `Late`, which imports it and so always compiles after it, and says whether that is the one of an older source
@@ -798,11 +814,15 @@ CASES = {
             # now the files that `Early` had with it come back
             ("it comes again", the_file_comes(4)),
             ("the other one has another name", write("Garden/Late.lean", "def thrice : Nat := 5\n")),
+            ("the file goes, and it has that name", also(remove("shared/two"), *writes(late_and_give(6, "pure ()")))),
+            # The module that imports both has compiled already when the file comes, and well.
+            ("it comes in a build in which that module has an edit", also(write("Garden/Both.lean", BOTH + "#eval Garden.both + 1\n"), the_file_comes(7))),
+            ("nothing changes after that", nothing),
         ],
         kept={"nothing changes": ("Garden.A", "Garden.B", "Garden.Both", "Garden.Early", "Garden.Give", "Garden.Late")},
         # as in `written-beside`
         lake=False,
-        found_by=("settled",),
+        found_by=("settled", "answered"),
     ),
     "acts-once": Case(
         "compile-time code moves, removes and makes files, each once, and a file comes that nobody says into a directory that another module lists",
@@ -882,6 +902,19 @@ CASES = {
         "",
         # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
         fault="late",
+    ),
+    "rights-beside": Case(
+        "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
+        files(**{"Garden/Give.lean": SHUTS("true"), "Garden/Open.lean": OPENS}),
+        [
+            ("nothing changes", nothing),
+            ("nobody may write it", write("Garden/Give.lean", SHUTS("false"))),
+            ("and its owner may", write("Garden/Give.lean", SHUTS("true"))),
+        ],
+        # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
+        lake=False,
+        rights=True,
+        found_by=("rights-beside",),
     ),
     "outside": Case(
         "a module reads a file above the project",

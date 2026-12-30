@@ -3,7 +3,7 @@
 
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, drive};
-use incremental::engine::{Engine, Ready};
+use incremental::engine::{Engine, Gate, Ready};
 use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
@@ -11,13 +11,20 @@ use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
-use leanplug::graph::Graph;
+use leanplug::door;
+use leanplug::graph::{Graph, Sources};
+use leanplug::hold;
+use leanplug::kept;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::Project;
 use leanplug::taken::Taken;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 const USAGE: &str = "\
@@ -93,11 +100,160 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
 }
 
 /// The project as Lake loads it, and the modules that its targets need.
-fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
+type Loaded = (Project, Graph);
+
+fn load(lakeside: &Path, root: &Path, cache: &Path, sources: &Sources) -> Result<Loaded> {
     let project = Project::load(lakeside, root, cache)?;
-    let graph = Graph::find(&project, cache)?;
+    leanplug::native::loaded(&project);
+    let graph = Graph::find(&project, cache, sources)?;
     project.end_lakeside();
+    profile::event_at("the project is loaded");
     Ok((project, graph))
+}
+
+/// Says once what else Lake makes, before anything runs: a run that fails after this says it too.
+fn tell_others(project: &mut Project) -> Result<()> {
+    for other in std::mem::take(&mut project.others) {
+        door::tell(format_args!("leanplug: `lake build` makes {other} too, and this program does not"))?;
+    }
+    Ok(())
+}
+
+/// The thread that loads the project, and then what it gave.
+enum Loading {
+    Runs(JoinHandle<Result<Loaded>>),
+    Is(Box<Loaded>),
+    /// It ended with an error, which was told.
+    Failed,
+}
+
+impl Loading {
+    /// Waits for the project.
+    fn wait(&mut self) -> Result<&mut Loaded> {
+        *self = match std::mem::replace(self, Self::Failed) {
+            Self::Runs(thread) => {
+                let loaded = thread.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
+                Self::Is(Box::new(loaded))
+            }
+            other => other,
+        };
+        match self {
+            Self::Is(loaded) => Ok(loaded),
+            _ => Err(Error::new("the project could not be loaded")),
+        }
+    }
+
+    fn take(mut self) -> Result<Loaded> {
+        self.wait()?;
+        match self {
+            Self::Is(loaded) => Ok(*loaded),
+            _ => Err(Error::new("the project could not be loaded")),
+        }
+    }
+}
+
+/// What the engine is made of, but for the plug-in.
+struct Opened {
+    world: World,
+    store: Store,
+    ready: Ready,
+}
+
+impl Opened {
+    fn new(world: World, store: &Path) -> Result<Self> {
+        let mut store = Store::open_to_run(store)?;
+        // The layers and the stamps of the store, which the engine would read once it is made. They rest on the store and on
+        // the maker alone, and this thread would otherwise only wait for Lake here.
+        let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), ..Maker::default() };
+        let ready = Ready::of(&mut store, maker)?;
+        Ok(Self { world, store, ready })
+    }
+}
+
+/// What became of each unit, and with `--check` what is to be compared.
+struct Built {
+    ends: BTreeMap<String, End>,
+    modules: Option<Modules>,
+}
+
+/// Decides about each unit, and runs those that have to. With a `gate` the project of the plug-in is a guess, and nothing that
+/// stays is done before the gate opens ([`Engine::behind`]).
+fn build<'a>(opened: Opened, plugin: &'a mut Lake, options: &Options, gate: Option<Gate<'a>>) -> Result<Built> {
+    let Opened { world, store, ready } = opened;
+    let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
+    let before = options.is_check.then(|| Before::of(&store));
+    let mut engine = match gate {
+        Some(gate) => Engine::behind(world, store, Some(plugin), Maker::default(), ready, gate)?,
+        None => Engine::with(world, store, Some(plugin), Maker::default(), ready)?,
+    };
+    // Compile-time code can write where Lean's records do not say so.
+    engine.look_back();
+    if options.is_from_runs {
+        engine.compare_with_runs();
+    }
+    // Lean looks for a module in the build directories too, and would find one that the project does not have any more.
+    engine.clear_gone(&gone)?;
+    let ends = drive(&mut engine, &options.modules, options.jobs)?;
+    // Whatever comes after this is told, or written below the cache.
+    engine.pass()?;
+    let counts = engine.counts();
+    profile::note("answers_from_layers", counts.kept as u64);
+    profile::note("questions_to_the_plug_in", counts.asked as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    profile::note("tools_looked_at", leanplug::native::looks_at_tools());
+    profile::note("tools_found_again", leanplug::native::tools_found_again());
+    profile::note("steps_asked_for_scripts", leanplug::native::steps_asked());
+    let modules = before.map(|before| Modules::of(&engine, &ends, &before));
+    // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
+    std::mem::forget(engine);
+    Ok(Built { ends, modules })
+}
+
+fn plugin((project, graph): Loaded, options: &Options) -> Result<Lake> {
+    let compiler: Box<dyn Compiler> = match &options.taken {
+        Some(from) => Box::new(Taken { from: from.clone() }),
+        None => Box::new(Lean { is_full: options.is_check }),
+    };
+    Lake::new(project, graph, compiler, options.jobs)
+}
+
+/// Builds with the project that the last run kept, while Lake loads it anew. `None` where that was another one: then nothing
+/// was done that stays.
+fn build_ahead(
+    opened: Opened,
+    guess: Loaded,
+    loading: &RefCell<Loading>,
+    options: &Options,
+) -> Result<Option<(Built, Lake)>> {
+    let is_asked = Cell::new(false);
+    let built = plugin(guess, options).and_then(|mut plugin| {
+        let guess = plugin.guess();
+        let gate = || {
+            hold::at("decided");
+            is_asked.set(true);
+            profile::event_at("the gate is asked");
+            let mut loading = loading.borrow_mut();
+            let (project, graph) = loading.wait()?;
+            let wrong = guess.is_wrong(project, graph);
+            if wrong.is_none() {
+                door::open();
+                tell_others(project)?;
+            }
+            profile::event_at(wrong.as_deref().unwrap_or("the gate is open"));
+            Ok(wrong.is_none())
+        };
+        let built = build(opened, &mut plugin, options, Some(Box::new(gate)))?;
+        Ok((built, plugin))
+    });
+    match built {
+        Ok(built) => Ok(Some(built)),
+        // What fails before anybody asked whether the guess holds can fail because it does not.
+        Err(error) if error.starts_over() || !is_asked.get() => {
+            profile::event_at(&format!("this run starts over: {error}"));
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn run(options: Options) -> Result<u8> {
@@ -110,51 +266,57 @@ fn run(options: Options) -> Result<u8> {
     let world = World::new(root.clone());
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
-    let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
-    let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
-    let mut store = Store::open_to_run(&options.store)?;
-    for refused in &store.refused {
-        eprintln!("not used: {refused}");
+    let (lakeside, cache, at) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), root.clone());
+    let sources = Arc::new(Sources::default());
+    let of_loading = sources.clone();
+    let loading = std::thread::spawn(move || load(&lakeside, &at, &cache, &of_loading));
+    let loading = RefCell::new(Loading::Runs(loading));
+    // A check compares what each compile saw with what is so now, and saves nothing by a guess.
+    let (cache, at) = (options.cache.clone(), root.clone());
+    let guess = (!options.is_check).then(|| std::thread::spawn(move || kept::guess(&at, &cache, &sources)));
+    let opened = Opened::new(world, &options.store)?;
+    for refused in &opened.store.refused {
+        door::tell(format_args!("not used: {refused}"))?;
     }
-    // The layers and the stamps of the store, which the engine would read once it is made. They rest on the store and on
-    // the maker alone, and this thread would otherwise only wait for Lake here.
-    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), ..Maker::default() };
-    let ready = Ready::of(&mut store, maker)?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
-    let (project, graph) = loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
-    for other in &project.others {
-        eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
-    }
-    let compiler: Box<dyn Compiler> = match options.taken {
-        Some(from) => Box::new(Taken { from }),
-        None => Box::new(Lean { is_full: options.is_check }),
-    };
-    let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
-    let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
+    let guess = guess.and_then(|guess| guess.join().ok().flatten());
     drop(start);
-    let before = options.is_check.then(|| Before::of(&store));
-    let mut engine = Engine::with(world, store, Some(&mut plugin), Maker::default(), ready)?;
-    // Compile-time code can write where Lean's records do not say so.
-    engine.look_back();
-    if options.is_from_runs {
-        engine.compare_with_runs();
-    }
-    // Lean looks for a module in the build directories too, and would find one that the project does not have any more.
-    engine.clear_gone(&gone)?;
-    let ends = drive(&mut engine, &options.modules, options.jobs)?;
-    let counts = engine.counts();
-    profile::note("answers_from_layers", counts.kept as u64);
-    profile::note("questions_to_the_plug_in", counts.asked as u64);
-    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    profile::note("tools_looked_at", leanplug::native::looks_at_tools());
-    profile::note("steps_asked_for_scripts", leanplug::native::steps_asked());
-    let modules = before.map(|before| Modules::of(&engine, &ends, &before));
-    // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
-    std::mem::forget(engine);
+    profile::note("runs_that_began_with_a_guess", u64::from(guess.is_some()));
+    // With a guess all is decided while Lake loads the project, and without one, or where it was wrong, after that.
+    let (ahead, opened) = match guess {
+        None => (None, Some(opened)),
+        Some(guess) => {
+            profile::event_at("the guess is there");
+            hold::at("guessed");
+            door::shut();
+            let ahead = build_ahead(opened, guess, &loading, &options)?;
+            profile::note("runs_that_started_over", u64::from(ahead.is_none()));
+            (ahead, None)
+        }
+    };
+    let (Built { ends, modules }, plugin) = match ahead {
+        Some(ahead) => ahead,
+        None => {
+            let start = profile::Span::new(profile::Class::Start);
+            let mut loaded = loading.replace(Loading::Failed).take()?;
+            let opened = match opened {
+                Some(opened) => opened,
+                None => {
+                    door::open();
+                    Opened::new(World::new(root), &options.store)?
+                }
+            };
+            tell_others(&mut loaded.0)?;
+            let mut plugin = plugin(loaded, &options)?;
+            drop(start);
+            (build(opened, &mut plugin, &options, None)?, plugin)
+        }
+    };
     // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
     // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
     // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
+    door::pass()?;
     let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
     std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {
@@ -162,21 +324,30 @@ fn run(options: Options) -> Result<u8> {
         _ => false,
     };
     for line in plugin.of_toolchain(ends.values().filter(is_for_toolchain).count()) {
-        eprintln!("leanplug: {line}");
+        door::tell(format_args!("leanplug: {line}"))?;
     }
     for (why, count) in plugin.counts() {
-        eprintln!("leanplug: {count} modules compile again whenever something below them changes: {why}");
+        let what = "modules compile again whenever something below them changes";
+        door::tell(format_args!("leanplug: {count} {what}: {why}"))?;
     }
     let doubtful = plugin.doubtful();
     if let Some(first) = doubtful.first() {
-        eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
+        let count = doubtful.len();
+        door::tell(format_args!("leanplug: the records of {count} modules do not say all, such as that of {first}"))?;
     }
-    plugin.wait_for_lakeside();
+    // The project that Lake loaded in this run, which is that of the plug-in where the run did not begin with a guess.
+    let loading = loading.into_inner();
+    let (project, graph) = match &loading {
+        Loading::Is(loaded) => (&loaded.0, &loaded.1),
+        _ => (plugin.project(), plugin.graph()),
+    };
+    kept::keep(project, graph, &options.cache)?;
+    project.wait_for_lakeside();
     let is_built = ends.values().all(End::is_good);
     let report = match (modules, answers) {
         (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
         _ => {
-            std::mem::forget((plugin, ends));
+            std::mem::forget((plugin, ends, loading));
             return Ok(u8::from(!is_built));
         }
     };
