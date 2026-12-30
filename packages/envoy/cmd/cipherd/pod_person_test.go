@@ -280,18 +280,20 @@ func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
 	}
 }
 
-// TestManagedPersonPodSettingsNeedPostgreSQL17: with BROKER_MANAGED_PERSON_PODS set, the broker
-// must refuse to start on a PostgreSQL 16 database, naming the setting and the server_version_num
+// TestBrokerNeedsPostgreSQL17: the broker must refuse to start on a PostgreSQL 16 database, with
+// BROKER_MANAGED_PERSON_PODS set and without it, naming PostgreSQL 17 and the server_version_num
 // the database reports, and must serve on the PostgreSQL 18 test database.
-func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
+func TestBrokerNeedsPostgreSQL17(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		database func(t *testing.T) string
+		managed  bool
 		refused  bool
 	}{
-		{"PostgreSQL 16", startPostgres16, true},
-		{"PostgreSQL 18", func(t *testing.T) string { return storetest.URL(t) }, false},
+		{"PostgreSQL 16 with managed settings", startPostgres16, true, true},
+		{"PostgreSQL 16 without managed settings", startPostgres16, false, true},
+		{"PostgreSQL 18 with managed settings", func(t *testing.T) string { return storetest.URL(t) }, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -323,7 +325,7 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 				t.Fatal(err)
 			}
 			binary, giveUp := brokerGivingUp(t)
-			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append([]string{
+			env := []string{
 				giveUp,
 				"BROKER_DATABASE_URL=" + databaseURL,
 				"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -339,9 +341,12 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 				"BROKER_PERSON_DOMAIN=example.com",
 				"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
 				"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
-				"BROKER_MANAGED_PERSON_PODS=" + string(settings),
-			}, google.env()...)})
-			testwait.Until(t, "the broker to refuse its settings or begin serving", func() (string, bool) {
+			}
+			if row.managed {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS="+string(settings))
+			}
+			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(env, google.env()...)})
+			testwait.Until(t, "the broker to refuse its database or begin serving", func() (string, bool) {
 				select {
 				case <-broker.Exited:
 					return broker.Log(), true
@@ -359,12 +364,12 @@ func TestManagedPersonPodSettingsNeedPostgreSQL17(t *testing.T) {
 				if !row.refused {
 					t.Fatalf("the broker ended on a database that reports server_version_num %d, with %d refusals, the last %q; want it to serve:\n%s", version, len(refusals), refusal, broker.Log())
 				}
-				if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(refusal, "server_version_num "+strconv.Itoa(version)) {
-					t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal of BROKER_MANAGED_PERSON_PODS naming server_version_num %d:\n%s", len(refusals), refusal, version, broker.Log())
+				if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "PostgreSQL 17 or later") || !strings.Contains(refusal, "server_version_num "+strconv.Itoa(version)) {
+					t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal naming PostgreSQL 17 or later and server_version_num %d:\n%s", len(refusals), refusal, version, broker.Log())
 				}
 			default:
 				if row.refused {
-					t.Fatalf("the broker served on a database that reports server_version_num %d, with BROKER_MANAGED_PERSON_PODS set; want it to refuse at start, naming the setting and that version:\n%s", version, broker.Log())
+					t.Fatalf("the broker served on a database that reports server_version_num %d; want it to refuse at start, naming PostgreSQL 17 or later and that version:\n%s", version, broker.Log())
 				}
 			}
 		})

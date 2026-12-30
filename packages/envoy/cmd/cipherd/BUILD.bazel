@@ -348,7 +348,7 @@ _MANAGED_PERSON_POD_TESTS = [
     "TestManagedPersonPodDistinguishesDirectAndPlacedLaunches",
     "TestManagedPersonPodNeedsWorkerProtection",
     "TestManagedPersonPodNeedsEveryProtectionPin",
-    "TestManagedPersonPodSettingsNeedPostgreSQL17",
+    "TestBrokerNeedsPostgreSQL17",
     "TestManagedPersonPodRenewalRechecksTheGuardAfterTheEnrollmentRowWait",
     "TestManagedPersonPodRenewalLetsGoOfTheRowWhenItsCheckStalls",
     "TestManagedPersonPodRechecksCredentialDeliveryAndRenewal",
