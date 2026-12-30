@@ -144,7 +144,7 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
+		req.URL.Query().Has("after") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
 		w.serveEventLog(key, rw, req)
 	default:
 		w.rig.board.ServeHTTP(rw, req)
