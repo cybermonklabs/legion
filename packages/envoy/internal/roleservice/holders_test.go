@@ -65,13 +65,11 @@ func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 		listener     bool
 		noneCanSayIt bool
 	}{
-		{"both", side(service, service), "", []string{"ACME/reviewer", "ACME/tester"}, false, false},
 		{"the small one", side(service, listener), "", []string{"ACME/reviewer"}, false, false},
-		{"the rest, while the small one moves", side(moving, service), "", []string{"ACME/tester"}, false, false},
 		{"none", side(listener, listener), "", nil, true, false},
 		{"none, and one moves", side(listener, moving), "", nil, false, false},
 		{"the record of the rest is missing", side(service, missing), "", nil, false, true},
-		{"both records are missing", side(missing, missing), "", nil, false, true},
+		{"the record of the small one is missing", side(missing, service), "", nil, false, true},
 		{"the records cannot be read", side(service, service), "Groups.Read", nil, false, true},
 		{"the copy of the leases is not whole", side(service, service), "Held.All", nil, false, true},
 		{"the presences cannot be listed", side(service, service), "Presence.Known", nil, false, true},

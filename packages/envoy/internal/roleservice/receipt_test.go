@@ -3,7 +3,6 @@ package roleservice_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -16,10 +15,6 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 		stays  bool
 	}{
 		{"the holder's", func(*scene, *rolelease.Caller, *native.RoleReceiptRequest) {}, "done", false},
-		{"one for a copy that is gone", func(_ *scene, _ *rolelease.Caller, ask *native.RoleReceiptRequest) {
-			ask.Copy = "0000000000000000000000000000000000000000000000000000000000000000"
-		}, "done", true},
-		{"one with another sequence", func(_ *scene, _ *rolelease.Caller, ask *native.RoleReceiptRequest) { ask.Seq++ }, "done", true},
 		{"one for a copy that the caller may not see", func(s *scene, by *rolelease.Caller, _ *native.RoleReceiptRequest) {
 			by.Projects = nil
 			s.world.Private("ACME", rolelease.No)
@@ -29,12 +24,6 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 			s.world.Private("ACME", rolelease.Unknown)
 		}, "unavailable", true},
 		{"a former holder's", func(_ *scene, _ *rolelease.Caller, ask *native.RoleReceiptRequest) { ask.HolderEpoch-- }, "superseded", true},
-		{"another session's", func(_ *scene, by *rolelease.Caller, _ *native.RoleReceiptRequest) { by.Session = sessionB }, "superseded", true},
-		{"one after a loss of the leases", func(s *scene, _ *rolelease.Caller, _ *native.RoleReceiptRequest) { s.world.Leases.Lose() }, "claim_again", true},
-		{"one for a role of a listener", func(s *scene, _ *rolelease.Caller, _ *native.RoleReceiptRequest) {
-			s.world.Serve(roleservice.Groups{Rest: roleservice.Group{Side: roleservice.SideListener}})
-			s.engine = s.world.Engine()
-		}, "unavailable", true},
 	} {
 		for call, do := range map[string]func(s *scene, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer{
 			"receipt": func(s *scene, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer {

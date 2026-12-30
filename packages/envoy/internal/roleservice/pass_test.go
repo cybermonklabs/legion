@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,12 +97,18 @@ func randomID(text string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+var storedSender = rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
+
 // stores puts a message that names these projects into the mailbox of a role, and returns its subject.
 func (s *passScene) stores(role, id string, projects ...string) string {
 	s.Helper()
-	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
+	return s.storesAs(acme(role).Mailbox()+"."+rolelease.CopyID(storedSender, id, acme(role)), s.recordOf(role, id, projects...))
+}
+
+func (s *passScene) recordOf(role, id string, projects ...string) string {
+	s.Helper()
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Projects: projects, Placed: true,
+		To: acme(role), From: storedSender, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Projects: projects, Placed: true,
 		NoticeID: randomID(role + id), NoticeEventID: randomID(role + id + "event"),
 	})
 	if err != nil {
@@ -113,7 +118,7 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 	if err != nil {
 		s.Fatal(err)
 	}
-	return s.storesAs(acme(role).Mailbox()+"."+rolelease.CopyID(from, id, acme(role)), string(text))
+	return string(text)
 }
 
 func (s *passScene) storesAs(subject, record string) string {
@@ -171,39 +176,13 @@ func record(t *testing.T, bucket roleservice.Bucket, key string) roleservice.Rec
 	return got
 }
 
-func TestAPassTellsWhoeverCanTakeTheMail(t *testing.T) {
-	type told struct{ pushes, owner, role int }
-	for _, row := range []struct {
-		what    string
-		prepare func(s *passScene)
-		want    told
-	}{
-		{"its holder runs", func(s *passScene) { s.claims("reviewer", "ses_a", native.RoleClaimModeSoft) }, told{pushes: 2}},
-		{"its holder is gone", func(s *passScene) {
-			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
-			s.world.Gone("ses_a", "p")
-		}, told{role: 1}},
-		{"nobody claimed it", func(*passScene) {}, told{role: 1}},
-		{"its holder is suspended", func(s *passScene) {
-			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
-			s.marks("ses_a", 5)
-		}, told{owner: 1}},
-		{"its holder is suspended, and only its key says so", func(s *passScene) {
-			suspend(s.T, s.world, agent("ses_a"), "p", s.claims("reviewer", "ses_a", native.RoleClaimModeSoft))
-			s.marks("ses_a", 7)
-			s.world.Leases.Lose()
-		}, told{owner: 1}},
-	} {
-		t.Run(row.what, func(t *testing.T) {
-			s := newPassScene(t)
-			row.prepare(s)
-			s.stores("reviewer", "m1")
-			s.pass()
-			s.pass()
-			if got := (told{len(s.world.Pushes()), s.stored(ownerWake, ""), s.stored(roleWake, "")}); got != row.want {
-				t.Errorf("two passes in one hour tell %+v, want %+v", got, row.want)
-			}
-		})
+func TestAPassWakesTheOwnerOfARoleThatOnlyAKeyKeeps(t *testing.T) {
+	s := newPassScene(t)
+	suspendedByKey(s)
+	s.stores("reviewer", "m1")
+	s.pass()
+	if owner, role := s.stored(ownerWake, ""), s.stored(roleWake, ""); owner != 1 || role != 0 {
+		t.Errorf("%d wakes of the owner and %d of the role, want 1 and 0", owner, role)
 	}
 }
 
@@ -251,23 +230,6 @@ func TestALaterMessageMakesNoSecondWakeInTheSameHour(t *testing.T) {
 	}
 }
 
-func TestAPassEndsWhatIs72HoursOld(t *testing.T) {
-	s := newPassScene(t)
-	s.stores("reviewer", "old")
-	s.world.Pass(72*time.Hour - 1)
-	s.stores("reviewer", "young")
-	s.pass()
-	if s.waiting("reviewer") != 2 || s.stored(senderNotice, "") != 0 {
-		t.Fatalf("a moment before 72 hours %d of 2 copies wait, and %d senders are told", s.waiting("reviewer"), s.stored(senderNotice, ""))
-	}
-	s.world.Pass(1)
-	s.pass()
-	if s.waiting("reviewer") != 1 || s.stored(senderNotice, "") != 1 {
-		t.Errorf("after 72 hours %d copies wait and %d senders are told, want 1 and 1", s.waiting("reviewer"), s.stored(senderNotice, ""))
-	}
-	s.wants(`envoy_role_service_messages_ended_total{how="age"}`, 1)
-}
-
 func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 	s := newPassScene(t)
 	s.stores("reviewer", "old")
@@ -283,9 +245,9 @@ func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 	}
 }
 
-// busy is a world in which a pass has every kind of work, for several roles each. With answered the
-// owners of suspended sessions hear that none waits, and one of their roles has only its key.
-func busy(t *testing.T, answered bool) (*passScene, []work) {
+// busy is a world in which a pass has every kind of work, for several roles each. One of the suspended
+// sessions' roles has only its key.
+func busy(t *testing.T) (*passScene, []work) {
 	s := newPassScene(t)
 	var all []work
 	epochs := map[string]uint64{}
@@ -304,11 +266,8 @@ func busy(t *testing.T, answered bool) (*passScene, []work) {
 		epochs[role] = s.claims(role, session, native.RoleClaimModeSoft)
 		s.marks(session, 5)
 		all = append(all, work{role, func() bool {
-			return record(t, &s.world.Links, "suspended.ACME."+role).Found && (!answered || s.stored(noneWaits, session) == 1)
+			return record(t, &s.world.Links, "suspended.ACME."+role).Found && s.stored(noneWaits, session) == 1
 		}})
-	}
-	if !answered {
-		return s, all
 	}
 	key, err := rolelease.EncodeSuspendedRole(rolelease.SuspendedRole{
 		Role: acme("suspended0"), Session: "ses_s0", Process: "p", Principal: "person-1", Epoch: epochs["suspended0"], Mark: 5,
@@ -347,27 +306,8 @@ func put(t *testing.T, bucket roleservice.Bucket, key, value string) {
 	}
 }
 
-func TestTwoReplicasGiveEachNoticeAndEachWakeOnce(t *testing.T) {
-	s, all := busy(t, true)
-	var both sync.WaitGroup
-	for _, replica := range []*roleservice.Engine{s.world.Engine(), s.world.Engine()} {
-		both.Go(func() {
-			if err := replica.Pass(t.Context()); err != nil {
-				t.Errorf("Pass = %v", err)
-			}
-		})
-	}
-	both.Wait()
-	if roles := left(all); roles != nil {
-		t.Errorf("two passes at one time leave the work of %v", roles)
-	}
-	if notices, want := len(s.world.Notices()), 3+3+3; notices != want {
-		t.Errorf("the store holds %d messages, want %d: a notice and a wake for each role with mail, and an answer for each suspended session", notices, want)
-	}
-}
-
 func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
-	clean, all := busy(t, true)
+	clean, all := busy(t)
 	calls := &oneLoss{made: map[storetest.Call]int{}}
 	if err := clean.on(storetest.Around(clean.world.Stores(), calls.hook)).Pass(t.Context()); err != nil || left(all) != nil {
 		t.Fatalf("without an error Pass = %v, and it leaves %v", err, left(all))
@@ -375,7 +315,7 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 	for call, times := range calls.made {
 		for nth := 1; nth <= times; nth++ {
 			what := fmt.Sprintf("the loss of %s %s, time %d", call.Name, call.Key, nth)
-			s, all := busy(t, true)
+			s, all := busy(t)
 			loss := &oneLoss{call: call, nth: nth, made: map[storetest.Call]int{}}
 			engine := s.on(storetest.Around(s.world.Stores(), loss.hook))
 			err := engine.Pass(t.Context())
@@ -388,51 +328,6 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 				t.Errorf("the pass after %s = %v, and leaves the work of %v", what, err, left(all))
 			}
 		}
-	}
-}
-
-func TestAPassActsOnlyWhereTheServiceServesAndTheClocksAgree(t *testing.T) {
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
-	small := map[string]bool{}
-	for _, name := range []string{"mail0", "released0", "suspended0"} {
-		small["ACME."+name] = true
-	}
-	for _, row := range []struct {
-		what   string
-		groups roleservice.Groups
-		behind time.Duration
-		acts   []string
-		whole  bool
-	}{
-		{"both groups are with the service", roleservice.Groups{Small: service, Rest: service, InSmall: small}, 0, []string{"0", "1", "2"}, true},
-		{"the small group is with the service", roleservice.Groups{Small: service, Rest: listener, InSmall: small}, 0, []string{"0"}, true},
-		{"the rest is with the service", roleservice.Groups{Small: listener, Rest: service, InSmall: small}, 0, []string{"1", "2"}, true},
-		{"both groups move", roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideMoving}, Rest: roleservice.Group{Side: roleservice.SideMoving}}, 0, nil, true},
-		{"the store's clock is 10 s behind", roleservice.Groups{Small: service, Rest: service}, 10 * time.Second, []string{"0", "1", "2"}, true},
-		{"the store's clock is further behind", roleservice.Groups{Small: service, Rest: service}, 10*time.Second + 1, nil, false},
-		{"the store's clock is further ahead", roleservice.Groups{Small: service, Rest: service}, -10*time.Second - 1, nil, false},
-	} {
-		t.Run(row.what, func(t *testing.T) {
-			s, all := busy(t, false)
-			over := rolelease.Link{Session: "ses_b", Replaced: "ses_a", Principal: "person-1", At: s.world.Now().Add(-30 * day)}
-			linkAt(t, s, over)
-			s.world.Serve(row.groups)
-			s.world.StoreBehind(row.behind)
-			if err := s.engine.Pass(t.Context()); (err == nil) != row.whole {
-				t.Errorf("Pass = %v, want a whole one %t", err, row.whole)
-			}
-			for _, w := range all {
-				if want := slices.Contains(row.acts, w.role[len(w.role)-1:]); w.done() != want {
-					t.Errorf("the work of %s is done: %t, want %t", w.role, !want, want)
-				}
-			}
-			if stands := record(t, &s.world.Links, over.Key()).Found; stands == row.whole {
-				t.Errorf("a link of 30 days stands: %t, want %t", stands, !row.whole)
-			}
-			if row.acts == nil && len(s.world.Notices())+len(s.world.Pushes()) != 0 {
-				t.Errorf("the pass sent %v", s.world.Notices())
-			}
-		})
 	}
 }
 

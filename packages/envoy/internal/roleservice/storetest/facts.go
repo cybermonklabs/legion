@@ -84,10 +84,6 @@ func (w *World) Now() time.Time {
 
 func (w *World) time() time.Time { return w.clock().Add(w.passed) }
 
-// MailRoom makes the store of the mail again, empty and with room for so many bytes. An engine has to be
-// made after it.
-func (w *World) MailRoom(bytes int) { w.Mail = rolemailboxtest.NewStore(w.Now, bytes) }
-
 // Pass moves the clock.
 func (w *World) Pass(d time.Duration) {
 	w.mu.Lock()

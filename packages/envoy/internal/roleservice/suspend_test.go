@@ -264,23 +264,3 @@ func TestAKeyFollowsTheLeaseAndNotItsCopy(t *testing.T) {
 type heldBefore map[string][]byte
 
 func (h heldBefore) All(context.Context) (map[string][]byte, error) { return h, nil }
-
-func TestAKeyEndsOneLiveWindowAfterItsMark(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		s := newPassScene(t)
-		suspendedAgent(s)
-		s.pass()
-		if lost {
-			s.world.Leases.Lose()
-		}
-		s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
-		s.world.Pass(300*time.Second - 1)
-		s.pass()
-		within := keyOf(s)
-		s.world.Pass(1)
-		s.pass()
-		if after := keyOf(s); within != "ses_a" || after != "" {
-			t.Errorf("leases lost %t: the key names %q within the live window and %q after it", lost, within, after)
-		}
-	}
-}

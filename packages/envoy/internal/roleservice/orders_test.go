@@ -28,6 +28,7 @@ var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInE
 const (
 	orderSeeds  = 10_000
 	orderShards = 16
+	orderLane   = "notifications.envoy.ownerwake.owner1"
 	// noticeID begins the id of a notice. An engine makes up the rest, so no order of calls can hold it.
 	noticeID = "notice.role."
 )
@@ -708,7 +709,7 @@ func (r *orders) ownerActs() {
 	a := r.agents[0]
 	switch {
 	case r.mark.Stands != rolelease.Yes:
-		r.mark = rolelease.Mark{Stands: rolelease.Yes, Number: r.mark.Number + 1, Actor: "actor-1", Lane: ownerLane, Sees: native.Visibility{Known: true, Projects: []string{"ACME"}}}
+		r.mark = rolelease.Mark{Stands: rolelease.Yes, Number: r.mark.Number + 1, Actor: "actor-1", Lane: orderLane, Sees: native.Visibility{Known: true, Projects: []string{"ACME"}}}
 		r.told, r.toldOfNone = 0, false
 		r.note("the owner suspends %s", a.by.Session)
 	case r.toldOfNone && a.runs && !a.busy:
@@ -789,7 +790,7 @@ func (r *orders) hear() {
 		r.note("a notice on %s", notice.Subject)
 		body := string(notice.Body)
 		switch {
-		case notice.Subject == ownerLane && strings.Contains(body, `"nonewaits"`):
+		case notice.Subject == orderLane && strings.Contains(body, `"nonewaits"`):
 			if r.mark.Stands == rolelease.Yes && strings.Contains(body, fmt.Sprintf(`"n":%d`, r.mark.Number)) {
 				r.toldOfNone = true
 				if r.holder() == r.agents[0].by.Session {
@@ -846,7 +847,7 @@ func (r *orders) close() {
 		r.pass(time.Minute)
 		r.passOnce(r.passes[r.rng.IntN(2)])
 		r.finish()
-		if r.world.Pushes(); r.heardPush(a) {
+		if r.heardPush(a) {
 			r.handleAll(a)
 		}
 	}
@@ -877,10 +878,6 @@ func (r *orders) handleAll(a *client) {
 	a.after = 0
 	r.until(func() bool { return r.lastPageWasEmpty(a) }, func() { r.read(a) })
 	r.until(func() bool { return len(a.unread) == 0 }, func() { r.receipt(a, false) })
-	for len(a.unread) > 0 && r.problem == "" {
-		r.receipt(a, false)
-		r.finish()
-	}
 }
 
 func (r *orders) lastPageWasEmpty(a *client) bool {

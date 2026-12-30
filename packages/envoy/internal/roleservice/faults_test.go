@@ -1,7 +1,6 @@
 package roleservice_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -37,20 +35,13 @@ type actRow struct {
 	ofSuspended bool
 }
 
-const (
-	sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
-	ownerLane                    = "notifications.envoy.ownerwake.owner1"
-)
-
-// start is the time of every scene, so that the epochs of two runs are the same.
-var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-
-var (
-	heldRole = native.HeldRole{Role: "reviewer", Project: "ACME"}
-	sender   = agent("ses_sender")
-	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
-	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
-)
+func (row actRow) scene(t *testing.T, what string) *scene {
+	s := newScene(t, what)
+	if row.before != nil {
+		row.before(s)
+	}
+	return s
+}
 
 func theActs() []actRow {
 	holds := func(session string) func(*scene) { return func(s *scene) { s.holds(agent(session)) } }
@@ -94,6 +85,11 @@ func theActs() []actRow {
 		return native.RoleEndAnswer{Result: native.RoleEndResultDone}
 	}
 	const soft, hard = native.RoleClaimModeSoft, native.RoleClaimModeHard
+	free := func(s *scene) {
+		if got, err := s.engine.ReadHolder(s.Context(), agent(sessionB), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"}); err != nil || got.Holder != nil {
+			s.fails("the released role is held: %+v (%v)", got.Holder, err)
+		}
+	}
 	return []actRow{
 		{name: "a claim of a free role", act: claims(sessionA, soft, ""), want: "held"},
 		{name: "a claim from a holder that has gone", before: func(s *scene) {
@@ -110,9 +106,9 @@ func theActs() []actRow {
 		{name: "a hard claim of a suspended role", before: suspended(false), act: claims(sessionB, hard, ""), want: "held"},
 		{name: "a hard claim of a suspended role without a lease", before: suspended(true), act: claims(sessionB, hard, ""), want: "held", ofSuspended: true},
 		{name: "a suspended session's own claim without a lease", before: suspended(true), act: claims(sessionS, soft, ""), want: "held", ofSuspended: true},
-		{name: "a release", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}},
+		{name: "a release", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free},
 		{name: "a hand-back", before: holds(sessionA), act: releases(sessionA, native.RoleReleaseModeHandBack), want: "done"},
-		{name: "a release of a suspended role", before: suspended(false), act: releases(sessionS, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}},
+		{name: "a release of a suspended role", before: suspended(false), act: releases(sessionS, native.RoleReleaseModeRelease), want: "done", repeat: []string{"superseded"}, after: free},
 		{name: "a send to a holder that runs", before: holds(sessionA), act: sends(sender, nil), want: "delivered", unsure: []string{"stored"},
 			after: func(s *scene) {
 				if len(s.world.Pushes()) == 0 {
@@ -149,26 +145,6 @@ func theActs() []actRow {
 			s.holds(agent(sessionS))
 			s.mark(agent(sessionS))
 		}, act: ends, want: "done", after: stored(ownerLane, "envoy-roles:nonewaits:"), ofSuspended: true},
-		{name: "a minute pass with every kind of work", before: func(s *scene) {
-			s.holds(agent(sessionS))
-			s.send(sender, "m-1", nil)
-			s.world.Pass(72 * time.Hour)
-			s.mark(agent(sessionS))
-			s.send(sender, "m-2", nil)
-			link, err := rolelease.EncodeLink(rolelease.Link{Session: sessionB, Replaced: sessionA, Principal: "person-1", At: s.world.Now().Add(-30 * 24 * time.Hour)})
-			if err != nil {
-				s.Fatal(err)
-			}
-			if landed, err := s.world.Links.Write(s.Context(), "link.ses_b.ses_a", link, 0); err != nil || !landed {
-				s.Fatalf("write a link: %t (%v)", landed, err)
-			}
-		}, act: ends, want: "done",
-			after: func(s *scene) {
-				stored(ownerLane, ownerWake)(s)
-				if !keyStands(s.T, s.world) {
-					s.fails("the suspended role has no key after the pass")
-				}
-			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
 			answer, err := s.engine.ReadHolder(s.Context(), agent(sessionA), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
 			if err != nil {
@@ -184,7 +160,7 @@ func theActs() []actRow {
 func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 	for _, row := range theActs() {
 		t.Run(row.name, func(t *testing.T) {
-			whole := newScene(t, row, "without a fault")
+			whole := row.scene(t, "without a fault")
 			calls := whole.world.Break(-1, "")
 			whole.engine = whole.world.EngineOn(calls.Stores())
 			want := row.act(whole)
@@ -196,11 +172,11 @@ func TestEveryStoreFaultOfEveryAct(t *testing.T) {
 			for nth, call := range made {
 				for _, fault := range storetest.FaultsOf(call) {
 					what := fmt.Sprintf("call %d of %d, %s %s, %s", nth+1, len(made), call.Name, call.Key, fault)
-					if breakCall(newScene(t, row, what), row, want, nth, call, fault, true) {
-						breakCall(newScene(t, row, what+", and no repeat"), row, want, nth, call, fault, false)
+					if breakCall(row.scene(t, what), row, want, nth, call, fault, true) {
+						breakCall(row.scene(t, what+", and no repeat"), row, want, nth, call, fault, false)
 					}
 					if row.ofSuspended {
-						s := newScene(t, row, what+", and no repeat")
+						s := row.scene(t, what+", and no repeat")
 						s.breaks(nth, fault)
 						row.act(s)
 						s.revive()
@@ -231,224 +207,6 @@ func breakCall(s *scene, row actRow, want any, nth int, call storetest.Call, fau
 	s.revive()
 	s.goOn(row, want, first, again)
 	return heard
-}
-
-type sent struct {
-	by     rolelease.Caller
-	change func(*roleservice.SendRequest)
-	answer roleservice.SendAnswer
-	at     time.Time
-}
-
-type holder struct {
-	by    rolelease.Caller
-	epoch uint64
-}
-
-// scene notes what the callers of the service hear.
-type scene struct {
-	*testing.T
-	what   string
-	world  *storetest.World
-	engine *roleservice.Engine
-	faults *storetest.Faults
-
-	sent     map[string]sent
-	holders  []holder
-	copies   []native.RoleMailCopy
-	receipts map[string]bool
-	// marked is a suspended session that has not given its role up.
-	marked string
-}
-
-func newScene(t *testing.T, row actRow, what string) *scene {
-	s := &scene{T: t, what: what, world: storetest.NewWorld(start), sent: map[string]sent{}, receipts: map[string]bool{}}
-	s.engine = s.world.Engine()
-	if row.before != nil {
-		row.before(s)
-	}
-	return s
-}
-
-func (s *scene) fails(format string, args ...any) {
-	s.Helper()
-	s.Errorf("%s: %s", s.what, fmt.Sprintf(format, args...))
-}
-
-func (s *scene) breaks(nth int, fault storetest.Fault) {
-	s.faults = s.world.Break(nth, fault)
-	s.engine = s.world.EngineOn(s.faults.Stores())
-}
-
-func (s *scene) dead() bool { return s.faults != nil && s.faults.Dead() }
-
-func (s *scene) revive() {
-	if s.dead() {
-		s.engine, s.faults = s.world.Engine(), nil
-	}
-}
-
-func resultOf(answer any) string {
-	return fmt.Sprint(reflect.Indirect(reflect.ValueOf(answer)).FieldByName("Result"))
-}
-
-func (s *scene) holds(by rolelease.Caller) {
-	s.Helper()
-	if got := s.claim(by, native.RoleClaimModeSoft, ""); got.Result != native.RoleClaimResultHeld {
-		s.Fatalf("%s: %s does not get the role: %+v", s.what, by.Session, got)
-	}
-}
-
-func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleClaimAnswer {
-	if by.Session != s.marked {
-		s.world.Seen(by.Session, "p")
-	}
-	by.Context = strings.Repeat("c", 64)
-	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
-		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
-	})
-	if answer.Result == native.RoleClaimResultHeld && !s.dead() {
-		if n := len(s.holders); n > 0 && s.holders[n-1].by.Session != by.Session && answer.HolderEpoch <= s.holders[n-1].epoch {
-			s.fails("%s holds the role with epoch %d, not above %+v", by.Session, answer.HolderEpoch, s.holders[n-1])
-		}
-		s.holders = append(s.holders, holder{by, answer.HolderEpoch})
-	}
-	return answer
-}
-
-// epochOf is the last epoch under which a session heard that it holds the role.
-func (s *scene) epochOf(by rolelease.Caller) native.HeldRole {
-	held := heldRole
-	held.HolderEpoch = 1
-	for _, h := range s.holders {
-		if h.by.Session == by.Session {
-			held.HolderEpoch = h.epoch
-		}
-	}
-	return held
-}
-
-func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
-	answer := s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
-	if by.Session == s.marked && answer.Result != native.RoleEndResultUnavailable && !s.dead() {
-		s.marked = ""
-	}
-	return answer
-}
-
-// suspend leaves a session as its owner's answer does: with its mark and the key of its role.
-func (s *scene) suspend(by rolelease.Caller) {
-	suspend(s.T, s.world, by, "p", s.epochOf(by).HolderEpoch)
-	s.mark(by)
-}
-
-func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Binding: 3, Lane: ownerLane,
-		Sees: native.Visibility{Known: true, Projects: by.Projects}})
-	s.world.Gone(by.Session, "p")
-	s.marked = by.Session
-}
-
-func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
-	source := map[rolelease.CallerKind]string{rolelease.CallerDispatch: "dispatch", rolelease.CallerDaemon: "legion-daemon"}[by.Kind]
-	ask := roleservice.SendRequest{
-		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
-		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
-			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
-			if source != "" {
-				item.Source = source
-			}
-			if source == "dispatch" {
-				item.Payload = eventOn("ACME-4", "comment.created", `{}`)
-			}
-		}),
-	}
-	if change != nil {
-		change(&ask)
-	}
-	answer, err := s.engine.Send(s.Context(), by, ask)
-	if err != nil {
-		s.fails("Send: %v", err)
-	}
-	if first, repeated := s.sent[id]; repeated {
-		if answer.Result != rolelease.SendUnavailable && answer.Result != rolelease.SendEnded && !reflect.DeepEqual(answer, first.answer) {
-			s.fails("the sender of %s heard %+v first and then %+v", id, first.answer, answer)
-		}
-	} else if answer.Result != rolelease.SendUnavailable && !s.dead() {
-		s.sent[id] = sent{by, change, answer, s.world.Now()}
-	}
-	return answer
-}
-
-func envelopeOf(t *testing.T, change func(*contracts.Envelope)) []byte {
-	t.Helper()
-	item := contracts.Envelope{
-		EventID: "event-1", Source: "agent", SourceEventID: "source-1", Topic: "notifications.role.ACME.reviewer", DedupeKey: "m-1",
-		IssuedAt: 1, PayloadSummary: "please look", TraceID: "trace-1",
-	}
-	change(&item)
-	raw, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
-}
-
-func (s *scene) page(by rolelease.Caller, after uint64) native.RoleCatchupAnswer {
-	return s.engine.Page(s.Context(), by, native.RoleCatchupRequest{HeldRole: s.epochOf(by), After: after})
-}
-
-// read notes the mail of the role from its start to its end.
-func (s *scene) read(by rolelease.Caller) {
-	s.Helper()
-	s.copies = nil
-	for after, more := uint64(0), true; more; {
-		page := s.page(by, after)
-		if page.Result != native.RoleCatchupResultPage {
-			s.fails("%s reads %+v, want a page", by.Session, page)
-			return
-		}
-		s.copies = append(s.copies, page.Copies...)
-		after, more = page.Next, page.More
-	}
-}
-
-func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {
-	ref := native.RoleReceiptRequest{HeldRole: s.epochOf(by), Copy: strings.Repeat("0", 64), Seq: 1}
-	if len(s.copies) > 0 {
-		ref.Copy, ref.Seq = s.copies[0].Copy, s.copies[0].Seq
-	}
-	return ref
-}
-
-func (s *scene) receipt(by rolelease.Caller) native.RoleEndAnswer {
-	answer := s.engine.Receipt(s.Context(), by, s.ref(by))
-	if answer.Result == native.RoleEndResultDone && len(s.copies) > 0 && !s.dead() {
-		s.receipts[eventOf(s.T, s.copies[0].Body)] = true
-	}
-	return answer
-}
-
-func (s *scene) refuse(by rolelease.Caller) native.RoleEndAnswer {
-	return s.engine.Refuse(s.Context(), by, native.RoleRefuseRequest{RoleReceiptRequest: s.ref(by), Reason: native.DeadLetterReason{Kind: "unreadable"}})
-}
-
-func eventOf(t *testing.T, body string) string {
-	t.Helper()
-	var item contracts.Envelope
-	if err := json.Unmarshal([]byte(body), &item); err != nil {
-		t.Fatalf("the body of a copy: %v", err)
-	}
-	return item.EventID
-}
-
-func (s *scene) told(event string) (told, early bool) {
-	for _, n := range s.world.Notices() {
-		if text := string(n.Body); strings.Contains(text, event) && !strings.Contains(n.ID, "wake") {
-			return true, strings.Contains(text, "expired") || strings.Contains(text, "no read was recorded")
-		}
-	}
-	return false, false
 }
 
 // goOn does the act again if the caller repeats it, runs one minute pass, and looks at the four

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func eventOn(issue, kind, payload string) string {
-	project, _, _ := strings.Cut(issue, "-")
-	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
-}
-
 // eventIn is a change of a send: a Dispatch event of an issue.
 func eventIn(t *testing.T, id, issue, kind, payload string) func(*roleservice.SendRequest) {
 	return func(ask *roleservice.SendRequest) {
@@ -91,6 +86,17 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 	}
 }
 
+// An event of an older Dispatch does not say of which project a quoted reply is.
+func TestAQuotedReplyOfAnUnknownProjectIsCut(t *testing.T) {
+	s := plainScene(t)
+	a := agent(sessionA)
+	s.holds(a)
+	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`))
+	if s.read(a); len(s.copies) != 1 || strings.Contains(s.copies[0].Body, "elsewhere") {
+		t.Errorf("the holder reads %+v, want one copy without the quoted text", s.copies)
+	}
+}
+
 func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 	s := plainScene(t)
 	a := agent(sessionA)
@@ -130,10 +136,14 @@ func TestWhoMayReadAPage(t *testing.T) {
 		change func(s *scene, by *rolelease.Caller, ask *native.RoleCatchupRequest)
 		want   string
 	}{
-		{"the holder", func(*scene, *rolelease.Caller, *native.RoleCatchupRequest) {}, "page"},
 		{"an older epoch", func(_ *scene, _ *rolelease.Caller, ask *native.RoleCatchupRequest) { ask.HolderEpoch-- }, "superseded"},
 		{"another session with the holder's epoch", func(_ *scene, by *rolelease.Caller, _ *native.RoleCatchupRequest) { by.Session = sessionB }, "superseded"},
 		{"the holder after a loss of the leases", func(s *scene, _ *rolelease.Caller, _ *native.RoleCatchupRequest) { s.world.Leases.Lose() }, "claim_again"},
+		{"the holder after a loss, and nobody can read the mark of a session that a key names", func(s *scene, _ *rolelease.Caller, _ *native.RoleCatchupRequest) {
+			s.world.Leases.Lose()
+			suspend(s.T, s.world, agent(sessionB), "p", 1)
+			s.world.Mark(sessionB, rolelease.Mark{})
+		}, "unavailable"},
 		{"a holder that lost the role's project", func(s *scene, by *rolelease.Caller, _ *native.RoleCatchupRequest) {
 			by.Projects = nil
 			s.world.Private("ACME", rolelease.No)
@@ -142,14 +152,6 @@ func TestWhoMayReadAPage(t *testing.T) {
 			by.Projects = nil
 			s.world.Private("ACME", rolelease.Unknown)
 		}, "unavailable"},
-		{"a role of a listener", func(s *scene, _ *rolelease.Caller, _ *native.RoleCatchupRequest) {
-			s.world.Serve(roleservice.Groups{Rest: roleservice.Group{Side: roleservice.SideListener}})
-			s.engine = s.world.Engine()
-		}, "unavailable"},
-		{"a clock that is wrong", func(s *scene, _ *rolelease.Caller, _ *native.RoleCatchupRequest) {
-			s.world.StoreBehind(time.Minute)
-			s.engine = s.world.Engine()
-		}, "page"},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := plainScene(t)

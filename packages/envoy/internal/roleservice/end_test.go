@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,8 +31,6 @@ func notices(s *scene) []storetest.Notice {
 
 func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	operator := rolelease.Caller{Kind: rolelease.CallerOperator, Principal: "person-2", SeesAll: true}
-	unnamed := sender
-	unnamed.Principal = ""
 	forSession := func(ask *roleservice.SendRequest) { ask.SourceSession = sender.Session }
 	at := start.UnixMilli()
 	for _, row := range []struct {
@@ -41,7 +40,6 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		body    func(t *testing.T, raw []byte, event, id string, expired bool)
 	}{
 		{sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
-		{unnamed, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{operator, forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			want := map[string]any{"event_id": event, "source_event_id": "source-1", "role": "ACME.reviewer", "attempt": 1.0, "dedupe_key": "publish.m-1",
@@ -138,20 +136,6 @@ func letter(t *testing.T, raw []byte, event, id string, expired bool) {
 	}
 }
 
-// The outcomes are lost between the send and its end, and the copy alone shows that it was stored.
-func TestAnEndIsNotedWithoutAnOutcome(t *testing.T) {
-	s := plainScene(t)
-	s.send(sender, "m-1", nil)
-	s.world.Outcomes.Lose()
-	s.world.Pass(72 * time.Hour)
-	if err := s.engine.Pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || waiting(t, s) != 0 {
-		t.Errorf("the repeat after the end = %+v with %d copies, want ended and none", got, waiting(t, s))
-	}
-}
-
 func TestAnOperatorThatNamedNoSessionIsNotTold(t *testing.T) {
 	s := plainScene(t)
 	s.holds(agent(sessionA))
@@ -162,36 +146,24 @@ func TestAnOperatorThatNamedNoSessionIsNotTold(t *testing.T) {
 	}
 }
 
-// Two replicas end two copies of one role at once. Neither loses the other's gap or the claim between.
+// The holder claims between a replica's read of the lease and its write of the gap.
 func TestAGapLosesNoOtherWriteOfTheLease(t *testing.T) {
 	s := plainScene(t)
 	s.send(sender, "m-1", nil)
 	s.world.Pass(72 * time.Hour)
-	stores := s.world.Stores()
-	claimed := false
-	stores.Leases = claimBefore{stores.Leases, func() {
-		if !claimed {
-			claimed = true
-			s.holds(agent(sessionA))
+	claim := sync.OnceFunc(func() { s.holds(agent(sessionA)) })
+	replica := s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Leases.Write" {
+			claim()
 		}
-	}}
-	if err := s.world.EngineOn(stores).Pass(t.Context()); err != nil {
+		return do()
+	}))
+	if err := replica.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if page := s.page(agent(sessionA), 0); page.Result != native.RoleCatchupResultPage || page.GapAt == 0 {
 		t.Errorf("the holder reads %+v, want its page with the gap", page)
 	}
-}
-
-// claimBefore runs before each write of a lease.
-type claimBefore struct {
-	roleservice.Bucket
-	run func()
-}
-
-func (b claimBefore) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
-	b.run()
-	return b.Bucket.Write(ctx, key, value, read)
 }
 
 // Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it

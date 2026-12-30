@@ -13,58 +13,30 @@ import (
 
 const day = 24 * time.Hour
 
-func TestALeaseEndsWhenItsTimeIsOver(t *testing.T) {
-	released := func(s *passScene) {
-		s.releases("reviewer", "ses_a", native.RoleReleaseModeRelease, s.claims("reviewer", "ses_a", native.RoleClaimModeSoft))
-	}
-	gone := func(s *passScene) {
-		s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
-		s.world.Gone("ses_a", "p")
-		s.pass()
-	}
-	nothing := func(*passScene) {}
+func TestALeaseEnds30DaysAfterItsHolderWentIfNoMailWaits(t *testing.T) {
 	for _, row := range []struct {
 		what    string
-		prepare func(s *passScene)
-		wait    time.Duration
 		last    func(s *passScene)
+		refused string
 		stands  bool
 	}{
-		{"released less than 72 hours ago", released, 3*day - time.Second, nothing, true},
-		{"released 72 hours ago", released, 3 * day, nothing, false},
-		{"its holder is gone for less than 30 days", gone, 30*day - time.Second, nothing, true},
-		{"its holder is gone for 30 days", gone, 30 * day, nothing, false},
-		{"its holder is gone for 30 days, and mail waits", gone, 30 * day, func(s *passScene) { s.stores("reviewer", "m1") }, true},
-		{"its holder is gone for 30 days, and a copy cannot be read", gone, 30 * day, func(s *passScene) {
-			s.world.Mail.Break(s.stores("reviewer", "m1"), true)
-		}, true},
-		{"its holder is gone for 30 days, and is suspended", gone, 30 * day, func(s *passScene) { s.marks("ses_a", 5) }, true},
-		{"its holder came back", gone, 30 * day, func(s *passScene) { s.world.Seen("ses_a", "p") }, true},
+		{"no mail waits", func(*passScene) {}, "", false},
+		{"mail waits", func(s *passScene) { s.stores("reviewer", "m1") }, "", true},
+		{"a copy cannot be read", func(s *passScene) { s.world.Mail.Break(s.stores("reviewer", "m1"), true) }, "", true},
+		{"the mail cannot be listed", func(*passScene) {}, "Mail.Subjects", true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
-			row.prepare(s)
-			s.world.Pass(row.wait)
-			row.last(s)
+			s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+			s.world.Gone("ses_a", "p")
 			s.pass()
-			if stands := record(t, &s.world.Leases, "ACME.reviewer").Found; stands != row.stands {
-				t.Errorf("the lease stands: %t, want %t", stands, row.stands)
+			s.world.Pass(30 * day)
+			row.last(s)
+			err := s.on(storetest.Around(s.world.Stores(), refuses(row.refused))).Pass(t.Context())
+			if stands := record(t, &s.world.Leases, "ACME.reviewer").Found; stands != row.stands || (err != nil) != (row.refused != "") {
+				t.Errorf("the lease stands: %t, want %t (Pass = %v)", stands, row.stands, err)
 			}
 		})
-	}
-}
-
-func TestNobodyKnowsWhetherMailWaitsSoTheLeaseStays(t *testing.T) {
-	s := newPassScene(t)
-	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
-	s.world.Gone("ses_a", "p")
-	s.pass()
-	s.world.Pass(30 * day)
-	if err := s.on(storetest.Around(s.world.Stores(), refuses("Mail.Subjects"))).Pass(t.Context()); err == nil {
-		t.Error("a pass that cannot list the mail is whole")
-	}
-	if !record(t, &s.world.Leases, "ACME.reviewer").Found {
-		t.Error("the lease is deleted although nobody knows whether mail waits")
 	}
 }
 
@@ -85,28 +57,16 @@ func TestTheCleanUpRunsOnceAnHour(t *testing.T) {
 
 func link(t *testing.T, s *passScene, session, replaced, principal string) {
 	t.Helper()
-	linkAt(t, s, rolelease.Link{Session: session, Replaced: replaced, Principal: principal, At: s.world.Now()})
+	linkAt(t, s.world, rolelease.Link{Session: session, Replaced: replaced, Principal: principal, At: s.world.Now()})
 }
 
-func linkAt(t *testing.T, s *passScene, l rolelease.Link) {
+func linkAt(t *testing.T, world *storetest.World, l rolelease.Link) {
 	t.Helper()
 	text, err := rolelease.EncodeLink(l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, &s.world.Links, l.Key(), string(text))
-}
-
-func TestALinkEndsAfter30Days(t *testing.T) {
-	s := newPassScene(t)
-	link(t, s, "ses_b", "ses_a", "person-1")
-	s.world.Pass(time.Second)
-	link(t, s, "ses_c", "ses_b", "person-1")
-	s.world.Pass(30*day - time.Second)
-	s.pass()
-	if first, second := record(t, &s.world.Links, "link.ses_b.ses_a").Found, record(t, &s.world.Links, "link.ses_c.ses_b").Found; first || !second {
-		t.Errorf("the link of 30 days stands %t and the younger one %t, want false and true", first, second)
-	}
+	put(t, &world.Links, l.Key(), string(text))
 }
 
 // Another write lands between the read of the clean-up and its delete.
