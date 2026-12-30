@@ -893,6 +893,13 @@ func (r searchReadRow) Scan(dest ...any) error {
 	return err
 }
 
+func (s *Server) searchReadFailed(ctx context.Context, err error) error {
+	if err == nil || errors.Is(err, ErrSearchTimedOut) || errors.Is(err, ErrSearchDeadlinePassed) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return SearchFailed(ctx, SearchEndedAt(err, s.SearchSpan(ctx)))
+}
+
 func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 	bound, _ := s.SearchBounds(ctx)
 	return s.BeginSearchScan(ctx, searchMeaningScan, bound)
@@ -1363,7 +1370,10 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 
 func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
 	reads := s.SearchReads(parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = s.searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.Versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.searchRead(ctx, reads)
