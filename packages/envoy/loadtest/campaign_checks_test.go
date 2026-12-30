@@ -8,6 +8,7 @@ import (
 )
 
 func TestCampaignTakesTheVerdictOfARunEndedBeforeTheCheckOnceTheCheckEnds(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"slow"}, "large-48/first": {"ends-after-measured"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -29,8 +30,10 @@ func TestCampaignTakesTheVerdictOfARunEndedBeforeTheCheckOnceTheCheckEnds(t *tes
 }
 
 func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{shapeRecallControlNeverFalls, shapeRecallInvalid} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-" + outcome}})
 			err := tc.run(tc.start...)
 			st := tc.stateNow()
@@ -58,6 +61,7 @@ func TestCampaignHoldsACopysRunsWhoseCheckHoldsThem(t *testing.T) {
 }
 
 func TestCampaignHoldsACheckThatExitsNamingAnInputUntilTheInputIsCorrected(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, outcome string
 	}{
@@ -65,6 +69,7 @@ func TestCampaignHoldsACheckThatExitsNamingAnInputUntilTheInputIsCorrected(t *te
 		{"the command's refusal after its M line", "recall-refused-after-m"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {c.outcome}})
 			_ = tc.run(tc.start...)
 			cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
@@ -82,8 +87,10 @@ func TestCampaignHoldsACheckThatExitsNamingAnInputUntilTheInputIsCorrected(t *te
 }
 
 func TestCampaignTakesACheckByItsOutcomeNeverItsVerdictWord(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"recall-unknown-verdict", "recall-other-head"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {outcome}})
 			if err := tc.run(tc.start...); err != nil {
 				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)

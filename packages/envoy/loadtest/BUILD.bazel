@@ -3444,6 +3444,13 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
     "shape-failed-handover",
 ]
 
+_CLUSTER_PARTS_OF_ONE_LONG_RUN = [
+    "prepare",
+    "shape-long-prewarm",
+    "shape-long-upkeep",
+    "shape-three-restarts",
+]
+
 # keep
 _CLUSTER_PARTS_OF_MINUTES = [
     "ci-lane-backfill-run",
@@ -3453,12 +3460,15 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "layout-samples",
     "named-shape",
     "open-docs",
+    "prepare",
     "prepare-multiplied-resume-failed",
     "requests-shape",
     "shape-after-hour-lost",
     "shape-connection-memory",
     "shape-connection-memory-split",
+    "shape-long-prewarm",
     "shape-long-restarts",
+    "shape-long-upkeep",
     "shape-prewarm-headroom",
     "shape-prewarm-order",
     "shape-prewarm-restarts",
@@ -3480,7 +3490,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
         env = {"CLUSTER_TEST_LOADGEN": "$(rootpath :loadtest)"} if part in _CLUSTER_PARTS_WITH_LOADGEN else {},
         parts = "--parts=" + part,
-        tags = ["x86_64"],
+        tags = ["x86_64"] + (["cpu:2"] if part in _CLUSTER_PARTS_OF_ONE_LONG_RUN else []),
         tools = [
             "helm",
             "tar",
@@ -3562,7 +3572,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3623,7 +3635,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=6"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:6"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3647,7 +3661,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3715,7 +3731,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3737,7 +3755,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3762,8 +3782,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
     shard_count = 4,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3790,11 +3812,13 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     data = [
         "run.go",
         "testdata/run-minutes/warmup.json",
     ],  # keep
     embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3817,7 +3841,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3840,11 +3866,13 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=2"],
     data = [
         "cluster/recall.sh",
         "cluster/scratch.sh",
     ],
     embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3881,7 +3909,9 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testpg/testdb",
@@ -3905,8 +3935,10 @@ go_test(
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
     ],
+    args = ["-test.parallel=4"],
     data = ["cluster/cluster.sh"],
     embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
     tools = ["tar"],
     deps = [
         "//packages/envoy/internal/metrics",

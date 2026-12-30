@@ -15,6 +15,7 @@ import (
 // A missed recall check stops the campaign with its dump open; the next dump runs only at a server
 // commit given with it, whatever its depths, since who gives it decides them.
 func TestCampaignStopsOnAMissedRecallCheckAndTakesUpTheServerCommitGiven(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
 	storage, used := tc.cluster.storage, tc.cluster.otherUsed
 	testTightRoom(tc)
@@ -77,6 +78,7 @@ func TestCampaignStopsOnAMissedRecallCheckAndTakesUpTheServerCommitGiven(t *test
 // where the host is gone, the next run of the copy to pause hosts it; where no run is left, the
 // copy's runs on the dump go to the next dump (-host-lost), counting toward no stop.
 func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		outcomes map[string][]string
@@ -95,6 +97,7 @@ func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testin
 			[]string{"alone-32", "alone-32"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := newTestCampaign(t, tc.outcomes)
 			err := c.run(c.start...)
 			st := c.stateNow()
@@ -136,6 +139,7 @@ func TestCampaignHostsARecallCheckOnTheNextRunWhereItsHostGaveNoResult(t *testin
 }
 
 func TestCampaignChecksTheFirstHeadRunToEndItsMeasuredStep(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"measures-late"}})
 	var firstCreated, firstMeasured string
 	hosted := false
@@ -175,6 +179,7 @@ func TestCampaignChecksTheFirstHeadRunToEndItsMeasuredStep(t *testing.T) {
 // run, and so does one made while the check holds the copy's runs for a fix, which may then run on
 // it; the base's control never does, nor any run once the check has a record or does not run.
 func TestCampaignPausesTheHeadBuildsRunsUntilTheCopysCheckRuns(t *testing.T) {
+	t.Parallel()
 	c := &campaign{st: &campaignState{Config: campaignConfig{RecallCommand: "recall.sh"}}}
 	d := &campaignDump{Index: 1, ServerCommit: "0123456789abcdef"}
 	for _, tc := range []struct {
@@ -202,6 +207,7 @@ func TestCampaignPausesTheHeadBuildsRunsUntilTheCopysCheckRuns(t *testing.T) {
 // given time is, and names the commit its script came from; a run that may host it pauses for all
 // its instance's life leaves the check, which holds an attempt, its rerun and their start.
 func TestCampaignBoundsEachRecallAttemptAtTheGivenTimeAndHalfAnHour(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.start[slices.Index(tc.start, "-recall-time")+1] = "3h30m"
 	if err := tc.run(tc.start...); err != nil {
@@ -226,6 +232,7 @@ func TestCampaignBoundsEachRecallAttemptAtTheGivenTimeAndHalfAnHour(t *testing.T
 
 // A copy with no frozen_at in its record has no check: its start is refused, naming the copy.
 func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
+	t.Parallel()
 	c := &campaign{st: &campaignState{Config: campaignConfig{RecallCommand: "meaning-recall-check.sh"}}}
 	host := &campaignJob{Name: "c1a2c-d1-w1-r1", Dir: t.TempDir()}
 	_, err := c.recallArgs(context.Background(), &campaignDump{Index: 1}, &campaignCopy{Key: tableCopyAPrime}, host, "example-scratch-x", time.Hour, nil)
@@ -241,6 +248,7 @@ func TestCampaignRefusesACheckWithoutItsCopysFrozenAt(t *testing.T) {
 // readings that walked a slice without its graph, or a copy whose guard did not refuse it before its
 // mark, fail the dry run.
 func TestCampaignDryRunWhoseCheckGaveNoResultKeepsItsReadingsAndFailsAtItsEnd(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-none"}})
 	err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls")...)
 	st := tc.stateNow()
@@ -258,6 +266,7 @@ func TestCampaignDryRunWhoseCheckGaveNoResultKeepsItsReadingsAndFailsAtItsEnd(t 
 }
 
 func TestCampaignDryRunGoesOnPastARecallMiss(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
 	err := tc.run(testDryRunStart(tc.start)...)
 	st := tc.stateNow()
@@ -271,8 +280,10 @@ func TestCampaignDryRunGoesOnPastARecallMiss(t *testing.T) {
 }
 
 func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone(t *testing.T) {
+	t.Parallel()
 	for name, start := range map[string]func([]string) []string{"counted": slices.Clone[[]string], "dry run": testDryRunStart} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			if err := tc.run(append(start(tc.start), "-one-recall-check", "-no-controls")...); err != nil {
 				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -313,8 +324,10 @@ func TestCampaignWithOneCheckAndNoControlsChecksNoCloneAndRunsEachSecondRunAlone
 }
 
 func TestCampaignPinsTheDryRunsRecallToTheNamedShapesFirstRun(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"measures-late", "job-fails", "pod-dies", "void-cpu", "last-ends-after-measured"} {
 		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, map[string][]string{"large-48/first": {outcome}})
 			err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls", "-recall-host", "large-48")...)
 			if len(tc.cluster.creates) == 0 {
@@ -352,6 +365,7 @@ func TestCampaignPinsTheDryRunsRecallToTheNamedShapesFirstRun(t *testing.T) {
 }
 
 func TestCampaignRefusesARecallHostOutsideItsDryRunTable(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		dry, one bool
 		host     string
@@ -372,6 +386,7 @@ func TestCampaignRefusesARecallHostOutsideItsDryRunTable(t *testing.T) {
 }
 
 func TestCampaignLetsADerivedHostCheckThePreparedCopyItShares(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	err := tc.run(append(testDryRunStart(tc.start), "-one-recall-check", "-no-controls", "-recall-host", "n4-48")...)
 	if err != nil {
@@ -396,6 +411,7 @@ func TestCampaignLetsADerivedHostCheckThePreparedCopyItShares(t *testing.T) {
 }
 
 func TestCampaignRefusesAPinnedHostThatCannotPauseForTheSharedCheck(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, host string
 		noCheck    bool
@@ -404,6 +420,7 @@ func TestCampaignRefusesAPinnedHostThatCannotPauseForTheSharedCheck(t *testing.T
 		{"no recall command", "large-48", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			args := testDryRunStart(tc.start)
 			if test.noCheck {
@@ -418,6 +435,7 @@ func TestCampaignRefusesAPinnedHostThatCannotPauseForTheSharedCheck(t *testing.T
 }
 
 func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		life, host, sharedLife string
 		taken                  bool
@@ -426,6 +444,7 @@ func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
 		{"10h", "seed-shared", "10h28m", true}, {"10h", "seed-shared", "10h27m", false}, {"10h", "seed-shared", "11h", true},
 		{"12h28m", "", "10h30m", true}, {"12h27m", "", "10h30m", false}} {
 		t.Run(test.life+"/"+test.host+"/"+test.sharedLife, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, nil)
 			table := testShapeTable()
 			shared, ep := testTableShapeAt(table, 0), testTableShapeAt(table, 5)
@@ -458,6 +477,7 @@ func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
 }
 
 func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
+	t.Parallel()
 	dry := func(outcomes map[string][]string, change func(*testCampaign)) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
 		tc.start = testDryRunStart(tc.start)
@@ -535,6 +555,7 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 // no other run of the copy at the head's build is left. The host kept its instance for it, and
 // deletes it after. A pass there lets the copy's runs count.
 func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, copy, held string
 		outcomes         map[string][]string
@@ -545,6 +566,7 @@ func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testin
 			map[string][]string{"recall/aprime": {"recall-none", "recall-none"}, "n4-48-inrow/first": {"long-later-steps"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc := newTestCampaign(t, c.outcomes)
 			copyOf := func(st *campaignState) *campaignCopy {
 				if i := slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == c.copy }); i >= 0 {
@@ -598,6 +620,7 @@ func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testin
 // A check that had no proof holds the copy, its host's instance kept for the decision, with no
 // rerun; the decision, a pass, is recorded with its reference as the copy's check there.
 func TestCampaignAppliesTheDecisionOnACheckThatHadNoProof(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-no_proof"}})
 	err := tc.run(tc.start...)
 	st := tc.stateNow()
@@ -625,6 +648,7 @@ func TestCampaignAppliesTheDecisionOnACheckThatHadNoProof(t *testing.T) {
 // them, and no run; it fetches no catalog and posts no estimate. Its dry-run-check.json, the record
 // -resume -recall-version-dry-run takes, is written whether or not the check passed.
 func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
+	t.Parallel()
 	recallOnly := func(outcomes map[string][]string) (*testCampaign, error) {
 		tc := newTestCampaign(t, outcomes)
 		tc.start = append(testDryRunStart(tc.start), "-recall-only", "-recall-value", "window_rows=500")
@@ -692,6 +716,7 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 // before it, and the first run of each copy to end its step 2 goes on and keeps its instance for the
 // check. Once the recall part's dry run passed, the check runs there, given the new input.
 func TestCampaignHoldsANewServerCommitsHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
 	if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
 		t.Fatalf("the campaign ended with %v, want it stopped on dump 1's miss; it printed:\n%s", err, &tc.out)

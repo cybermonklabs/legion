@@ -12,6 +12,7 @@ import (
 )
 
 func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
 		tc.monitoring.series[metric]["legion_unlisted"] = testHourPoints(0, 2)
@@ -58,6 +59,7 @@ func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing
 }
 
 func TestCampaignHoldsItsRunsNotItsCopiesUntilTheLoadIsRead(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.monitoring.fails[testStatementsMetric] = 6
 	if err := tc.run(tc.start...); err != nil {
@@ -95,6 +97,7 @@ func TestCampaignHoldsItsRunsNotItsCopiesUntilTheLoadIsRead(t *testing.T) {
 }
 
 func TestCampaignReadsTheLoadOnceCloudMonitoringHoldsTheHour(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.clock.at = testCampaignSnapshot.Add(time.Minute)
 	if err := tc.run(tc.start...); err != nil {
@@ -109,6 +112,7 @@ func TestCampaignReadsTheLoadOnceCloudMonitoringHoldsTheHour(t *testing.T) {
 }
 
 func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadTheReplayedHourDidNotHave(t *testing.T) {
+	t.Parallel()
 	const ruling = "dispatch://example/comment/load-ruling"
 	tc := newTestCampaign(t, nil)
 	testLoadedDatabases(tc)
@@ -160,6 +164,7 @@ func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadTheReplayedHourDidNotHa
 }
 
 func TestCampaignHoldsItsCountedRunsWhileTheProfileHoldsADatabaseUntilTheRuling(t *testing.T) {
+	t.Parallel()
 	const (
 		ruling = "dispatch://example/comment/load-ruling"
 		why    = "not readable in the newer catalog snapshot (no_connect) and not idle in the replayed hour"
@@ -206,6 +211,7 @@ func TestCampaignHoldsItsCountedRunsWhileTheProfileHoldsADatabaseUntilTheRuling(
 }
 
 func TestCampaignKeepsItsPairOnResumeHoweverOldItIs(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	testLoadedDatabases(tc)
 	var exit exitStatusError
