@@ -61,11 +61,11 @@ func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	openLingeringTree(t, store)
 	before := store.PG().ClassCounts()
 	ctx := pg.Track(context.Background(), pg.ClassSupervise)
-	root := supervise.Claim{
-		Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
-		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued,
+	child := supervise.Claim{
+		Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}
-	if _, err := store.AdmitClaim(ctx, root); err != nil {
+	if _, err := store.AdmitClaim(ctx, child); err != nil {
 		t.Fatal(err)
 	}
 	after := store.PG().ClassCounts()
