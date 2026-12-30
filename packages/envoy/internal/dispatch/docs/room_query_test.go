@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,22 +17,22 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newQueryProcesses(t *testing.T) processPair {
 	t.Helper()
-	return newQueryProcessesTo(t, nil, nil)
+	return newQueryProcessesOnClock(t, nil)
 }
 
-func newQueryProcessesTo(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
+func newQueryProcessesOnClock(t *testing.T, serviceClock clock.Clock) processPair {
 	t.Helper()
-	pair := newSeededProcessPairOnClock(t, lostEditDocument, logger, serviceClock)
+	pair := newSeededProcessPairOnClock(t, lostEditDocument, nil, serviceClock)
 	pair.runRoomSync(t)
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -46,120 +44,159 @@ func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, 
 	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
 	if err != nil {
-		t.Fatalf("load the stored document: %v", err)
+		t.Fatal(err)
 	}
 	doc := newDocumentCopy()
 	for _, update := range append([][]byte{loaded.Update}, updates...) {
-		if len(update) == 0 {
-			continue
-		}
-		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
-			t.Fatalf("apply an update to the stored document: %v", err)
+		if len(update) > 0 {
+			if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	tree, err := treeOf(doc)
 	if err != nil {
-		t.Fatalf("read the document: %v", err)
+		t.Fatal(err)
 	}
 	markdown, err := renderTree(tree)
 	if err != nil {
-		t.Fatalf("render the document: %v", err)
+		t.Fatal(err)
 	}
 	return markdown
+}
+
+type roomAnswerParts struct {
+	parts map[int]roomAnswerPart
+	last  int
+}
+
+func (p *roomAnswerParts) assemble() (roomAnswer, error) {
+	answer := roomAnswer{}
+	var updates strings.Builder
+	for number := 0; number <= p.last; number++ {
+		part, ok := p.parts[number]
+		if !ok {
+			return roomAnswer{}, fmt.Errorf("part %d of %d is missing", number, p.last+1)
+		}
+		answer.process = part.Process
+		answer.holds = answer.holds || part.Holds
+		answer.tooLarge = answer.tooLarge || part.TooLarge
+		answer.actors = append(answer.actors, part.Actors...)
+		updates.WriteString(part.Updates)
+	}
+	if updates.Len() > 0 {
+		decoded, err := base64.StdEncoding.DecodeString(updates.String())
+		if err != nil {
+			return roomAnswer{}, err
+		}
+		answer.updates = decoded
+	}
+	return answer, nil
+}
+
+func askLegacyRoom(t *testing.T, pair processPair, kind string) []roomAnswer {
+	t.Helper()
+	answers, err := queryLegacyRoom(testwait.Context(t), pair, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answers
+}
+
+func queryLegacyRoom(ctx context.Context, pair processPair, kind string) ([]roomAnswer, error) {
+	observer, err := pair.database.Pool.Dedicated(ctx, "legacy room query observer")
+	if err != nil {
+		return nil, fmt.Errorf("connect the legacy room query observer: %w", err)
+	}
+	defer observer.Close(context.Background())
+	if _, err := observer.Exec(ctx, "listen "+documentAnswerChannel); err != nil {
+		return nil, fmt.Errorf("listen for the legacy room answer: %w", err)
+	}
+	query := roomQuery{ID: uuid.NewString(), Sender: pair.taskA.processID, Room: pair.artifactID, Kind: kind}
+	payload, err := json.Marshal(query)
+	if err != nil {
+		return nil, fmt.Errorf("encode the legacy room query: %w", err)
+	}
+	if _, err := pair.database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentQueryChannel, string(payload)); err != nil {
+		return nil, fmt.Errorf("send the legacy room query: %w", err)
+	}
+	parts := &roomAnswerParts{parts: make(map[int]roomAnswerPart), last: -1}
+	for {
+		note, err := observer.WaitForNotification(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("wait for the legacy room answer: %w", err)
+		}
+		var part roomAnswerPart
+		if err := json.Unmarshal([]byte(note.Payload), &part); err != nil {
+			return nil, fmt.Errorf("decode the legacy room answer: %w", err)
+		}
+		if part.ID != query.ID || part.Process != pair.taskB.processID {
+			continue
+		}
+		parts.parts[part.Part] = part
+		if part.Last {
+			parts.last = part.Part
+		}
+		if parts.last >= 0 && len(parts.parts) == parts.last+1 {
+			answer, err := parts.assemble()
+			if err != nil {
+				return nil, fmt.Errorf("assemble the legacy room answer: %w", err)
+			}
+			return []roomAnswer{answer}, nil
+		}
+	}
 }
 
 func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "by bob") {
-		t.Fatalf("the store holds bob's edit %q while its append is held, so nothing here is tested", stored)
-	}
-
-	type flushed struct {
-		answers []roomAnswer
-		asked   bool
-		err     error
-	}
-	returned := make(chan flushed, 1)
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
+	defer pair.gateB.release()
+	ctx := testwait.Context(t)
+	returned := make(chan readOrError[[]roomAnswer], 1)
 	go func() {
-		answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
-		returned <- flushed{answers, asked, err}
+		answers, err := queryLegacyRoom(ctx, pair, roomQueryFlush)
+		returned <- readOrError[[]roomAnswer]{Read: answers, Err: err}
 	}()
-	testwait.UntilBeforeAnswer(t, "task B's room to wait on its held append for the flush", "task A's flush", returned, func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, "B to wait on its held append for an older build's flush", "legacy flush", returned, func() (int, bool) {
 		waiters := appendWaiters(pair.taskB, pair.artifactID)
 		return waiters, waiters > 0
 	})
 	pair.gateB.release()
-	got := testwait.Receive(t, "task A's flush to return once task B's held append was let go", returned)
-	if got.err != nil || !got.asked {
-		t.Fatalf("task A's flush = asked %t, %v; want task B asked", got.asked, got.err)
+	got := testwait.Receive(t, "the older build's flush answer", returned)
+	if got.Err != nil {
+		t.Fatal(got.Err)
 	}
-	answers := got.answers
-	if len(answers) != 1 || answers[0].process != pair.taskB.ProcessID() || !answers[0].holds {
-		t.Fatalf("task A's flush answers = %+v, want task B's one, holding the room", answers)
+	answers := got.Read
+	if len(answers) != 1 || !answers[0].holds || len(answers[0].actors) != 0 {
+		t.Fatalf("legacy flush answers = %+v", answers)
 	}
-	if len(answers[0].actors) != 0 {
-		t.Fatalf("task B's flush answer names actors %+v, which no asker of a flush reads", answers[0].actors)
-	}
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, "by bob") {
-		t.Fatalf("the store reads %q once task B answered the flush, without bob's edit", stored)
-	}
-}
-
-func TestARoomQueryGoesOnWhenItsSendDoesNotGetOut(t *testing.T) {
-	t.Parallel()
-	pair := newQueryProcesses(t)
-	sender := pair.taskA.roomSyncSender
-	sender.turn <- struct{}{}
-	defer func() { <-sender.turn }()
-	type asked struct {
-		answers []roomAnswer
-		others  bool
-		err     error
-	}
-	returned := make(chan asked, 1)
-	go func() {
-		answers, others, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryFlush)
-		returned <- asked{answers, others, err}
-	}()
-	got := testwait.Receive(t, "the query to go on without the answers it could not ask for", returned)
-	if got.err != nil || !got.others || len(got.answers) != 0 {
-		t.Fatalf("a query whose send never got its turn = %+v, want it to go on with no answer and to know of the other process", got)
+	if text := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(text, "by bob") {
+		t.Fatalf("legacy flush answered before bob's edit was stored: %q", text)
 	}
 }
 
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcessesTo(t, nil, clocktest.New(time.Now()))
+	pair := newQueryProcesses(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
-
-	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
-	if err != nil || !asked {
-		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
+	defer pair.gateB.release()
+	answers := askLegacyRoom(t, pair, roomQueryShare)
+	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge || len(answers[0].updates) <= roomSyncPayloadLimit || !reflect.DeepEqual(answers[0].actors, []model.Actor{bob}) {
+		t.Fatalf("legacy share answers = %+v", answers)
 	}
-	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Bob's long paragraph") {
+		t.Fatal("the legacy share stored the held append")
 	}
-	if len(answers[0].updates) <= roomSyncPayloadLimit {
-		t.Fatalf("task B shared %d bytes, which fit one notification; the test wants an answer in parts", len(answers[0].updates))
-	}
-	if !reflect.DeepEqual(answers[0].actors, []model.Actor{bob}) {
-		t.Fatalf("task B answered actors %+v, want bob", answers[0].actors)
-	}
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "Bob's long paragraph") {
-		t.Fatalf("the store holds bob's paragraph while its append is held: the share appended it")
-	}
-	if shared := storedDocumentWith(t, pair.database, pair.artifactID, answers[0].updates); !strings.Contains(shared, paragraph) {
-		t.Fatalf("the stored document with task B's shared updates reads %q, without bob's paragraph", shared)
+	if text := storedDocumentWith(t, pair.database, pair.artifactID, answers[0].updates); !strings.Contains(text, paragraph) {
+		t.Fatalf("legacy share lost bob's paragraph: %q", text)
 	}
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Count(stored, "Bob's long paragraph") != 1 {
-		t.Fatalf("once the gate opened the store reads %q; want bob's paragraph stored once, by task B's own append", stored)
+	if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), "Bob's long paragraph"); count != 1 {
+		t.Fatalf("stored bob's paragraph %d times, want once", count)
 	}
 }
 
@@ -167,7 +204,7 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 	t.Helper()
 	payload, err := json.Marshal(roomQuery{ID: uuid.NewString(), Sender: sender, Room: room, Kind: kind})
 	if err != nil {
-		t.Fatalf("encode the %s query: %v", kind, err)
+		t.Fatal(err)
 	}
 	service.roomQueries.query(context.Background(), string(payload))
 }
@@ -175,276 +212,161 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 // If this test fails because it is brittle, delete it.
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
-	pair.taskB.roomQueries.waitEach = func() time.Duration {
-		if end, bounded := testwait.GiveUpAt(t); bounded {
-			return time.Until(end)
-		}
-		return 1<<63 - 1
-	}
+	fake := clocktest.New(time.Now())
+	pair := newQueryProcessesOnClock(t, fake)
+	pair.taskB.roomQueries.wait = roomQueryWait
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
 	defer pair.gateB.release()
 	state := pair.taskB.lockExistingState(pair.artifactID)
 	if len(state.updateClasses) == 0 {
 		pair.taskB.unlockState(pair.artifactID, state)
-		t.Fatal("task B's room queued no class for bob's edit, so no batch of it can linger")
+		t.Fatal("task B queued no class for bob's edit")
 	}
 	class := state.updateClasses[len(state.updateClasses)-1]
 	lingering := state.appendLinger.wait()
 	pair.taskB.unlockState(pair.artifactID, state)
 	asked := time.Now()
-
-	deliverRoomQuery(t, pair.taskB, pair.taskA.ProcessID(), pair.artifactID, roomQueryFlush)
-
-	testwait.Receive(t, "the query to wake one of task B's lingering appends, which otherwise hold the answer up for a linger", lingering)
+	due := fake.Now().Add(roomQueryWait)
+	deliverRoomQuery(t, pair.taskB, pair.taskA.processID, pair.artifactID, roomQueryFlush)
+	testwait.Receive(t, "the legacy flush to wake B's lingering batch", lingering)
 	state = pair.taskB.lockExistingState(pair.artifactID)
 	flushed, waiters := state.appendsFlushed, state.appendWaiters
 	pair.taskB.unlockState(pair.artifactID, state)
 	if flushed.Before(asked) {
-		t.Fatalf("task B recorded its appends asked for at %v, before the query at %v: an update recorded in between lingers all the same", flushed, asked)
+		t.Fatalf("task B recorded its appends flushed at %v, before the query at %v", flushed, asked)
 	}
 	if waiters == 0 {
-		t.Fatal("task B counts no waiter on its appends while it answers the flush, so a keystroke its room takes meanwhile lingers while the answer waits")
+		t.Fatal("task B counts no append waiter while its flush waits on persistence")
 	}
 	if _, wake, wait := pair.taskB.roomBatchThrough(pair.artifactID, class, true); wake != nil {
-		t.Fatalf("the batch of an update task B's room recorded before the query lingers another %v", wait)
+		t.Fatalf("the batch still lingers %v", wait)
+	}
+	requireDueAt(t, fake, "the legacy flush's wait for B's held append", due)
+	if waiters := appendWaiters(pair.taskB, pair.artifactID); waiters == 0 {
+		t.Fatal("the legacy flush stopped waiting before its deadline")
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Until(t, "the legacy flush's append waiter to leave at its deadline", func() (int, bool) {
+		waiters := appendWaiters(pair.taskB, pair.artifactID)
+		return waiters, waiters == 0
+	})
+	if waiting := pair.gateB.waiting.Load(); waiting != 1 {
+		t.Fatalf("task B has %d appends held at the flush deadline, want one", waiting)
+	}
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "by bob") {
+		t.Fatalf("the flush deadline stored bob's held append: %q", text)
 	}
 }
 
 func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	pair.heldEditOnB(t, 1, bob, appendBlocks(t, "Bob's first paragraph.\n"))
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's first paragraph.\n"))
+	defer pair.gateB.release()
 	editAsPeer(t, pair.taskB, pair.artifactID, appendBlocks(t, "Bob's second paragraph.\n"))
-
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	if err != nil || !asked {
-		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
-	}
-	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, time.Since(started))
-	}
+	answers := askLegacyRoom(t, pair, roomQueryShare)
 	shared := storedDocumentWith(t, pair.database, pair.artifactID, answers[0].updates)
 	for _, paragraph := range []string{"Bob's first paragraph.", "Bob's second paragraph."} {
 		if !strings.Contains(shared, paragraph) {
-			t.Fatalf("the stored document with task B's shared updates reads %q, without %q: an update of its pending batch is listed nowhere", shared, paragraph)
+			t.Fatalf("shared state omitted %q: %s", paragraph, shared)
 		}
 	}
-
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
-	if instance == nil {
-		t.Fatal("task B holds no room instance of the document once its batch was stored")
+	if instance == nil || len(instance.unstoredUpdates()) != 0 {
+		t.Fatal("the stored batch remains listed as unstored")
 	}
-	if listed := instance.unstoredUpdates(); len(listed) != 0 {
-		t.Fatalf("task B's room lists %d of its stored updates as unstored, want none: each leaves the list with its own call", len(listed))
-	}
-	stored := storedMarkdown(t, pair.database, pair.artifactID)
 	for _, paragraph := range []string{"Bob's first paragraph.", "Bob's second paragraph."} {
-		if count := strings.Count(stored, paragraph); count != 1 {
-			t.Fatalf("the store reads %q, holding %q %d times, want once", stored, paragraph, count)
+		if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), paragraph); count != 1 {
+			t.Fatalf("stored %q %d times, want once", paragraph, count)
 		}
 	}
 }
 
 func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	t.Parallel()
-	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger, nil)
+	pair := newQueryProcesses(t)
 	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, strings.Repeat("Bob's huge paragraph. ", 4000)+"\n"))
-	mark := logs.Len()
-
-	answers, _, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	if err != nil {
-		t.Fatalf("task A's share: %v", err)
-	}
+	defer pair.gateB.release()
+	answers := askLegacyRoom(t, pair, roomQueryShare)
 	if len(answers) != 1 || !answers[0].holds || !answers[0].tooLarge || len(answers[0].updates) != 0 {
-		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room, too large and with no updates", answers)
-	}
-	if warned := linesHolding(logs.String()[mark:], "more not-yet-stored updates than one query shares"); !strings.Contains(warned, pair.taskB.ProcessID()) {
-		t.Fatalf("task A logged no WARN naming task B for its too-large share; logged:\n%s", logs.String()[mark:])
-	}
-}
-
-func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
-	t.Parallel()
-	logs, logger := testLogger(slog.LevelWarn)
-	fake := clocktest.New(time.Now())
-	pair := newQueryProcessesTo(t, logger, fake)
-	pair.taskA.roomQueries.wait = roomQueryWait
-	silent := uuid.NewString()
-	conn, err := pair.database.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+silent)
-	if err != nil {
-		t.Fatalf("connect the silent member: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	mark := logs.Len()
-	answered := func() (string, bool) {
-		queries := pair.taskA.roomQueries
-		queries.mu.Lock()
-		defer queries.mu.Unlock()
-		if len(queries.pending) != 1 {
-			return fmt.Sprintf("%d queries pending", len(queries.pending)), false
-		}
-		var answeredBy, waitingOn []string
-		for _, pending := range queries.pending {
-			for _, answer := range pending.answers {
-				answeredBy = append(answeredBy, answer.process)
-			}
-			for member := range pending.waiting {
-				waitingOn = append(waitingOn, member)
-			}
-		}
-		return fmt.Sprintf("answered by %v, waiting on %v", answeredBy, waitingOn),
-			slices.Equal(answeredBy, []string{pair.taskB.ProcessID()}) && slices.Equal(waitingOn, []string{silent})
-	}
-	type asked struct {
-		answers []roomAnswer
-		asked   bool
-		err     error
-	}
-	for _, kind := range []string{roomQueryHolds, roomQueryFlush, roomQueryShare} {
-		returned := make(chan asked, 1)
-		go func() {
-			answers, members, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, kind)
-			returned <- asked{answers, members, err}
-		}()
-		fake.AwaitArmedAt(t, kind+"'s wait for the members' answers", fake.Now().Add(roomQueryWait))
-		testwait.UntilBeforeAnswer(t, "task B's answer filed under task A's "+kind+" query, which waits on the silent member alone", kind, returned, answered)
-		fake.Advance(roomQueryWait)
-		got := testwait.Receive(t, kind+" to return once its wait ran out", returned)
-		if got.err != nil || !got.asked {
-			t.Fatalf("%s: asked %t, %v; want the members asked", kind, got.asked, got.err)
-		}
-		if len(got.answers) != 1 || got.answers[0].process != pair.taskB.ProcessID() {
-			t.Fatalf("%s answers = %+v, want task B's alone", kind, got.answers)
-		}
-	}
-	warned := linesHolding(logs.String()[mark:], "did not answer a document room query")
-	if strings.Count(warned, silent) != 3 {
-		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
-	}
-	waited := "waited=" + roomQueryWait.String()
-	for line := range strings.Lines(warned) {
-		if !strings.Contains(line, waited) {
-			t.Fatalf("task A logged %q; want %s, the wait the fake moved through, on each WARN", line, waited)
-		}
-	}
-}
-
-func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
-	t.Parallel()
-	logs, logger := testLogger(slog.LevelWarn)
-	pair := newQueryProcessesTo(t, logger, nil)
-	mark := logs.Len()
-	ctx := context.Background()
-	tx, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
-		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
-	}
-	if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
-		t.Fatalf("take the document's advisory lock: %v", err)
-	}
-	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
-		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)
-	}
-	if read, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || read.locked {
-		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", read.locked, err)
-	}
-
-	pair.taskA.roomQueries.waitEach = func() time.Duration {
-		t.Error("a flush under the document's lock was sent and waited for the members' answers")
-		return 0
-	}
-	answers, _, err := pair.taskA.roomQueries.ask(ctx, tx, pair.artifactID, roomQueryFlush)
-	if err != nil || len(answers) != 0 {
-		t.Fatalf("a flush under the lock = %+v, %v; want it skipped", answers, err)
-	}
-	if logged := linesHolding(logs.String()[mark:], "level=ERROR"); !strings.Contains(logged, "flush was asked for while holding") {
-		t.Fatalf("a flush under the lock logged no ERROR; logged:\n%s", logs.String()[mark:])
+		t.Fatalf("legacy share answers = %+v, want too large without updates", answers)
 	}
 }
 
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	bob := model.Actor{Kind: "user", ID: "bob"}
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
+	seedServiceText(t, pair.taskA, pair.artifactID, lostEditDocument)
+	takeQueryOwner(t, pair.taskB, pair.artifactID)
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("load task A's room: %v", err)
+		t.Fatal(err)
+	}
+	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatal(err)
 	}
 	pair.taskA.addConnection(pair.artifactID, 1, alice)
 	pair.taskB.addConnection(pair.artifactID, 2, bob)
 	pair.taskB.addConnection(pair.artifactID, 3, lostEditAgent)
-
-	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{
-		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
-	})
+	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited."})
 	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
-
+	defer pair.gateB.release()
 	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
 	var lost *ErrEditLost
-	if !errors.As(err, &lost) {
-		t.Fatalf("the agent's version after bob deleted its paragraph on task B = %v, want the write refused as lost", err)
+	if !errors.As(err, &lost) || !reflect.DeepEqual(lost.Ops, []int{0}) || !reflect.DeepEqual(lost.Participants, []model.Actor{alice, bob}) {
+		t.Fatalf("lost-write judgement = %v, want operation 0 and alice/bob", err)
 	}
-	if !reflect.DeepEqual(lost.Ops, []int{0}) {
-		t.Fatalf("lost operations = %v, want [0]", lost.Ops)
-	}
-	if want := []model.Actor{alice, bob}; !reflect.DeepEqual(lost.Participants, want) {
-		t.Fatalf("participants = %+v, want %+v: the connected actors of both processes, once each, without the writer", lost.Participants, want)
-	}
-
 	edit.ledger.Discard()
 	if err := edit.tx.Rollback(context.Background()); err != nil {
-		t.Fatalf("roll back the refused write: %v", err)
+		t.Fatal(err)
 	}
 	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "Alpha") {
-		t.Fatalf("the store reads %q once the refused write rolled back and task B's gate opened; want bob's delete stored", stored)
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Alpha") {
+		t.Fatalf("refused agent write survived bob's delete: %q", text)
 	}
 }
 
-func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
+func TestALiveWriteDoesNotWaitForTheOtherProcessesHeldAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
-	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutTopLevelBlock("Alpha paragraph."))
-	released := time.AfterFunc(150*time.Millisecond, pair.gateB.release)
-	defer released.Stop()
-	_, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph.", With: "Alpha edited."}}, lostEditAgent, nil)
-	var gone *ErrQuoteNotFound
-	if !errors.As(err, &gone) {
-		t.Fatalf("the agent's edit through task A of the paragraph bob deleted on task B = %v, want ErrQuoteNotFound: the write forked a store without the delete", err)
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's held paragraph.\n"))
+	defer pair.gateB.release()
+	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Agent's paragraph."}}, lostEditAgent, nil); err != nil {
+		t.Fatal(err)
 	}
-	if pair.taskA.roomHeld(pair.artifactID) {
-		t.Fatal("the refused write left a room of the document on task A")
+	if text := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(text, "Agent's paragraph.") || strings.Contains(text, "Bob's held paragraph.") {
+		t.Fatalf("write did not finish while B's append stayed held: %q", text)
+	}
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	for _, paragraph := range []string{"Agent's paragraph.", "Bob's held paragraph."} {
+		if count := strings.Count(storedMarkdown(t, pair.database, pair.artifactID), paragraph); count != 1 {
+			t.Fatalf("stored %q %d times", paragraph, count)
+		}
 	}
 }
 
-func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(t *testing.T) {
+func TestAPublishedWritesLossIsJudgedWithoutWaitingForAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	var once sync.Once
 	pair.taskA.afterLiveCommit = func(string) {
-		once.Do(func() {
-			pair.heldEditOnB(t, 1, bob, withoutFirstTopLevelBlock)
-			time.AfterFunc(150*time.Millisecond, pair.gateB.release)
-		})
+		pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, withoutFirstTopLevelBlock)
 	}
+	defer pair.gateB.release()
 	lost, verdict := committedEdit(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, extended."})
-	if !verdict || !reflect.DeepEqual(lost, []int{0}) {
-		t.Fatalf("the published write's lost operations = %v (verdict %t), want [0]: bob's delete on task B removed its text", lost, verdict)
+	if !verdict || len(lost) != 0 {
+		t.Fatalf("published lost ops = %v, verdict %t; want stored text judged before B's held delete", lost, verdict)
 	}
-	if pair.taskA.roomHeld(pair.artifactID) {
-		t.Fatal("the cold write's publish loaded a room on task A")
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
+	if text := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(text, "Alpha") {
+		t.Fatalf("B's delete was not stored after release: %q", text)
 	}
 }
 
@@ -453,16 +375,16 @@ func committedEdit(t *testing.T, service *Service, artifactID string, op model.E
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the edit: %v", err)
+		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{op}, lostEditAgent, nil); err != nil {
-		t.Fatalf("the agent's edit: %v", err)
+		t.Fatal(err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the agent's edit: %v", err)
+		t.Fatal(err)
 	}
 	return ledger.LostOps(artifactID)
 }
@@ -479,41 +401,29 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, lostEditDocument)
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load task B's room: %v", err)
+		t.Fatal(err)
 	}
 	waitForLandedAppends(t, taskB, artifactID)
-	if taskA.roomHeld(artifactID) {
-		t.Fatal("task A holds a room, so the write would not be cold")
-	}
-
 	edit := startEditInFlight(t, taskA, artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph, by the agent."})
 	taskB.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 	if err := browserStyleWrite(taskB, artifactID, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."), make(chan struct{})); err != nil {
-		t.Fatalf("bob's edit on task B: %v", err)
+		t.Fatal(err)
 	}
-	waitFor(t, roomWait(t), "bob's append to queue on the document's advisory lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
-	})
-	if stored := storedMarkdown(t, database, artifactID); strings.Contains(stored, "by bob") {
-		t.Fatalf("bob's edit was stored while the write held the document's lock: %q", stored)
-	}
-
+	waitFor(t, roomWait(t), "bob's append to queue on the document lock", func() bool { return waitingAdvisoryLocks(t, database) > 0 })
 	if _, err := taskA.NamedVersion(edit.ctx, artifactID, "both", lostEditAgent); err != nil {
-		t.Fatalf("the agent's version: %v", err)
+		t.Fatal(err)
 	}
 	if err := edit.ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the agent's write: %v", err)
+		t.Fatal(err)
 	}
 	markdown, _ := latestVersionOf(t, database, artifactID)
 	if !strings.Contains(markdown, "by the agent") || strings.Contains(markdown, "by bob") {
-		t.Fatalf("the cold write's version reads %q; want the agent's edit alone, bob's append being queued behind its lock", markdown)
+		t.Fatalf("cold version includes B's waiting append: %q", markdown)
 	}
 	waitForLandedAppends(t, taskB, artifactID)
-	waitFor(t, roomWait(t), "bob's edit to be stored once the write let go of the lock", func() bool {
-		return strings.Contains(storedMarkdown(t, database, artifactID), "by bob")
-	})
-	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "by the agent") {
-		t.Fatalf("the stored document reads %q; want the agent's edit and bob's", stored)
+	text := storedMarkdown(t, database, artifactID)
+	if !strings.Contains(text, "by bob") || !strings.Contains(text, "by the agent") {
+		t.Fatalf("stored text lost one writer: %q", text)
 	}
 }
 
@@ -525,35 +435,63 @@ func TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts(t *testing.T) {
 	}
 	updates := []byte(strings.Repeat("an update's bytes ", 2000))
 	payloads, err := roomAnswerPayloads(nil, roomAnswerPart{ID: "query", Process: "member", Holds: true}, actors, base64.StdEncoding.EncodeToString(updates))
-	if err != nil {
-		t.Fatalf("split the answer: %v", err)
-	}
-	if len(payloads) < 3 {
-		t.Fatalf("the answer went in %d notifications, want several", len(payloads))
+	if err != nil || len(payloads) < 3 {
+		t.Fatalf("split answer: %d parts, %v", len(payloads), err)
 	}
 	parts := &roomAnswerParts{parts: make(map[int]roomAnswerPart), last: -1}
 	for _, payload := range slices.Backward(payloads) {
 		if len(payload) > roomSyncPayloadLimit {
-			t.Fatalf("a part of %d bytes passes the %d-byte limit", len(payload), roomSyncPayloadLimit)
+			t.Fatalf("legacy answer exceeds the payload bound: %d", len(payload))
 		}
 		var part roomAnswerPart
 		if err := json.Unmarshal([]byte(payload), &part); err != nil {
-			t.Fatalf("decode a part: %v", err)
+			t.Fatal(err)
 		}
 		parts.parts[part.Part] = part
 		if part.Last {
 			parts.last = part.Part
 		}
 	}
-	if parts.last != len(payloads)-1 {
-		t.Fatalf("the last part is numbered %d, want %d", parts.last, len(payloads)-1)
-	}
 	answer, err := parts.assemble()
-	if err != nil {
-		t.Fatalf("assemble the answer: %v", err)
+	if err != nil || !answer.holds || answer.process != "member" || !reflect.DeepEqual(answer.actors, actors) || string(answer.updates) != string(updates) {
+		t.Fatalf("legacy answer did not round trip: %+v, %v", answer, err)
 	}
-	if !answer.holds || answer.process != "member" || !reflect.DeepEqual(answer.actors, actors) || string(answer.updates) != string(updates) {
-		t.Fatalf("the assembled answer differs from the one split: holds %t, process %q, %d actors, %d bytes of updates",
-			answer.holds, answer.process, len(answer.actors), len(answer.updates))
+}
+
+func TestALostWriteUsesTheShareReceivedBeforeItsOwnerTimesOut(t *testing.T) {
+	t.Parallel()
+	pair := newBusProcessPair(t, func(pair processPair) {
+		setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
+	})
+	seedServiceText(t, pair.taskA, pair.artifactID, lostEditDocument)
+	if err := pair.taskB.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
+		t.Fatal(err)
 	}
+	c := newBusServiceOnClock(t, storetest.SecondProcess(t, pair.database), newBusRooms(t, pair.busServer.URL(), "silent-owner-c"), nil)
+	setRoomFaults(t, c, roombus.FaultSettings{RereadOff: true})
+	runRoomSync(t, newRoomSync(c))
+	testwait.Eventually(t, "C to answer before it becomes silent", func() bool {
+		return pair.taskA.roomBus.Probe(testwait.Context(t), c.processID) == nil
+	})
+	takeQueryOwner(t, c, pair.artifactID)
+	if err := c.roomFaults.Set(roombus.FaultSettings{RereadOff: true, DropReceived: []roombus.Kind{roombus.KindOwner}}); err != nil {
+		t.Fatal(err)
+	}
+	pair.taskA.roomQueries.wait = roomQueryWait
+	edit := startEditInFlight(t, pair.taskA, pair.artifactID, model.EditOp{Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited."})
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	pair.heldEditOnB(t, 4, bob, withoutTopLevelBlock("Alpha paragraph."))
+	defer pair.gateB.release()
+	_, err := pair.taskA.NamedVersion(edit.ctx, pair.artifactID, "the agent's version", lostEditAgent)
+	var lost *ErrEditLost
+	if !errors.As(err, &lost) || !reflect.DeepEqual(lost.Ops, []int{0}) || !reflect.DeepEqual(lost.Participants, []model.Actor{bob}) {
+		t.Fatalf("judgement after C's deadline = %v, want operation 0 lost to bob's shared delete", err)
+	}
+	edit.ledger.Discard()
+	if err := edit.tx.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pair.gateB.release()
+	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 }

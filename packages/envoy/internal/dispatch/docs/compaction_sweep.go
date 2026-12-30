@@ -37,7 +37,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		}
 		return
 	}
-	compacted, deleted, left, forgotten := 0, 0, 0, 0
+	compacted, deleted, left, elsewhere, forgotten := 0, 0, 0, 0, 0
 	var unfoldable unfoldableDocuments
 	leave := func(room string) {
 		s.compactions.note(room)
@@ -54,6 +54,8 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 			deleted += attempt.deleted
 		case tryLater:
 			leave(room)
+		case tryElsewhere:
+			elsewhere++
 		case tryUnfoldable:
 			unfoldable.add(attempt)
 		case tryNotDue:
@@ -73,7 +75,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 	}
 	s.log().Info("dispatch: document compaction sweep",
 		"candidates", len(rooms), "compacted", compacted, "rows_deleted", deleted, "left_to_queue", left,
-		"forgotten", forgotten)
+		"left_to_owner", elsewhere, "forgotten", forgotten)
 	unfoldable.log(s)
 }
 
