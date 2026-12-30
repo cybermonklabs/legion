@@ -40,7 +40,7 @@ func (first *firstIssueRead) once(ctx context.Context, q Queryer, writer IssueWr
 			return err
 		}
 	}
-	read.waits.absent, read.targets.absent = first.absent, first.absent
+	read.targets.absent = first.absent
 	read.parentAbsent = first.absent[read.parentKey]
 	if read.fold != nil {
 		read.fold.unseen = first.foldUnseen

@@ -568,7 +568,7 @@ func (s *Server) PrepareIssueWrite(
 	input, actor := call.Fields, call.Writer.Actor
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
-	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
+	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
 	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
@@ -703,19 +703,13 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
-	if err != nil {
+	if err := RefuseMissingIssue(ctx, tx, key); err != nil {
 		return IssueWriteResult{}, err
-	}
-	parentAbsent = parentAbsent || read.parentAbsent
-	moveWrite := p0
-	if parentAbsent {
-		moveWrite.parent = nil
 	}
 	var move priorityMove
 	var inheriting []refs.IssueDescendant
 	if priorityProvided || parentProvided {
-		if move, err = readPriorityMove(ctx, tx, key, moveWrite); err != nil {
+		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
@@ -730,7 +724,7 @@ func (s *Server) PrepareIssueWrite(
 	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
 	}
-	if parent != nil && !parentAbsent {
+	if parent != nil && !read.parentAbsent {
 		named = append(named, *parent)
 		if authorityChain {
 			var ancestors []string
@@ -889,7 +883,7 @@ func (s *Server) PrepareIssueWrite(
 		moved = &move
 	}
 	if parentProvided && parent != nil {
-		if parentAbsent {
+		if read.parentAbsent {
 			return IssueWriteResult{}, parentNotFound(*parent)
 		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
@@ -1146,7 +1140,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
+			if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, targets); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
