@@ -159,6 +159,9 @@ func withTable(seen map[string]bool, table string) map[string]bool {
 }
 
 func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]bool) string {
+	if table == "session_projects" {
+		return "false"
+	}
 	seen = withTable(seen, table)
 	var privates []string
 	if rule := strings.TrimSpace(copyRules[table].PrivateScrubWhere); rule != "" {
