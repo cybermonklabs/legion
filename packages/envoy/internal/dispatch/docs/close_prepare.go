@@ -255,7 +255,6 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
-	st.reconciliation.withholdAnswersWithoutRoom(s.logger, room, st.reconciled, before)
 	if err := st.reconciliation.reconcileCICheckBlocks(ctx, tx, s.log(), room, owner, st.reconciled, st.credit.actor); err != nil {
 		return err
 	}

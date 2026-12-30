@@ -361,7 +361,6 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
 		b := &pgx.Batch{}
@@ -482,7 +481,6 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
 	if err != nil {
