@@ -240,3 +240,22 @@ test("while the session's own end goes back in, its calls wait", async () => {
   expect(await program.mail()).toEqual({ code: "no_list" });
   expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
 });
+
+test("a record whose 32nd gap is that of an own end gives no page until the end stands again", async () => {
+  const { service, program } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.growLog(5n);
+  const later = service.moment();
+  service.restore({ log, records, fanout });
+  await program.end(base.list_id);
+  for (let noted = 0; noted < 31; noted += 1) service.noteGap(SESSION, { kind: "went_back" });
+  service.restore({ fanout: later.fanout });
+  for (let call = 0; call < 2; call += 1) {
+    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(service.gaps(SESSION)).toHaveLength(32);
+  }
+  service.growLog(5n);
+  expect(await program.page()).toMatchObject({ gaps_full: true, gaps: service.gaps(SESSION) });
+});

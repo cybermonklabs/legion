@@ -161,6 +161,19 @@ describe("lost gap times and open_start", () => {
     expect((await program.page()).gaps).toEqual([openLost(8_000, 1)]);
   });
 
+  test("a list and the mailboxes that are lost at once are one gap, whose start nobody knows", async () => {
+    const { service, program, store, pass } = bench();
+    const first = await program.signIn();
+    const { log, records } = service.moment();
+    await pass(5_000);
+    store(1);
+    await program.stored({ start: false, base: first, add: [B] });
+    const { mailboxes } = service.moment();
+    service.restore({ log, records, mailboxes }, { mailboxes: "mailbox-2" }, 1n);
+    await pass(3_000);
+    expect((await program.page()).gaps).toEqual([openLost(8_000, undefined, "mailbox-2")]);
+  });
+
   test("a base lost in both stores under the same log starts 72 hours before the gap with open_start", async () => {
     const { service, program, pass } = bench();
     await program.signIn();

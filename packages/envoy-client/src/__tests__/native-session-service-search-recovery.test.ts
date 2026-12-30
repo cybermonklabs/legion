@@ -6,7 +6,7 @@ import {
   askService,
   type ServiceCaller,
 } from "../../test/native/session-mail/service-order-events";
-import { gapsIn } from "../../test/native/session-mail/service-order-lists";
+import { gapsIn } from "../../test/native/session-mail/service-order-reader";
 import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
 
 test("a new fan-out bucket cannot copy by a returned row whose list the log lacks", async () => {
@@ -52,7 +52,14 @@ test("a heartbeat with another write at the saved number confirms no list", asyn
       }).replace("e".repeat(32), "$request_id"),
     },
   });
-  const caller: ServiceCaller = { program, saved, whole: false, start: false, fresh: false };
+  const caller: ServiceCaller = {
+    program,
+    saved,
+    whole: false,
+    start: false,
+    fresh: false,
+    nullBase: false,
+  };
   expect((await askService(caller, { kind: "heartbeat", program: 0 })).confirmed).toBeUndefined();
 });
 

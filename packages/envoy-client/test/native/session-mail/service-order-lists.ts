@@ -1,84 +1,14 @@
-import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
-import { HOUR, SESSION } from "./bench";
+import type { SessionListBase } from "@legion/contracts/envoy-native";
+import { SESSION } from "./bench";
 import type { ServiceAnswer, ServiceRestore } from "./service-order-events";
-import type { Moment, StoredList } from "./types";
-
-/** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
-export interface Reader {
-  readonly read: { readonly log_id: string; readonly log_seq: bigint };
-  readonly row?: StoredList;
-}
-
-export function listsIn({ log }: Moment): StoredList[] {
-  return log.entries.flatMap((read) => (read.kind === "list" ? [read.entry] : []));
-}
-
-export function unreadLists({ read }: Reader, moment: Moment): StoredList[] {
-  return listsIn(moment).filter(
-    ({ log_seq }) => read.log_id !== moment.log.id || log_seq > read.log_seq
-  );
-}
-
-/** @internal The time of the list's last writing, which a log that comes back older takes nothing from. */
-export function renewedAt(list: StoredList, moment: Moment): number {
-  const same = listsIn(moment).filter(({ write_id }) => write_id === list.write_id);
-  return Math.max(list.writtenAt, ...same.map(({ writtenAt }) => writtenAt));
-}
-
-export function readOn(reader: Reader, moment: Moment): Reader {
-  const { id, last } = moment.log;
-  const { read } = reader;
-  const row = unreadLists(reader, moment).at(-1) ?? reader.row;
-  return {
-    read: { log_id: id, log_seq: read.log_id === id && read.log_seq > last ? read.log_seq : last },
-    ...(row === undefined ? {} : { row: { ...row, writtenAt: renewedAt(row, moment) } }),
-  };
-}
-
-/** @internal Fan-out after a return of stores: a bucket under a new identity keeps no row, and a list that fan-out has passed
- * without a row is read from the log, where the log still has it. */
-export function readAnew({ read, row }: Reader, moment: Moment, isNewBucket: boolean): Reader {
-  const passed =
-    read.log_id === moment.log.id
-      ? listsIn(moment).filter(({ log_seq }) => log_seq <= read.log_seq)
-      : [];
-  const kept = (isNewBucket ? undefined : row) ?? passed.at(-1);
-  return { read, ...(kept === undefined ? {} : { row: kept }) };
-}
-
-export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
-  return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => [gap.gap_id, gap]));
-}
-
-/** @internal The log of the base's identity holds another entry at its number, or both stores name lower lists alone. A number that
- * the log has let go by age proves nothing. */
-export function baseIsLost(moment: Moment, base: SessionListBase, now: number): boolean {
-  const { log, records } = moment;
-  if (base.log_id !== log.id) return false;
-  const newest = [log, records].map(({ lists }) => lists.get(SESSION)?.list);
-  if (newest.some((list) => list?.log_id === base.log_id && list.write === base.write))
-    return false;
-  if (newest.every((list) => list?.log_id !== base.log_id || list.list_seq < base.list_seq))
-    return true;
-  const writing = log.writes.find(({ through }) => through >= base.list_seq);
-  return (
-    writing !== undefined &&
-    now - writing.at < 72 * HOUR &&
-    !listsIn(moment).some(
-      ({ list, log_seq }) => log_seq === base.list_seq && list.write === base.write
-    )
-  );
-}
-
-function counted({ log, records }: Moment): StoredList | undefined {
-  const logged = log.lists.get(SESSION);
-  const copy = records.lists.get(SESSION);
-  if (logged === undefined || copy === undefined) return logged ?? copy;
-  return copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
-}
+import { coversList } from "./service-order-gaps";
+import { counted, gapsIn, listsIn, type Reader, unreadLists } from "./service-order-reader";
+import type { Moment } from "./types";
 
 interface Watch {
   readonly confirmed: string;
+  /** @internal The lowest number at which this write was confirmed under its log. */
+  readonly at: SessionListBase;
   /** @internal The confirmed write and every one that rests on it. */
   readonly writes: Set<string>;
   isRenewed: boolean;
@@ -89,6 +19,10 @@ const isLogged = ({ log }: Moment, { writes }: Watch) =>
   writes.has(log.lists.get(SESSION)?.write_id ?? "");
 const isLost = (moment: Moment, watch: Watch) =>
   !isLogged(moment, watch) && !watch.writes.has(moment.records.lists.get(SESSION)?.write_id ?? "");
+
+/** @internal A lost `base` says nothing of a list above its own number. */
+const isNamedBy = (base: SessionListBase | undefined, { at }: Watch) =>
+  base !== undefined && (base.log_id !== at.log_id || base.list_seq >= at.list_seq);
 
 export type ToldLosses = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -112,6 +46,7 @@ export class ConfirmedLists {
     const isRowPassed =
       row?.list.log_id === moment.log.id &&
       (current === undefined ||
+        current.list.log_id !== moment.log.id ||
         row.log_seq > current.log_seq ||
         (current.list.log_id === read.log_id && read.log_seq >= current.log_seq));
     const copies = (moment.mailboxes.entries.get(SESSION) ?? []).filter(
@@ -128,13 +63,15 @@ export class ConfirmedLists {
     );
   }
 
-  /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. */
+  /** @internal Takes a call's answer. True where it gives mail or a list although a loss that is proven stands untold. `lostBase` is the
+   * call's `base` where no store has its list any more. */
   answered(
     before: Moment,
     after: Moment,
     answer: ServiceAnswer,
     shown: ReadonlySet<Watch>,
-    isNamed: boolean
+    lostBase: SessionListBase | undefined,
+    nowAt: number
   ): boolean {
     for (const { log_seq, write_before, write_id } of listsIn(after)) {
       if (log_seq <= before.log.last || write_before === undefined) continue;
@@ -142,18 +79,42 @@ export class ConfirmedLists {
       for (const { writes } of this.#watches) if (writes.has(write_before)) writes.add(write_id);
     }
     const [old, now] = [gapsIn(before), gapsIn(after)];
+    const isNewLog =
+      before.records.sessions.get(SESSION)?.log_id !== before.log.id ||
+      (lostBase !== undefined && lostBase.log_id !== before.log.id);
     const joined = [...old.keys()].filter((name) => !now.has(name));
     const isProven = (watch: Watch) =>
-      isNamed || shown.has(watch) || watch.pending !== undefined || !isLost(before, watch);
+      isNamedBy(lostBase, watch) ||
+      shown.has(watch) ||
+      watch.pending !== undefined ||
+      !isLost(before, watch);
     const found = this.#watches.filter((watch) => !isLogged(after, watch) && isProven(watch));
     const fresh = [...now.keys()].filter((name) => !old.has(name));
+    const lastFanout = after.mailboxes.entries
+      .get(SESSION)
+      ?.filter((entry) => entry.type === "gap")
+      .at(-1);
+    const fanoutAt = lastFanout?.type === "gap" ? lastFanout.since : undefined;
     this.told = new Map(
       [...now.keys()].map((name) => [
         name,
         fresh.includes(name)
           ? new Set([
               ...joined.flatMap((one) => [...(this.told.get(one) ?? [])]),
-              ...found.map(({ confirmed }) => confirmed),
+              ...found
+                .filter((watch) => {
+                  const gap = now.get(name);
+                  return (
+                    gap !== undefined &&
+                    coversList(
+                      gap,
+                      nowAt,
+                      watch.isRenewed || isNewLog,
+                      watch.pending === undefined ? undefined : fanoutAt
+                    )
+                  );
+                })
+                .map(({ confirmed }) => confirmed),
             ])
           : (this.told.get(name) ?? new Set()),
       ])
@@ -163,7 +124,8 @@ export class ConfirmedLists {
     const isUntold =
       answer.gives &&
       this.#watches.some(
-        (watch) => isLost(after, watch) && (isNamed || shown.has(watch)) && !isTold(watch)
+        (watch) =>
+          isLost(after, watch) && (isNamedBy(lostBase, watch) || shown.has(watch)) && !isTold(watch)
       );
     this.#watches = this.#watches.filter(
       (watch) => isLogged(after, watch) || !(answer.absent || isTold(watch))
@@ -186,11 +148,14 @@ export class ConfirmedLists {
   }
 
   confirm(confirmed: SessionListBase): void {
-    const write = confirmed.write;
+    const { write } = confirmed;
+    const prior = this.#watches.find((watch) => watch.confirmed === write)?.at;
+    const at =
+      prior?.log_id === confirmed.log_id && prior.list_seq < confirmed.list_seq ? prior : confirmed;
     this.#watches = this.#watches.filter(({ writes }) => !writes.has(write));
     const writes = new Set([write]);
     for (const [later, earlier] of this.#restsOn) if (writes.has(earlier)) writes.add(later);
-    this.#watches.push({ confirmed: write, writes, isRenewed: false });
+    this.#watches.push({ confirmed: write, at, writes, isRenewed: false });
   }
 
   isOpen(moment: Moment): boolean {

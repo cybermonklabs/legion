@@ -105,7 +105,7 @@ export class Calls {
       start && !whole && isTooHigh && !record.gaps.some(({ kind }) => kind === "lost");
     const isAdmitted = this.ledger.discover(
       session,
-      { base: base ?? undefined, baseLoss: basis.lost },
+      { named: basis.named, baseLoss: basis.lost },
       (view) => view.canNote || !(owesGap(view) || this.lists.needsGap(session, change, view))
     );
     if (!isAdmitted) return unavailable();
@@ -139,7 +139,8 @@ export class Calls {
     const { session } = connection;
     const settled = this.ledger.settle(session);
     const { current, isLacking, record } = this.ledger.view(session);
-    if (record.gaps.length === 32 && (!settled || current === undefined || current.ended))
+    const hasNoList = !isLacking && (current === undefined || current.ended);
+    if (record.gaps.length === 32 && (!settled || hasNoList))
       return encodeSessionMailAnswer({ request_id, result: this.#fullPage(session) });
     if (!settled || isLacking) return fail(this.ledger.unavailable(session));
     if (current === undefined || current.ended) return fail({ code: "no_list" });
