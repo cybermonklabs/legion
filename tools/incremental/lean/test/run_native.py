@@ -43,7 +43,8 @@ built from nothing, and then each change comes after the one before it, with the
 have to be kept. After each change the tree is held against a build from nothing, as from case 9. `--only-reads` runs
 these alone, which is how they are run with an older `leanplug`: each case that says a unit has to run then fails.
 
-After them come an edit that is taken back, so that outputs are put back over those of the edit, two directories that
+After them come an edit that is taken back, so that outputs are put back over those of the edit, a checkout whose build
+directory was copied with hard links, so that no build in it may write into a file that is there, two directories that
 share one store, as two checkouts of one person do, and case 46 of the engine's contract, a path that leaves the
 project: a header or a library beside the project, which another checkout has as another file. Of the two directories,
 `cc-pwd` has a C compiler, a script, that puts how long the path of its directory is into the object: there the step
@@ -586,6 +587,41 @@ def taken_back(builds, cases, number):
     cases.say(number, "import: an edit taken back, and all as from nothing, the setup file of what came back too", holds)
     builds.drop(ours, lake, source)
     return number + 1
+
+
+M_SETUP = "ir/M.setup.json"
+
+
+def copied_with_links(builds, cases, number):
+    """A checkout whose build directory was copied with hard links (`cp -al`), so that both checkouts have the same files. No
+    build in one of them may change a file of the other: neither a compile nor outputs that are put back. Each of the two
+    writes another setup file of `M` than the one that is there."""
+    ours, held = f"ours-{number}", []
+    shutil.copytree(HERE / "loads/import", builds.work / ours, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+    builds.leanplug(f"{number}-a", ours)
+    build = builds.work / ours / ".lake/build"
+    for (_, _, change), end in zip(LOADS["import"], ("ran", "restored"), strict=True):
+        other = builds.work / f"other-{number}-{end}"
+        shutil.copytree(build, other, symlinks=True, copy_function=os.link)
+        before = {path: digest(path) for path in other.rglob("*") if path.is_file()}
+        is_shared = os.path.samefile(build / M_SETUP, other / M_SETUP)
+        builds.edit(change, ours)
+        ends, _ = builds.leanplug(f"{number}-{end}", ours, check=False)
+        changed = [str(path.relative_to(other)) for path, was in before.items() if digest(path) != was]
+        print(f"   {builds.said.get('M', 'nothing about M')[:200]}")
+        print(f"   {len(changed)} of {len(before)} files of the other checkout changed: {', '.join(changed) or 'none'}")
+        if not is_shared or ends.get("M") != end or digest(build / M_SETUP) == before[other / M_SETUP]:
+            print(f"   UNKNOWN: the setup file of M was not shared, or M did not come to `{end}` with another one")
+            held.append(None)
+        else:
+            held.append(not changed)
+        shutil.rmtree(other)
+    holds = False if False in held else None if None in held else True
+    cases.say(number, "import: a compile and outputs that are put back change no file of a checkout copied with hard links", holds)
+    builds.drop(ours)
+    return number + 1
+
+
 # A C compiler that tells each compile of a `.c` file how long the path of the directory where it runs is: then the object
 # holds where its checkout is, and no text of that place.
 CC_PWD = """#!/bin/sh
@@ -1076,6 +1112,7 @@ def main():
         builds.start()
         last = reads(builds, cases, FIRST_READ)
         last = taken_back(builds, cases, last)
+        last = copied_with_links(builds, cases, last)
         last = checkouts(builds, cases, last)
         last = beside(builds, cases, last)
         last = checkouts(builds, cases, last, cache=True)
@@ -1209,6 +1246,7 @@ def main():
     assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
     last = reads(builds, cases, last)
     last = taken_back(builds, cases, last)
+    last = copied_with_links(builds, cases, last)
     last = checkouts(builds, cases, last)
     last = beside(builds, cases, last)
     last = checkouts(builds, cases, last, cache=True)

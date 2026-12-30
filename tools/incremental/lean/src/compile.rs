@@ -198,8 +198,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
 /// would be wrong here. A module that compiled wrote its own, and one that was kept has the file of the compile or of
 /// the putting back that left its outputs here, so neither is asked for.
 ///
-/// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
-/// there is none where the module's setup can not be told, and writes nothing then.
+/// A file that holds this text already is left alone, so that nothing is written where nothing changed. Another one is
+/// replaced and never written into: in a checkout that was copied with hard links, it is the file of the other checkout
+/// too. It says why there is none where the module's setup can not be told, and writes nothing then.
 pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
     let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
     let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
@@ -215,7 +216,11 @@ pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    std::fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &file)).map_err(|error| {
+        let _ = std::fs::remove_file(&new);
+        format!("{}: {error}", file.display())
+    })
 }
 
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
