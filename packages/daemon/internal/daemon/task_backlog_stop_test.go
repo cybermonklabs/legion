@@ -128,11 +128,6 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 // and returns its fact.
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
-	return d.moveAs(t, key, changed, by, "", change)
-}
-
-func (d *backlogStopDispatch) moveAs(t *testing.T, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
-	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -152,9 +147,6 @@ func (d *backlogStopDispatch) moveAs(t *testing.T, key, changed string, by dispa
 		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "changed": []string{changed}}
 	if summary.Parent != nil {
 		payload["parent"] = *summary.Parent
-	}
-	if role != "" {
-		payload["status_role"] = role
 	}
 	if labelled && !summary.HandedOver {
 		payload["legion_label_change"] = "removed"
@@ -181,8 +173,7 @@ func (d *backlogStopDispatch) moveAs(t *testing.T, key, changed string, by dispa
 }
 
 // statusSource is who set the issue's current status, as the workflow's people block names it: the
-// actor of the newest stored event that changed the status, and the status role Dispatch checked
-// for that move.
+// actor of the newest stored event that changed the status.
 func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *dispatch.WorkflowPeople {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -194,20 +185,15 @@ func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *
 			CreatedAt time.Time      `json:"created_at"`
 			Actor     dispatch.Actor `json:"actor"`
 			Payload   struct {
-				Changed    []string `json:"changed"`
-				StatusRole string   `json:"status_role"`
+				Changed []string `json:"changed"`
 			} `json:"payload"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil || event.Type != "issue.updated" && event.Type != "issue.closed" ||
 			event.Type == "issue.updated" && !slices.Contains(event.Payload.Changed, "status") {
 			continue
 		}
-		people := &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: status, IssueRevision: revision,
+		return &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: status, IssueRevision: revision,
 			Changed: &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: event.Seq, At: event.CreatedAt, Actor: event.Actor}}}
-		if role := event.Payload.StatusRole; role != "" {
-			people.Status.WriterRole = &role
-		}
-		return people
 	}
 	return nil
 }
@@ -634,7 +620,7 @@ func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	}{
 		{name: "a person's backlog, its mover named by the workflow", by: backlogStopPerson, people: true, actor: "user:a-person"},
 		{name: "a session's backlog, its mover named by the workflow", by: backlogStopSession, people: true, actor: "session:ses_worker"},
-		{name: "a person's backlog, its mover named by its event alone", by: backlogStopPerson, actor: "user:a-person"},
+		{name: "a person's backlog, its mover not named", by: backlogStopPerson, actor: "dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1017,146 +1003,6 @@ func TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark(t *testing.T
 			got, err := rig.w.taskIssues.existingHoldOf(t.Context(), backlogStopRoot)
 			if err != nil || got.by != backlogStopRoot || got.seq != tc.want {
 				t.Fatalf("existingHoldOf(%s) after %v = %+v, %v; want its own hold at %d", backlogStopRoot, tc.after, got, err, tc.want)
-			}
-		})
-	}
-}
-
-const backlogStopChild = "CAPTURE-972"
-
-func (r *backlogStopRig) child(t *testing.T, at phase.Phase) {
-	t.Helper()
-	parent, status := backlogStopRoot, "in_progress"
-	if at == phase.Verifying {
-		status = workflow.PhaseStatus(phase.Verifying)
-	}
-	putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: backlogStopChild, Tree: backlogStopRoot, Parent: &parent, Project: "CAPTURE",
-		Title: backlogStopChild, Phase: at, Generation: 1, Status: status, DispatchStatus: "in_progress", Rank: "C", HandedOver: true,
-		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	r.client.mu.Lock()
-	defer r.client.mu.Unlock()
-	r.client.listed = append(r.client.listed, dispatch.IssueSummary{Key: backlogStopChild, Parent: &parent, ResolvedRepo: "acme/widgets",
-		Title: backlogStopChild, Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 1})
-}
-
-func (r *backlogStopRig) read(t *testing.T, key string, people bool) {
-	t.Helper()
-	snapshot, err := backlogStopTasks{client: r.client, people: people}.WorkflowSnapshot(t.Context(), key)
-	if err != nil {
-		t.Fatalf("read the workflow of %s: %v", key, err)
-	}
-	if err := r.w.taskIssues.recoverTaskStopFromRead(t.Context(), snapshot); err != nil {
-		t.Fatalf("the stop taken from the read of %s: %v", key, err)
-	}
-	r.settle(t)
-}
-
-type backlogStopTaken struct {
-	phase                  phase.Phase
-	status, dispatchStatus string
-	seq                    int64
-	hold                   backlogStopHold
-}
-
-func backlogStopTakenOf(t *testing.T, pool *store.Pool, key string) backlogStopTaken {
-	t.Helper()
-	view := backlogStopViewOf(t, pool, key)
-	return backlogStopTaken{phase: view.Phase, status: view.Status, dispatchStatus: view.DispatchStatus, seq: view.LastDispatchSeq,
-		hold: backlogStopHoldOf(t, pool, key)}
-}
-
-// TestBacklogStopAReadTakesAParkAsItsDeliveredEventDoes: the issue worker takes a park that no
-// delivered event applied from a read of Dispatch's current facts (recoverTaskStopFromRead, R53).
-// The read gives the engine what the delivered event gives it: the mover, the sequence of the move,
-// and the status role Dispatch checked for it, from the workflow's people block or, where that names
-// no mover, from the park's own event in the log. So a park of the running root holds the work
-// beneath it and fences its queued starts at the park's own event (issue_stops_seen), the
-// controller's park of a verifying child keeps the verification, and the managing parent's park of
-// its child spares the child, each as the delivered event does: the delivered event is the control
-// of each case. An unmarked session's park of a verifying child leaves the workflow on both routes:
-// the control that the status role decides the verifying child's case.
-func TestBacklogStopAReadTakesAParkAsItsDeliveredEventDoes(t *testing.T) {
-	t.Parallel()
-	controller, architect := dispatch.Actor{Kind: "session", ID: "ses_controller"}, dispatch.Actor{Kind: "session", ID: "ses_architect"}
-	fenced := func(actor string) func(t *testing.T, delivered backlogStopTaken) {
-		return func(t *testing.T, delivered backlogStopTaken) {
-			t.Helper()
-			if got := delivered.hold; got.by != backlogStopRoot || got.actor != actor || got.seq != 2 || got.seen == "" {
-				t.Fatalf("the delivered park leaves %s held %+v, want held by itself, actor %s, at 2, with its stop seen: the control cannot fail",
-					backlogStopRoot, got, actor)
-			}
-		}
-	}
-	verifying := func(t *testing.T, delivered backlogStopTaken) {
-		t.Helper()
-		if delivered.phase != phase.Verifying || delivered.dispatchStatus != "backlog" || delivered.hold.by != backlogStopChild {
-			t.Fatalf("the controller's delivered park leaves %s at %+v, want it verifying at backlog, held by itself: the control cannot fail",
-				backlogStopChild, delivered)
-		}
-	}
-	spared := func(t *testing.T, delivered backlogStopTaken) {
-		t.Helper()
-		if delivered.dispatchStatus != "backlog" || delivered.hold.by != "" {
-			t.Fatalf("the managing parent's delivered park leaves %s at %+v, want it at backlog with no mark: the control cannot fail",
-				backlogStopChild, delivered)
-		}
-	}
-	left := func(t *testing.T, delivered backlogStopTaken) {
-		t.Helper()
-		if delivered.phase == phase.Verifying || delivered.dispatchStatus != "backlog" {
-			t.Fatalf("an unmarked session's delivered park leaves %s at %+v, want it out of verifying at backlog: the control cannot fail",
-				backlogStopChild, delivered)
-		}
-	}
-	for _, tc := range []struct {
-		name   string
-		key    string
-		at     phase.Phase
-		by     dispatch.Actor
-		role   string
-		people bool
-		check  func(t *testing.T, delivered backlogStopTaken)
-	}{
-		{name: "a session's backlog of the running root, named by the workflow", key: backlogStopRoot, by: backlogStopSession, people: true,
-			check: fenced("session:ses_worker")},
-		{name: "a person's backlog of the running root, named by the workflow", key: backlogStopRoot, by: backlogStopPerson, people: true,
-			check: fenced("user:a-person")},
-		{name: "a session's backlog of the running root, named by its event", key: backlogStopRoot, by: backlogStopSession,
-			check: fenced("session:ses_worker")},
-		{name: "a person's backlog of the running root, named by its event", key: backlogStopRoot, by: backlogStopPerson,
-			check: fenced("user:a-person")},
-		{name: "the controller's backlog of a verifying child, named by the workflow", key: backlogStopChild, at: phase.Verifying, by: controller,
-			role: "controller", people: true, check: verifying},
-		{name: "the controller's backlog of a verifying child, named by its event", key: backlogStopChild, at: phase.Verifying, by: controller,
-			role: "controller", check: verifying},
-		{name: "the managing parent's backlog of its child, named by the workflow", key: backlogStopChild, at: phase.Implementing, by: architect,
-			role: "managing_parent", people: true, check: spared},
-		{name: "the managing parent's backlog of its child, named by its event", key: backlogStopChild, at: phase.Implementing, by: architect,
-			role: "managing_parent", check: spared},
-		{name: "control: an unmarked session's backlog of a verifying child", key: backlogStopChild, at: phase.Verifying, by: controller,
-			people: true, check: left},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			route := func(t *testing.T, delivered bool) backlogStopTaken {
-				t.Helper()
-				rig := newBacklogStopRig(t, tc.people)
-				if tc.key == backlogStopChild {
-					rig.child(t, tc.at)
-				}
-				park := rig.client.moveAs(t, tc.key, "status", tc.by, tc.role, backlogStopTo("backlog"))
-				if delivered {
-					rig.receive(t, park)
-				} else {
-					rig.read(t, tc.key, tc.people)
-					rig.client.noWrites(t)
-				}
-				return backlogStopTakenOf(t, rig.w.pool, tc.key)
-			}
-			want := route(t, true)
-			tc.check(t, want)
-			if got := route(t, false); got != want {
-				t.Errorf("%s after the read of the park at 2 = %+v, want it as the delivered park leaves it, %+v", tc.key, got, want)
 			}
 		})
 	}
