@@ -1151,6 +1151,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if rendered := roomMarkdown(t, service, artifactID); strings.Contains(rendered, firstText) || strings.Contains(rendered, secondText) {
 		t.Error("the room renders a paragraph of the peer's while the transaction that holds its place is missing")
 	}
+	testwait.Returns(t, "the guarded update to become durable", service.parkedAppends.Wait)
 	loaded, err := loadRoomHistory(context.Background(), service.persistence, artifactID)
 	if err != nil {
 		t.Fatal(err)
