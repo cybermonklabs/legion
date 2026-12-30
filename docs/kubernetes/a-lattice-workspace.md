@@ -14,9 +14,11 @@ The worker image must supply Lattice's `jj` on `PATH` and `/opt/lattice/bin/vwsd
 
 The `lattice-token` volume projects the pod's service-account token with audience `lattice` and a lifetime of 3,600 seconds.
 Kubernetes renews it at `/var/run/secrets/lattice/token`.
-The `lattice-ca` volume mounts the certificate authority (CA) at `/etc/lattice/ca.crt` from the provisioning Secret's `LEGION_LATTICE_CA` key.
-Legion copies that key from `ca.crt` in the runtime namespace's `lattice-client` ConfigMap and refreshes the Secret each minute.
-A missing or invalid CA stops the launch and reports the ConfigMap.
+The `lattice-ca` volume mounts the trusted certificates at `/etc/lattice/ca.crt` from the provisioning Secret's `LEGION_LATTICE_CA` key.
+Set `runtime.kubernetes.sandbox.lattice.ca: system` to copy the daemon's certificate bundle from `/etc/ssl/certs/ca-certificates.crt`.
+With `ca` omitted, the daemon reads one PEM certificate authority from `ca.crt` in the runtime namespace's `lattice-client` ConfigMap.
+The daemon refreshes the Secret from the configured source each minute.
+An unreadable source or invalid certificate data stops the launch and reports the file or ConfigMap.
 Both volumes are read-only in `workspace-init` and in the roles container.
 
 The standalone Jujutsu repository lives at `/legion/workspaces/<owner>/<repo>/<issue lower>`, on the issue's disk.

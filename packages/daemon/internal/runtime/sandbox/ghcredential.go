@@ -92,7 +92,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		return token
 	}
 	readGitCacheCA := r.refreshClientCA(ctx, gitCacheWorkspaceCA)
-	readLatticeCA := r.refreshClientCA(ctx, latticeWorkspaceCA)
+	readLatticeCA := r.refreshClientCA(ctx, r.latticeClientCA())
 	pods := r.pods.GetStore().List()
 	var issues []string
 	for _, obj := range pods {
@@ -226,7 +226,11 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
 			}
 			if caChanged {
-				r.log.Info("sandbox runtime: "+held.certificate.name+" CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "configmap", held.certificate.configMap)
+				source, path := "configmap", held.certificate.configMap
+				if held.certificate.file != "" {
+					source, path = "file", held.certificate.file
+				}
+				r.log.Info("sandbox runtime: "+held.certificate.name+" CA refreshed", "sandbox", pod.Name, "repo", repo.String(), source, path)
 			}
 			return
 		}

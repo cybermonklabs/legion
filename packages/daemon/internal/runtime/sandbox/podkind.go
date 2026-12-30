@@ -723,7 +723,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	var certificate clientCA
 	switch {
 	case l.lattice != nil:
-		certificate = latticeWorkspaceCA
+		certificate = r.latticeClientCA()
 	case l.virtual != nil:
 		certificate = gitCacheWorkspaceCA
 	}

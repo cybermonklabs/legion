@@ -159,6 +159,7 @@ type MetadataConfig struct {
 type LatticeConfig struct {
 	Server       string
 	Repositories []string
+	UseSystemCA  bool
 }
 
 type VirtualConfig struct {
@@ -863,6 +864,12 @@ func readLattice(value *yaml.Node, virtual *VirtualConfig) (*LatticeConfig, erro
 		return nil, err
 	}
 	block := &LatticeConfig{}
+	if ca := fields["ca"]; ca != nil {
+		if ca.Kind != yaml.ScalarNode || ca.Tag != "!!str" || ca.Value != "system" {
+			return nil, fmt.Errorf("%s.ca must be system", latticeKey)
+		}
+		block.UseSystemCA = true
+	}
 	server, err := readString(fields["server"], latticeKey+".server")
 	if err != nil {
 		return nil, err
