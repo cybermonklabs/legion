@@ -191,6 +191,9 @@ const (
 	AskStateResolved AskState = "resolved"
 )
 
+// AskStateChoices lists the values that the manifest declares for the "state" attribute, in its order.
+var AskStateChoices = []string{"open", "answered", "resolved"}
+
 func (v AskView) State() (AskState, bool) {
 	value, ok := (*v.values)["state"].(string)
 	return AskState(value), ok
@@ -219,6 +222,9 @@ const (
 	AskUrgencyHigh     AskUrgency = "high"
 	AskUrgencyBlocking AskUrgency = "blocking"
 )
+
+// AskUrgencyChoices lists the values that the manifest declares for the "urgency" attribute, in its order.
+var AskUrgencyChoices = []string{"low", "med", "high", "blocking"}
 
 func (v AskView) Urgency() (AskUrgency, bool) {
 	value, ok := (*v.values)["urgency"].(string)
@@ -370,6 +376,9 @@ const (
 	CheckProcedureQuery   CheckProcedure = "query"
 	CheckProcedureAgent   CheckProcedure = "agent"
 )
+
+// CheckProcedureChoices lists the values that the manifest declares for the "procedure" attribute, in its order.
+var CheckProcedureChoices = []string{"program", "query", "agent"}
 
 func (v CheckView) Procedure() (CheckProcedure, bool) {
 	value, ok := (*v.values)["procedure"].(string)
@@ -532,6 +541,9 @@ const (
 	CheckSubjectGraph      CheckSubject = "graph"
 )
 
+// CheckSubjectChoices lists the values that the manifest declares for the "subject" attribute, in its order.
+var CheckSubjectChoices = []string{"code", "production", "graph"}
+
 func (v CheckView) Subject() (CheckSubject, bool) {
 	value, ok := (*v.values)["subject"].(string)
 	return CheckSubject(value), ok
@@ -559,6 +571,9 @@ const (
 	CheckSurfaceCLI     CheckSurface = "cli"
 	CheckSurfaceAPI     CheckSurface = "api"
 )
+
+// CheckSurfaceChoices lists the values that the manifest declares for the "surface" attribute, in its order.
+var CheckSurfaceChoices = []string{"browser", "cli", "api"}
 
 func (v CheckView) Surface() (CheckSurface, bool) {
 	value, ok := (*v.values)["surface"].(string)
@@ -606,6 +621,9 @@ const (
 	CheckWhenAfterMerge    CheckWhen = "after_merge"
 	CheckWhenDefaultBranch CheckWhen = "default_branch"
 )
+
+// CheckWhenChoices lists the values that the manifest declares for the "when" attribute, in its order.
+var CheckWhenChoices = []string{"before_merge", "after_merge", "default_branch"}
 
 func (v CheckView) When() (CheckWhen, bool) {
 	value, ok := (*v.values)["when"].(string)
@@ -737,6 +755,9 @@ const (
 	PlanTaskMergesTrue  PlanTaskMerges = "true"
 	PlanTaskMergesFalse PlanTaskMerges = "false"
 )
+
+// PlanTaskMergesChoices lists the values that the manifest declares for the "merges" attribute, in its order.
+var PlanTaskMergesChoices = []string{"true", "false"}
 
 func (v PlanTaskView) Merges() (PlanTaskMerges, bool) {
 	value, ok := (*v.values)["merges"].(string)
@@ -955,6 +976,9 @@ const (
 	PlanTaskWorkspaceWorktree PlanTaskWorkspace = "worktree"
 	PlanTaskWorkspacePod      PlanTaskWorkspace = "pod"
 )
+
+// PlanTaskWorkspaceChoices lists the values that the manifest declares for the "workspace" attribute, in its order.
+var PlanTaskWorkspaceChoices = []string{"issue", "worktree", "pod"}
 
 func (v PlanTaskView) Workspace() (PlanTaskWorkspace, bool) {
 	value, ok := (*v.values)["workspace"].(string)

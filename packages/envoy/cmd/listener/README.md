@@ -176,7 +176,7 @@ A message that ends the listener's process at each try has no last try: it comes
 A stop's hand-back is no try: it gives such a message to the next holder too.
 A listener without a lease keeps its term across a reconnect in place, so a message whose deliveries a cut link spent gets one try there.
 
-The listener needs nats-server v2.15.0 or later, and the production hubs run v2.15.4 (the deployment's `nats:2.15.4-alpine`, and the clustered hub's chart).
+The listener needs nats-server v2.15.0 or later.
 This build's durable has no `MaxDeliver`, but a rollback can bring back a build that sets it, and with it set every nats-server from v2.10.29 through v2.14.x loses a message it is pushing to the durable's deliver subject as that subject's only subscriber goes:
 the server counts the write undelivered (`server/stream.go` `internalLoop`, `consumer.didNotDeliver`) and takes one off the message's delivery count, which underflows a first delivery's count, having none, to 2^64-1 (`decDeliveryCount`, v2.10.29 `server/consumer.go:3533-3538`);
 `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
@@ -659,7 +659,7 @@ That grant names only the machine's own keys, `lease.listener-<machine id>`, `ha
 The hand-back and ledger keys are reserved:
 this build writes and reads the lease key alone.
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
-that is a subject's reach, and what every listener user of the fleet can still do to the whole bucket is in `packages/envoy/infra/README.md` ("Permission sets").
+that is a subject's reach.
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
 So the listener reads back the one write it must stamp, the lease's acquiring write, by key, and counts it as its own only at the revision it wrote;
 another revision there means a newer write landed first.
