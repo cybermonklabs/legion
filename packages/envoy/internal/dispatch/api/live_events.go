@@ -113,20 +113,20 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		return
 	}
 	viewer, held := socketViewer(readerCtx)
-	var losses []int64
+	var losses access.Losses
 	if held {
-		if losses, err = s.projectLossesSince(ctx, viewer, replay.start); err != nil {
+		if losses, err = access.LossesSince(ctx, s.Deps.Store.Pool, viewer, replay.start); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
 			return
 		}
-		replay.complete = replay.complete && !viewer.Restricted && len(losses) == 0
+		replay.complete = replay.complete && !losses.Any
 	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
 	delivery := socketEventDelivery{
 		server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
-		toldLosses: losses,
+		toldHidings: losses.Hidings,
 	}
 	if !delivery.sendPage(ctx, replay.start, replay.events) {
 		return
@@ -181,15 +181,15 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 }
 
 type socketEventDelivery struct {
-	server     *server
-	stream     core.LiveStreamer
-	sub        string
-	start      int64
-	ctx        context.Context
-	viewer     model.Viewer
-	epoch      <-chan struct{}
-	ended      <-chan struct{}
-	toldLosses []int64
+	server      *server
+	stream      core.LiveStreamer
+	sub         string
+	start       int64
+	ctx         context.Context
+	viewer      model.Viewer
+	epoch       <-chan struct{}
+	ended       <-chan struct{}
+	toldHidings []int64
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {
@@ -251,7 +251,10 @@ func liveEventNeedsProjection(kind string) bool {
 	return contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-const liveEventReaderSQL = `(select arg from record_visibility)`
+const (
+	agentMarkEvent     = "user_agent_state.updated"
+	liveEventReaderSQL = `(select arg from record_visibility)`
+)
 
 var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + agentMarkEvent + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `

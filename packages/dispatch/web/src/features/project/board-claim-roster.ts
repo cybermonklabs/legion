@@ -29,6 +29,7 @@ export function useBoardClaimRoster(project: string, enabled: boolean) {
     }
     return JSON.stringify(blocked.sort());
   }, [enabled, roster.agents, roster.isError, roster.isPending, roster.refilling]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `dataUpdatedAt` is the trigger: each answer of the roster reads the takeable board again where it fell back, also when the signature stays
   useEffect(() => {
     if (!enabled || signature === undefined) {
       previous.current = undefined;

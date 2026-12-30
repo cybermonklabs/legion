@@ -165,7 +165,9 @@ refreshes everything it holds but the per-source question-map bindings, the
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
 the reader-specific reads that name each text's document (`question_document`), the comment, ask
 and message lists among them; a change of project access, whose own refresh names every
-question-map read, still reaches each binding. An agent subscription receives `agent` frames
+question-map read, still reaches each binding of a reader who sees the project. A reader who lost
+the project does not get that change, and keeps a binding until its own read refuses the document.
+An agent subscription receives `agent` frames
 whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
 may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
 also ends `behind` when its reader stops seeing a project. The `project.access_changed` of a private

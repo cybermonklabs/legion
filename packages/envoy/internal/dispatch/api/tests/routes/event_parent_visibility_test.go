@@ -13,7 +13,6 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,10 +38,11 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			ServedBy(rig.Database).Read()
 	}
 	after := apitest.EventHead(t, rig.Database)
-	inside, outside := dial(t, true), dial(t, false)
+	inside := dial(t, true)
 	testserver.SubscribeEvents(t, inside, "events", nil)
-	testserver.SubscribeEvents(t, outside, "events", nil)
 	rig.MakePrivate(t)
+	outside := dial(t, false)
+	testserver.SubscribeEvents(t, outside, "events", nil)
 	apitest.RequireTaken(t, "read the private parent without access",
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "change the public child's status",
@@ -105,23 +105,17 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			}
 		}
 	}
-	resume := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
-		t.Helper()
-		if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
-			t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
-		}
-		assertSocket(t, readSocket(t, client), authorized)
-	}
 	t.Run("live", func(t *testing.T) {
 		assertSocket(t, readSocket(t, inside), true)
-		if reason := testserver.EndedReasonOf(t, outside.Next(t, "the end of the view of the reader who lost the parent"), "events"); reason != api.LiveEndedBehindForTest {
-			t.Fatalf("the view of the reader who lost the parent ended as %q, want %q", reason, api.LiveEndedBehindForTest)
-		}
-		resume(t, outside, false)
+		assertSocket(t, readSocket(t, outside), false)
 	})
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
-			resume(t, dial(t, authorized), authorized)
+			client := dial(t, authorized)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
+			}
+			assertSocket(t, readSocket(t, client), authorized)
 		}
 	})
 	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {

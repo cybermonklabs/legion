@@ -712,7 +712,7 @@
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_46
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_26
-//packages/envoy/internal/dispatch/api/tests/routes:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_42
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/routes:no_database_test
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_27
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_28
 //packages/envoy/internal/dispatch/api/tests/search:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_43
@@ -1061,12 +1061,9 @@
 //packages/pi-shared:typecheck	small	moderate	-
 //scripts:child_adoption_test	medium	moderate	280
 //scripts:composed_workflows_test	medium	moderate	280
-//scripts:left_issue_reads_test	large	long	840
 //scripts:nats_callout_sessions_test	medium	moderate	120
-//scripts:owner_steps_client_test	medium	moderate	280
 //scripts:phase_entry_converge_test	medium	moderate	280
 //scripts:stage1_skeleton_test	medium	moderate	-
-//scripts:task_copies_test	medium	moderate	280
 //tools/go-import-skeleton:go-import-skeleton_test	medium	moderate	-
 //tools/instruction-analysis:ledger_unittest_test	medium	moderate	-
 //tools/models/internal/runner:runner_buildgo_test	medium	moderate	180
