@@ -453,7 +453,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
 		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "held-operator"},
+		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
 		"$KV.envoy_access_list.>":                              {"dispatch-outbox", "held-operator"},
 		"$KV.envoy_session_marks.>":                            {"owner", "fanout", "end-tool", "held-operator"},
 	} {

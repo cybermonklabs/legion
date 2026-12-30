@@ -138,7 +138,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+"envoy_role_groups.proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", "kind:"+KindSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+"envoy_privacy_answer.>", "Dispatch", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+"envoy_privacy_answer.>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.MarksBucket+".>", writerOwner, writerFanout, writerEndTool, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.MarksBucket+"."+native.MarkKindComplete+".*", writerOwner, writerHeldOperator, writerStoreOperator),

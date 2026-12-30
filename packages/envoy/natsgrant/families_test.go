@@ -104,7 +104,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"$KV.envoy_role_groups.proof.pod_logins", "$KV.envoy_role_groups.proof.pod_logins", []string{"kind:role-move", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", []string{"kind:session-move", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_private_projects.>", "$KV.envoy_private_projects.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
-		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Topology", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_access_list.>", "$KV.envoy_access_list.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_session_marks.>", "$KV.envoy_session_marks.>", []string{"kind:owner", "kind:fanout", "kind:end-tool", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_session_marks.complete.*", "$KV.envoy_session_marks.complete.*", []string{"kind:owner", "Operator(held)", "OperatorHeldIn"}},

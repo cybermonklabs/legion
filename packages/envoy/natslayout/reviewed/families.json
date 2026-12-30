@@ -466,7 +466,7 @@
   },
   {
     "pattern": "$KV.envoy_privacy_answer.>",
-    "writers": ["dispatch-outbox", "held-operator"],
+    "writers": ["dispatch-outbox", "topology", "held-operator"],
     "except": [],
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
