@@ -109,6 +109,7 @@ export interface MarginSheetModel {
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;
+    showingHeldReply?: boolean;
   };
   sheet: {
     closedByReader: (dialog: MarginDialog) => boolean;
@@ -354,6 +355,7 @@ export function MarginSheet({
           className={sheet.expanded ? "px-4 pb-4 xl:px-0 xl:pb-0" : "hidden xl:block"}
           drawer={drawer}
           hidden={covered}
+          showingHeldReply={selection.showingHeldReply === true}
         >
           {covered ? null : (
             <>
@@ -566,11 +568,13 @@ function SheetBody({
   className,
   drawer,
   hidden,
+  showingHeldReply,
 }: {
   children: ReactNode;
   className: string;
   drawer: boolean;
   hidden: boolean;
+  showingHeldReply: boolean;
 }): ReactNode {
   const fill = useMarginSlotFill();
   if (!drawer) {
@@ -580,5 +584,5 @@ function SheetBody({
       </div>
     );
   }
-  return fill === undefined ? null : <div hidden={hidden}>{fill(children)}</div>;
+  return fill === undefined ? null : <div hidden={hidden}>{fill(children, showingHeldReply)}</div>;
 }
