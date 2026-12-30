@@ -263,7 +263,10 @@ See [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-
 A listener's caches follow their buckets through watchers (`internal/kvwatch`).
 At startup the listener reads each bucket in full.
 On a NATS reconnect or self-health rebuild, the CI store can continue after the last revision it applied to a complete copy.
-It reads the bucket in full if the stream's leader cannot confirm continuity, including a changed creation time, a lower last sequence or a gap in the replay.
+The stream leader must confirm the saved revision on the same stream, or confirm the preceding revision and a replacement for the saved record.
+The leader's message count through the replayed revision must also match the copy's known keys, including delete markers.
+During replay the copy drops expired revisions only when the leader's first stored sequence confirms they are gone.
+A regressed sequence, an unconfirmed saved revision, a gap in replay or a disagreement in counts triggers a full read.
 The CI store keeps unchanged rows across a resume and applies new records and delete markers as they arrive.
 Its `cistore cache warm-up` log reports `outcome=resumed` once it catches up.
 The interest, session and role claim watchers read their buckets in full on reconnect.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -203,6 +204,24 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 		return nil, nats.ErrKeyNotFound
 	}
 	return entry, nil
+}
+
+// StoredRevisionFromLeader reads the exact stream revision, including a delete or purge marker.
+// Only a missing sequence answers ErrKeyNotFound.
+func (kv KeyValue) StoredRevisionFromLeader(ctx context.Context, revision uint64) (nats.KeyValueEntry, error) {
+	message, err := kv.leaderMessage(ctx, ">", revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		message, err := js.GetMsg(stream, revision, opt)
+		eventline.APIError("KeyValue.StoredRevisionFromLeader", "STREAM.MSG.GET", err)
+		return message, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	key, ok := strings.CutPrefix(message.Subject, subjectsPrefix(kv.Bucket()))
+	if !ok || key == "" {
+		return nil, fmt.Errorf("revision %d of KV bucket %s has subject %q", revision, kv.Bucket(), message.Subject)
+	}
+	return kv.entryOf(key, message), nil
 }
 
 type LeaderReads interface {

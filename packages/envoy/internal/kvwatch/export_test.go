@@ -69,8 +69,8 @@ func TestBeginningReplayRetiresLocalReadStampsWithoutDroppingRows(t *testing.T) 
 
 func TestReplayNeedsVerifiedSameStreamWithoutRegression(t *testing.T) {
 	created := time.Unix(1, 0)
-	baseline := bus.StreamState{Created: created, FirstSeq: 1, LastSeq: 10, Msgs: 9, FromLeader: true}
-	current := bus.StreamState{Created: created, FirstSeq: 2, LastSeq: 12, Msgs: 10, FromLeader: true}
+	baseline := bus.StreamState{Created: created, FirstSeq: 1, LastSeq: 10, Msgs: 9, FromLeader: true, MaxMsgsPerSubject: 1}
+	current := bus.StreamState{Created: created, FirstSeq: 2, LastSeq: 12, Msgs: 10, FromLeader: true, MaxMsgsPerSubject: 1}
 	if !canReplay(baseline, current, 10) {
 		t.Fatal("the leader's matching stream with both new revisions should permit resume")
 	}
@@ -82,6 +82,7 @@ func TestReplayNeedsVerifiedSameStreamWithoutRegression(t *testing.T) {
 		{"sequence regressed", func(s *bus.StreamState) { s.LastSeq = 9 }},
 		{"history removed", func(s *bus.StreamState) { s.FirstSeq = 12 }},
 		{"not from leader", func(s *bus.StreamState) { s.FromLeader = false }},
+		{"multiple messages per subject", func(s *bus.StreamState) { s.MaxMsgsPerSubject = 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			observation := current

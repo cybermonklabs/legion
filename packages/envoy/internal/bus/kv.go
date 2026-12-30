@@ -1356,14 +1356,15 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 }
 
 type StreamState struct {
-	Name       string
-	FirstSeq   uint64
-	LastSeq    uint64
-	Msgs       uint64
-	LastTime   time.Time
-	Created    time.Time
-	MaxAge     time.Duration
-	FromLeader bool
+	Name              string
+	FirstSeq          uint64
+	LastSeq           uint64
+	Msgs              uint64
+	LastTime          time.Time
+	Created           time.Time
+	MaxAge            time.Duration
+	FromLeader        bool
+	MaxMsgsPerSubject int64
 }
 
 func (s StreamState) Unchanged(other StreamState) bool {
@@ -1389,14 +1390,15 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}
 	info := stream.CachedInfo()
 	return StreamState{
-		Name:       info.Config.Name,
-		FirstSeq:   info.State.FirstSeq,
-		LastSeq:    info.State.LastSeq,
-		Msgs:       info.State.Msgs,
-		LastTime:   info.State.LastTime,
-		Created:    info.Created,
-		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		Name:              info.Config.Name,
+		FirstSeq:          info.State.FirstSeq,
+		LastSeq:           info.State.LastSeq,
+		Msgs:              info.State.Msgs,
+		LastTime:          info.State.LastTime,
+		Created:           info.Created,
+		MaxAge:            info.Config.MaxAge,
+		FromLeader:        answeredByLeader(info.Cluster) == nil,
+		MaxMsgsPerSubject: info.Config.MaxMsgsPerSubject,
 	}, nil
 }
 

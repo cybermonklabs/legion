@@ -3,6 +3,7 @@ package cistore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"syscall"
@@ -132,13 +133,22 @@ func stallWait(end time.Time, bounded bool) natsgo.PubOpt {
 func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		gap    bool
-		policy string
-		start  uint64
+		name        string
+		purge       bool
+		purgeOlder  bool
+		expireOlder bool
+		gap         bool
+		replaceTail bool
+		missingBase bool
+		policies    []string
 	}{
-		{name: "continuous", policy: "by_start_sequence", start: 3},
-		{name: "missing delete marker", gap: true, policy: "last_per_subject"},
+		{name: "continuous", policies: []string{"by_start_sequence"}},
+		{name: "the last record is replaced", replaceTail: true, policies: []string{"by_start_sequence"}},
+		{name: "missing delete marker inside replay", gap: true, policies: []string{"by_start_sequence", "last_per_subject"}},
+		{name: "replaced last record with no saved predecessor", missingBase: true, policies: []string{"last_per_subject"}},
+		{name: "purged before a new write", purge: true, policies: []string{"last_per_subject"}},
+		{name: "purged older key with both saved revisions intact", purgeOlder: true, policies: []string{"by_start_sequence", "last_per_subject"}},
+		{name: "older key expires through retention", expireOlder: true, policies: []string{"by_start_sequence"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -150,8 +160,12 @@ func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			ttl := time.Hour
+			if tc.expireOlder {
+				ttl = 6 * time.Second
+			}
 			kv, err := bus.EnsureKeyValue(ctx, writer, js, &natsgo.KeyValueConfig{
-				Bucket: bus.CIStateBucket, Replicas: 3, Storage: natsgo.FileStorage, TTL: time.Hour,
+				Bucket: bus.CIStateBucket, Replicas: 3, Storage: natsgo.FileStorage, TTL: ttl,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -165,13 +179,31 @@ func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 				}
 				return key
 			}
-			kept, deleted := put(1), put(2)
+			var older string
+			if tc.purgeOlder || tc.expireOlder {
+				older = put(4)
+				if tc.expireOlder {
+					seeded := time.Now()
+					testwait.Until(t, "the older record to reach half its retention age", func() (time.Duration, bool) {
+						age := time.Since(seeded)
+						return age, age >= ttl/2
+					})
+				}
+			}
+			deleted, kept := put(2), put(1)
+			if tc.missingBase {
+				put(1)
+			}
 			old := testnats.Connect(t, uri)
 			t.Cleanup(old.Close)
-			store := openStore(t, old)
+			store := openStoreWithTTL(t, old, ttl)
 			t.Cleanup(store.StopWatch)
 			if err := store.watcher.WaitFollowing(ctx); err != nil {
 				t.Fatalf("wait for initial full read: %v", err)
+			}
+			epoch := store.watcher.Epoch()
+			if _, found := store.cached(older); older != "" && !found {
+				t.Fatal("initial copy did not hold the older CI record")
 			}
 			if _, found := store.cached(kept); !found {
 				t.Fatal("initial copy did not hold the unchanged CI record")
@@ -181,16 +213,53 @@ func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 			}
 			store.Disconnected()
 			old.Close()
-			if err := kv.DeleteWithin(ctx, deleted); err != nil {
-				t.Fatal(err)
-			}
-			added := put(3)
-			if tc.gap {
-				if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Sequence: 4}, natsgo.Context(ctx)); err != nil {
+			stream := "KV_" + bus.CIStateBucket
+			if tc.purge {
+				if err := js.PurgeStream(stream, natsgo.Context(ctx)); err != nil {
 					t.Fatal(err)
 				}
+			} else if tc.purgeOlder {
+				subject := "$KV." + bus.CIStateBucket + "." + older
+				if err := js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Subject: subject}, natsgo.Context(ctx)); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.expireOlder {
+				testwait.Until(t, "the broker to expire the old key", func() (error, bool) {
+					_, err := kv.NewestFromLeader(ctx, older)
+					return err, errors.Is(err, natsgo.ErrKeyNotFound)
+				})
+			} else if tc.replaceTail || tc.missingBase {
+				key, value := benchRecord(t, 1)
+				if _, err := kv.Put(key, value); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := kv.DeleteWithin(ctx, deleted); err != nil {
+				t.Fatal(err)
 			}
-			creates := testnats.FollowConsumerCreates(t, writer, "KV_"+bus.CIStateBucket)
+			var added string
+			if !tc.expireOlder {
+				added = put(3)
+			}
+			if older != "" {
+				for i, key := range []string{deleted, kept} {
+					rev := uint64(i + 2)
+					entry, err := kv.StoredRevisionFromLeader(ctx, rev)
+					if err != nil || entry.Key() != key {
+						t.Fatalf("broker no longer holds %q at revision %d: %v, %v", key, rev, entry, err)
+					}
+				}
+			}
+			if tc.gap {
+				subject := "$KV." + bus.CIStateBucket + "." + deleted
+				if err := js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Subject: subject}, natsgo.Context(ctx)); err != nil {
+					t.Fatal(err)
+				}
+				state, err := kv.ReadStreamState(ctx)
+				if err != nil || state.FirstSeq != 2 || state.LastSeq != 4 || state.Msgs != 2 {
+					t.Fatalf("broker after removing the marker = %+v, %v, want only sequences 2 and 4", state, err)
+				}
+			}
+			creates := testnats.FollowConsumerCreates(t, writer, stream)
 			replacement := testnats.Connect(t, writer.ConnectedUrl())
 			t.Cleanup(replacement.Close)
 			if err := store.Rewatch(ctx, replacement); err != nil {
@@ -199,17 +268,50 @@ func TestCIStoreRewatchResumesOnlyWithContinuity(t *testing.T) {
 			if err := store.watcher.WaitFollowing(ctx); err != nil {
 				t.Fatalf("wait for the replacement watch: %v", err)
 			}
+			store.mu.RLock()
+			_, olderHeld := store.cache.Get(older)
+			store.mu.RUnlock()
+			if older != "" && olderHeld {
+				t.Fatal("the older CI record removed while disconnected is still cached")
+			}
+			if tc.missingBase && store.watcher.Epoch() != epoch {
+				t.Fatal("an unavailable replay boundary reset the epoch of the same bucket")
+			}
 			got := creates.Take(t)
-			if len(got) != 1 || got[0].DeliverPolicy != tc.policy || got[0].OptStartSeq != tc.start {
-				t.Fatalf("replacement consumer creates = %+v, want one with policy %q and start %d", got, tc.policy, tc.start)
+			if len(got) != len(tc.policies) {
+				t.Fatalf("replacement consumer creates = %+v, want policies %v", got, tc.policies)
 			}
-			if _, found := store.cached(kept); found == tc.gap {
-				t.Fatalf("unchanged row present = %v, want %v", found, !tc.gap)
+			for i, policy := range tc.policies {
+				var start uint64
+				if policy == "by_start_sequence" {
+					start = 3
+					if older != "" {
+						start = 4
+					}
+				}
+				if got[i].DeliverPolicy != policy || got[i].OptStartSeq != start {
+					t.Fatalf("replacement consumer %d = %+v, want policy %q and start %d", i, got[i], policy, start)
+				}
 			}
-			if _, found := store.cached(deleted); found {
-				t.Fatal("the CI record deleted while disconnected is still cached")
+			row, found := store.cached(kept)
+			if found == tc.purge {
+				t.Fatalf("last original row present = %v, want %v", found, !tc.purge)
 			}
-			if _, found := store.cached(added); !found {
+			var replacedAt uint64
+			switch {
+			case tc.replaceTail:
+				replacedAt = 3
+			case tc.missingBase:
+				replacedAt = 4
+			}
+			if replacedAt != 0 && row.Revision != replacedAt {
+				t.Fatalf("replaced last row has revision %d, want %d", row.Revision, replacedAt)
+			}
+			wantFirst := tc.replaceTail || older != "" || tc.missingBase
+			if _, found := store.cached(deleted); found != wantFirst {
+				t.Fatalf("original first row present = %v, want %v", found, wantFirst)
+			}
+			if _, found := store.cached(added); added != "" && !found {
 				t.Fatal("the CI record added while disconnected is absent")
 			}
 		})
@@ -225,7 +327,7 @@ func BenchmarkRewatch(b *testing.B) {
 }
 
 func benchmarkStoreRewatch(b *testing.B, keys int) {
-	cluster := testnats.StartCluster(b, 3)
+	cluster := testnats.StartClusterPart(b, 3, 3)
 	uri := cluster.URL()
 	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
@@ -243,7 +345,11 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 		b.Fatalf("CI bucket: %v", err)
 	}
 	cluster.AwaitBucket(b, bus.CIStateBucket)
-	changedKey, sample := benchRecord(b, 0)
+	changedKey, sample := benchRecord(b, max(0, keys-1))
+	alternateKey, alternateSample := benchRecord(b, 0)
+	if keys == 0 {
+		alternateKey, alternateSample = benchRecord(b, 1)
+	}
 	b.Logf("each record is %d bytes", len(sample))
 	fillCIBucket(b, conn, kv, keys)
 
@@ -266,6 +372,12 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	s.mu.RUnlock()
 	if got != keys {
 		b.Fatalf("store cached %d records, want %d: a benchmark record does not decode", got, keys)
+	}
+	if keys > 0 {
+		row, found := s.cached(changedKey)
+		if !found || row.Revision != uint64(keys) {
+			b.Fatalf("the first change must replace the saved revision %d; cached revision = %d (found %v)", keys, row.Revision, found)
+		}
 	}
 
 	b.ReportAllocs()
@@ -292,14 +404,17 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 		s.mu.RLock()
 		held := s.cache.Len()
 		s.mu.RUnlock()
-		if held != max(keys, 1) {
-			b.Fatalf("reconnect left %d cached rows, want %d", held, max(keys, 1))
+		wantRows := max(keys, min(int(entries)+1, 2))
+		if held != wantRows {
+			b.Fatalf("reconnect left %d cached rows, want %d", held, wantRows)
 		}
 		if row, found := s.cached(changedKey); !found || row.Revision != revision {
 			b.Fatalf("reconnect left revision %d (found %v), want revision %d", row.Revision, found, revision)
 		}
 		b.Logf("replayed revision %d in %d ms and kept %d cached rows", revision, line.ElapsedMS, held)
 		entries += line.Entries
+		changedKey, alternateKey = alternateKey, changedKey
+		sample, alternateSample = alternateSample, sample
 	}
 	cpu := benchProcessCPU(b) - cpuBefore
 	b.ReportMetric(float64(entries)/float64(b.N), "entries/op")
