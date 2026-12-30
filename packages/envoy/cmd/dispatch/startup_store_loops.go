@@ -66,7 +66,10 @@ func (startup *startupState) startStoreLoops() {
 		startup.startMeaningVectorIndexBuild()
 	}
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
-	runner.startJob(jobFileTextExtractor, func() { documents.RunFileTextExtractor(ctx, database, startup.fileStore) })
+	runner.startJob(jobFileTextExtractor, func() {
+		// kept for one release: file-search-roll-repair
+		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
+	})
 	runner.startJob(jobSearchWordCountsWalk, func() {
 		search.RunSearchWordCountsFill(ctx, database, leases.jobs[jobSearchWordCountsWalk], boot.LeaseInterval)
 	})

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -274,13 +275,13 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	searchItemsCommit(t, database, "queue a comment while the lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment a refused worker leaves.")})
 
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return search.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	for pass := int64(1); pass <= 3; pass++ {
 		wait := run.Next(t, "the worker's wait after a refused pass")
-		if want := fake.Now().Add(search.SearchItemsWorkerRetryForTest); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
+		if want := fake.Now().Add(core.SearchItemsWorkerRetryForTest); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
 			t.Fatalf("after refused pass %d the worker waits %+v, want a timer at %v", pass, wait, want)
 		}
 		if pass == 3 {
@@ -288,7 +289,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 				t.Fatalf("let the worker's lease go: %v", err)
 			}
 		}
-		fake.Advance(search.SearchItemsWorkerRetryForTest)
+		fake.Advance(core.SearchItemsWorkerRetryForTest)
 	}
 	if rest := run.Next(t, "the worker's wait after the lease went"); rest.OK || rest.Passes != 4 {
 		t.Fatalf("after the lease went the worker waits %+v, want a rest after its fourth pass", rest)
@@ -314,7 +315,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 		insertSearchComment(uuid.NewString(), "A comment no batch can write."),
 	})
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return search.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
@@ -324,7 +325,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 			t.Fatalf("after %s the worker waits %+v at %v, want %v", after, wait, fake.Now(), want)
 		}
 	}
-	requireWait("a failed pass", search.SearchItemsWorkerRetryForTest)
+	requireWait("a failed pass", core.SearchItemsWorkerRetryForTest)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -333,13 +334,13 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
 		t.Fatalf("take the worker's lease: took %v, %v", took, err)
 	}
-	fake.Advance(search.SearchItemsWorkerRetryForTest)
-	requireWait("a refused pass", search.SearchItemsWorkerRetryForTest)
+	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	requireWait("a refused pass", core.SearchItemsWorkerRetryForTest)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(search.SearchItemsWorkerRetryForTest)
-	requireWait("a second failed pass", 2*search.SearchItemsWorkerRetryForTest)
+	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	requireWait("a second failed pass", 2*core.SearchItemsWorkerRetryForTest)
 }
 
 // A batch whose process stops in the middle of it costs the queue no more than another process's
@@ -810,7 +811,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(sql stri
 		ids = append(ids, key.id)
 	}
 
-	bound := idle + search.SearchItemsWorkerRetryForTest + time.Second
+	bound := idle + core.SearchItemsWorkerRetryForTest + time.Second
 	type reading struct {
 		complete bool
 		missing  []string

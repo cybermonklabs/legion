@@ -73,8 +73,6 @@ const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
 
-const SearchItemsWorkerRetryForTest = searchItemsWorkerRetry
-
 const SearchMaxLimitForTest = searchMaxLimit
 
 type SearchOpenedHitForTest = searchOpenedHit

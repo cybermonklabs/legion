@@ -239,6 +239,8 @@ var RunSuggestionOutcomeSweepForTest = runSuggestionOutcomeSweep
 
 var ServedAtForTest = servedAt
 
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
+
 var ServerActingPersonForTest = (*server).ActingPerson
 
 var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals

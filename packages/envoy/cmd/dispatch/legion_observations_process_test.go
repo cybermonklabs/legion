@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -684,7 +684,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		if version == "v2" {
 			path = api.OpenAPIV2DocumentPath
 		}
-		raw, err := openapifiles.Read(filepath.Join(root, path))
+		raw, err := openapifilestest.Read(filepath.Join(root, path))
 		if err != nil {
 			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
 		}

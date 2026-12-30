@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -814,6 +815,37 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			t.Errorf("results = %q, want the long document before meaning alone", got)
 		}
 	})
+}
+
+func TestABareRunIDLeadsWithAnUploadedFileThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	w := runIDWorld{handler: handler, names: map[string]string{}}
+	host := apitest.CreateInteractionIssue(t, handler, "FILES", "Harbour logbook", "Daily entries.").Key
+	upload := func(name, body string) {
+		id, _ := testserver.UploadFileVersion(t, handler, host, name, "text/plain", []byte(body))
+		w.names[id] = name
+	}
+	upload("holds-it.log", "The crew signed the log.\nRun "+searchedRunID+" passed.\n")
+	upload("links-to-it.log", "See https://ci.example.org?run="+searchedRunID+" for the crew's log.\n")
+	near := searchIssueMessage(t, handler, host, "alice", "The quay is quiet.")
+	w.names[near] = "meaning alone"
+	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+near, apitest.AngledVector(0.99, 2))
+	apitest.ProcessAllPending(t, database, embedder)
+
+	query := url.Values{"q": {searchedRunID}, "kind": {"issue", "document", "comment", "ask", "message"}}
+	control := w.named(w.search(t, query))
+	if at := slices.Index(control, "meaning alone"); at < 0 || slices.Index(control, "holds-it.log") <= at {
+		t.Fatalf("explicitly named kinds = %q, want meaning alone before the file that holds the number", control)
+	}
+	delete(query, "kind")
+	answer := w.search(t, query)
+	want := append([]string{"holds-it.log"}, slices.DeleteFunc(slices.Clone(control), func(name string) bool { return name == "holds-it.log" })...)
+	if got := w.named(answer); !slices.Equal(got, want) {
+		t.Errorf("results = %q, want %q", got, want)
+	}
+	requireCounts(t, answer, 3)
 }
 
 func TestABareRunIDLeadsFromMeaningWhileTheMessageKeywordIndexIsMissing(t *testing.T) {

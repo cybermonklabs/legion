@@ -7,17 +7,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-)
-
-const searchItemsWorkerGap = time.Second
-
-const (
-	searchItemsWorkerRetry    = time.Second
-	searchItemsWorkerRetryMax = time.Minute
 )
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
@@ -33,10 +27,11 @@ const (
 // process while the hub had no connection are drained then. Every process whose roles include
 // worker starts it (cmd/dispatch/roles.go).
 //
-// A pass drains again at once while a batch takes every row it asked for, which the time of the one
-// before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
-// several rows, which goes on with fewer. It drains once more after its first batch that took rows
-// and was not full, where the queue holds a row by then. Rows that a person commits
+// A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
+// took every row it asked for, which the time of the one before decides
+// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several rows that a limit
+// of the server ended, which goes on with fewer. It drains once more after its first batch that
+// left none, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
 // pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass
@@ -71,14 +66,14 @@ const (
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
-	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
-	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
+	retry := duty.Backoff{First: core.SearchItemsWorkerRetry, Max: core.SearchItemsWorkerRetryMax}
+	return duty.WokenLoop{Wake: wake, MinGap: core.SearchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
 		drain := drainSearchItemsQueue(ctx, database)
 		if drain == searchItemsDrainFailed && ctx.Err() == nil {
 			return c.Now().Add(retry.Next())
 		}
 		if drain == searchItemsHeldElsewhere {
-			return c.Now().Add(searchItemsWorkerRetry)
+			return c.Now().Add(core.SearchItemsWorkerRetry)
 		}
 		retry.Reset()
 		return time.Time{}
