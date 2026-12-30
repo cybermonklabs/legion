@@ -349,6 +349,7 @@ go_test(
         "unique_strings_test.go",
         "unowned_test.go",
         "waiting_rule_test.go",
+        "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
         "window_boot_test.go",
