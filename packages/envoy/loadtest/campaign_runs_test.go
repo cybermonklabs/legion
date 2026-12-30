@@ -331,10 +331,52 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"derive-1": {"fast"}})
-	if err := tc.run(tc.start...); err != nil {
+	step := judgeInputFixture(t)
+	scraped := judgeProcessRecord{Pod: "dispatch-a", Address: "10.0.0.1:8080", StartTime: winStart.Add(-time.Hour)}
+	for at := winStart.Add(-judgeScrapeInterval); !at.After(winStart.Add(30*time.Minute + judgeScrapeInterval)); at = at.Add(judgeScrapeInterval) {
+		scraped.Scrapes = append(scraped.Scrapes, processScrape{At: at, Series: map[string]float64{"requests_count": float64(len(scraped.Scrapes) + 1)}})
+	}
+	if err := writeIndentedJSON(filepath.Join(step, judgeProcessesFile), scraped); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", step}); err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.ReadFile(filepath.Join(step, judgeInputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(_, dir string) {
+		if _, err := os.Stat(filepath.Join(dir, judgeInputFile)); err != nil {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(dir, judgeInputFile), input, 0o644); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := tc.runOn(kube, tc.tools, tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	st := tc.stateNow()
+	last, _, err := readStepFile[shapesSummary](filepath.Join(st.Reports[len(st.Reports)-1], shapesReportFile), "report", "a shapes report", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []shapeRun
+	for _, s := range last.Shapes {
+		reported = append(reported, s.Runs...)
+	}
+	for _, c := range last.Controls {
+		reported = append(reported, c.shapeRun)
+	}
+	for _, r := range reported {
+		if r.Late {
+			continue
+		}
+		if r.NotCounted != "" || !slices.ContainsFunc(r.Lines, func(l shapeLine) bool { return l.ID == measureVoidServerMetrics && l.State == measurePass }) {
+			t.Errorf("the report of the %s run %s: not counted for %q, void for %q; want its version pass and its servers' metrics read from what the run recorded", r.Record.Kind, r.Dir, r.NotCounted, r.VoidReasons)
+		}
+	}
 	recorded := map[shapeRunKind]int{}
 	for _, j := range st.Jobs {
 		if args := tc.cluster.jobs[j.Name].args; j.Role == campaignRolePrepare && argAfter(args, "--production-env") != "DISPATCH_VERSION_PASS=off" {
@@ -391,8 +433,8 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 		}
 		recorded[j.Kind]++
 	}
-	if recorded[shapeKindFirst] == 0 || recorded[shapeKindSecond] == 0 {
-		t.Errorf("the runs recorded production's settings by kind %v, want first and second runs among them", recorded)
+	if recorded[shapeKindFirst] == 0 || recorded[shapeKindSecond] == 0 || recorded[shapeKindControl] == 0 {
+		t.Errorf("the runs recorded production's settings by kind %v, want first and second runs and the base's control among them", recorded)
 	}
 }
 

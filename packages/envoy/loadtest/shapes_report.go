@@ -821,6 +821,9 @@ type shapeRun struct {
 	Lost               []string                `json:"lost,omitempty"`
 	ReadFrom           string                  `json:"read_from,omitempty"`
 	ForLost            string                  `json:"for_lost,omitempty"`
+	Planned            []string                `json:"planned_records,omitempty"`
+	Lacks              []string                `json:"planned_records_lacking,omitempty"`
+	JobRunning         bool                    `json:"job_running,omitempty"`
 	env                map[string]string
 	owesLost           bool
 	neighbourCPU       *neighbourCPUFile
@@ -3505,6 +3508,8 @@ none is.`)
 	jobEnded := shapeTexts{flag: "job-ended", key: "DIR", text: "REASON", by: map[string]string{}}
 	fs.Var(&jobEnded, "job-ended", "a -run's directory whose Job ended after its step 2, before its verdict or after it, as DIR=REASON: the run keeps its verdict, taken once its copy's recall check is done, counts toward no stop and posts the readings it lost (lost; needs -table), and a run of the taken shape that lost some is owed once more on the next dump, of its kind, on steps 1, 2 and the lost steps; repeated for each")
 	taken := fs.String("taken", "", "the shape the database owner took for the layout and search-load runs, where it took another than the named one (default: the named shape); where that shape failed a counted second run or a run owed for its lost readings, or is stopped, take_again says the owner takes a shape again")
+	var running repeatedValues
+	fs.Var(&running, "running", "a -run's directory whose Job still runs, so its later steps have not run yet: a dry run's report (-recall-not-gating) says so beside the planned records that the run does not hold yet, repeated for each (default: every Job has ended)")
 	var rehearsal string
 	fs.Func("rehearsal", "why the report is of a rehearsal (`WHY`), which writes no counted run and whose records are not the dry run's record: shapes.json carries it as rehearsal and SHAPES.md opens with a line saying so (default: none, a report of counted runs)", func(v string) error {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {

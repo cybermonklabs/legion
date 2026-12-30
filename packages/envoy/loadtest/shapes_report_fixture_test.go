@@ -371,6 +371,21 @@ func shapeNamed(t *testing.T, sum shapesSummary, name string) shapeResult {
 	return shapeResult{}
 }
 
+func reportDecision(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if strings.HasPrefix(line, "**Decision: ") {
+			return line
+		}
+	}
+	t.Fatalf("%s in %s holds no decision", shapesReportMarkdownFile, dir)
+	return ""
+}
+
 func caseOf(t *testing.T, sum shapesSummary, c shapeCase) shapeCaseResult {
 	t.Helper()
 	i := slices.IndexFunc(sum.Cases, func(r shapeCaseResult) bool { return r.Case == c })
