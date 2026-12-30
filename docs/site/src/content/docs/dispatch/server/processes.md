@@ -315,7 +315,15 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
   The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
-  Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
+  Migration `20261229070052_owner_lock_gate_contract` removes `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark`.
+  It first waits for transactions that could still execute the pre-retirement body of `owner_lock`; an absent registry row or expired heartbeat does not prove that a call ended.
+  The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
+  It takes no lock on `server_processes` or `dashboard_builds`.
+  After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
+  Let the transactions its error lists finish, then retry the same migrate or boot command.
+  An older `dispatch-migrate` reading this migration from an external directory requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
+  Otherwise its SQL guard refuses before any drop; use the current runner or let those transactions finish and retry.
+  An isolated fresh copy needs no newer tool.
 
 
 - **Operator commands.**
