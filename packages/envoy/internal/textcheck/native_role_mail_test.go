@@ -72,8 +72,14 @@ func TestEachWayToRoleMailIsSeen(t *testing.T) {
 		"var c = nativeclient.Config{Session: id}":                nil,
 	} {
 		root := t.TempDir()
-		writeFile(t, filepath.Join(root, "program.go"), "package program\nimport \"github.com/sjawhar/envoy/nativeclient\"\n"+body+"\n")
-		writeFile(t, filepath.Join(root, "program_test.go"), "package program\nvar c = Config{Roles: roles}\n")
+		for name, source := range map[string]string{
+			"program.go":      "package program\nimport \"github.com/sjawhar/envoy/nativeclient\"\n" + body + "\n",
+			"program_test.go": "package program\nvar c = Config{Roles: roles}\n",
+		} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if uses, err := roleMailUses(root); err != nil || !slices.Equal(uses, want) {
 			t.Errorf("%s: uses %q and %v, want %q", body, uses, err, want)
 		}
