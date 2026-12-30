@@ -499,7 +499,15 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			}
 		}()
 	}
-	if err := verifiedRead.lockDeployInputs(ctx, tx); err != nil {
+	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
+	}
+	if verifiedRead != nil {
+		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+	} else {
+		err = LockCloseReads(ctx, tx, call.CloseRead)
+	}
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
@@ -580,9 +588,6 @@ func (s *Server) PrepareIssueWrite(
 	closes, p0 := read.closes, read.p0()
 	fold, verifiedRead := read.fold, opened.verified
 	tx, ledger, documentCtx := opened.Tx, opened.Ledger, opened.DocumentCtx
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return IssueWriteResult{}, err
-	}
 	if err := s.nameIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
