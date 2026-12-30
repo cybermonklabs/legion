@@ -33,11 +33,11 @@ func taskSizeSpelling(creatable bool) string {
 	return ` size="30m"}`
 }
 
-func installDuringOrBefore(t *testing.T, service *Service, overtaken bool, step int, schema pmdoc.BlockSchema) func() {
+func installDuringOrBefore(t *testing.T, service *Service, overtaken bool, step int, schema pmdoc.BlockSchema) func(later int) {
 	t.Helper()
 	if !overtaken {
 		installNow(t, service, schema)
-		return func() {}
+		return func(int) {}
 	}
 	steps, installed := 0, false
 	service.OnWriteStepForTest(func(*Ledger) { steps++ })
@@ -54,11 +54,11 @@ func installDuringOrBefore(t *testing.T, service *Service, overtaken bool, step 
 		service.OnWriteSchemaCheckForTest(nil)
 	}
 	testcleanup.Add(t, clearHooks)
-	return func() {
+	return func(later int) {
 		t.Helper()
 		clearHooks()
-		if !installed || steps != step {
-			t.Fatalf("the write ran %d steps and the install landed = %t, want it in step %d, the last", steps, installed, step)
+		if !installed || steps != step+later {
+			t.Fatalf("the write ran %d steps and the install landed = %t, want it in step %d with %d steps after it", steps, installed, step, later)
 		}
 	}
 }
@@ -126,6 +126,13 @@ func requireRowsOfTheWriteMadeAfterTheInstall(t *testing.T, write func(t *testin
 	}
 }
 
+func formChecksOf(carries bool) int {
+	if carries {
+		return 1
+	}
+	return 0
+}
+
 func requireCarryDecided(t *testing.T, database *store.Store, id string, carries bool) {
 	t.Helper()
 	wantReviews, wantApprovals := 1, 0
@@ -165,7 +172,7 @@ func editAcrossAVersionStepInstall(t *testing.T, creatable, resident, overtaken 
 	if err := editAndName(service, id, model.EditOp{Op: "replace", Find: "First paragraph.", With: "First paragraph, edited."}); err != nil {
 		t.Fatalf("the edit answered %v, want it taken", err)
 	}
-	requireLanded()
+	requireLanded(0)
 
 	rows := readWriteRecord(t, service, id)
 	_, stored := newestVersion(t, service, id)
@@ -215,7 +222,7 @@ func editAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, re
 	}); err != nil {
 		t.Fatalf("the edit answered %v, want it taken", err)
 	}
-	requireLanded()
+	requireLanded(formChecksOf(approvedUnderInstalled))
 
 	want := withMarksGained(approved, approvedCreatable, creatable != overtaken)
 	if number, stored := newestVersion(t, service, id); number != 3 || stored != want {
@@ -274,7 +281,7 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, 
 	}); err != nil {
 		t.Fatalf("the upload answered %v, want it taken", err)
 	}
-	requireLanded()
+	requireLanded(formChecksOf(approvedUnderInstalled))
 
 	if service.roomHeld(id) {
 		t.Error("the upload's carry loaded the document's room")
