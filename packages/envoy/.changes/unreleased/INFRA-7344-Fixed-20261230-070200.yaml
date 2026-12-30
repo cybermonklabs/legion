@@ -3,5 +3,7 @@ body: >-
   An event whose recipients were recorded with its write reaches them also where the server that
   publishes it cannot decode its payload: a mention of the event goes first, then the recorded
   sessions and roles. Such an event's expired role copy is kept again. An event with no recorded
-  recipients and an unreadable payload still goes to its owner's topics alone.
+  recipients and an unreadable payload still goes to its owner's topics alone. A mention in a comment
+  whose event cannot be read is sent from the stored comment, and can be retried. Before, no attempt
+  of it was sent.
 time: 2026-12-30T07:02:00Z
