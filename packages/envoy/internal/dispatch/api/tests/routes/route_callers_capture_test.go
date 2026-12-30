@@ -60,8 +60,6 @@ const (
 
 const callerResultsRepo = apitest.SpecResultsRepository
 
-const backlinksPattern = "/api/v1/issues/{key}/references"
-
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
@@ -388,7 +386,6 @@ func (mount callerMount) pathValues(target string) map[string]string {
 }
 
 type callerRuleCheck struct {
-	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	judge     func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
 	witnesses func() []callerWitness
 	unreached func(run *callerRun, witness callerWitness)
@@ -459,13 +456,13 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 			NamedCaller: reply.caller,
 		}
-		if want, ok := run.Take(answer, mount, kind); ok && callerRuleChecks != nil {
+		if want, ok := run.Take(answer); ok && callerRuleChecks != nil {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
 }
 
-func (run *callerRun) Take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
+func (run *callerRun) Take(got callerAnswer) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
 		run.got = append(run.got, got)
@@ -483,21 +480,6 @@ func (run *callerRun) Take(got callerAnswer, mount callerMount, kind capturedCal
 		return callerReply{}, false
 	}
 	want = want.naming(got)
-	if callerRuleChecks != nil {
-		public := want
-		public.Projects = callerServer{public: true}.projectsSetting()
-		backlinks := want
-		backlinks.Method, backlinks.Pattern = http.MethodGet, backlinksPattern
-		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.Reply(), run.baseOf(want), run.baseOf(public), run.baseOf(backlinks)); decided {
-			if got.Reply() != expected {
-				run.Fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.Reply(), want.Reply(), decision, expected)
-				return callerReply{}, false
-			} else {
-				run.Count(passBase, "changed by "+decision)
-			}
-			return expected, true
-		}
-	}
 	if got.Reply() != want.Reply() {
 		run.Fail(passBase, "%s answered %s, and the base answered %s", where, got.Reply(), want.Reply())
 		return callerReply{}, false
@@ -505,13 +487,6 @@ func (run *callerRun) Take(got callerAnswer, mount callerMount, kind capturedCal
 		run.Count(passBase, "the base's answer")
 	}
 	return want.Reply(), true
-}
-
-func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer, bool) {
-	return func(caller string) (callerAnswer, bool) {
-		answer, ok := run.want[callerRow{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects, caller}]
-		return answer, ok
-	}
 }
 
 func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Request) callerReply {
@@ -551,9 +526,8 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 //
 //   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
 //     names the request's Idempotency-Key back and whether it names a personal token's expiry
-//     (Dispatch-Token-Expires), must be its row's of the table, or, where a decision changes the
-//     row, the answer the decision gives in its place (callerRuleCheck.decided); a mount or a
-//     caller with no row fails, and so does a row of the part's mounts no answer was held to.
+//     (Dispatch-Token-Expires), must be its row's of the table; a mount or a caller with no row
+//     fails, and so does a row of the part's mounts no answer was held to.
 //   - (b), (c), (d) and (e), on a tree whose routes declare who may call them, are
 //     route_callers_db_test.go's (callerRuleChecks). An answer that names its caller carries the
 //     cache policy of that name (NameCaller) where its row holds none stricter, and (e) judges
