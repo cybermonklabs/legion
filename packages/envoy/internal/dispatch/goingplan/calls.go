@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -343,6 +344,12 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if err != nil || len(valueRefs(value["value"])) != 0 {
 			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
 		}
+		if queried(row, member) {
+			if call.Query, err = editQuery(call.Query, member, value["value"]); err != nil {
+				return Row{}, err
+			}
+			continue
+		}
 		if call.Body == nil {
 			call.Body = map[string]any{}
 		}
@@ -350,6 +357,29 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 	}
 	row.Arguments, err = call.Raw()
 	return row, err
+}
+
+func queried(row Row, member string) bool {
+	return slices.ContainsFunc(row.Values, func(value goingapi.Value) bool { return value.In == "query" && value.Name == member })
+}
+
+func editQuery(query map[string]string, member string, value any) (map[string]string, error) {
+	var sent string
+	switch typed := value.(type) {
+	case string:
+		sent = typed
+	case json.Number, float64, bool:
+		raw, _ := json.Marshal(typed)
+		sent = string(raw)
+	default:
+		return nil, refusal("%q takes a string, a number or a boolean", member)
+	}
+	edited := maps.Clone(query)
+	if edited == nil {
+		edited = map[string]string{}
+	}
+	edited[member] = sent
+	return edited, nil
 }
 
 func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {

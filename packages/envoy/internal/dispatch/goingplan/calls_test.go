@@ -258,3 +258,32 @@ func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
 		t.Errorf("a row whose record the person could not read answered %v inside the transaction, want the refusal its read gave", err)
 	}
 }
+
+func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
+	t.Parallel()
+	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"include", "limit", "exact"},
+		Arguments: json.RawMessage(`{"method":"POST","path":"/api/v2/projects/DEMO/searches","query":{"limit":"5"},"body":{"limit":3}}`),
+		Values: []goingapi.Value{
+			{In: "query", Name: "include", Type: "string", Editable: true},
+			{In: "query", Name: "limit", Type: "integer", Editable: true},
+			{In: "query", Name: "exact", Type: "boolean", Editable: true},
+		}}
+	edited, err := editCall(row, map[string]json.RawMessage{
+		"include": json.RawMessage(`"blocks"`), "limit": json.RawMessage(`7`), "exact": json.RawMessage(`false`)})
+	if err != nil {
+		t.Fatalf("edit the query: %v", err)
+	}
+	call, err := goingapi.ParseCall(edited.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Query["include"] != "blocks" || call.Query["limit"] != "7" || call.Query["exact"] != "false" {
+		t.Errorf("the edited call sends the query %v, want include blocks, limit 7 and exact false", call.Query)
+	}
+	if limit, _ := call.Body["limit"].(json.Number); limit.String() != "3" {
+		t.Errorf("the body member that shares the query key's name became %v, want it kept at 3", call.Body["limit"])
+	}
+	if _, err := editCall(row, map[string]json.RawMessage{"include": json.RawMessage(`{"kind":"blocks"}`)}); err == nil {
+		t.Error("a review put a record in a query value")
+	}
+}
