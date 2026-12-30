@@ -1,21 +1,40 @@
 package delivery
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// A take-over starts at the next sequence after the floor, at the tip for a DeliverAll durable
+// that has delivered nothing and has no start, or at the saved start for a durable that is gone.
+// A start past the end of the one stream read moves to its first retained sequence.
 func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
+	deliveredAt := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name     string
 		deployed *natsgo.ConsumerInfo
@@ -97,7 +116,7 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 21},
 		},
 		{
-			name: "a durable whose floor lies past the stream's end starts at the first message the stream holds",
+			name: "a durable whose floor lies past the end of a stream that holds sequence 1 starts at the first message the stream holds",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
 				AckFloor: natsgo.SequenceInfo{Stream: 20}, Delivered: natsgo.SequenceInfo{Stream: 20},
@@ -106,10 +125,43 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 1, pastEnd: 21},
 		},
 		{
-			name:     "a recorded start past the stream's end moves back to the first message the stream holds",
+			name:     "a recorded start past the end of a stream that holds sequence 1 moves back to the first message the stream holds",
 			recorded: 501,
 			ends:     streamEnds{first: 1, last: 20},
 			want:     startPlan{start: 1, pastEnd: 501},
+		},
+		{
+			name: "a durable whose floor lies past the end of a stream that no longer holds sequence 1, and whose last delivery came after the stream's last message was stored, starts at the first message the stream holds, not after its last",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: natsgo.SequenceInfo{Stream: 1000, Consumer: 900}, Delivered: natsgo.SequenceInfo{Stream: 1000, Consumer: 900, Last: &deliveredAt},
+			},
+			ends: streamEnds{first: 500, last: 990},
+			want: startPlan{start: 500, pastEnd: 1001},
+		},
+		{
+			name: "a stream that already holds the sequence after the floor starts after the floor",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
+			},
+			ends: streamEnds{first: 2, last: 30},
+			want: startPlan{start: 21},
+		},
+		{
+			name: "a start below the stream's first retained sequence stays at the floor plus one",
+			deployed: &natsgo.ConsumerInfo{
+				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
+			},
+			ends: streamEnds{first: 25, last: 30},
+			want: startPlan{start: 21},
+		},
+		{
+			name:     "a start recorded for a durable that is gone, past the end of a stream that no longer holds sequence 1, moves back to the first message the stream holds, as the stream may have been created again",
+			recorded: 1001,
+			ends:     streamEnds{first: 500, last: 990},
+			want:     startPlan{start: 500, pastEnd: 1001},
 		},
 		{
 			name:     "a recorded start within the stream is kept",
@@ -137,10 +189,107 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 				got = createStart(row.recorded, row.ends)
 			}
 			if got != row.want {
-				t.Fatalf("the take-over starts the durable at %d (moved back from %d), want %d (moved back from %d)",
-					got.start, got.pastEnd, row.want.start, row.want.pastEnd)
+				t.Fatalf("the take-over plans %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+func TestATakeOverDoesNotReadJobsBelowTheOldFloorAfterStreamReplacement(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	publisher := intakeTestClient(t, bus.WithStreamSubjectsRefresh(time.Hour))
+	publish := func(run int64) {
+		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.job.%d.completed", run), jobPayload("acme/widgets", run))
+	}
+	publish(500)
+	for range 11 {
+		publish(501)
+	}
+	stream := testwait.Until(t, "the replacement stream to hold sequences 1 through 12", func() (*natsgo.StreamInfo, bool) {
+		info, err := publisher.JS().StreamInfo(bus.Stream)
+		return info, err == nil && info.State.FirstSeq == 1 && info.State.LastSeq == 12
+	})
+
+	wanted := startingAt(jobConsumerConfig(tuningFor(t)), 1)
+	stale := struct {
+		natsgo.ConsumerInfo
+		Type string `json:"type"`
+	}{
+		ConsumerInfo: natsgo.ConsumerInfo{
+			Stream: bus.Stream, Name: wanted.Durable, Created: stream.Created.Add(-time.Minute), Config: wanted,
+			AckFloor: natsgo.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: natsgo.SequenceInfo{Stream: 2, Consumer: 2},
+		},
+		Type: "io.nats.jetstream.api.v1.consumer_info_response",
+	}
+	answer, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+wanted.Durable)
+	responder := testnats.Connect(t, url)
+	t.Cleanup(responder.Close)
+	subject := responder.NewInbox()
+	testnats.RespondOn(t, responder, subject, string(answer))
+	relay.Misdirect(0, 1, subject)
+	reader := reconnectTestClient(t, relay.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	fake := newJobsFake(t)
+	jobClock := fakeIntakeClock()
+	jobs := newJobIntake(tuningFor(t), reader, pool, deliveryTestLeases(t, pool), fake.newTestClient(), jobClock, loadedSettingsCache(t, ctx, pool))
+	jobs.ctx = ctx
+	handled := make(chan uint64, 13)
+	jobs.heldDurable.handle = func(delivery *intakeDelivery, message intakeMessage) {
+		jobs.deliver(delivery, message)
+		meta, err := message.msg.Metadata()
+		if err == nil {
+			handled <- meta.Sequence.Stream
+		}
+	}
+	t.Cleanup(func() {
+		jobs.stopPending()
+		stopping, cancel := context.WithTimeout(context.Background(), intakeStopBudget)
+		defer cancel()
+		jobs.stop(stopping)
+	})
+	if jobs.takeHold(ctx); !jobs.holds() {
+		t.Fatal("control: the job intake did not take its hold")
+	}
+	jobs.takeOver(ctx)
+	created, err := publisher.JS().ConsumerInfo(bus.Stream, wanted.Durable)
+	if err != nil {
+		t.Fatalf("read the new durable: %v", err)
+	}
+	if relay.Sent() == 0 {
+		t.Fatal("control: no consumer read reached the relay with the stale response")
+	}
+	if created.Config.OptStartSeq != 3 {
+		t.Errorf("the replacement starts at %d, want 3, the stale ack floor plus one", created.Config.OptStartSeq)
+	}
+	awaitJob := func(want uint64) {
+		t.Helper()
+		for {
+			if got := testwait.Receive(t, "the next handled job", handled); got >= want {
+				if got != want {
+					t.Fatalf("handled sequence %d before %d", got, want)
+				}
+				return
+			}
+		}
+	}
+	awaitJob(12)
+	jobClock.Advance(jobQuiet)
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("the take-over made %d jobs requests, want zero for the tracked job at sequence 1", got)
+	}
+	before := fake.calls.Load()
+	publish(500)
+	awaitJob(13)
+	jobClock.Advance(jobQuiet)
+	if got := fake.calls.Load(); got != before+1 {
+		t.Fatalf("control: publishing another job for the tracked run added %d requests, want one", got-before)
 	}
 }
 
@@ -254,11 +403,516 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	}
 	said := false
 	for _, record := range logs() {
-		if record["level"] == "ERROR" && record["name"] == consumernames.DispatchDeliveryDurable && record["created_at"] == float64(1) {
+		if record["level"] == "ERROR" && record["name"] == consumernames.DispatchDeliveryDurable && record["start_seq"] == float64(before+1) && record["created_at"] == float64(1) {
 			said = true
 		}
 	}
 	if !said {
 		t.Fatalf("the take-over said nothing at ERROR of the start it moved back from past the stream's end: %v", logs())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// A storage cut leaves the durable at its floor of 20, the stream's sequences begin again from 1
+// and keep the stream's creation time, and the stream then loses its first new message, so the one
+// read of the stream the take-over takes names 2 to 4. The test stores up to 30 right after the
+// answer to that read. The durable that still exists says nothing of the messages the stream holds
+// now: it delivered none while its floor lay past the stream's end. So the take-over starts at the
+// first message that read named, 2, though the stream holds the sequence after the floor by the
+// time it creates the durable, and hands each of 2 to 30.
+//
+// Fails at ce210272, where a start past the read's end makes the take-over read the stream's ends
+// again for up to a second, and a later read that reaches the start keeps it: the test has stored
+// up to 30 by then (26 publishes, while the reads come 50 ms after the first and then up to 200 ms
+// apart), the stream's creation time shows nothing, so the durable is created at 21 and 2 to 20 are
+// skipped. That failure rests on the publishes ending within the second.
+func TestATakeOverOfADurableACutLeftPastTheEndOfItsOneReadOfTheStreamStartsAtTheFirstMessageThatReadNamesThoughTheStreamThenReachesTheFloor(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	pool, ctx := deliveryTestPool(t)
+	key := seedHeadIssue(t, ctx, pool, 63)
+	srv, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	connect := func(server string, options ...bus.ConnectOption) *bus.Client {
+		client, err := bus.Connect([]string{server}, options...)
+		if err != nil {
+			t.Fatalf("connect NATS: %v", err)
+		}
+		t.Cleanup(client.Close)
+		return client
+	}
+	publisher := connect(uri, bus.WithPromptReconnect())
+
+	const before = 20
+	for i := range before {
+		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.pr.%d.comment", 6300+i), `{"kind":"comment"}`)
+	}
+	stopFirst := runIntake(t, newIntake(tuningFor(t), connect(uri), pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	first := awaitPushBound(t, publisher, "", "the first intake never bound its durable")
+	if first.Config.OptStartSeq != before+1 {
+		t.Fatalf("the first intake created the durable at %d, want %d", first.Config.OptStartSeq, before+1)
+	}
+	stopFirst()
+	beforeTheCut, err := publisher.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream before the cut: %v", err)
+	}
+
+	srv.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+	testwait.Eventually(t, "the publisher to reconnect", publisher.Connected)
+	testwait.Until(t, "the stream to answer a state read after the cut and the restart", func() (string, bool) {
+		_, err := publisher.JS().StreamInfo(bus.Stream)
+		return fmt.Sprint(err), err == nil
+	})
+	const firstAfter, beforeTheRead, storedTo = 6331, 4, 30
+	var stored []uint64
+	publish := func() {
+		number := firstAfter + len(stored)
+		stored = append(stored, publishPullRequestEnvelope(t, publisher, "acme", "widgets", number, openedForKey(number, key, strings.Repeat(fmt.Sprint(number), 10))))
+	}
+	for range beforeTheRead {
+		publish()
+	}
+	if stored[0] != 1 {
+		t.Fatalf("control: the first message stored after the cut has sequence %d, want 1: the cut did not begin the stream's sequences again", stored[0])
+	}
+	if err := publisher.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[1]}); err != nil {
+		t.Fatalf("purge the stream's first message after the cut: %v", err)
+	}
+	stream, err := publisher.JS().StreamInfo(bus.Stream)
+	if err != nil || stream.State.FirstSeq != stored[1] || stream.State.LastSeq != stored[beforeTheRead-1] {
+		t.Fatalf("control: the stream after the purge reads %+v (%v), want it to hold %d to %d", stream, err, stored[1], stored[beforeTheRead-1])
+	}
+	cut, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil {
+		t.Fatalf("read the durable after the cut: %v", err)
+	}
+	floor := bus.AckFloor(consumerPosition(cut))
+	if floor+1 <= stream.State.LastSeq+1 || floor+1 > storedTo {
+		t.Fatalf("control: after the cut and the restart the durable's floor is %d, want the sequence after it past the stream's next sequence %d and at most %d, the last the test stores",
+			floor, stream.State.LastSeq+1, storedTo)
+	}
+	if !stream.Created.Equal(beforeTheCut.Created) || stream.Created.After(cut.Created) {
+		t.Fatalf("control: the stream reads created at %s after the cut and %s before it, and the durable at %s; want the cut to keep the stream's creation time, before the durable's, so that it shows nothing",
+			stream.Created, beforeTheCut.Created, cut.Created)
+	}
+
+	replies := testnats.StartReplyHold(t, uri)
+	client := connect(replies.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	answered := replies.WatchReply("$JS.API.STREAM.INFO." + bus.Stream)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	testwait.Receive(t, "the answer to the take-over's read of the stream's ends", answered)
+	for stored[len(stored)-1] < storedTo {
+		publish()
+	}
+	taken := awaitPushBound(t, publisher, first.Config.DeliverSubject, "the second intake never took the durable over")
+	if taken.Config.OptStartSeq != stored[1] {
+		t.Fatalf("the take-over created the durable at %d, want %d, the first message its read of the stream named, not %d after the floor the stream held right after",
+			taken.Config.OptStartSeq, stored[1], floor+1)
+	}
+	for i := 1; i < len(stored); i++ {
+		number := firstAfter + i
+		waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
+			return fmt.Sprintf("%s#%d, stored after the cut, has %d head rows after the take-over created the durable at %d, want 1",
+				deliveryRepo, number, headRows(t, ctx, pool, number), taken.Config.OptStartSeq)
+		})
+	}
+	awaitAcknowledged(t, publisher)
+	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil || info.Delivered.Consumer != uint64(len(stored)-1) {
+		t.Fatalf("the durable the take-over created made deliveries %+v (%v), want %d: one for each message from the first its read named", info, err, len(stored)-1)
+	}
+	said := false
+	for _, record := range logs() {
+		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["start_seq"] == float64(floor+1) && record["created_at"] == float64(stored[1]) {
+			said = true
+		}
+	}
+	if !said {
+		t.Fatalf("the take-over said nothing at ERROR of the start it moved to the first message its read named: %v", logs())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+// A take-over that creates a durable that is gone, at a start its hold recorded past the end of the
+// one read of the stream it takes, creates it at the first message that read names, though the
+// stream holds the recorded start right after: here the hold recorded 21, the read names a stream
+// that holds 2 to 4, and the test stores up to 30 right after the answer to that read. With the
+// durable gone, the stream that read names may be one created again, whose messages no durable
+// delivered, so the take-over hands each of 2 to 30.
+//
+// Fails at ce210272, where a start past the read's end makes the take-over read the stream's ends
+// again for up to a second, and a later read that reaches the start keeps it: the test has stored
+// up to 30 by then (26 publishes, while the reads come 50 ms after the first and then up to 200 ms
+// apart), so the durable is created at 21 and 2 to 20 are skipped. That failure rests on the
+// publishes ending within the second.
+func TestATakeOverOfADurableThatIsGoneWhoseRecordedStartLayPastItsOneReadOfTheStreamStartsAtTheFirstMessageThatReadNames(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	pool, ctx := deliveryTestPool(t)
+	key := seedHeadIssue(t, ctx, pool, 65)
+	publisher := intakeTestClient(t)
+
+	const firstNumber, beforeTheRead, recordedPastTheFirst, storedPastTheRecorded = 6500, 4, 20, 9
+	var stored []uint64
+	publish := func() {
+		number := firstNumber + len(stored)
+		stored = append(stored, publishPullRequestEnvelope(t, publisher, "acme", "widgets", number, openedForKey(number, key, strings.Repeat(fmt.Sprint(number), 10))))
+	}
+	for range beforeTheRead {
+		publish()
+	}
+	if err := publisher.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[1]}); err != nil {
+		t.Fatalf("purge the stream's first message: %v", err)
+	}
+	recorded := stored[0] + recordedPastTheFirst
+	stream, err := publisher.JS().StreamInfo(bus.Stream)
+	if err != nil || stream.State.FirstSeq != stored[1] || stream.State.LastSeq != stored[beforeTheRead-1] || recorded <= stream.State.LastSeq+1 {
+		t.Fatalf("control: the stream after the purge reads %+v (%v), want it to hold %d to %d, below the recorded start %d",
+			stream, err, stored[1], stored[beforeTheRead-1], recorded)
+	}
+	if _, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("control: the read of the durable before the take-over answers %v, want %v: this case is a durable that is gone", err, natsgo.ErrConsumerNotFound)
+	}
+	if _, err := pool.Exec(ctx, `insert into duty_holds (name, holder, token, expires_at) values ($1, gen_random_uuid(), $2, now())`,
+		intakeHoldName(bus.DispatchDeliveryDurable), intakeHoldToken{start: recorded}.String()); err != nil {
+		t.Fatalf("record start %d in a lapsed hold of another process: %v", recorded, err)
+	}
+
+	replies := testnats.StartReplyHold(t, testnats.URL(t))
+	client := reconnectTestClient(t, replies.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	answered := replies.WatchReply("$JS.API.STREAM.INFO." + bus.Stream)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	testwait.Receive(t, "the answer to the take-over's read of the stream's ends", answered)
+	for stored[len(stored)-1] < recorded+storedPastTheRecorded {
+		publish()
+	}
+	taken := awaitPushBound(t, publisher, "", "the intake never created the durable that was gone")
+	if taken.Config.OptStartSeq != stored[1] {
+		t.Fatalf("the take-over created the durable at %d, want %d, the first message its read of the stream named, not the recorded start %d the stream held right after",
+			taken.Config.OptStartSeq, stored[1], recorded)
+	}
+	for i := 1; i < len(stored); i++ {
+		number := firstNumber + i
+		waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
+			return fmt.Sprintf("%s#%d has %d head rows after the take-over created the durable at %d, want 1",
+				deliveryRepo, number, headRows(t, ctx, pool, number), taken.Config.OptStartSeq)
+		})
+	}
+	awaitAcknowledged(t, publisher)
+	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil || info.Delivered.Consumer != uint64(len(stored)-1) {
+		t.Fatalf("the durable the take-over created made deliveries %+v (%v), want %d: one for each message from the first its read named", info, err, len(stored)-1)
+	}
+	said := false
+	for _, record := range logs() {
+		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["start_seq"] == float64(recorded) && record["created_at"] == float64(stored[1]) {
+			said = true
+		}
+	}
+	if !said {
+		t.Fatalf("the take-over said nothing at ERROR of the recorded start it moved to the first message its read named: %v", logs())
+	}
+}
+
+func TestAStartRecordedBelowTheStreamsFirstMessageOrAtItsNextOneStaysAndOnlyOnePastTheEndMoves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		recorded uint64
+		ends     streamEnds
+		want     startPlan
+	}{
+		{
+			name:     "a start recorded below the first message the stream holds stays where it was recorded",
+			recorded: 3,
+			ends:     streamEnds{first: 10, last: 20},
+			want:     startPlan{start: 3},
+		},
+		{
+			name:     "a start recorded at the sequence after the stream's last message stays, and is not past the end",
+			recorded: 21,
+			ends:     streamEnds{first: 10, last: 20},
+			want:     startPlan{start: 21},
+		},
+		{
+			name:     "a start recorded past the end of a stream that no longer holds sequence 1 moves to the stream's first message, as the durable is gone",
+			recorded: 30,
+			ends:     streamEnds{first: 10, last: 20},
+			want:     startPlan{start: 10, pastEnd: 30},
+		},
+		{
+			name:     "a start recorded past the end of a stream that holds sequence 1 moves to the stream's first message",
+			recorded: 30,
+			ends:     streamEnds{first: 1, last: 20},
+			want:     startPlan{start: 1, pastEnd: 30},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := createStart(row.recorded, row.ends); got != row.want {
+				t.Fatalf("a start recorded at %d on a stream that holds %d to %d is planned %+v, want %+v",
+					row.recorded, row.ends.first, row.ends.last, got, row.want)
+			}
+		})
+	}
+}
+
+// gitHubReadingPushes stands for the architecture importer, which reads from GitHub the sources of
+// each branch it is handed: each hand-off is recorded, and the start it answers reads GitHub once,
+// the installation of the push's repository, as the import does.
+type gitHubReadingPushes struct {
+	recordingPushes
+	github *githubapp.Client
+}
+
+func (p *gitHubReadingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	recorded, err := p.recordingPushes.Pushed(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		owner, name, _ := strings.Cut(repo, "/")
+		_, _ = p.github.Installation(ctx, owner, name)
+		recorded()
+	}, nil
+}
+
+// A take-over of a durable whose floor lies past the end of the one read of the stream it takes, as
+// a read that trails what the stream holds shows a floor: here the durable was created at a start
+// past the stream's end and delivered nothing. The take-over reads the stream's ends once and
+// starts at the first message that read names: it hands again each message the stream holds, then
+// what is stored after, says so at ERROR, and counts the start at the first message.
+//
+// The messages are pushes of a branch, and an intake handed each push but one to the importer
+// before the take-over, which claims its delivery. The replay hands none of those over again, so it
+// makes no GitHub call for them. The one push no intake handed over before is handed over once, and
+// its hand-off reads GitHub once, as the importer does: the counts of hand-offs and of GitHub
+// requests can see a call.
+//
+// Fails at ce210272, where a start past the read's end makes the take-over read the stream's ends
+// again for up to a second (rereadPastEnd): the watcher counts several reads, not one. Fails where
+// the intake hands a push over without reading whether its delivery was handed over before
+// (handlePushEnvelope without its effectPushHandOff check): the first assertion to fail is the list
+// of hand-offs, each push handed over again, and the replay also reads GitHub for each. Fails where
+// a start past the end moves to the tip, after the stream's last message: the take-over creates the
+// durable there and hands nothing again.
+func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMessageAndHandsNoAppliedPushOverAgain(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	pool, ctx := deliveryTestPool(t)
+	client := intakeTestClient(t, bus.WithStreamSubjectsRefresh(time.Hour))
+	tuning := tuningFor(t)
+	registry := metrics.New()
+	WithMetrics(registry)(tuning)
+
+	const held, purged, notHandedOver = 12, 4, 6
+	handedBefore := &recordingPushes{}
+	earlier := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: handedBefore, heldDurable: heldDurable{tuning: tuning}}
+	var stored []uint64
+	for i := range held {
+		push := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+		if i == notHandedOver {
+			push = pushEnvelope(t, "acme", "widgets", "refs/heads/release")
+		} else if _, err := earlier.route(ctx, nil, &push); err != nil {
+			t.Fatalf("hand push %d over before the take-over: %v", i, err)
+		}
+		published, err := client.PublishAckWithin(testwait.Context(t), push)
+		if err != nil {
+			t.Fatalf("publish push %d: %v", i, err)
+		}
+		stored = append(stored, published.Sequence)
+	}
+	if handed := len(handedBefore.recorded()); handed != held-1 {
+		t.Fatalf("control: the intake before the take-over handed %d pushes over, want %d, each push but one", handed, held-1)
+	}
+	if err := client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[purged]}); err != nil {
+		t.Fatalf("purge the stream's first messages: %v", err)
+	}
+	last := stored[held-1]
+	future := startingAt(deliveryConsumerConfig(tuning), last+5)
+	old, err := client.JS().AddConsumer(bus.Stream, &future)
+	if err != nil {
+		t.Fatalf("create the durable at a start past the stream's end: %v", err)
+	}
+	floor := bus.AckFloor(consumerPosition(old))
+	if old.Config.OptStartSeq != future.OptStartSeq || old.PushBound || floor+1 <= last+1 {
+		t.Fatalf("control: the server keeps the durable at start %d (bound %t) with floor %d, want the start %d it was created at, unbound, past the stream's next sequence %d",
+			old.Config.OptStartSeq, old.PushBound, floor, future.OptStartSeq, last+1)
+	}
+	first := stored[purged]
+
+	var asked atomic.Int64
+	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { asked.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
+	importer := &gitHubReadingPushes{github: gitHub}
+	in := &Intake{pool: pool, github: gitHub, events: events.NewBroker(), settings: loadedSettingsCache(t, ctx, pool), attributor: NewAttributor(), pushes: importer}
+	handed := make(chan uint64, 2*held)
+	in.heldDurable = newHeldDurable(tuning, client, deliveryTestLeases(t, pool), deliveryConsumerConfig,
+		func(*natsgo.Msg) (string, *contracts.Envelope, bool) {
+			return "one key, so each message is handled in turn", nil, true
+		},
+		func(delivery *intakeDelivery, message intakeMessage) {
+			in.deliver(delivery, message)
+			if meta, err := message.msg.Metadata(); err == nil {
+				handed <- meta.Sequence.Stream
+			}
+		})
+	durable := &in.heldDurable
+	t.Cleanup(func() {
+		stopping, cancel := context.WithTimeout(context.Background(), intakeStopBudget)
+		defer cancel()
+		durable.stop(stopping)
+	})
+	if durable.takeHold(ctx); !durable.holds() {
+		t.Fatal("control: the durable did not take its hold, though the test's database is its own")
+	}
+	if calls := asked.Load(); calls != 0 {
+		t.Fatalf("control: %d GitHub requests before the take-over, want none", calls)
+	}
+	reads := streamStateReads(t, client.Connection())
+	durable.takeOver(ctx)
+	if durable.subject == "" {
+		t.Fatalf("the take-over bound nothing: %v", logs())
+	}
+	if n := reads(); n != 1 {
+		t.Fatalf("the take-over read the stream's ends %d times, want once", n)
+	}
+	created, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil {
+		t.Fatalf("read the durable the take-over created: %v", err)
+	}
+	if created.Config.OptStartSeq != first {
+		t.Fatalf("the take-over created the durable at %d, want %d, the first message its read named (floor %d, the stream's last message %d)",
+			created.Config.OptStartSeq, first, floor, last)
+	}
+
+	after := publishPullRequestEnvelope(t, client, "acme", "widgets", 6700, map[string]string{"kind": "comment"})
+	want := append(slices.Clone(stored[purged:]), after)
+	var got []uint64
+	for range want {
+		got = append(got, testwait.Receive(t, "the durable the take-over created to hand the next message", handed))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the durable the take-over created handed stream sequences %v, want %v: again each message the stream held up to the floor, then the one stored after",
+			got, want)
+	}
+	var info *natsgo.ConsumerInfo
+	waitFor(t, func() bool {
+		info, err = client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= after && info.NumAckPending == 0
+	}, func() string {
+		return fmt.Sprintf("the durable has not acknowledged through %d: %+v, %v", after, info, err)
+	})
+	if info.Delivered.Consumer != uint64(len(want)) {
+		t.Fatalf("the durable made %d deliveries, want %d, one for each message it handed", info.Delivered.Consumer, len(want))
+	}
+	wantHandedOver := []recordedPush{{repo: "acme/widgets", branch: "release"}}
+	if got := importer.recorded(); !slices.Equal(got, wantHandedOver) {
+		t.Fatalf("the replay handed the importer %+v, want %+v: once the push no intake handed over before, and no push an intake handed over before",
+			got, wantHandedOver)
+	}
+	if calls := asked.Load(); calls != int64(len(wantHandedOver)) {
+		t.Fatalf("the replay made %d GitHub requests, want %d, the read of its one hand-off: a push handed over before reads nothing", calls, len(wantHandedOver))
+	}
+	appliedBefore := 0
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: a push's delivery was applied before" {
+			appliedBefore++
+		}
+	}
+	if replayed := len(stored[purged:]) - 1; appliedBefore != replayed {
+		t.Fatalf("the replay logged %d pushes applied before, want %d, one for each push it handed again that an intake handed over before", appliedBefore, replayed)
+	}
+	said := false
+	for _, record := range logs() {
+		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable &&
+			record["start_seq"] == float64(floor+1) && record["created_at"] == float64(first) {
+			said = true
+		}
+	}
+	if !said {
+		t.Fatalf("the take-over said nothing at ERROR of the start it moved to the first message: %v", logs())
+	}
+	if counted := registryValue(registry, "dispatch_delivery_start_past_end_total", `name="`+bus.DispatchDeliveryDurable+`"`, `moved_to="first"`); counted != "1" {
+		t.Fatalf("dispatch_delivery_start_past_end_total for %s moved to the first message reads %q, want 1", bus.DispatchDeliveryDurable, counted)
+	}
+}
+
+// A durable created at a start past the end of a stream that lost its first messages, which never
+// delivered a message: no read of the stream reaches its start, and nothing shows that the messages
+// the stream holds were handled. The take-over starts at the first message the stream holds, hands
+// each message once, says so at ERROR, and counts the start it moved to the first message.
+//
+// Fails at e2d631e0, where a floor past the end of a stream that no longer holds sequence 1 moves
+// to the tip whatever the server reports of the durable's last delivery: the take-over skips every
+// message the stream holds and counts the start at the tip.
+func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamThatLostItsFirstMessagesStartsAtItsFirstMessage(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	pool, ctx := deliveryTestPool(t)
+	key := seedHeadIssue(t, ctx, pool, 64)
+	natsClient := intakeTestClient(t)
+	sha := func(number int) string { return strings.Repeat(fmt.Sprint(number), 10) }
+
+	const firstNumber, published, purged = 6400, 25, 5
+	var stored []uint64
+	for i := range published {
+		number := firstNumber + i
+		stored = append(stored, publishPullRequestEnvelope(t, natsClient, "acme", "widgets", number, openedForKey(number, key, sha(number))))
+	}
+	if err := natsClient.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[purged]}); err != nil {
+		t.Fatalf("purge the stream's first messages: %v", err)
+	}
+	last := stored[published-1]
+	stream, err := natsClient.JS().StreamInfo(bus.Stream)
+	if err != nil || stream.State.FirstSeq != stored[purged] || stream.State.FirstSeq <= 1 || stream.State.LastSeq != last {
+		t.Fatalf("control: the stream after the purge reads %+v (%v), want its first message at %d and its last at %d", stream, err, stored[purged], last)
+	}
+	future := startingAt(deliveryConsumerConfig(tuningFor(t)), last+5)
+	old, err := natsClient.JS().AddConsumer(bus.Stream, &future)
+	if err != nil {
+		t.Fatalf("create the durable at a start past the stream's end: %v", err)
+	}
+	if floor := bus.AckFloor(consumerPosition(old)); old.Config.OptStartSeq != future.OptStartSeq || floor+1 <= last+1 {
+		t.Fatalf("control: the server keeps the durable at start %d with floor %d, want the start %d it was created at, past the stream's next sequence %d",
+			old.Config.OptStartSeq, floor, future.OptStartSeq, last+1)
+	}
+
+	var requests atomic.Int64
+	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), gitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the durable over")
+	if taken.Config.OptStartSeq != stored[purged] {
+		t.Fatalf("the take-over created the durable at %d, want %d, the first message the stream holds", taken.Config.OptStartSeq, stored[purged])
+	}
+	for i := purged; i < published; i++ {
+		number := firstNumber + i
+		waitFor(t, func() bool { return headRows(t, ctx, pool, number) == 1 }, func() string {
+			return fmt.Sprintf("%s#%d, which the stream held at the take-over, has %d head rows, want 1", deliveryRepo, number, headRows(t, ctx, pool, number))
+		})
+	}
+	awaitAcknowledged(t, natsClient)
+	if got := requests.Load(); got != 0 {
+		t.Errorf("replaying the retained pull request events made %d GitHub requests, want zero", got)
+	}
+	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	if err != nil || info.Delivered.Consumer != published-purged {
+		t.Fatalf("the durable the take-over created made deliveries %+v (%v), want %d: one for each message the stream held", info, err, published-purged)
+	}
+	said := false
+	for _, record := range logs() {
+		if record["level"] == "ERROR" && record["name"] == bus.DispatchDeliveryDurable && record["start_seq"] == float64(future.OptStartSeq) && record["created_at"] == float64(stored[purged]) {
+			said = true
+		}
+	}
+	if !said {
+		t.Fatalf("the take-over said nothing at ERROR of the start it moved to the stream's first message: %v", logs())
+	}
+	if counted := registryValue(registry, "dispatch_delivery_start_past_end_total", `name="`+bus.DispatchDeliveryDurable+`"`, `moved_to="first"`); counted != "1" {
+		t.Fatalf("dispatch_delivery_start_past_end_total for %s moved to the first message reads %q, want 1", bus.DispatchDeliveryDurable, counted)
 	}
 }

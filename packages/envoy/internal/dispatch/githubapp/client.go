@@ -1054,6 +1054,19 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 	return token, err
 }
 
+// CachedRepositoryToken returns a current cached token without finding an installation or minting a token.
+func (c *Client) CachedRepositoryToken(owner, repo string) (string, bool) {
+	if c == nil || c.key == nil || c.repositoryTokens != nil {
+		return "", false
+	}
+	id, ok := c.repositories.fresh(owner + "/" + repo)
+	if !ok {
+		return "", false
+	}
+	token, ok := c.cachedInstallationToken(id)
+	return token.token, ok
+}
+
 // RepositoryTokenWithStatuses returns the token the App key minted and whether GitHub
 // granted Commit statuses read on that token. A repository-only reader cannot call it.
 //
@@ -1451,14 +1464,18 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 	return minted.token, err
 }
 
+func (c *Client) cachedInstallationToken(installationID int64) (cachedToken, bool) {
+	c.mu.Lock()
+	cached, ok := c.tokens[installationID]
+	c.mu.Unlock()
+	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
+}
+
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil || c.key == nil {
 		return cachedToken{}, ErrNoAppKey
 	}
-	c.mu.Lock()
-	cached, ok := c.tokens[installationID]
-	c.mu.Unlock()
-	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
+	if cached, ok := c.cachedInstallationToken(installationID); ok {
 		return cached, nil
 	}
 	jwt, err := c.appJWT()

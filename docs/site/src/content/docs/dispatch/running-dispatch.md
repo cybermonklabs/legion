@@ -914,6 +914,31 @@ stored; the loss changes no search's answer. The first two log the artifact and 
 file, not the caller: match the upload's path and the line's time with the access
 log, which names the caller.
 
+`dispatch_delivery_envelopes_parked_total` counts new `delivery_owed_envelopes` rows for GitHub
+authority events by `kind`. An event becomes eligible to park 35 minutes after the stream stored
+it. The intake parks it on the first failed delivery at or past that age whose park write commits.
+The handler can start later if it waits behind other handlers for the same key. A lost
+acknowledgement can delay redelivery until the consumer's `AckWait`. If PostgreSQL refuses the
+park, the intake hands the envelope back. A successful park logs `dispatch delivery: a GitHub
+authority delivery was parked past the cap` at ERROR. A redelivery that finds the same row
+acknowledges it without incrementing the counter again.
+If a redelivery cannot read the cutoff of an already parked revocation, the intake hands it back.
+
+`dispatch_delivery_start_past_end_total` counts successful creations of a delivery durable that a
+takeover moved to the stream's first retained message. The labels are the durable's `name` and
+`moved_to="first"`.
+The takeover reads the stream's bounds once and rewinds when the planned start is greater than the last reported sequence plus one.
+The start can come from the saved start of a missing durable or from an existing durable's acknowledgement floor.
+The ERROR log gives the original start in `start_seq` and the new start in `created_at`.
+
+`dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
+after the held durable's acknowledgement floor under its filters. The process measures the age
+from the stream's stored time at each hold check. The gauge reports zero if no message waits and
+resets to zero when the process releases the hold. A check that cannot read the durable or the
+message, or finds it delivering to another subscription, drops the series until a check succeeds.
+The durable and the message are read separately, so an acknowledgement or purge between the two
+reads can move the sample to a later message.
+
 Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
 `envoy_dispatch_github_requests_total` counts each
@@ -1499,6 +1524,53 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | `api,worker` or `all` | 144 | 52 |
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+
+### GitHub authorization rollout
+
+Deploy the readers before the workers that record pending GitHub authorization revocations.
+On a combined deployment, first split `api,rooms` and `worker` onto separate workloads using the
+currently serving image. The delivery intake and its authority replay run in the `worker` role.
+
+1. Apply the new schema using `envoy-dispatch migrate` with the release image and the target
+   database's normal migration settings. Keep worker images pinned to the previous release.
+2. Roll the `api,rooms` Deployment on its own. On Kubernetes, set the `envoy-dispatch` container
+   image on that Deployment and wait for `kubectl rollout status deployment/<api-deployment>`.
+   Verify the stamped `commit` from `GET /healthz` on each serving API replica. Wait for the old
+   API processes to finish draining before advancing.
+3. Stop every worker on the previous release before starting any worker on the new image.
+   For Kubernetes, scale each worker Deployment to zero and wait for its pods to exit.
+   An old worker that receives a parked revocation again can end a link created after the park.
+   JetStream retains raw deliveries during the worker hand-off within normal stream retention.
+   For `gcp:Dispatch`, advance the shared `envoyImage` after the API check and worker drain.
+   Restore the intended replica count after updating the image, including on autoscaled workers.
+
+A snippet request that passed its last authority check before the marker was recorded can still finish.
+A new park takes effect when its marker commits. The user's private snippet waits for replay.
+A failed connection write can park a revocation while the linked credential still stands in the
+database. During that park, Dispatch can serve a public snippet with cached file data and a current
+visibility decision, or fetch a file using an already cached App token for a known public repository.
+A fetch that needs an App installation lookup, a token mint or a new visibility decision waits for
+replay. An unreadable revocation cutoff retains the normal public App fallback.
+
+Parked revocations are due for replay immediately. A failed replay of an individual revocation
+starts at ten minutes of backoff, doubling to a maximum of one hour. After a worker's preceding
+pass finishes, including GitHub App reconciliation when configured, its next timer waits at
+most five minutes. A due revocation still needs an available lease and room in the batch.
+A database outage or a backlog can delay settlement further.
+
+For rollback, keep the gate-aware API serving and let the gate-aware workers drain pending
+revocations and owed GitHub authority envelopes. Stop those workers and verify that both
+populations are empty after the workers have drained. If work remains, restart the gate-aware
+workers and repeat the drain. Start the earlier workers only after that check, then return the API
+replicas to the earlier image.
+
+```sql
+select
+    (select count(*) from github_revocations_pending) as pending_revocations,
+    (select count(*) from delivery_owed_envelopes
+     where kind in ('repository', 'installation', 'installation_repositories', 'github_app_authorization'))
+        as owed_authority_envelopes;
+```
 
 ### Delivery-rank cutover
 

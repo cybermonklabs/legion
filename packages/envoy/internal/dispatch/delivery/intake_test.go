@@ -76,8 +76,10 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
+		envelopeParkAge:         from.envelopeParkAge,
 		createDurable:           from.createDurable,
 		fallbackRetry:           from.fallbackRetry,
+		metrics:                 from.metrics,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())

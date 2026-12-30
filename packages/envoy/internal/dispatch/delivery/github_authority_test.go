@@ -9,10 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,14 +24,38 @@ import (
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
 	t.Helper()
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "repository", Delivery: delivery,
-		EventID: "event-" + delivery, TraceID: "trace-" + delivery, Body: map[string]any{
-			"action": action, "repository": map[string]any{"id": int64(3130), "full_name": "acme/widgets"},
-		}}, "@legion")
+	return githubAuthorityEnvelope(t, "repository", delivery, map[string]any{
+		"action": action, "repository": map[string]any{"id": int64(3130), "full_name": "acme/widgets"},
+	})
+}
+
+func githubAuthorityEnvelope(t *testing.T, event, delivery string, body map[string]any) *contracts.Envelope {
+	t.Helper()
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery,
+		EventID: "event-" + delivery, TraceID: "trace-" + delivery, Body: body}, "@legion")
 	if len(items) != 1 {
-		t.Fatalf("normalizer published %d authority envelopes", len(items))
+		t.Fatalf("normalizer published %d authority envelopes for a %s event", len(items), event)
 	}
 	return &items[0]
+}
+
+// parkAuthorityEnvelope keeps envelope in delivery_owed_envelopes as the intake parks it past the
+// cap (githubAuthorityHandBack).
+func parkAuthorityEnvelope(t *testing.T, ctx context.Context, pool *store.Pool, envelope *contracts.Envelope) {
+	t.Helper()
+	if saved, err := saveOwedEnvelope(ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload,
+		"the authority transaction failed", envelopeReceivedAt(envelope)); err != nil || !saved {
+		t.Fatalf("park the %s envelope: saved %t, %v", envelope.SourceEventID, saved, err)
+	}
+}
+
+func owedRows(t *testing.T, ctx context.Context, pool *store.Pool, guid string) int {
+	t.Helper()
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, guid).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	return owed
 }
 
 func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -171,8 +198,434 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
+// A GitHub authority event whose transaction fails is handed back while it is younger than the
+// park age. From then it is kept in delivery_owed_envelopes and acknowledged, so the durable's ack
+// floor moves past it, and the reconcile's replay applies it once its transaction can commit. While
+// the envelope cannot be kept either, it is not acknowledged. The transaction fails because
+// github_repository_generations, which a privatized repository updates, is renamed away; the
+// owed table is renamed away too until the park may succeed, and a delivery whose read of its row
+// fails applies the event with no time of a park, so each hand-back comes from the transaction.
+// The age passes the park age when the test moves the intake's clock (shiftIntakeClock), once the
+// envelope has been handed back.
+//
+// Fails where the hand-back has no bound (the envelope holds the floor and is never kept), where
+// the envelope is acknowledged without being kept, and where the replay knows no authority kind.
+func TestAGitHubAuthorityEventPastTheParkAgeIsParkedAcknowledgedAndAppliedByTheReconcile(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `alter table `+from+` rename to `+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("github_repository_generations", "github_generations_away")
+	rename("delivery_owed_envelopes", "delivery_owed_envelopes_away")
+	logs := captureIntakeLogs(t)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, _ := shiftIntakeClock(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	envelope := authorityTestEnvelope(t, "parked", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	logged := func(message string) []map[string]any {
+		return authorityRecords(logs(), envelope.SourceEventID, message)
+	}
+
+	waitFor(t, func() bool { return len(logged(authorityHandedBack)) >= 1 }, func() string { return fmt.Sprint(logs()) })
+	shift(parkAge)
+	waitFor(t, func() bool { return len(logged(authorityParkFailed)) >= 2 }, func() string { return fmt.Sprint(logs()) })
+	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream >= streamLastSeq(t, client) {
+		t.Fatalf("the envelope was acknowledged past the park age while delivery_owed_envelopes could not keep it: %+v", info)
+	}
+	warned := logged(authorityHandedBack)
+	for index, record := range warned {
+		delivery, _ := record["delivery"].(float64)
+		if record["level"] != "WARN" || delivery != float64(index+1) || loggedAge(t, record) >= parkAge || record["subject"] != envelope.Topic || record["error"] == nil {
+			t.Errorf("hand-back %d = %v, want WARN at delivery %d below the park age %s with subject %s and the error", index+1, record, index+1, parkAge, envelope.Topic)
+		}
+	}
+	unkept := logged(authorityParkFailed)
+	first, _ := unkept[0]["deliveries"].(float64)
+	if unkept[0]["level"] != "ERROR" || first != float64(len(warned)+1) || unkept[0]["park_error"] == nil || unkept[0]["error"] == nil {
+		t.Fatalf("the first failed park = %v, want ERROR at delivery %d, the one after the last hand-back, with the authority error and the park's", unkept[0], len(warned)+1)
+	}
+	if age := loggedAge(t, unkept[0]); age < parkAge {
+		t.Fatalf("the first park was tried at an age of %s, want at least the park age %s", age, parkAge)
+	}
+
+	rename("delivery_owed_envelopes_away", "delivery_owed_envelopes")
+	awaitAcknowledged(t, client)
+	parked := logged(authorityParked)
+	if len(parked) != 1 {
+		t.Fatalf("logged %d parks, want one: %v", len(parked), parked)
+	}
+	if deliveries, _ := parked[0]["deliveries"].(float64); parked[0]["level"] != "ERROR" || parked[0]["kind"] != contracts.GitHubAuthorityKindRepository ||
+		deliveries <= first || parked[0]["subject"] != envelope.Topic || parked[0]["error"] == nil {
+		t.Fatalf("the park = %v, want ERROR naming kind %s, the subject, the error and a delivery past %v", parked[0], contracts.GitHubAuthorityKindRepository, first)
+	}
+	var kind, payload string
+	if err := pool.QueryRow(ctx, `select kind, payload from delivery_owed_envelopes where delivery_guid = $1`, envelope.SourceEventID).Scan(&kind, &payload); err != nil {
+		t.Fatalf("read the parked envelope: %v", err)
+	}
+	if kind != contracts.GitHubAuthorityKindRepository || payload != envelope.Payload {
+		t.Fatalf("the parked envelope holds kind %q and payload %s, want %s and the envelope's payload %s", kind, payload, contracts.GitHubAuthorityKindRepository, envelope.Payload)
+	}
+	if got := registryValue(registry, "dispatch_delivery_envelopes_parked_total", `kind="repository"`); got != "1" {
+		t.Fatalf("the parked counter of kind repository reads %q, want 1:\n%s", got, registry.Text("dispatch_delivery_envelopes_parked_total"))
+	}
+	var effects int
+	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = $1`, envelope.SourceEventID).Scan(&effects); err != nil || effects != 0 {
+		t.Fatalf("the failed transactions left %d effects: %v", effects, err)
+	}
+
+	rename("github_generations_away", "github_repository_generations")
+	if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+		t.Fatalf("replay the owed envelopes: %v", err)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, envelope.SourceEventID).Scan(&owed); err != nil || owed != 0 {
+		t.Fatalf("after the replay %d rows still owe the envelope (%v), want none", owed, err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("replayed application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
+	}
+}
+
+// Each authority kind applies and clears its debt whether or not the database has delivery settings.
+func TestAParkedGitHubAuthorityEnvelopeOfEachKindIsAppliedByTheReconcile(t *testing.T) {
+	t.Parallel()
+	const user = 42
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := map[string]any{"id": float64(3130), "full_name": "acme/widgets"}
+	for _, kind := range []struct {
+		event      string
+		body       map[string]any
+		generation int
+		state      string
+	}{
+		{event: "repository", body: map[string]any{"action": "privatized", "repository": widgets},
+			generation: 1, state: "connected"},
+		{event: "installation", body: map[string]any{"action": "deleted", "installation": installation, "repositories": []any{widgets}},
+			generation: 1, state: "connected"},
+		{event: "installation_repositories", body: map[string]any{"action": "removed", "installation": installation, "repositories_removed": []any{widgets}},
+			generation: 1, state: "connected"},
+		{event: "github_app_authorization", body: map[string]any{"action": "revoked", "sender": map[string]any{"id": float64(user), "login": "octocat", "type": "User"}},
+			state: "reconnect_required"},
+	} {
+		for _, configured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s configured=%t", kind.event, configured), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				if configured {
+					seedDeliverySettings(t, ctx, pool)
+				}
+				seedAuthorityGeneration(t, ctx, pool)
+				if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
+					values ('https://issuer.example', 'octocat', 'connected', $1, 'octocat', 'gh1:linked-before', clock_timestamp() - interval '1 minute')`, user); err != nil {
+					t.Fatal(err)
+				}
+				envelope := githubAuthorityEnvelope(t, kind.event, "parked-"+kind.event, kind.body)
+				parkAuthorityEnvelope(t, ctx, pool, envelope)
+				if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+					t.Fatalf("replay the owed envelopes: %v", err)
+				}
+				if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+					t.Fatalf("after the replay %d rows still owe the %s envelope, want none", owed, kind.event)
+				}
+				var effects, generation int
+				var state string
+				if err := pool.QueryRow(ctx, `select
+					(select count(*) from applied_deliveries where delivery_id = $1 and effect = 'github_authority'),
+					(select generation from github_repository_generations where repository = 'acme/widgets'),
+					(select state from github_connections where github_user_id = $2)`, envelope.SourceEventID, user).Scan(&effects, &generation, &state); err != nil {
+					t.Fatal(err)
+				}
+				if effects != 1 || generation != kind.generation || state != kind.state {
+					t.Fatalf("the replayed %s envelope left %d effects, generation %d and the user's connection %s, want 1, %d and %s",
+						kind.event, effects, generation, state, kind.generation, kind.state)
+				}
+			})
+		}
+	}
+}
+
+// A revocation of a GitHub user's grant that was parked past the park age, and that the reconcile
+// replays after the user linked their account again, leaves the new link: it was written after the
+// park, so after GitHub revoked the grant. A connection of the same user written before the park is
+// still ended with its reader proofs, so the replay did apply the revocation.
+//
+// Fails where a replayed revocation ends each connection of its user whatever the time the
+// connection was written, and where it deletes the reader proofs of a connection it leaves.
+func TestAParkedRevocationReplayedAfterTheUserLinkedAgainLeavesTheNewLink(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := parkARevocationThenLinkAgain(t, ctx, pool, "revoked-before-the-link")
+	if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+		t.Fatalf("replay the owed envelopes: %v", err)
+	}
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Fatalf("after the replay %d rows still owe the revocation, want none", owed)
+	}
+	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the replay")
+}
+
+// A parked revocation that the intake delivers again, as JetStream does when the acknowledgement
+// of the delivery that parked it did not reach the server, is applied with the time of the park,
+// as the reconcile's replay applies it: the link the user completed after the park stands with its
+// proof, and the connection written before the park is ended with its proofs. The delivery is
+// acknowledged, and the reconcile then finds the revocation applied and deletes its row.
+//
+// Fails at c18c605a, where a delivery of the intake applies a revocation with no cut-off whether or
+// not a row owes it, and so ends the link completed after the park.
+func TestAParkedRevocationTheIntakeDeliversAgainAfterTheUserLinkedAgainLeavesTheNewLink(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := parkARevocationThenLinkAgain(t, ctx, pool, "revoked-and-delivered-again")
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	before := deliveryConsumerInfo(t, client).Delivered.Consumer
+	if err := client.Publish(*revocation); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+	if delivered := deliveryConsumerInfo(t, client).Delivered.Consumer - before; delivered != 1 {
+		t.Fatalf("the durable delivered the revocation %d times up to its acknowledgement, want 1: its first delivery applies it", delivered)
+	}
+	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the delivery after the park")
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
+		t.Fatalf("after the delivery %d rows owe the revocation, want the row of the park, which the reconcile deletes", owed)
+	}
+	if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+		t.Fatalf("replay the owed envelopes: %v", err)
+	}
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Fatalf("after the replay %d rows still owe the revocation, want none", owed)
+	}
+	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the replay after the delivery")
+}
+
+const revokedUser, revokedIssuer = 42, "https://issuer.example"
+
+// parkARevocationThenLinkAgain parks a revocation of the grant of a GitHub user with two
+// connections written a minute before, "links-again" and "does-not-link-again". Then the user
+// completes a new link of "links-again", and each connection gets a reader proof.
+func parkARevocationThenLinkAgain(t *testing.T, ctx context.Context, pool *store.Pool, delivery string) *contracts.Envelope {
+	t.Helper()
+	revocation := revocationWithExistingLinks(t, ctx, pool, delivery)
+	parkAuthorityEnvelope(t, ctx, pool, revocation)
+	relinkRevokedUser(t, ctx, pool)
+	return revocation
+}
+
+func revocationWithExistingLinks(t *testing.T, ctx context.Context, pool *store.Pool, delivery string) *contracts.Envelope {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
+		values ($1, 'links-again', 'connected', $2, 'octocat', 'gh1:linked-before', clock_timestamp() - interval '1 minute'),
+		($1, 'does-not-link-again', 'connected', $2, 'octocat', 'gh1:linked-before', clock_timestamp() - interval '1 minute')`, revokedIssuer, revokedUser); err != nil {
+		t.Fatal(err)
+	}
+	return githubAuthorityEnvelope(t, "github_app_authorization", delivery, map[string]any{
+		"action": "revoked", "sender": map[string]any{"id": float64(revokedUser), "login": "octocat", "type": "User"}})
+}
+
+func relinkRevokedUser(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	connections := store.NewGitHubConnections(pool, auth.SingleSigningKey("signing-key"))
+	again := auth.Principal{Issuer: revokedIssuer, Subject: "links-again"}
+	const nonce, person = "the-link-after-the-revocation", "octocat@example.com"
+	if err := connections.StartLink(ctx, nonce, person, again, time.Hour); err != nil {
+		t.Fatalf("start the link: %v", err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, person, again, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link: %v", err)
+	}
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: revokedUser, Login: "octocat"},
+		githuboauth.Tokens{AccessToken: "relinked_access_not_a_secret"}, nil); err != nil {
+		t.Fatalf("complete the link: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into github_reader_proofs
+		(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
+		select issuer, subject, github_user_id, connection_generation, token_generation, 'acme/widgets', 0, true, clock_timestamp()
+		from github_connections`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireOnlyTheLinkAfterTheParkStands fails the test unless, after applied, the connection
+// written before the park of parkARevocationThenLinkAgain is ended with no token and no proof, and
+// the one linked again after the park is connected with its token and its proof.
+func requireOnlyTheLinkAfterTheParkStands(t *testing.T, ctx context.Context, pool *store.Pool, applied string) {
+	t.Helper()
+	if state, token, proofs := revocationConnection(t, ctx, pool, "does-not-link-again"); state != "reconnect_required" || token || proofs != 0 {
+		t.Fatalf("after %s the connection written before the park is %s, holds a token %t and %d reader proofs, want reconnect_required with no token and no proof: the revocation was not applied",
+			applied, state, token, proofs)
+	}
+	if state, token, proofs := revocationConnection(t, ctx, pool, "links-again"); state != "connected" || !token || proofs != 1 {
+		t.Fatalf("after %s the connection linked again after the park is %s, holds a token %t and %d reader proofs, want connected with its token and its proof: the revocation ended a newer grant",
+			applied, state, token, proofs)
+	}
+}
+
+func revocationConnection(t *testing.T, ctx context.Context, pool *store.Pool, subject string) (state string, token bool, proofs int) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `select state, access_token is not null,
+		(select count(*) from github_reader_proofs p where p.issuer = c.issuer and p.subject = c.subject)
+		from github_connections c where issuer = $1 and subject = $2`, revokedIssuer, subject).Scan(&state, &token, &proofs); err != nil {
+		t.Fatal(err)
+	}
+	return state, token, proofs
+}
+
+// A revocation the intake delivers, not one the reconcile replays, ends each connection of its
+// user that is not unlinked and deletes the user's reader proofs, also those of a connection
+// linked after the listener received the revocation. Only an envelope a row of a park owes
+// leaves a connection, one linked after the park. The connection is written through the link
+// completion (CompleteLink), so its link time is the time of the link, an hour after the
+// envelope's IssuedAt.
+//
+// Fails at e2d631e0, where a revocation the intake delivers leaves each connection written after
+// the envelope's IssuedAt, with its proofs, and where a revocation the intake delivers ends only
+// the connections linked by the time the listener received it.
+func TestARevocationTheIntakeDeliversEndsAConnectionWrittenAfterItWasReceived(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const user, issuer, subject = 42, "https://issuer.example", "octocat"
+	revocation := githubAuthorityEnvelope(t, "github_app_authorization", "revoked-live", map[string]any{
+		"action": "revoked", "sender": map[string]any{"id": float64(user), "login": "octocat", "type": "User"}})
+	revocation.IssuedAt = time.Now().Add(-time.Hour).UnixMilli()
+	connections := store.NewGitHubConnections(pool, auth.SingleSigningKey("signing-key"))
+	linked := auth.Principal{Issuer: issuer, Subject: subject}
+	const nonce, person = "the-link-after-the-receipt", "octocat@example.com"
+	if err := connections.StartLink(ctx, nonce, person, linked, time.Hour); err != nil {
+		t.Fatalf("start the link: %v", err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, person, linked, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link: %v", err)
+	}
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: user, Login: "octocat"},
+		githuboauth.Tokens{AccessToken: "linked_after_the_receipt_not_a_secret"}, nil); err != nil {
+		t.Fatalf("complete the link: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into github_reader_proofs
+		(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
+		select issuer, subject, github_user_id, connection_generation, token_generation, 'acme/widgets', 0, true, clock_timestamp()
+		from github_connections`); err != nil {
+		t.Fatal(err)
+	}
+	connection := func() (state string, token bool, proofs int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select state, access_token is not null,
+			(select count(*) from github_reader_proofs p where p.issuer = c.issuer and p.subject = c.subject)
+			from github_connections c where issuer = $1 and subject = $2`, issuer, subject).Scan(&state, &token, &proofs); err != nil {
+			t.Fatal(err)
+		}
+		return state, token, proofs
+	}
+	if state, token, proofs := connection(); state != "connected" || !token || proofs != 1 {
+		t.Fatalf("control: the link completed after the receipt is %s, holds a token %t and %d reader proofs, want connected with its token and its proof",
+			state, token, proofs)
+	}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if handled, err := in.route(ctx, nil, revocation); handled || err != nil {
+		t.Fatalf("route the revocation: handled=%t error=%v", handled, err)
+	}
+	if state, token, proofs := connection(); state != "reconnect_required" || token || proofs != 0 {
+		t.Fatalf("the connection written after the revocation was received is %s, holds a token %t and %d reader proofs, want reconnect_required with no token and no proof",
+			state, token, proofs)
+	}
+}
+
+func TestAParkedRevocationRetriesWhenItsCutoffCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []string{"missing table", "locked table"} {
+		t.Run(unavailable, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			revocation := parkARevocationThenLinkAgain(t, ctx, pool, "revoked-while-cutoff-unavailable")
+			revocation.IssuedAt = time.Now().Add(-2 * time.Hour).UnixMilli()
+			logs := captureIntakeLogs(t)
+			tuningFor(t).envelopeParkAge = time.Nanosecond
+			tuningFor(t).messageTimeout = 2 * time.Second
+			redeliverHeadWritesSoon(t)
+			client := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+				loadedSettingsCache(t, ctx, pool), NewAttributor()))
+			awaitBoundDurable(t, client)
+			before := deliveryConsumerInfo(t, client).Delivered.Consumer
+
+			if unavailable == "missing table" {
+				renameTable(t, ctx, pool, "delivery_owed_envelopes", "delivery_owed_envelopes_away")
+			}
+			locked, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = locked.Rollback(context.Background()) }()
+			if unavailable == "locked table" {
+				if _, err := locked.Exec(ctx, `lock table delivery_owed_envelopes in access exclusive mode`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := client.Publish(*revocation); err != nil {
+				t.Fatal(err)
+			}
+			last := streamLastSeq(t, client)
+			var acknowledged bool
+			waitFor(t, func() bool {
+				info := deliveryConsumerInfo(t, client)
+				acknowledged = info.AckFloor.Stream >= last
+				return acknowledged || info.Delivered.Consumer > before+1
+			}, func() string {
+				return fmt.Sprintf("the intake neither handed back nor acknowledged the revocation: %v", logs())
+			})
+			if acknowledged {
+				t.Errorf("the revocation was acknowledged while the park cutoff was unavailable")
+			}
+			for _, subject := range []string{"links-again", "does-not-link-again"} {
+				if state, token, proofs := revocationConnection(t, ctx, pool, subject); state != "connected" || !token || proofs != 1 {
+					t.Errorf("while the cutoff was unavailable, %s is %s with token=%t and %d proofs, want a connected link with its token and proof",
+						subject, state, token, proofs)
+				}
+			}
+			if err := locked.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if unavailable == "missing table" {
+				renameTable(t, ctx, pool, "delivery_owed_envelopes_away", "delivery_owed_envelopes")
+			}
+			awaitAcknowledged(t, client)
+			requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "recovery of the cutoff lookup")
+			if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
+				t.Fatalf("live retry left %d owed rows, want the original row for reconcile to clear", owed)
+			}
+		})
+	}
+}
+
+// A GitHub authority event whose transaction fails is parked and acknowledged on its first delivery
+// past the park age, with the owed table there from the start, and is not delivered again: each
+// delivery before it hands the envelope back. The age passes the park age when the test moves the
+// intake's clock (shiftIntakeClock), once the envelope has been handed back.
+//
+// Fails where the park comes on a delivery after the first one past the park age, or before the
+// park age, and where the delivery that writes the envelope's row hands the envelope back for a
+// later delivery to acknowledge.
+func TestAGitHubAuthorityEventIsParkedAndAcknowledgedOnTheFirstDeliveryPastTheParkAge(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAuthorityGeneration(t, ctx, pool)
@@ -180,57 +633,117 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 		t.Fatal(err)
 	}
 	logs := captureIntakeLogs(t)
-	capHeadWriteDeliveriesAt(t, 2)
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	shift, _ := shiftIntakeClock(t)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
-	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
-	startIntake(t, in)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
-	envelope := authorityTestEnvelope(t, "retry", "privatized")
+	envelope := authorityTestEnvelope(t, "parked-past-the-park-age", "privatized")
 	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+4 },
-		func() string { return fmt.Sprint(deliveryConsumerInfo(t, client)) })
-	warned, failed := 0, 0
+	waitFor(t, func() bool { return len(authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)) >= 1 },
+		func() string { return fmt.Sprintf("the envelope was never handed back below the park age: %v", logs()) })
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+		t.Fatalf("the envelope was parked below the park age %s: %d rows owe it", parkAge, owed)
+	}
+	shift(parkAge)
+	awaitAcknowledged(t, client)
+	delivered := deliveryConsumerInfo(t, client).Delivered.Consumer - before
+	handedBack := authorityRecords(logs(), envelope.SourceEventID, authorityHandedBack)
+	if len(handedBack) == 0 || delivered != uint64(len(handedBack))+1 {
+		t.Fatalf("the durable delivered the envelope %d times up to its acknowledgement and it was handed back %d times, want at least one hand-back and one delivery more, the one that parks it: %v",
+			delivered, len(handedBack), logs())
+	}
+	parked := authorityRecords(logs(), envelope.SourceEventID, authorityParked)
+	again := authorityRecords(logs(), envelope.SourceEventID, "dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again")
+	if len(parked) != 1 || len(again) != 0 {
+		t.Fatalf("logged %d parks and %d acknowledgements of an envelope parked before, want 1 and 0: %v", len(parked), len(again), logs())
+	}
+	if deliveries, _ := parked[0]["deliveries"].(float64); deliveries != float64(delivered) {
+		t.Fatalf("the park = %v, want it at delivery %d, the last", parked[0], delivered)
+	}
+	if age := loggedAge(t, parked[0]); age < parkAge {
+		t.Fatalf("the envelope was parked at an age of %s, want at least the park age %s", age, parkAge)
+	}
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
+		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
+	}
+}
+
+// A GitHub authority delivery whose envelope a delivery before already parked (its acknowledgement
+// did not reach the server) is acknowledged again, and the park is neither logged at ERROR nor
+// counted a second time.
+//
+// Fails where a park past the park age is counted whether or not it wrote the envelope's row.
+func TestAGitHubAuthorityDeliveryParkedBeforeIsAcknowledgedAndNotCountedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
+		t.Fatal(err)
+	}
+	envelope := authorityTestEnvelope(t, "parked-before", "privatized")
+	parkAuthorityEnvelope(t, ctx, pool, envelope)
+	logs := captureIntakeLogs(t)
+	tuningFor(t).envelopeParkAge = time.Nanosecond
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+
+	var again, parked int
 	for _, record := range logs() {
 		if record["delivery_guid"] != envelope.SourceEventID {
 			continue
 		}
 		switch record["msg"] {
-		case "dispatch delivery: a GitHub authority event was not applied; handing the envelope back":
-			if delivery, _ := record["delivery"].(float64); record["level"] != "WARN" || delivery != float64(warned+1) || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back through the cap = %v, want WARN at delivery %d with subject %s and the error", record, warned+1, envelope.Topic)
-			}
-			warned++
-		case "dispatch delivery: a GitHub authority event was not applied past the head-write delivery cap; handing the envelope back, still holding an in-flight slot":
-			if deliveries, _ := record["deliveries"].(float64); record["level"] != "ERROR" || deliveries <= 2 || record["subject"] != envelope.Topic || record["error"] == nil {
-				t.Errorf("hand-back past the cap = %v, want ERROR after delivery 2 with subject %s and the error", record, envelope.Topic)
-			}
-			failed++
+		case "dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again":
+			again++
+		case "dispatch delivery: a GitHub authority delivery was parked past the cap":
+			parked++
 		}
 	}
-	if warned != 2 || failed == 0 {
-		t.Fatalf("hand-backs logged %d WARN and %d ERROR lines, want two WARN lines and at least one ERROR: %v", warned, failed, logs())
+	if again != 1 || parked != 0 {
+		t.Fatalf("logged %d acknowledgements of an envelope parked before and %d parks at ERROR, want 1 and 0: %v", again, parked, logs())
 	}
-	info := deliveryConsumerInfo(t, client)
-	if info.AckFloor.Stream >= streamLastSeq(t, client) {
-		t.Fatalf("failed application was acknowledged: %+v", info)
+	if got := registryValue(registry, "dispatch_delivery_envelopes_parked_total", `kind="repository"`); got != "" {
+		t.Fatalf("the parked counter of kind repository reads %q, want no count: a delivery before wrote the envelope's row:\n%s",
+			got, registry.Text("dispatch_delivery_envelopes_parked_total"))
 	}
-	var effects int
-	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = 'retry'`).Scan(&effects); err != nil || effects != 0 {
-		t.Fatalf("rolled-back delivery left %d effects: %v", effects, err)
+	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
+		t.Fatalf("%d rows owe the envelope, want the one written before", owed)
 	}
-	if _, err := pool.Exec(ctx, `alter table github_generations_away rename to github_repository_generations`); err != nil {
-		t.Fatal(err)
+}
+
+func registryValue(registry *metrics.Registry, name string, labels ...string) string {
+	for _, line := range strings.Split(string(registry.Text(name)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || !strings.HasPrefix(fields[0], name) {
+			continue
+		}
+		matches := true
+		for _, label := range labels {
+			matches = matches && strings.Contains(fields[0], label)
+		}
+		if matches {
+			return fields[1]
+		}
 	}
-	awaitAcknowledged(t, client)
-	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
-	}
+	return ""
 }
 
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {

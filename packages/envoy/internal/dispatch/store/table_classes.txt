@@ -176,6 +176,7 @@ github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
 github_repository_visibility server repositories
+github_revocations_pending none repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
 going_events link content

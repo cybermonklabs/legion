@@ -40,25 +40,34 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 	var decided, proved *time.Time
 	var generation *int64
 	var granted *bool
+	var cachedAppOnly bool
 	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetAuthority, func(q Queryer) error {
 		return q.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
-			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
+			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at,
+			$7::boolean and pending.cached_app_only is null and exists (
+				select from github_connections c where c.issuer = $2 and c.subject = $3 and c.github_user_id = $4
+				and c.connection_generation = $5 and c.token_generation = $6 and c.state = 'connected'
+				and (c.access_expires_at is null or clock_timestamp() < c.access_expires_at)
+			), coalesce(pending.cached_app_only, false)
 			from (select $1::text as repository) r
+			cross join (select bool_or(cached_app_only) as cached_app_only
+				from github_revocations_pending where github_user_id = $4) pending
 			left join github_repository_generations g using (repository)
 			left join github_repository_visibility v using (repository)
 			left join github_reader_proofs p on p.repository = r.repository and p.issuer = $2 and p.subject = $3
 			and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
 			and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
-			reader.Key.GitHubUserID, reader.Key.ConnectionGeneration, reader.Key.TokenGeneration).
-			Scan(&a.Now, &a.Generation, &a.RepositoryID, &visibility, &generation, &decided, &granted, &proved)
+			reader.Key.GitHubUserID, reader.Key.ConnectionGeneration, reader.Key.TokenGeneration, reader.Linked && !reader.CachedAppOnly).
+			Scan(&a.Now, &a.Generation, &a.RepositoryID, &visibility, &generation, &decided, &granted, &proved, &a.Reader.Linked, &cachedAppOnly)
 	})
 	if err != nil {
 		return a, err
 	}
+	a.Reader.CachedAppOnly = reader.CachedAppOnly || cachedAppOnly
 	if decided != nil && generation != nil && visibility != nil {
 		a.Decision = &githubauthority.Decision{Visibility: githubauthority.Visibility(*visibility), DecidedAt: *decided, Generation: *generation}
 	}
-	if reader.Linked && proved != nil && granted != nil {
+	if a.Reader.Linked && proved != nil && granted != nil {
 		a.Proof = &githubauthority.Proof{Granted: *granted, MadeAt: *proved}
 	}
 	return a, nil
@@ -199,7 +208,8 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				var current bool
 				err = tx.QueryRow(ctx, `select true from github_connections where issuer = $1 and subject = $2 and github_user_id = $3
 					and connection_generation = $4 and token_generation = $5 and state = 'connected'
-					and (access_expires_at is null or clock_timestamp() < access_expires_at) for share`,
+					and (access_expires_at is null or clock_timestamp() < access_expires_at)
+					and not exists (select from github_revocations_pending pending where pending.github_user_id = $3) for share`,
 					k.Issuer, k.Subject, k.GitHubUserID, k.ConnectionGeneration, k.TokenGeneration).Scan(&current)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -211,8 +221,10 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 					if err != nil {
 						return err
 					}
-					_, err = tx.Exec(ctx, `delete from github_reader_proofs where ctid = any (array(select ctid from github_reader_proofs
-						where validated_at <= clock_timestamp() - make_interval(secs => $1) for update skip locked))`,
+					_, err = tx.Exec(ctx, `delete from github_reader_proofs where ctid = any (array(select p.ctid from github_reader_proofs p
+						where p.validated_at <= clock_timestamp() - make_interval(secs => $1)
+						and not exists (select from github_revocations_pending pending where pending.github_user_id = p.github_user_id)
+						for update skip locked))`,
 						githubauthority.ProofLifetime.Seconds())
 					if err != nil {
 						return err

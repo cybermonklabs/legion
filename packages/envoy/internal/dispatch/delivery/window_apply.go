@@ -640,15 +640,20 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	return in.parkWindowSource(parkCtx, source, reason, window.err)
 }
 
-func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {
+// windowUndecodable records the gap an undecodable merge window envelope leaves, so the
+// repository owes a cold start. It hands the envelope back until the gap write succeeds.
+func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelope *contracts.Envelope, cause error) deliverEnd {
 	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
 	if !ok {
-		return false
+		return deliverAcknowledge
 	}
-	if err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause)); err != nil {
-		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back", "subject", subject, "error", err)
-		return true
+	err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause))
+	if err == nil {
+		in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
+		return deliverAcknowledge
 	}
-	in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
-	return false
+	age, _, ageErr := in.pastParkAge(ctx, envelope)
+	in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
+		"subject", subject, "repo", repo, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err, "age_error", ageErr)
+	return deliverHandBack
 }

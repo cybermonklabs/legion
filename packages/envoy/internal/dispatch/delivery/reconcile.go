@@ -40,8 +40,7 @@ type PullRequestCloses interface {
 
 // Reconcile wires the reconcile ticker (five minutes unless TickEvery shortens it) to the
 // database, the GitHub App client and the event broker the issue.deployed events go through
-// (RecordDeployedEvents). A nil GitHub client (no App credentials) leaves it idle, exactly like
-// architecture.Importer and Intake.
+// (RecordDeployedEvents). Every worker can replay GitHub authority deliveries from PostgreSQL.
 type Reconcile struct {
 	pool              *store.Pool
 	github            *githubapp.Client
@@ -140,24 +139,34 @@ func (r *Reconcile) tickInterval() time.Duration {
 	return ReconcileInterval
 }
 
-// HasApp reports whether the GitHub App credentials needed to do any work are configured.
+// HasApp reports whether the GitHub App credentials needed for the GitHub reconcile are configured.
 func (r *Reconcile) HasApp() bool {
 	return r != nil && r.github != nil
 }
 
 const deliveryReconcileLease = "delivery-reconcile"
 
+// DeliveryAuthorityReplayLease protects the database-only replay in both credential modes.
+const DeliveryAuthorityReplayLease = "delivery-authority-replay"
+
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	if r.atStart && r.HasApp() {
-		r.leasedPass(ctx, leases, r.clock.Now())
+	if r.atStart {
+		r.runPass(ctx, leases, r.clock.Now())
 	}
-	duty.RunJittered(ctx, r.tickInterval(), func() bool {
-		if r.HasApp() {
-			return false
+	duty.RunJittered(ctx, r.tickInterval(), func() bool { return false }, func(ctx context.Context, due time.Time) {
+		r.runPass(ctx, leases, due)
+	})
+}
+
+func (r *Reconcile) runPass(ctx context.Context, leases duty.Leases, due time.Time) {
+	duty.ExclusiveFenced(ctx, r.logger(), leases, DeliveryAuthorityReplayLease, due, duty.LeasePeriod(r.tickInterval()), func(ctx context.Context) {
+		if err := r.replayAuthorityOwedDeliveries(ctx, r.clock.Now()); err != nil {
+			r.logger().Error("dispatch delivery: replay owed GitHub authority deliveries", "error", err)
 		}
-		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
-		return true
-	}, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
+	})
+	if r.HasApp() {
+		r.leasedPass(ctx, leases, due)
+	}
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {

@@ -549,7 +549,7 @@ func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
 		if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
 			t.Fatalf("flush the stream info watcher: %v", err)
 		}
-		reads := streamStateReads(t, client)
+		reads := streamStateReads(t, client.Connection())
 		held := replies.Hold("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
 		run(fakeIntakeClock(), client)
 		testwait.Receive(t, "the take-over's current stream info reply to be withheld", held.Withheld())
@@ -607,7 +607,7 @@ func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
 	}
 }
 
-func streamStateReads(t *testing.T, client *envoybustest.Client) func() int {
+func streamStateReads(t *testing.T, conn *natsgo.Conn) func() int {
 	t.Helper()
 	watcher := testnats.Connect(t, testnats.URL(t))
 	reads, err := watcher.SubscribeSync("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
@@ -624,7 +624,7 @@ func streamStateReads(t *testing.T, client *envoybustest.Client) func() int {
 	}
 	return func() int {
 		t.Helper()
-		if err := client.Connection().Publish(marker, nil); err != nil {
+		if err := conn.Publish(marker, nil); err != nil {
 			t.Fatalf("send the count's marker on the take-over's connection: %v", err)
 		}
 		if _, err := markers.NextMsgWithContext(testwait.Context(t)); err != nil {
