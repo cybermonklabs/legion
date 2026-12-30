@@ -120,10 +120,13 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	t.Helper()
 	ctx := context.Background()
 	home := createInteractionIssue(t, handler, "HOME", "Home thread", "").Key
+	// The related-item check offers one item for each issue, so asks and messages on one issue would
+	// hide each other's arm. This issue's number makes its own vector the farthest of its kind.
+	log := createInteractionIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "").Key
 	for n := range walkTwinItems {
 		createSearchIssue(t, handler, "HOME", fmt.Sprintf("Meridian ledger %d", n+1), "")
 		createSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n+1), "Yes", "No")
-		createIssueMessage(t, handler, home, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
+		createIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n+1)}, "alice")
 	}
 	side := createInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
 	for n := range walkTwinItems {
@@ -441,8 +444,13 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 	for _, item := range offered.OtherProjects {
 		others = append(others, item.Kind+" "+item.ID)
 	}
-	if len(related) == 0 || len(others) == 0 {
-		t.Errorf("%s offers related %v and other projects' %v (%s), want both, so both legs are compared", what, related, others, offered.Search)
+	if len(others) == 0 {
+		t.Errorf("%s offers no question of another project (%s), so its cross-project leg is not compared", what, offered.Search)
+	}
+	for _, kind := range []string{"issue", "ask", "message"} {
+		if !slices.ContainsFunc(related, func(item string) bool { return strings.HasPrefix(item, kind+" ") }) {
+			t.Errorf("%s offers %v (%s), want one %s among them, so that arm's answer is compared", what, related, offered.Search, kind)
+		}
 	}
 	answer.named = append(slices.Clone(related), others...)
 	answer.related, answer.others = related, others
