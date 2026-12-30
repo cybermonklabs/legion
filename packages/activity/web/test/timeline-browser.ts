@@ -425,6 +425,24 @@ try {
     0,
     "Scope and date controls fit a phone"
   );
+  const dateLayout = await evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(scopeTrigger)});
+    const trigger = button.getBoundingClientRect();
+    const times = [...button.closest("header").querySelectorAll("time")];
+    const caption = times[0].parentElement.getBoundingClientRect();
+    return {
+      dates: times.map((time) => time.dateTime),
+      besideScope: caption.top >= trigger.top && caption.bottom <= trigger.bottom,
+    };
+  })()`);
+  assert.deepEqual(
+    dateLayout,
+    {
+      dates: ["2025-01-01T00:00:00.000Z", "2025-01-02T00:00:00.000Z"],
+      besideScope: true,
+    },
+    "Exact custom dates fit beside a long scope label at 390 px"
+  );
   assert.equal(
     await evaluate(
       'document.querySelector("button[aria-label=\\"Edit custom dates\\"]").getBoundingClientRect().right <= innerWidth'

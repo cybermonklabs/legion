@@ -182,7 +182,9 @@ A part's bounds are whole hours, so no partial hour crosses from one part to the
 A page of issues or experiments carries that time in its cursor, because the order of its rows changes when a part lands.
 A refresh that did not keep the Timeline writes the newest UTC day in the next one, and the history step fills the rest.
 A read sums the whole hours of any window and decodes only the two partial hours from each session's hour changes, so no window is rounded.
-A root set takes its periods from the prepared issue ties. It uses per-issue sums for issues that share no session in the window and reads the combined session periods for the other issues to count shared work once.
+A root set takes its periods from the prepared issue ties.
+It uses per-issue sums for issues that share no session in the window.
+For other issues it combines the session periods to count shared work once.
 A role or session row applies the belonging rule at read time, as does a read without prepared rows that cover its generation and window.
 A session row shows the session's observed span, not the start and end of its membership row.
 A total counts a session once, so it equals its issue rows less the sessions and the work that more than one of them count.
@@ -297,6 +299,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Declare each route's accepted query fields.
    A route that does not read the selection sets `usesSelection: false`.
    The service then refuses every query field that the route does not declare.
+   A route that accepts dates across all projects, such as the Experiment chooser, sets `usesSelection: "all-projects"`.
    A route that reads a request body declares its `requestSchema` for OpenAPI and parses the body in its handler.
    Set `experiments: true` only when the route handles an experiment selection.
    Use `deps.store(sql, params, decode, signal)` for a live query.

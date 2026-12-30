@@ -107,12 +107,13 @@ function ScopePicker({
     >
       <PopoverTrigger
         aria-label={`Change scope: ${label}`}
+        title={label}
         className={`${secondaryButtonCompact} inline-flex max-w-full min-w-0 items-center gap-2 text-start`}
       >
         <span className={textMutedOnSurface} aria-hidden="true">
           Scope
         </span>
-        <span className="wrap-anywhere whitespace-normal">{label}</span>
+        <span className="line-clamp-2 wrap-anywhere whitespace-normal">{label}</span>
         <span
           className="size-2 shrink-0 -translate-y-0.5 rotate-45 border-r border-b"
           aria-hidden="true"
@@ -442,16 +443,18 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <ScopePicker
-                  scope={selection.scope}
-                  commit={(values) =>
-                    update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
-                  }
-                />
+              <div className="mt-1 flex items-center gap-2 max-[22rem]:flex-wrap">
+                <div className="min-w-0">
+                  <ScopePicker
+                    scope={selection.scope}
+                    commit={(values) =>
+                      update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
+                    }
+                  />
+                </div>
                 {"from" in selection.window && (
                   <p
-                    className={`min-w-0 grow basis-32 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
+                    className={`min-w-0 grow shrink-0 basis-40 wrap-anywhere text-xs leading-[14px] tabular-nums ${textMutedOnSurface}`}
                   >
                     <time dateTime={selection.window.from}>
                       {selection.window.from.replace("T", " ").replace(/(?:\.000)?Z$/, "")}

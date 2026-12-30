@@ -75,7 +75,7 @@ export function routes({ model }: SurfaceDependencies) {
       usesSelection: "all-projects",
       fixedWindow: parseExperimentWindow,
       summary:
-        "Read one page of confirmed experiments across all projects, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
+        "Read one page of confirmed experiments with sessions across all projects in the selected window, most sessions first, then by ID. The total is unknown if membership is incomplete. The window includes its start and excludes its end, and spans at most 168 hours.",
       parameters: [
         {
           name: "limit",
