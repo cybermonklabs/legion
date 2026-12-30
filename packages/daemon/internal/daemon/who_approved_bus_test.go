@@ -54,6 +54,7 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 	carried, restored := r.key(1), r.key(2)
 	for _, key := range []string{carried, restored} {
 		r.gatedRoot(key, "spec-"+key, 1)
+		r.board.feed(key, 1)
 	}
 	const carryWords = "Carried forward from the approval of version 1: the answer to the open ask was the whole change"
 	type parkedRow struct {
