@@ -35,6 +35,8 @@ func (*testHooks) nameSettlement(context.Context, pgx.Tx) error { return nil }
 
 func countDocumentRender(string) {}
 
+func countStoredDecode(int) {}
+
 func countBlockReadBack() {}
 
 func (*Service) pauseBeforeToken(context.Context, string) {}

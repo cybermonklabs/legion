@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const maxClientDraws = 3
@@ -146,6 +147,9 @@ func (s *Service) writeStoredState(ctx context.Context, write *liveWrite) (*crdt
 	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
@@ -412,7 +416,6 @@ func (w *liveWrite) foldTouched(touched operationTouch) {
 
 type speculation struct {
 	forkVector crdt.StateVector
-	clocks     uint64
 	structs    int
 }
 
@@ -455,9 +458,6 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 				return err
 			}
 			read.forkVector = txn.StateVector()
-			for _, clock := range read.forkVector {
-				read.clocks += clock
-			}
 			return nil
 		}, crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry(), crdt.WithEncodeStructCount(func(structs int) { read.structs = structs }))
 		if retaken {
@@ -555,11 +555,14 @@ func (s *Service) prevalidationDocument(ctx context.Context, write *liveWrite) (
 		return nil, err
 	}
 	if live != nil {
-		state := newDocumentCopy()
-		if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
-			return nil, fmt.Errorf("copy a document to judge placement retries: %w", err)
-		}
-		return state, nil
+		return copyToJudgeRetries(live)
+	}
+	document, err := s.preloaded(ctx, write)
+	if err != nil {
+		return nil, editLoadError(clientEndedLoad(ctx, err))
+	}
+	if document != nil {
+		return copyToJudgeRetries(document.Doc)
 	}
 	var loaded LoadedDocument
 	err = whileLoading(ctx, func() (err error) {
@@ -567,6 +570,9 @@ func (s *Service) prevalidationDocument(ctx context.Context, write *liveWrite) (
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
@@ -576,6 +582,14 @@ func (s *Service) prevalidationDocument(ctx context.Context, write *liveWrite) (
 		return newDocumentCopy(), nil
 	}
 	return loaded.Doc, nil
+}
+
+func copyToJudgeRetries(doc *crdt.Doc) (*crdt.Doc, error) {
+	state := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(state, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		return nil, fmt.Errorf("copy a document to judge placement retries: %w", err)
+	}
+	return state, nil
 }
 
 func (s *Service) writeStateDocument(write *liveWrite) (*crdt.Doc, error) {

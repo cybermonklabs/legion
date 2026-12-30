@@ -34,7 +34,7 @@ type API interface {
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
-	AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error)
+	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
@@ -64,7 +64,7 @@ type API interface {
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
-	CountRoomSyncSends(sent RoomSyncSends)
+	PublishRoomSignals(sent RoomSignals)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
 }
 

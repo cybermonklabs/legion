@@ -206,6 +206,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		r.beginCarryBlock()
 	}
 	r.block(written, "")
+	countBlockWork(r.b.Len() - start)
 	switch {
 	case r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32:
 		return s.decline(causeBlockRefused)

@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
@@ -16,6 +17,9 @@ CACHE_HEAP = [
     "TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound",
     "TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound",
 ]
+
+# keep
+COMMENT_TRIALS = ["TestCommentTrialWrites"]
 
 # keep
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
@@ -61,6 +65,7 @@ go_library(
         "block_record.go",
         "block_totals.go",
         "block_views_generated.go",
+        "block_work_testhooks.go",
         "blocks.go",
         "carry_block_ids.go",
         "carry_census.go",
@@ -91,6 +96,7 @@ go_library(
         "fragment.go",
         "headline_tags.go",
         "html_flow.go",
+        "image_links.go",
         "layout.go",
         "layout_footnotes.go",
         "layout_splice.go",
@@ -227,6 +233,7 @@ go_test(
         "block_readback_test.go",
         "block_record_splice_test.go",
         "block_totals_test.go",
+        "block_work_hooks_test.go",
         "blocks_test.go",
         "carried_attributes_test.go",
         "carried_shadow_test.go",
@@ -235,6 +242,7 @@ go_test(
         "change_request_release_test.go",
         "code_block_lines_agreement_test.go",
         "code_held_lines_test.go",
+        "comment_trials_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -286,6 +294,7 @@ go_test(
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
         "html_flow_test.go",
+        "image_links_test.go",
         "indented_code_test.go",
         "insert_test.go",
         "issue_attribute_hooks_test.go",
@@ -370,6 +379,7 @@ go_test(
         "task_form_comments_test.go",
         "task_form_test.go",
         "tasks_test.go",
+        "title_lines_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
@@ -378,6 +388,7 @@ go_test(
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
+        "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -412,7 +423,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + COMMENT_TRIALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -441,6 +452,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
@@ -491,6 +503,13 @@ go_test_part(
         anchored(CACHE_HEAP),
     ],
     shared = True,
+)
+
+# keep
+go_test_by_hand(
+    name = "pmdoc_comment_trials",
+    of = "pmdoc_test",
+    tests = COMMENT_TRIALS,
 )
 
 # keep
@@ -957,6 +976,7 @@ filegroup(
     srcs = glob([
         "testdata/corpus/*.md",
         "testdata/corpus-display/*.md",
+        "testdata/diffcorpus/*.md",
     ]) + ["schema/blocks.json"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

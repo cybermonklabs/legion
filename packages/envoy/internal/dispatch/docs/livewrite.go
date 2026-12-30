@@ -120,9 +120,6 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
 	}
-	if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
-		return nil, err
-	}
 	owner, open, err := lockArtifactOwner(ctx, ledger.tx, artifactID)
 	if err != nil {
 		return nil, err
@@ -385,43 +382,100 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 	return loaded, err
 }
 
+func clientEndedLoad(ctx context.Context, err error) error {
+	if !errors.Is(err, context.Canceled) && store.ClientLeft(ctx, err) {
+		return fmt.Errorf("%w: %w", context.Canceled, err)
+	}
+	return err
+}
+
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) error {
-	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	document, err := s.coldDocument(ctx, write)
 	if err != nil {
-		if !blamesDocument(err) {
-			return err
-		}
-		s.failRoom(write.artifactID, err)
-		if errors.Is(err, ErrDocumentUnloadable) {
-			return err
-		}
-		return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return err
 	}
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
 		return err
 	}
 	if live != nil {
-		loaded.Update = nil
 		return s.warmPoint(write, live)
 	}
 	write.blockWork().loadedState(blockWorkColdLoad)
-	private, err := buildFork(write.clientID, loaded.Update)
-	loaded.Update = nil
-	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
-		return fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
-	}
-	write.clientID = private.ClientID()
-	write.private, write.point, write.forkSeq, write.cold = private, roomPoint{}, 0, true
-	write.forkRead, write.pointRendering = forkReadMark{}, nil
-	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
-	write.generation = loaded.Generation
+	write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
 	if live := s.residentRoomAt(write.artifactID, deletes); live != nil {
 		if rendering := s.renderingOf(live); rendering != nil {
 			live.View(func(*crdt.ApplyView) { rendering.registerLiveWrite(write.registration, rendering.seq) })
 		}
 	}
+	return nil
+}
+
+func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
+	document, err := s.preloaded(ctx, write)
+	if err != nil {
+		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+	}
+	if document == nil && !foldsFirst(ctx, write.artifactID) {
+		var loaded LoadedDocument
+		err := whileLoading(ctx, func() (err error) {
+			loaded, err = s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
+			return err
+		})
+		if err != nil {
+			return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+		}
+		document = &loaded
+	}
+	if document != nil && document.Doc != nil {
+		loaded := *document
+		*document = LoadedDocument{}
+		return loaded, nil
+	}
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+	}
+	fork, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		return LoadedDocument{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+	}
+	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
+}
+
+func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
+	err = clientEndedLoad(ctx, err)
+	if blamesDocument(err) {
+		s.failRoom(room, err)
+	}
+	return editLoadError(err)
+}
+
+func (w *liveWrite) takeCold(private *crdt.Doc, loaded, generation int64) {
+	w.clientID = private.ClientID()
+	w.private, w.point, w.forkSeq, w.cold = private, roomPoint{}, 0, true
+	w.forkRead, w.pointRendering = forkReadMark{}, nil
+	w.forkHold = &roomHold{loaded: loaded}
+	w.generation = generation
+}
+
+func (s *Service) foldPrivate(ctx context.Context, op *liveOperation) error {
+	write := op.write
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		return editLoadError(clientEndedLoad(ctx, err))
+	}
+	folded, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+	}
+	write.blockWork().loadedState(blockWorkDecodeCap)
+	_, spec, err := s.speculateOperation(write, folded, func(*crdt.Transaction) error { return nil }, op.updates...)
+	if err != nil {
+		return err
+	}
+	write.private, op.doc, op.spec = folded, folded, spec
 	return nil
 }
 

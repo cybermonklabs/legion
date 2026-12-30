@@ -133,6 +133,11 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return inboxRead{}, err
 		}
+		if !request.CountsOnly {
+			if ctx, _, err = core.WithSnapshotViewer(ctx, page.Viewer); err != nil {
+				return inboxRead{}, err
+			}
+		}
 		body, err := s.shapeMeInbox(ctx, page, request)
 		return inboxRead{page: page, body: body}, err
 	})

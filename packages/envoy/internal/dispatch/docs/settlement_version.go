@@ -36,7 +36,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
-		return settleDone, st.commitStampAlone(ctx)
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -79,15 +79,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
-			state.unsettled = len(state.inflight) > 0
-			if !state.unsettled {
-				state.lastActor = nil
-			}
 		}
 	}); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
+	st.letClose()
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
