@@ -2,6 +2,7 @@ import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
 } from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
@@ -14,7 +15,7 @@ import {
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
@@ -38,6 +39,7 @@ import {
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
+import { withUnreadTaken } from "./one-read";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
 export interface InboxDismissRow {
@@ -202,7 +204,7 @@ function withRows(answer: MyRepliesResponse, dropped: readonly DroppedRow[]): My
 }
 
 interface DismissRollback {
-  readonly count: number | undefined;
+  readonly count: MeInboxCounts | undefined;
   readonly inbox: readonly DroppedRow[];
   readonly dismissed: readonly (readonly DroppedRow[])[];
 }
@@ -242,7 +244,7 @@ export function useInboxDismiss({
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
-  const countKey = myRepliesCountQuery().queryKey;
+  const countKey = myInboxCountQuery().queryKey;
 
   const canSubmitRows = (rows: readonly InboxDismissRow[]): boolean =>
     rows.length > 0 && rows.every(({ id }) => !pendingNow.current.has(id));
@@ -330,10 +332,10 @@ export function useInboxDismiss({
           queryClient.setQueryData(inboxKey, applied.answer);
         }
       }
-      const count = queryClient.getQueryData<number>(countKey);
+      const count = queryClient.getQueryData(countKey);
       const unread = inbox.filter(({ row }) => row.unread).length;
       if (count !== undefined && unread > 0) {
-        queryClient.setQueryData(countKey, Math.max(0, count - unread));
+        queryClient.setQueryData(countKey, withUnreadTaken(count, unread));
       }
       return { count: unread > 0 ? count : undefined, dismissed, inbox };
     },
