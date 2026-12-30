@@ -260,14 +260,20 @@ _AIRLOCK_MUTANTS_APPLY_PARTS = 4
         tags = ["block-network"],
         tools = ["patch"],
     )
-    for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+    for part in range(
+        1,
+        _AIRLOCK_MUTANTS_APPLY_PARTS + 1,
+    )
 ]
 
 test_suite(
     name = "airlock_mutants_apply_test",
     tests = [
         ":airlock_mutants_apply_part_%d_test" % part
-        for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+        for part in range(
+            1,
+            _AIRLOCK_MUTANTS_APPLY_PARTS + 1,
+        )
     ],
 )
 
