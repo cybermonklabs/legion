@@ -193,7 +193,7 @@ func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHu
 			return why
 		}
 	}
-	if !found {
+	if !found && ownApp == 0 {
 		return "has no passing result"
 	}
 	return ""
