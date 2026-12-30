@@ -168,11 +168,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
 	}
+	nativeTaskStart := !taskPod && !spec.WaitForPodRound && spec.PrepareTaskPodStart != nil
 	pod := r.storedPod(s.Name)
-	if spec.WaitForPodRound && !taskPod {
+	if nativeTaskStart {
+		s, err = r.pinnedIssueSandbox(bounded, s)
+		if err != nil {
+			return fail("read the issue sandbox for its native task start", err)
+		}
+	}
+	if !taskPod && (spec.WaitForPodRound || nativeTaskStart) {
 		pod, err = r.pinnedIssuePod(bounded, s)
 		if err != nil {
-			return fail("read the issue pod for its pinned production start", err)
+			return fail("read the issue pod for its task start", err)
 		}
 	}
 	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
@@ -286,7 +293,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if covered {
 		took = forced
 	}
-	nativeTaskStart := !taskPod && !spec.WaitForPodRound && spec.PrepareTaskPodStart != nil
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
 	if !replace || nativeTaskStart && live {
@@ -427,7 +433,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.WaitForPodRound && covered {
+		if nativeTaskStart || spec.WaitForPodRound && covered {
 			currentSandbox, err := r.pinnedIssueSandbox(bounded, s)
 			if err != nil {
 				return fail("keep the judged issue sandbox", err)
@@ -441,7 +447,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			s, pod = currentSandbox, currentPod
 			standing := r.podLiveness(pod, s.UID, false, ownsKeptVolume(s))
-			if standing.live && !standing.stuck && !beforeLaunchers(pod) {
+			if spec.WaitForPodRound && standing.live && !standing.stuck && !beforeLaunchers(pod) {
 				return fail("keep the live issue pod for its update round", &runtime.AwaitingPodRound{
 					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
 					Reason: took,
