@@ -707,10 +707,18 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 		t.Errorf("the recall-only input refusal left outcome %+v, stops %+v and failure stops %v, want no stop counted",
 			st.Outcome, st.Stops, st.FailureStops)
 	}
-	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-setup-stop"}})
-	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
-	if err == nil || perr != nil || proof.Failure != "" || !strings.Contains(proof.SetupStop, "pass_index:") {
-		t.Errorf("the recall part's dry run whose check stopped at setup ended with %v and left the record %+v (%v), want no pass, no failure and its setup stop recorded", err, proof, perr)
+	for outcome, stop := range map[string]string{"recall-setup-stop": "pass_index:search_items(project_key,kind,issue_key)", "recall-graphs-stop": "graphs"} {
+		tc, err = recallOnly(map[string][]string{"recall/prepared": {outcome}})
+		proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
+		if err == nil || perr != nil || proof.Failure != "" || proof.SetupStop != stop {
+			t.Errorf("the recall part's dry run whose check stopped at setup ended with %v and left the record %+v (%v), want no pass, no failure and its setup stop %s recorded", err, proof, perr, stop)
+		}
+		if rc := tc.stateNow().Dumps[0].Copies[0].Recall; rc.Passed != nil || rc.Held != "" || rc.File != "" {
+			t.Errorf("the check that stopped at setup (%s) left the copy's check %+v, want no pass, no miss and no hold", stop, rc)
+		}
+		if !strings.Contains(tc.out.String(), "stopped at setup, not ready ("+stop+"): neither a pass nor a failure") || strings.Contains(tc.out.String(), "pass indexes") {
+			t.Errorf("the check that stopped at setup (%s) was not posted by what was not ready alone; it printed:\n%s", stop, &tc.out)
+		}
 	}
 }
 
