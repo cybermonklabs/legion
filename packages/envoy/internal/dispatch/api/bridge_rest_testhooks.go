@@ -107,6 +107,10 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
@@ -221,6 +225,8 @@ var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCor
 	return (&apiissues.Server{Server: apiMoveServer.Server}).StatusChangeKeyedRoute()
 }
 
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
@@ -253,6 +259,11 @@ type SuccessorWriterFieldsForTest struct {
 const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
 
 type TaggingWriterForTest = taggingWriter
+
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
 
 var TestHookRoutesForTest = testHookRoutes
 

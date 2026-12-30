@@ -39,8 +39,8 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -602,6 +602,20 @@ func takeFilePickerUpload(headers http.Header) core.FilePickerUpload {
 	return core.FilePickerUpload{ArtifactID: values[0], Version: version}
 }
 
+const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
+
+func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
+	values, marked := headers[storedProblemRepresentation]
+	delete(headers, storedProblemRepresentation)
+	if !marked {
+		return nil, nil
+	}
+	if len(values) != 2 || !apicode.IsValidCodeShape(values[0]) {
+		return nil, errors.New("the kept problem representation is malformed")
+	}
+	return &apirefusal.ProblemRepresentation{Name: values[0], Title: values[1]}, nil
+}
+
 func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (bool, error) {
 	var inFlight bool
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
@@ -773,6 +787,18 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
+	held.Problem, err = takeProblemRepresentation(held.Headers)
+	if err != nil {
+		return held, false, err
+	}
+	if held.Problem != nil && (!held.Kept || held.Status == nil) {
+		return held, false, errors.New("the kept problem representation has no answer")
+	}
+	if held.Problem != nil {
+		if err := held.Problem.Validate(*held.Status, held.Response); err != nil {
+			return held, false, fmt.Errorf("read a kept problem: %w", err)
+		}
+	}
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
@@ -799,8 +825,7 @@ func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, route core.KeyedRoute,
 ) bool {
 	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
-		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Status != nil &&
-			*held.Status >= http.StatusOK && *held.Status < http.StatusMultipleChoices
+		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Succeeded()
 		if success {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
@@ -834,7 +859,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.Replay(recoveryReplayAnswer{ResponseWriter: w, version: core.RequestAPIVersion(r)}, r, held, stored)
+		route.Replay(recoveryReplayAnswer{ResponseWriter: w}, r, held, stored)
 	case core.KeyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case core.KeyInFlight:
@@ -848,21 +873,16 @@ func (s *server) answerHeldKey(
 	return true
 }
 
-var _ routing.JSONWriter = recoveryReplayAnswer{}
-
 type recoveryReplayAnswer struct {
 	http.ResponseWriter
-	version core.ApiVersion
 }
 
-func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
-	if refusal, ok := body.(core.ErrorBody); ok {
-		if name, _, _ := core.CodePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
-			a.Header().Del(contracts.IdempotencyReplayedHeader)
-			a.Header().Set("Connection", "close")
-		}
+func (a recoveryReplayAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	if code == apicode.RecoveryUnreadable {
+		a.Header().Del(contracts.IdempotencyReplayedHeader)
+		a.Header().Set("Connection", "close")
 	}
-	core.WriteJSON(a.ResponseWriter, status, body)
+	apirefusal.RecordCode(a.ResponseWriter, code, callStatus)
 }
 
 // Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
@@ -1105,16 +1125,26 @@ func (s *server) settleRequestKey(
 		return
 	}
 	status := answer.FinalStatus()
-	var response []byte
-	if !answer.Passed {
-		response = append([]byte{}, answer.Body.Bytes()...)
-	}
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
+	var response []byte
+	if !answer.Passed {
+		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
+				response = canonical
+				headers.Set("Content-Type", "application/json")
+				headers.Del("Content-Length")
+				headers[storedProblemRepresentation] = []string{representation.Name, representation.Title}
+			}
+		}
+		if response == nil {
+			response = append([]byte{}, answer.Body.Bytes()...)
+		}
+	}
 	if response != nil {
 		if answer.Recipients != nil {
 			encoded, err := json.Marshal(answer.Recipients)

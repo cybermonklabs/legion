@@ -194,6 +194,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingCluster", func(a *gcp.DispatchArgs) { a.ExistingCluster = exampleExistingCluster() }},
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
+		{"adoptedNetwork", func(a *gcp.DispatchArgs) { a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{} }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
 		{"roles", func(a *gcp.DispatchArgs) {
 			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}

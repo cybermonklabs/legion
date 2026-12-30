@@ -3,18 +3,16 @@ package issues
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-const issueListRollbackBound = 5 * time.Second
 
 const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
 
@@ -57,7 +55,7 @@ func (read *issueListRead) send(ctx context.Context, batch *pgx.Batch, last bool
 
 func (read *issueListRead) release(ctx context.Context) {
 	if read.tx != nil && !read.ended {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), issueListRollbackBound)
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiMoveCore.IssueListRollbackBound)
 		defer cancel()
 		_ = read.tx.Rollback(rollback)
 	}

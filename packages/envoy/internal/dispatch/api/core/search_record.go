@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -163,6 +162,12 @@ type SearchRecordFilters struct {
 	AsOf          string   `json:"as_of,omitempty"`
 }
 
+func (p SearchParameters) NamingEveryKindReorders() bool {
+	unnamed := p
+	unnamed.KindsNamed = false
+	return p.Versions == nil && p.Kinds == 0 && p.listsWordsFirst() != unnamed.listsWordsFirst()
+}
+
 func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 	filters := SearchRecordFilters{NumberProject: parameters.NumberProject, Status: parameters.Status, Author: parameters.Author}
 	switch {
@@ -179,6 +184,9 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 		filters.Until = parameters.Until.UTC().Format(time.RFC3339Nano)
 	}
 	filters.Kinds = parameters.Kinds.ranked()
+	if parameters.NamingEveryKindReorders() {
+		filters.Kinds = SearchIndexedKinds[:]
+	}
 	if parameters.Versions != nil {
 		filters.AsOf = parameters.Versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
@@ -197,7 +205,7 @@ type SearchTrace struct {
 	offset                  int
 	steps                   []SearchStep
 	statement               searchStepClock
-	shape                   string
+	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
 	noted, notedCause       string
 	degraded, degradedCause string
@@ -371,7 +379,18 @@ func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embe
 
 func (t *SearchTrace) noteShape(shape string) {
 	if t != nil {
-		t.shape = shape
+		t.Shape = shape
+	}
+}
+
+func (t *SearchTrace) noteKeyProjects(projects []string) {
+	if t == nil {
+		return
+	}
+	for _, project := range projects {
+		if !slices.Contains(t.filters.Projects, project) {
+			t.filters.ProjectCount++
+		}
 	}
 }
 
@@ -541,6 +560,6 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 	return s.ExecRecord(ctx, searchRecordInsert,
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
-		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
+		trace.Shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
 		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
 }

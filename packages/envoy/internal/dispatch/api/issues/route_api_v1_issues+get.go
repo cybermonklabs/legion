@@ -71,7 +71,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit, defaultIssueStreamBlockCap, defaultIssueStreamBlockSize, defaultIssueStreamBlockCap,
-		core.WholeDurationUnits(DefaultIssueStreamBound, time.Second),
+		core.WholeDurationUnits(core.DefaultIssueStreamBound, time.Second),
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.WholeDurationUnits(core.RouteRosterTimeout, time.Second),
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second), refs.IssueDepthCap,
 	),

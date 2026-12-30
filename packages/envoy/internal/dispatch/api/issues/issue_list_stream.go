@@ -14,21 +14,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	defaultIssueStreamBlockSize        = 50
-	defaultIssueStreamBlockCap         = 4000
-	defaultIssueStreamRun              = 40000
-	defaultIssueStreamStatementTimeout = 30 * time.Second
-	issueStreamWorkMem                 = "16MB"
-	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
-	// the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole
-	// 10 s, so it cuts no read that succeeds today.
-	DefaultIssueStreamBound = 130 * time.Second
-	issueStreamCursor       = "issue_list_stream"
+	defaultIssueStreamBlockSize = 50
+	defaultIssueStreamBlockCap  = 4000
+	defaultIssueStreamRun       = 40000
+
+	issueStreamWorkMem = "16MB"
+
+	issueStreamCursor = "issue_list_stream"
 )
 
 const issueStreamPlanSettings = `set_config('cursor_tuple_fraction', '1', true), set_config('work_mem', '` + issueStreamWorkMem + `', true), set_config('plan_cache_mode', 'force_custom_plan', true), ` + preferIndexReads
@@ -53,16 +51,9 @@ type IssueStream struct {
 	written                int
 }
 
-func (s *Server) issueStreamBound() time.Duration {
-	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
-}
-
 func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
-	}
-	line.Deadline(deadline)
+	core.SetListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
@@ -74,7 +65,7 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 	stream := &IssueStream{
 		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(),
 	}
-	if cause, err := stream.run(ctx, s.issueStreamBound()); err != nil {
+	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
 	}
 }
@@ -91,12 +82,12 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 	})
 	defer release()
 
-	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
+	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, apiMoveCore.DefaultIssueStreamStatementTimeout)
 	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
-			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
+			fmt.Sprintf("%dms", apiMoveCore.WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", apiMoveCore.WholeMilliseconds(bound)))
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
 		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
@@ -245,8 +236,4 @@ func (stream *IssueStream) fail(ctx context.Context, cause string, err error) {
 	slog.Warn("dispatch: a streamed issue listing ended before its last byte", "cause", cause, "error", err)
 	stream.line.End(cause)
 	panic(http.ErrAbortHandler)
-}
-
-func wholeMilliseconds(d time.Duration) int64 {
-	return max(int64((d+time.Millisecond-1)/time.Millisecond), 1)
 }

@@ -3,7 +3,10 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"net/http"
 )
 
 func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc { return handler }
+
+func slowWriteLayerCodes() []apicode.Code { return nil }

@@ -18,6 +18,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -117,6 +119,8 @@ type RouteLayerFieldsForTest struct {
 
 type RouteLayerForTest = routeLayer
 
+var RouteRefusalPolicyForTest = routeRefusalPolicy
+
 var ServeAtCutForTest = serveAtCut
 
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
@@ -194,5 +198,9 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+
+var WithMountForTest = withMount
+
+var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

@@ -68,7 +68,7 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskRea
 
 func InboxAskOf(read asks.Shown) InboxAsk {
 	var ask InboxAsk
-	ask.Ask, ask.LastReply = read.Ask, read.LastReply
+	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
 		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
 	}

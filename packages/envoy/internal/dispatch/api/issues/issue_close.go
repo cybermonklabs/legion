@@ -47,7 +47,7 @@ var (
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
 )
 
-func (s *Server) writeCloseRecord(w http.ResponseWriter, record core.IssueCloseRecord) {
+func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record core.IssueCloseRecord) {
 	if wrapped, ok := w.(*core.WriteRecipientWriter); ok {
 		w = wrapped.Unwrap()
 	}
@@ -55,7 +55,11 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, record core.IssueCloseR
 		core.WriteJSON(w, http.StatusOK, record)
 		return
 	}
-	core.WriteJSON(w, http.StatusConflict, issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason})
+	code, _ := apicode.ByName(*record.Code)
+	core.WriteBody(w, r, code, 0, func(name string) any {
+		record.Code = &name
+		return issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason}
+	})
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {

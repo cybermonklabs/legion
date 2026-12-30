@@ -111,6 +111,8 @@ type HandlerRefusalForTest = handlerRefusal
 
 func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldsForForTest = holdsFor
 
 type HubClockOfFieldsForTest struct {
@@ -222,6 +224,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
+
+var RoutePolicyReportForTest = &routePolicyReport
 
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 

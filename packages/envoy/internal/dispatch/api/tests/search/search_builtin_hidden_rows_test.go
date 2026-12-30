@@ -169,7 +169,10 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	if got, want := w.Reads(t, hiddenRowsTarget), newHiddenRowsWorld(t, hiddenRowsDeleted, hiddenRowsDeparted).Reads(t, hiddenRowsTarget); !got.equal(want) || len(got.rows) != hiddenRowsReadable-2 {
 		t.Errorf("once a readable row leaves the reader's access the reader reads %+v, want the answer of a database that never held it: %+v", got, want)
 	}
+}
 
+func TestHiddenRowsChangeNoPastBuiltinKeywordAnswer(t *testing.T) {
+	t.Parallel()
 	const pastReadable, pastHidden, pastConversation = 6, 10, contracts.SearchKindDepth + 30
 	filled := storetest.Filled{Key: t.Name() + " same-readable-comments", Fill: func(_ context.Context, database *store.Store) error {
 		database.TextVersionsReachMargin = apitest.AsOfReachMargin
