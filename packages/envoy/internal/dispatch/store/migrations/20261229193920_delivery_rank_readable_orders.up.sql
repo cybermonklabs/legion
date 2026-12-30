@@ -141,7 +141,7 @@ begin
       using errcode = 'object_not_in_prerequisite_state';
   end if;
 end $$;
-revoke execute on function public.delivery_rank_read_committed(text) from public;
+grant execute on function public.delivery_rank_read_committed(text) to public;
 
 create function public.delivery_rank_order_projects(seeds text[], shown text[]) returns setof text language sql stable as $$
   with recursive hidden(keys) as (
@@ -171,7 +171,7 @@ create function public.delivery_rank_order_projects(seeds text[], shown text[]) 
   join issues i on i.key = l.issue_key
   where s.private_key is null or s.private_key = i.project_key
 $$;
-revoke execute on function public.delivery_rank_order_projects(text[], text[]) from public;
+grant execute on function public.delivery_rank_order_projects(text[], text[]) to public;
 
 create function public.delivery_rank_linked_projects(seeds text[]) returns setof text
 language plpgsql stable
@@ -181,7 +181,7 @@ begin
   perform delivery_rank_read_committed('delivery_rank_linked_projects');
   return query select * from delivery_rank_order_projects(seeds, array(select key from projects where visibility = 'private'));
 end $$;
-revoke execute on function public.delivery_rank_linked_projects(text[]) from public;
+grant execute on function public.delivery_rank_linked_projects(text[]) to public;
 
 create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text
 language plpgsql stable
@@ -191,7 +191,7 @@ begin
   perform delivery_rank_read_committed('delivery_rank_order_projects');
   return query select * from delivery_rank_order_projects(seeds, '{}'::text[]);
 end $$;
-revoke execute on function public.delivery_rank_order_projects(text[]) from public;
+grant execute on function public.delivery_rank_order_projects(text[]) to public;
 
 create function public.delivery_rank_lock_set(named text[], changed text[]) returns text[] language sql stable as $$
   select array(select unnest(named) union select p from delivery_rank_linked_projects(changed) p order by 1)

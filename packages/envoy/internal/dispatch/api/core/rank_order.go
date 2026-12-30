@@ -27,7 +27,7 @@ func (inputs *rankOrderInputs) add(project string, issues, blockers []string) {
 }
 
 func (inputs rankOrderInputs) reach(ctx context.Context, tx pgx.Tx) (linked, counting []string, err error) {
-	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsProjectOrderInputs, func(q store.Queryer) error {
+	err = asTheCaller(tx, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			with linked as (
 				select p from delivery_rank_linked_projects($2::text[] || $3::text[]) p
@@ -45,6 +45,8 @@ func (inputs rankOrderInputs) reach(ctx context.Context, tx pgx.Tx) (linked, cou
 	}
 	return linked, counting, nil
 }
+
+func asTheCaller(tx pgx.Tx, read func(store.Queryer) error) error { return read(tx) }
 
 type rankOrders struct {
 	inputs   rankOrderInputs
@@ -103,7 +105,7 @@ func (inputs rankOrderInputs) lock(ctx context.Context, tx pgx.Tx, others []stor
 
 func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (map[string]deliveryrank.ProjectOrder, error) {
 	orders := make(map[string]deliveryrank.ProjectOrder, len(projects))
-	return orders, store.AsOwnerIn(ctx, tx, store.OwnerReadsProjectOrderInputs, func(q store.Queryer) error {
+	return orders, asTheCaller(tx, func(q store.Queryer) error {
 		for _, project := range projects {
 			order, err := deliveryrank.ReadProjectOrder(ctx, q, project)
 			if err != nil {
