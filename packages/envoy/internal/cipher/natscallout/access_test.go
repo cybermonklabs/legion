@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -151,6 +152,7 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 				now := time.Now().Truncate(time.Second)
 				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 				request := s.requestAt(t, "nonce", now)
+				request.Received = now
 				var lasts []time.Duration
 				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },
 					Paths: judgedPath(admission, applied(keepsTheProject, row.left, row.list)), EachMember: true, Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
@@ -189,25 +191,28 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 func TestTheEndOfADependentLoginIsToldByTheHubsClock(t *testing.T) {
 	t.Parallel()
 	for _, ahead := range []time.Duration{-2 * time.Minute, 2 * time.Minute} {
-		for left, want := range map[time.Duration]time.Duration{
-			time.Minute:                          58 * time.Second,
-			time.Minute + 999*time.Millisecond:   58 * time.Second,
-			time.Minute - 500*time.Millisecond:   57 * time.Second,
-			time.Minute - 999999*time.Nanosecond: 57 * time.Second,
+		for _, row := range []struct{ took, left, want time.Duration }{
+			{0, time.Minute, 58 * time.Second},
+			{0, time.Minute + 999*time.Millisecond, 58 * time.Second},
+			{0, time.Minute - 500*time.Millisecond, 57 * time.Second},
+			{0, time.Minute - 999999*time.Nanosecond, 57 * time.Second},
+			{300 * time.Millisecond, time.Minute, 58 * time.Second},
+			{300 * time.Millisecond, time.Minute - 500*time.Millisecond, 57 * time.Second},
+			{900 * time.Millisecond, time.Minute + 200*time.Millisecond, 59 * time.Second},
 		} {
-			t.Run(ahead.String()+"/"+left.String(), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s/after %s", ahead, row.left, row.took), func(t *testing.T) {
 				t.Parallel()
-				now := time.Now().Truncate(time.Second)
-				hub := now.Add(ahead)
+				received := time.Now().Truncate(time.Second)
+				hub := received.Add(ahead)
 				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
-				request := s.requestAt(t, "nonce", now)
-				request.IssuedAt = hub
-				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, EachMember: true, Member: memberIs("", errors.New("a job has no person")),
-					Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, left, acme(accesswire.Private, jobService)))}, nil, request)
+				request := s.requestAt(t, "nonce", received)
+				request.IssuedAt, request.Received = hub, received
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return received.Add(row.took) }, EachMember: true, Member: memberIs("", errors.New("a job has no person")),
+					Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, row.left, acme(accesswire.Private, jobService)))}, nil, request)
 				require.NoError(t, err)
-				ends, live := loginEnd(request.IssuedAt, now, decision)
+				ends, live := loginEnd(request.IssuedAt, received, decision)
 				require.True(t, live)
-				require.Equal(t, hub.Add(want), ends, "the login ends less than %s before the contact, or a whole second too early", contactMargin)
+				require.Equal(t, hub.Add(row.want), ends, "the login ends less than %s before the contact, or a whole second too early", contactMargin)
 			})
 		}
 	}
@@ -229,6 +234,7 @@ func TestAListThatChangedIsJudgedAgainInTheSameSignIn(t *testing.T) {
 			s := newSession(t, "ses_a", 15*time.Minute)
 			s.answer.Projects = []string{"ACME"}
 			request := s.requestAt(t, "nonce", now)
+			request.Received = now
 			var held []sessionlist.List
 			var lasts []time.Duration
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },

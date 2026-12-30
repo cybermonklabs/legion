@@ -549,7 +549,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
-	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor), received: req.Received}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
 		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
@@ -605,9 +605,10 @@ func sessionRefusal(err error) *Refusal {
 // (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
 // plus the answer's validity. Neither the answer's arrival nor anything later moves it.
 type answerDeadline struct {
-	answer oauthwire.Introspection
-	at     time.Time
-	right  *sessionpath.Right
+	answer   oauthwire.Introspection
+	at       time.Time
+	received time.Time
+	right    *sessionpath.Right
 }
 
 // refusal is nil while now is before the deadline, and otherwise the refusal of an answer that

@@ -4,12 +4,12 @@
 # must fail: TestALoginThatDependsOnTheContactEndsWithIt/less_than_a_second_left_but_the_margin/legacy
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -108,7 +108,7 @@
+@@ -113,7 +113,7 @@
  	}
  	if state.Source.Rights.Dependent(valid.right.Subject) {
- 		now := deps.now()
--		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now).Truncate(time.Second)
-+		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now)
- 		if wholeSeconds <= 0 {
+ 		left := asked.Add(state.Left - contactMargin).Sub(valid.received)
+-		last := valid.received.Add(left.Truncate(time.Second))
++		last := valid.received.Add(left)
+ 		if !last.After(deps.now()) {
  			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
  		}

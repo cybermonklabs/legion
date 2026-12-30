@@ -105,17 +105,19 @@ func admitPath(ctx context.Context, deps Deps, valid answerDeadline) (sessionpat
 	return admission, nil
 }
 
+// withinContact cuts what the contact leaves to whole seconds from the receipt, the moment from which loginEnd
+// counts and rounds up: counted from any later one, the login would outlast the contact by up to a second.
 func withinContact(deps Deps, valid answerDeadline, state *people.State, asked, ends time.Time) (time.Time, error) {
 	if err := valid.right.Check(state); err != nil {
 		return time.Time{}, accessRefusal(valid.answer.Session, err)
 	}
 	if state.Source.Rights.Dependent(valid.right.Subject) {
-		now := deps.now()
-		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now).Truncate(time.Second)
-		if wholeSeconds <= 0 {
+		left := asked.Add(state.Left - contactMargin).Sub(valid.received)
+		last := valid.received.Add(left.Truncate(time.Second))
+		if !last.After(deps.now()) {
 			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
 		}
-		if last := now.Add(wholeSeconds); last.Before(ends) {
+		if last.Before(ends) {
 			ends = last
 		}
 	}

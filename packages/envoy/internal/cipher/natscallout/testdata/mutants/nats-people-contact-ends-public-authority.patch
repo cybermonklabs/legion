@@ -6,12 +6,12 @@
 # must fail: TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays/in-time
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -106,7 +106,7 @@
+@@ -111,7 +111,7 @@
  	if err := valid.right.Check(state); err != nil {
  		return time.Time{}, accessRefusal(valid.answer.Session, err)
  	}
 -	if state.Source.Rights.Dependent(valid.right.Subject) {
 +	if true {
- 		now := deps.now()
- 		wholeSeconds := asked.Add(state.Left - contactMargin).Sub(now).Truncate(time.Second)
- 		if wholeSeconds <= 0 {
+ 		left := asked.Add(state.Left - contactMargin).Sub(valid.received)
+ 		last := valid.received.Add(left.Truncate(time.Second))
+ 		if !last.After(deps.now()) {
