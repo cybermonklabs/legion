@@ -389,7 +389,7 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
 		reason, known := GoingEndReason(refusal.Reason)
-		if !known {
+		if refusal.Reason == "" || !known {
 			reason, _ = GoingEndReason(refusal.Code)
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
