@@ -344,7 +344,7 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 }
 
 // AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before AcquireConditionalEdit returns to the
+// has ended, stored or refused, and before acquireEditTurn returns to the
 // request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
 // api/tests/legion read the document's queue rows there, to see whether an admission a raise of
 // the Legion fence refused stored anything, which the request's later release would hide. It is
@@ -354,15 +354,15 @@ func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID stri
 }
 
 // QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (conditionalEditGate.queued), or 0 where
+// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
 // no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
 // that a refused edit's release sets both back.
 func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.conditionalGates.Load(artifactID)
+	value, held := s.editGates.Load(artifactID)
 	if !held {
 		return 0
 	}
-	gate := value.(*conditionalEditGate)
+	gate := value.(*editGate)
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	return gate.queued
@@ -672,7 +672,7 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	read, err := buildDocumentRead("", DocumentStamp{}, valid)
+	read, err := buildDocumentRead("", DocumentStamp{}, pmdoc.ServedSchema(), valid)
 	if err != nil {
 		return 0, err
 	}
@@ -814,6 +814,27 @@ func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 		return
 	}
 	s.commitHooks.beforeResidentBuildPublish.Store(&hook)
+}
+
+// OnWriteSchemaCheckForTest sets the hook a joined write runs at each check of its block schema,
+// once it has read and rendered what it stores and before it appends, stores or carries it. nil
+// clears it.
+func (s *Service) OnWriteSchemaCheckForTest(hook func()) {
+	if hook == nil {
+		s.commitHooks.beforeWriteSchemaCheck.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteSchemaCheck.Store(&hook)
+}
+
+// OnWriteStepForTest sets the hook a joined write runs as each schema-dependent step starts, before
+// the step reads or decides anything, with the write's ledger. nil clears it.
+func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
+	if hook == nil {
+		s.commitHooks.beforeWriteStep.Store(nil)
+		return
+	}
+	s.commitHooks.beforeWriteStep.Store(&hook)
 }
 
 var documentRenders atomic.Pointer[renderRecord]

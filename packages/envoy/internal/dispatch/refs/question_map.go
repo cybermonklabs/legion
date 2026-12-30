@@ -242,7 +242,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey)
+		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`

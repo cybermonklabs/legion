@@ -64,6 +64,7 @@ const tables = [
   "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
+  "pull_request_window_check_first_reads",
   "check_states_owed",
   "check_state_pull_scope_owed",
   "task_progress_owed",
@@ -284,6 +285,13 @@ let migrationCreators: ReadonlyMap<string, bigint> | undefined;
 function recordedTables(names: readonly string[]): string {
   migrationCreators ??= scanMigrationTableCreators();
   return recordedMigrationRegclassSql(names, migrationCreators);
+}
+
+function presentTables(names: readonly string[]): string {
+  return `ARRAY(
+            SELECT to_regclass(present.table_name)
+              FROM unnest(ARRAY[${names.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
+              WHERE to_regclass(present.table_name) IS NOT NULL)`;
 }
 
 function truncated(): string {
@@ -574,6 +582,11 @@ const kept: Readonly<Record<string, Kept>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, Kept>> = {
+  index_build_declarations: {
+    class: "server",
+    reason:
+      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
+  },
   agent_activity_fill: { class: "server", reason: keptFillOwed },
   user_agent_unread_fill: { class: "server", reason: keptFillOwed },
   agent_sessions: {
@@ -684,13 +697,6 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
 };
 
 export const rebuiltTables: readonly string[] = Object.keys(rebuiltByTriggers);
-
-function presentTables(names: readonly string[]): string {
-  return `ARRAY(
-            SELECT to_regclass(present.table_name)
-              FROM unnest(ARRAY[${names.map(sqlLiteral).join(", ")}]::text[]) AS present(table_name)
-              WHERE to_regclass(present.table_name) IS NOT NULL)`;
-}
 
 export function snapshotSetQuery(): string {
   return `${truncated()},

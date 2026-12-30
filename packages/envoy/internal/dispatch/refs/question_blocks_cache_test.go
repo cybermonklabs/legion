@@ -449,7 +449,7 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	if !reflect.DeepEqual(answered, parsed) {
 		t.Fatalf("the read answered %#v, want the parse's %#v", answered, parsed)
 	}
-	_, _, held, _ := cache.snapshot("doc")
+	_, _, held, _ := cache.snapshot("doc", pmdoc.ServedSchema())
 	kept, ok := held[1]
 	if !ok || kept.stamp != 1 {
 		t.Fatalf("the cache holds %#v for the version, want its blocks at stamp 1", held)

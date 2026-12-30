@@ -20,7 +20,7 @@ const versionTextsHeld = 32
 type versionKey struct {
 	artifactID string
 	version    int
-	schema     int
+	schema     pmdoc.Schema
 	generation uint64
 }
 
@@ -39,14 +39,24 @@ type VersionTexts struct {
 }
 
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
-	key := versionKey{artifactID: artifactID, version: version, schema: pmdoc.SchemaVersion(), generation: c.generation.Load()}
-	texts, found := c.get(key)
-	if !found {
-		stored, err := versions.Text(ctx, q, artifactID, version)
-		if err != nil {
-			return "", false, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
+	generation := c.generation.Load()
+	var stored *versions.Stored
+	texts, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (map[string]string, error) {
+		key := versionKey{artifactID: artifactID, version: version, schema: schema, generation: generation}
+		if texts, found := c.get(key); found {
+			return texts, nil
 		}
-		texts = c.parse(key, stored)
+		if stored == nil {
+			read, err := versions.Text(ctx, q, artifactID, version)
+			if err != nil {
+				return nil, fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
+			}
+			stored = &read
+		}
+		return c.parse(key, *stored), nil
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("read the blocks of version %d of %s: %w", version, artifactID, err)
 	}
 	text, held = texts[blockID]
 	return text, held, nil
@@ -66,14 +76,16 @@ func (c *VersionTexts) Clear() {
 }
 
 func (c *VersionTexts) parse(key versionKey, stored versions.Stored) map[string]string {
-	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.Itoa(key.schema) + "/" + strconv.FormatUint(key.generation, 10)
+	flight := key.artifactID + "@" + strconv.Itoa(key.version) + "/" + strconv.FormatUint(key.schema.Serial(), 10) + "/" + strconv.FormatUint(key.generation, 10)
 	parsed, _, _ := c.parsing.Do(flight, func() (any, error) {
 		if texts, found := c.get(key); found {
 			return texts, nil
 		}
 		texts := versionTextsOf(stored)
 		c.parses.Add(1)
-		c.put(key, texts)
+		if pmdoc.ServedSchema() == key.schema {
+			c.put(key, texts)
+		}
 		return texts, nil
 	})
 	return parsed.(map[string]string)
