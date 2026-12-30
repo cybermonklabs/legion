@@ -1,3 +1,4 @@
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
 import { createPortal } from "react-dom";
@@ -118,10 +119,17 @@ export function PriorityEditor({
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
-  const inheritedWords =
-    from === null || priority === null
+  const levelWords =
+    priority === null
       ? null
-      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+      : [
+          from === null
+            ? null
+            : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from),
+          PRIORITY_SCHEDULING.trim(),
+        ]
+          .filter((words) => words !== null)
+          .join(". ");
   const message = write.error ?? `Could not update the priority of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
@@ -172,7 +180,7 @@ export function PriorityEditor({
                   ? badgeSelectTrigger
                   : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
@@ -209,9 +217,9 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
+        {levelWords === null ? null : (
           <span className="sr-only" id={sourceId}>
-            {inheritedWords}
+            {levelWords}
           </span>
         )}
       </span>

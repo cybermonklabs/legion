@@ -228,7 +228,10 @@ function AskByline({
           </span>
         </span>
         {rewrite === undefined ? null : (
-          <span className="relative grid w-max" data-byline-badge-room="">
+          <span
+            className="pointer-events-none relative grid w-max [&_button]:pointer-events-auto"
+            data-byline-badge-room=""
+          >
             <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
             <span
               className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}

@@ -174,6 +174,43 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   }
 });
 
+test("an anchored comment has one level-two heading with its subject while its document is read and once the document is drawn", async ({
+  browser,
+}) => {
+  const { artifactId, blockId, root } = await seedAnchoredThread();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const released = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/artifacts/${artifactId}`,
+      async (route) => {
+        await released.promise;
+        await route.fallback();
+      }
+    );
+    await page.goto("/");
+    await selectRow(page, replyRowId(root.id));
+
+    const pane = inboxPane(page);
+    const subject = pane.getByRole("heading", { exact: true, level: 2, name: root.body });
+    await expect(pane.locator("[data-inbox-document-loading]")).toBeVisible();
+    await expect(subject, "the document is held").toHaveCount(1);
+    await expect(pane.getByRole("heading", { level: 2 })).toHaveCount(1);
+
+    released.resolve();
+    const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
+    await expect(anchored).toContainText("One hour, then it gives up.");
+    await expect(anchored.getByText(root.body, { exact: true })).toBeVisible();
+    await expect(pane.locator("[data-inbox-document-loading]")).toHaveCount(0);
+    await expect(subject, "the document is drawn").toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an anchored thread's reply box stands in the column's held foot and sends into its thread", async ({
   browser,
 }) => {

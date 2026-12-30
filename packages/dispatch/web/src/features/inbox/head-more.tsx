@@ -36,6 +36,7 @@ function answerControlNear(
 }
 
 export function AskMoreMenu({
+  acts,
   askId,
   assign,
   label,
@@ -49,6 +50,7 @@ export function AskMoreMenu({
   reviews,
   sessionAuthor,
 }: {
+  acts?: (onPress: () => void) => ReactNode;
   askId?: string;
   assign?: AssignFacts;
   label: string;
@@ -155,6 +157,7 @@ export function AskMoreMenu({
             </RefusalHost.Provider>
           </span>
         )}
+        {acts?.(() => shutAndHandOn(undefined))}
         {onSkipToAnswer === undefined ? null : (
           // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button

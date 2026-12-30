@@ -4,7 +4,9 @@
  *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
  *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
  *  under the first band's heading; on a phone an item of an issue's Threads tab has the Inbox's one head line, and an
- *  ask's body starts as high there; the question keeps at least half the card's width at each width the two layouts
+ *  ask's body starts as high there; in the split pane a finger presses each control of the head over at least 44 by
+ *  44 px, and on a phone, where the head's line and the asker's link share 81 px, each control over 41 px of height and
+ *  the link under them over 40 px; the question keeps at least half the card's width at each width the two layouts
  *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
  *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
  *  landed.
@@ -152,6 +154,16 @@ async function openItem(page: Page, item: Item, path = "/", settle = true): Prom
   return card;
 }
 
+async function openInThreadsTab(page: Page, { card, issueKey, thread }: Item): Promise<Locator> {
+  await page.goto(
+    `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`
+  );
+  const opened = itemView(page).locator(card).filter({ visible: true }).first();
+  await expect(opened, `the Threads tab's opened card ${card}`).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  return opened;
+}
+
 interface HeadReading {
   readonly body: number;
   readonly bottom: number;
@@ -257,13 +269,7 @@ test("on a phone the head of an item in an issue's Threads tab is one 36 px line
         for (const width of [390, 360]) {
           await page.setViewportSize({ height: 844, width });
           for (const kind of KINDS) {
-            const { card, issueKey, thread } = items[kind];
-            await page.goto(
-              `${buildIssuePath({ key: issueKey, kind: "threads", record: thread })}?threads=1`
-            );
-            const opened = readingView(page).locator(card).filter({ visible: true }).first();
-            await expect(opened, `the Threads tab's opened ${kind}`).toBeVisible();
-            await page.waitForLoadState("networkidle");
+            const opened = await openInThreadsTab(page, items[kind]);
             const head = await readHead(readingView(page), opened);
             const at = `${width} px with a ${pointer}`;
             const above = Math.round(head.body - head.view);
@@ -404,6 +410,152 @@ test("every control of a card's head is as high as the others, 28 px with a mous
     await recordNumbers(testInfo, numbers, "control");
   }
 });
+
+const CORNER_INSET = 4;
+const HEAD_CONTROLS = "[data-ask-head-controls] :is(a, button)";
+
+interface PressArea {
+  readonly bottom: number;
+  readonly left: number;
+  readonly name: string;
+  readonly right: number;
+  readonly top: number;
+}
+
+async function pressAreas(card: Locator, controls: string): Promise<PressArea[]> {
+  return card
+    .locator(controls)
+    .filter({ visible: true })
+    .evaluateAll(
+      (parts, corner) =>
+        parts.map((part) => {
+          const face = part.getBoundingClientRect();
+          const middle = Math.floor(face.left + face.width / 2);
+          const row = Math.floor(face.top + face.height / 2);
+          const last = (x: number, y: number, across: number, down: number) => {
+            let far = 0;
+            while (
+              far < 500 &&
+              part.contains(document.elementFromPoint(x + across * (far + 1), y + down * (far + 1)))
+            ) {
+              far += 1;
+            }
+            return far;
+          };
+          const first = middle - last(middle, row, -1, 0);
+          const end = middle + last(middle, row, 1, 0);
+          const columns = [first + corner, middle, end - corner];
+          return {
+            bottom: Math.min(...columns.map((x) => row + last(x, row, 0, 1))) + 1,
+            left: first,
+            name: (part.getAttribute("aria-label") ?? part.textContent ?? "").slice(0, 24),
+            right: end + 1,
+            top: Math.max(...columns.map((x) => row - last(x, row, 0, -1))),
+          };
+        }),
+      CORNER_INSET
+    );
+}
+
+async function countTaps(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) {
+      window.addEventListener(
+        type,
+        (event) => {
+          event.stopImmediatePropagation();
+          if (type !== "click" || !(event.target instanceof Element)) return;
+          event.preventDefault();
+          const pressed = event.target.closest("a, button") ?? event.target;
+          const before = Number(pressed.getAttribute("data-taps") ?? 0);
+          pressed.setAttribute("data-taps", String(before + 1));
+        },
+        { capture: true }
+      );
+    }
+  });
+}
+
+for (const { link, reach, where, windows } of [
+  { link: 44, reach: 44, where: "in the split pane", windows: STILL_WIDTHS.slice(0, 2) },
+  {
+    link: 40,
+    reach: 41,
+    where: "on a phone",
+    windows: [390, 360].map((width) => ({ height: 844, width })),
+  },
+]) {
+  // SLOW(>=2s): four items seeded, each opened at two widths with a finger, two of them in the Threads tab too.
+  test(`${where} a finger presses every control of a card's head over 44 px of width and ${reach} px of height, and below 1280 px the asker's link under them over ${link} px`, async ({
+    browser,
+  }, testInfo) => {
+    const items = await seedItems();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      const page = await context.newPage();
+      await watchParts(page, { controls: HEAD_CONTROLS });
+      for (const size of windows) {
+        await page.setViewportSize(size);
+        for (const [host, kind] of [
+          ...KINDS.map((each) => ["Inbox", each] as const),
+          ["Threads tab", "question"],
+          ["Threads tab", "thread"],
+        ] as const) {
+          const at = `${size.width} px, a ${kind} in the ${host}`;
+          const card =
+            host === "Inbox"
+              ? await openItem(page, items[kind])
+              : await openInThreadsTab(page, items[kind]);
+          await settledParts(page, at);
+          await page.locator("[data-inbox-pane-scroller]").evaluateAll((scrollers) => {
+            for (const scroller of scrollers) scroller.scrollTo(0, 0);
+          });
+          await settledParts(page, `${at}, scrolled to its head`);
+          const controls = await pressAreas(card, HEAD_CONTROLS);
+          expect(controls.length, `${at}: the head's controls`).toBeGreaterThanOrEqual(2);
+          for (const { bottom, left, name, right, top } of controls) {
+            numbers[`${name} width ${kind} ${host} ${size.width}`] = right - left;
+            numbers[`${name} height ${kind} ${host} ${size.width}`] = bottom - top;
+            expect
+              .soft(bottom - top, `${at}: the height ${name} takes`)
+              .toBeGreaterThanOrEqual(reach);
+            expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
+          }
+          const pressed = [...controls];
+          if (size.width < 1280 && kind !== "thread") {
+            const [asker] = await pressAreas(card, "[data-byline-name] a");
+            if (asker === undefined) {
+              throw new Error(`${at}: the byline draws no link to its asker`);
+            }
+            const height = asker.bottom - asker.top;
+            numbers[`asker height ${kind} ${host} ${size.width}`] = height;
+            expect
+              .soft(height, `${at}: the height the asker's link takes`)
+              .toBeGreaterThanOrEqual(link);
+            pressed.push(asker);
+          }
+          await countTaps(page);
+          for (const { bottom, left, right, top } of pressed) {
+            for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
+              for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
+                await page.touchscreen.tap(x, y);
+            }
+          }
+          await expect
+            .soft(
+              card.locator('[data-taps="4"]'),
+              `${at}: the controls and links that took a tap ${CORNER_INSET} px inside each corner of their area`
+            )
+            .toHaveCount(pressed.length);
+        }
+      }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "press");
+    }
+  });
+}
 
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 

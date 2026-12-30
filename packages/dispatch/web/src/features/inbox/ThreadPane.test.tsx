@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
+import { agentMessagesQuery } from "../../api/queries";
 import type {
   Artifact,
   Ask,
@@ -324,6 +325,7 @@ function rootRead(deleted: boolean): CommentRead {
       edited_at: null,
       id: "comment-1",
       issue_key: "CORE-7",
+      suggestion: null,
     },
     replies: [
       {
@@ -333,6 +335,7 @@ function rootRead(deleted: boolean): CommentRead {
         edited_at: null,
         id: "comment-2",
         issue_key: "CORE-7",
+        suggestion: null,
       },
     ],
   } as unknown as CommentRead;
@@ -394,6 +397,7 @@ for (const { draw, item, words } of [
     getComment.mockResolvedValue(rootRead(item === "deleted comment"));
     const getAsk = mockAskReads([issueAsk({ issue_key: "CORE-7" })]);
     const getHandoff = spyOn(api, "getHandoff").mockRejectedValue(new Error("no handoff is read"));
+    const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
     const page = renderThread(<PaintMark value={PAGE_PAINT}>{draw("CORE-7")}</PaintMark>);
     try {
       await waitFor(() => expect(named(page.view.container, PAGE_PAINT).at(0)).toStartWith(words));
@@ -411,6 +415,7 @@ for (const { draw, item, words } of [
       inbox.view.unmount();
       getAsk.mockRestore();
       getHandoff.mockRestore();
+      getMyState.mockRestore();
     }
   });
 }
@@ -442,6 +447,7 @@ const posted = (id: string, body: string, at: string, by = "bob") => ({
   edited_at: null,
   id,
   issue_key: "CORE-7",
+  suggestion: null,
   target: null,
 });
 
@@ -701,6 +707,51 @@ test("an agent conversation whose read does not hold the opened message keeps th
   }
 });
 
+test("an agent message that the conversation already read does not hold shows that it is being read, the error and Retry once that read fails, and its turn once a read holds it", async () => {
+  const read = holdRead("agent");
+  const row = subjectRow("agent") as MyReplyAgentRow;
+  const { client, view } = drawSubject(row);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    act(() => {
+      client.setQueryData(agentMessagesQuery(row.session.id).queryKey, [
+        {
+          message: { ...posted("root-0", "Another message.", "2026-10-11T00:00:00Z"), target: "" },
+          replies: [],
+        },
+      ] as never);
+    });
+    const shownOnce = () =>
+      expect([headings(pane), timesShown(pane, SUBJECT)]).toEqual([[SUBJECT], 1]);
+    expect(
+      await within(pane).findByRole("status", { name: "Opening the conversation" })
+    ).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    shownOnce();
+
+    await read.refuse();
+    const failure = await within(pane).findByRole("alert");
+    expect(failure).toHaveTextContent(FAILED.agent);
+    expect(within(pane).queryByRole("status", { name: "Opening the conversation" })).toBeNull();
+    shownOnce();
+
+    const retry = within(failure).getByRole("button", { name: "Retry" });
+    await userEvent.setup().click(retry);
+    expect(read.calls()).toBe(2);
+    expect(failure.isConnected, "the error stays until the second read answers").toBe(true);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    shownOnce();
+
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(within(pane).queryByRole("alert")).toBeNull();
+    shownOnce();
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
 test("a comment on a project document shows its subject over the error when the document's own read fails, and Retry brings the conversation", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockRejectedValue(
     new Error("the document is not read")
@@ -751,5 +802,43 @@ test("an answered question's thread keeps its one level-two heading in every sta
   } finally {
     view.unmount();
     read.restore();
+  }
+});
+
+test("a decision's thread keeps its one level-two heading while its document is read and once its card draws the question", async () => {
+  const answered = threadRead("ask", SUBJECT) as { ask: Ask };
+  const gate = Promise.withResolvers<unknown>();
+  const getAsk = spyOn(api, "getAsk").mockImplementation((() => gate.promise) as never);
+  const documentReads = [
+    spyOn(api, "getArtifactText").mockRejectedValue(new Error("no document is read")),
+    spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(new Error("no document is read")),
+  ];
+  const { view } = drawSubject(subjectRow("ask"));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(headings(pane)).toEqual([SUBJECT]);
+    await act(async () =>
+      gate.resolve({
+        ...answered,
+        ask: {
+          ...answered.ask,
+          block_artifact: { id: "artifact-1", name: "spec.md", primary: true, slug: "spec" },
+          block_id: "ship_it",
+        },
+      })
+    );
+    const card = await screen.findByTestId("inbox-pane");
+    expect(card.querySelector("[data-inbox-document-loading]")).not.toBeNull();
+    expect(headings(card), "the decision's document is being read").toEqual([SUBJECT]);
+
+    expect(await within(card).findByRole("alert")).toHaveTextContent(
+      "Could not open the document."
+    );
+    expect(headings(card), "the card draws the question").toEqual([SUBJECT]);
+    expect(timesShown(card, SUBJECT)).toBe(1);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    for (const read of documentReads) read.mockRestore();
   }
 });

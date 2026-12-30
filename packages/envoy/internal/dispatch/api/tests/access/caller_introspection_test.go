@@ -279,7 +279,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		documentCodes := operation("/api/v2/openapi").RefusalCodes
 		holds(apitest.IntrospectionDocument, documentCodes, true)
 		holds(apitest.IntrospectionInvocation, operation("/api/v2/me/invocations/{id}").RefusalCodes, false)
-		checked := api.RefusalCodes(api.MountedPolicyForTest(check), api.RouteFactsOfForTest(check, false))
+		checked := api.RefusalCodes(api.MountedPolicyForTest(check), api.RouteFactsOfForTest(check))
 		holds(apitest.IntrospectionCheck, checked, false)
 		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
 			if _, exists := checked[code.Name()]; exists {

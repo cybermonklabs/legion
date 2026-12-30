@@ -9,7 +9,7 @@
 import { chromium } from "@playwright/test";
 
 import { LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
-import { createIssue, requestApproval, withOpenedAsk } from "./api";
+import { createIssue, createProject, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
 import { boxOf, HEIGHT, openInbox, seedQuestions } from "./inbox-layout-widths";
@@ -17,8 +17,9 @@ import { inboxPane, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
+import { holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
-import { centerOf, touchDrag } from "./touch";
+import { centerOf, pressFinger, touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
 
 /** Where the Inbox has `id` open: the reading view's row below the split width, the selected
@@ -594,6 +595,52 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await context.close();
       await own.close();
     }
+  }
+});
+
+// SLOW(>=2s): two threads seeded, then a browser of its own that opens the Inbox twice.
+test("a swipe that lands on a thread's loading rows opens the item beside it, though the thread's read ends under the finger", async ({
+  baseURL,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger cluster move" });
+  const threads = new Map<string, string>();
+  for (const root of ["Who moved the mirror's window?", "Why did the replica wait?"]) {
+    const thread = await seedCommentThread(issue.key, root, "The window moves back tonight.");
+    threads.set(replyRowId(thread), thread);
+  }
+  const own = await chromium.launch({ channel: "chromium" });
+  const context = await own.newContext({
+    baseURL,
+    hasTouch: true,
+    viewport: { height: 768, width: SPLIT_WIDTH - 1 },
+  });
+  try {
+    await signIn(context, "alice");
+    const page = await context.newPage();
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    const [beside = "", opened = ""] = await drawnIds(page);
+    const read = `/api/v1/comments/${threads.get(opened)}`;
+    const held = await holdReads(page, (asked) => asked.pathname === read);
+    await page.goto(`/?${new URLSearchParams({ item: opened })}`);
+    const view = readingView(page);
+    await expect(view).toHaveAttribute("data-inbox-reading-row", opened);
+    const loading = view.getByRole("status", { exact: true, name: "Opening the thread" });
+    const from = await centerOf(loading);
+    const finger = await pressFinger(page, from);
+    held.release();
+    await expect(loading, "the read ends under the finger").toHaveCount(0);
+    await finger.moveTo({ x: from.x + 300, y: from.y });
+    await finger.lift();
+    await expect(view, "the item the swipe opens").toHaveAttribute(
+      "data-inbox-reading-row",
+      beside
+    );
+    expect(new URL(page.url()).searchParams.get("item"), "the address").toBe(beside);
+  } finally {
+    await context.close();
+    await own.close();
   }
 });
 

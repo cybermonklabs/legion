@@ -71,6 +71,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
@@ -93,7 +94,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
-import { type FirstRead, firstRead } from "./first-read";
+import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
@@ -176,7 +177,7 @@ export const ColumnThread = createContext(false);
 
 export const HeadedThread = createContext<MyReplyRow | undefined>(undefined);
 
-function SubjectHeading(): ReactNode {
+export function SubjectHeading(): ReactNode {
   const thread = useContext(HeadedThread);
   return thread === undefined ? null : (
     <h2 className="sr-only" data-inbox-thread-subject="">
@@ -211,6 +212,24 @@ function RootWords({
       {isHeading ? null : <SubjectHeading />}
       {children}
     </div>
+  );
+}
+
+export function HeadedQuestion({
+  children,
+  question,
+  threadId,
+}: {
+  children: ReactNode;
+  question: string | undefined;
+  threadId: string;
+}): ReactNode {
+  const isHeading = useWordsAreTheSubject(question ?? "");
+  return (
+    <>
+      {isHeading ? null : <SubjectHeading />}
+      <HeadingQuestion value={isHeading ? threadId : undefined}>{children}</HeadingQuestion>
+    </>
   );
 }
 
@@ -293,7 +312,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
           {unread ? <UnreadDot /> : null}
           {actions == null ? null : (
-            <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+            <span
+              className="relative ml-auto flex shrink-0 items-center gap-1"
+              data-inbox-turn-actions=""
+            >
               {actions}
             </span>
           )}
@@ -325,7 +347,10 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         ) : null}
         {actions == null ? null : (
-          <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+          <span
+            className="relative ml-auto flex shrink-0 items-center gap-1"
+            data-inbox-turn-actions=""
+          >
             {actions}
           </span>
         )}
@@ -733,6 +758,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     kind: "comment",
     questionDocument: comment.question_document,
     tree: comment.body_tree,
+    ...(comment.suggestion === null ? {} : { note: <TurnSuggestion comment={comment} /> }),
   };
 }
 
@@ -873,7 +899,6 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  const questionIsTheSubject = useWordsAreTheSubject(read.data?.ask.question ?? "");
   const opening = firstRead(read);
   if (opening?.failed) {
     return (
@@ -905,8 +930,7 @@ function AskThreadBody({
       data-inbox-thread={thread.thread_id}
       ref={pane === null ? markNewest : undefined}
     >
-      {questionIsTheSubject ? null : <SubjectHeading />}
-      <HeadingQuestion value={questionIsTheSubject ? thread.thread_id : undefined}>
+      <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard
           approvalState={
@@ -926,7 +950,7 @@ function AskThreadBody({
           unread={unreadWrites(thread, read.data.replies ?? [])}
           variant="full"
         />
-      </HeadingQuestion>
+      </HeadedQuestion>
     </div>
   );
 }
@@ -986,7 +1010,7 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  const opening = firstRead(messages);
+  const opening = firstReadOfItem(messages, read !== undefined);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);

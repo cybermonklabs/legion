@@ -11,6 +11,7 @@ import { PaneCard } from "../inbox/ThreadPane";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { handoffTitle } from "./handoff-rows";
+import { ConversationPin } from "./ThreadActions";
 
 export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode {
   const fieldsId = useId();
@@ -27,9 +28,12 @@ export function HandoffPane({ handoff }: { handoff: HandoffSummary }): ReactNode
             >
               {handoffTitle(handoff)}
             </h2>
-            <CopyRefButton
-              route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
-            />
+            <div className="flex shrink-0 items-center gap-2">
+              <CopyRefButton
+                route={{ handoffId: handoff.id, key: handoff.issue_key, kind: "handoff" }}
+              />
+              <ConversationPin id={handoff.id} issueKey={handoff.issue_key} kind="handoff" />
+            </div>
           </div>
           <p className={`mt-1 flex items-baseline gap-2 text-sm ${textMutedOnCanvas}`}>
             <AgentName actor={handoff.author} className="font-semibold" inline />

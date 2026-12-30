@@ -14,7 +14,9 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
   FramedThread,
+  HeadedQuestion,
   HeadedThread,
+  SubjectHeading,
   ThreadBody,
   ThreadFrameHead,
   type TurnActions,
@@ -207,25 +209,34 @@ export function AskThreadPane({
         <ThreadDocumentBody
           anchoredThread={undefined}
           around={(document, at) => (
-            <AskCard
-              approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
-              ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
-              documentPanel={document}
-              documentLoading={!at.ready}
-              head={{
-                ...head,
-                actions: {
-                  ...head.actions,
-                  onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
-                },
-              }}
-              initialThread={read.data}
-              key={ask.id}
-              markRead
-              threadOn={threadOwner(thread)}
-              unread={unreadWrites(thread, read.data?.replies ?? [])}
-              variant="full"
-            />
+            <HeadedThread value={thread}>
+              <HeadedQuestion
+                question={at.ready ? ask.question : undefined}
+                threadId={thread.thread_id}
+              >
+                <AskCard
+                  approvalState={
+                    <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+                  }
+                  ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
+                  documentPanel={document}
+                  documentLoading={!at.ready}
+                  head={{
+                    ...head,
+                    actions: {
+                      ...head.actions,
+                      onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
+                    },
+                  }}
+                  initialThread={read.data}
+                  key={ask.id}
+                  markRead
+                  threadOn={threadOwner(thread)}
+                  unread={unreadWrites(thread, read.data?.replies ?? [])}
+                  variant="full"
+                />
+              </HeadedQuestion>
+            </HeadedThread>
           )}
           askHead={head}
           artifactId={ask.block_artifact.id}
@@ -306,6 +317,11 @@ function ThreadPaneContent({
               thread={row}
             />
             <div className="px-4 pt-3 pb-4 max-md:px-3">
+              <div className="relative">
+                <HeadedThread value={row}>
+                  <SubjectHeading />
+                </HeadedThread>
+              </div>
               <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread: row })} />
               {document}
             </div>

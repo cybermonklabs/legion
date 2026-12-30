@@ -271,6 +271,10 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
+  .ds-press-below .ds-control:not([role="menu"] *)::before {
+    top: calc(50% + 4px);
+  }
+
   .ds-control.border:is(a, button, label, [role])::before {
     width: max(calc(100% + 2px), 44px);
     height: max(calc(100% + 2px), 44px);
@@ -372,7 +376,7 @@ html[data-issue-page-drawn] {
     z-index: var(--layer-rail-overlap);
   }
 
-  [data-ask-card-head] :is([data-ask-more], [data-inbox-snooze]) {
+  [data-ask-card-head] :is([data-ask-more], [data-card-pin], [data-inbox-snooze]) {
     min-width: 44px;
   }
 }

@@ -1,3 +1,4 @@
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -33,6 +34,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
@@ -58,6 +60,7 @@ import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
+import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 import {
@@ -162,6 +165,20 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
   return inFocus;
 }
 
+function controlName(element: Element): string {
+  return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "";
+}
+
+function drawnControl(
+  box: HTMLElement,
+  { control, name }: { readonly control: string | null; readonly name: string }
+): HTMLElement | undefined {
+  const drawn = box.querySelectorAll<HTMLElement>(
+    control === null ? "button" : `[data-control="${CSS.escape(control)}"]`
+  );
+  return [...drawn].find((each) => controlName(each) === name);
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
@@ -169,8 +186,15 @@ function useSingleView(
   record: string | undefined,
   shown: boolean,
   rowOf: (threadId: string) => string | undefined
-): { readonly land: (threadId: string) => void; readonly remember: () => void } {
+): {
+  readonly land: (threadId: string) => void;
+  readonly openedBy: (opener: HTMLElement | undefined) => void;
+  readonly remember: () => void;
+} {
   const rowOfNow = useRef(rowOf);
+  const opener = useRef<{ readonly control: string | null; readonly name: string } | undefined>(
+    undefined
+  );
   useLayoutEffect(() => {
     rowOfNow.current = rowOf;
   });
@@ -186,10 +210,17 @@ function useSingleView(
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
-      if (!single) return;
-      const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
+      const from = was === NEW_THREAD ? opener.current : undefined;
+      opener.current = undefined;
+      const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
       if (scroller !== null && back !== undefined) scroller.scrollTop = back;
       if (was === undefined || !focusFell()) return;
+      const control = from === undefined ? undefined : drawnControl(box, from);
+      if (control !== undefined) {
+        control.focus({ preventScroll: true });
+        return;
+      }
+      if (!single) return;
       const id = rowOfNow.current(was);
       const row =
         (id === undefined
@@ -223,6 +254,12 @@ function useSingleView(
   return {
     land: (threadId) => {
       landing.current = single ? threadId : undefined;
+    },
+    openedBy: (element) => {
+      opener.current =
+        element === undefined
+          ? undefined
+          : { control: element.getAttribute("data-control"), name: controlName(element) };
     },
     remember: () => {
       if (!single || box === null) return;
@@ -437,6 +474,8 @@ function emptyWords(view: ThreadsView, more: boolean): string {
   return SECTION_EMPTY[view.section];
 }
 
+const NEW_THREAD = "new-thread";
+
 export default function ThreadsTab({
   issueKey,
   priorities: { priority, priority_from, resolved_priority },
@@ -460,8 +499,22 @@ export default function ThreadsTab({
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
   const opened = useIssueThread(issue, record, listed);
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
+  const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
+  const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
+  const headActs = useCallback(
+    (threadId: string, onMenuPress?: () => void) =>
+      threadId === openedAsk ? (
+        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
+      ) : null,
+    [issueKey, openedAsk]
+  );
   const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
   const openedShown = openedRow !== undefined || openedHandoff !== undefined;
+  const [composing, setComposing] = useState(false);
+  useLayoutEffect(() => {
+    if (record !== undefined) setComposing(false);
+  }, [record]);
+  const turnActions = useThreadActions(issueKey, openedRow);
   const looped = useHeldThread(issueKey, record, opened);
   const [box, boxRef, width] = useBox();
   const [listElement, setListElement] = useState<HTMLUListElement | null>(null);
@@ -574,10 +627,17 @@ export default function ThreadsTab({
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
   });
-  const single = useSingleView(box, phone, !columns, record, openedShown, (id) => {
-    const entry = list.rows.find((each) => entryRecord(each) === id);
-    return entry === undefined ? undefined : threadsRowId(entry.row);
-  });
+  const single = useSingleView(
+    box,
+    phone,
+    !columns,
+    composing ? NEW_THREAD : record,
+    openedShown,
+    (id) => {
+      const entry = list.rows.find((each) => entryRecord(each) === id);
+      return entry === undefined ? undefined : threadsRowId(entry.row);
+    }
+  );
   const [listWidth, setListWidth] = useListWidth();
   const navigate = useNavigate();
   const fromList = useRef(false);
@@ -744,6 +804,12 @@ export default function ThreadsTab({
   const controls = (
     <ThreadsControls
       closedOf={closedOf}
+      onNewThread={(element) => {
+        single.openedBy(element);
+        if (record === undefined) single.remember();
+        else open(undefined, true);
+        setComposing(true);
+      }}
       onView={changeView}
       rows={list.rows.map((entry) => entry.facts ?? entry.row)}
       tight={phone}
@@ -752,16 +818,31 @@ export default function ThreadsTab({
       waiting={list.waiting}
     />
   );
-  const pane =
-    record === undefined ? null : openedHandoff !== undefined ? (
-      <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
-    ) : openedRow === undefined ? (
-      paneNote(opened, looped)
-    ) : (
-      <ThreadPane key={openedRow.thread_id} thread={openedRow} withinIssue={issueKey} />
-    );
-  const readingRow: InboxListRow | ReadingItem | undefined =
-    openedHandoff !== undefined
+  const pane = composing ? (
+    <NewThreadPane
+      issueKey={issueKey}
+      onClose={() => setComposing(false)}
+      onSent={(threadId) => {
+        if (threadId !== undefined) open(threadId, true);
+      }}
+    />
+  ) : record === undefined ? null : openedHandoff !== undefined ? (
+    <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
+  ) : openedRow === undefined ? (
+    paneNote(opened, looped)
+  ) : (
+    <HeadActsContext value={headActs}>
+      <ThreadPane
+        key={openedRow.thread_id}
+        thread={openedRow}
+        turnActions={turnActions}
+        withinIssue={issueKey}
+      />
+    </HeadActsContext>
+  );
+  const readingRow: InboxListRow | ReadingItem | undefined = composing
+    ? { id: NEW_THREAD, kind: "item", owner: { issue: { key: issueKey, title } } }
+    : openedHandoff !== undefined
       ? {
           id: handoffRowId(openedHandoff),
           kind: "item",
@@ -774,7 +855,7 @@ export default function ThreadsTab({
     <InboxAskWrites>
       <PaintMark value="issue-panel-content">
         <div
-          className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && record !== undefined ? "" : "pt-3"}`}
+          className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && (record !== undefined || composing) ? "" : "pt-3"}`}
           data-issue-threads={columns ? "columns" : "single"}
           ref={boxRef}
         >
@@ -819,7 +900,7 @@ export default function ThreadsTab({
             <PhoneReadingView
               backLabel="Back to the issue's threads"
               itemControlsHost={null}
-              onBack={back}
+              onBack={composing ? () => setComposing(false) : back}
               row={readingRow}
               selectionShown={false}
               steps={{ next: step(1), previous: step(-1) }}
