@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
@@ -31,7 +31,7 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				t.Helper()
 				before := apitest.ReadDocumentPrecondition(t, handler, artifactID).Markdown
 				response := edit(artifactID, body)
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 				if response.Code != status || refusal.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), status, code)
 				}
