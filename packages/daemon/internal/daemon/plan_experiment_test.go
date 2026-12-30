@@ -274,11 +274,11 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	r.t.Helper()
 	r.readGroup(issue)
 	var held dispatch.WorkflowSnapshot
-	if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(r.t), 100*time.Millisecond, func() bool {
 		held = r.workflowOf(issue.key)
 		return r.firstTaskStarted(issue.key, held)
 	}) {
-		r.t.Fatalf("Legion did not start the first task of %s within 2m: Dispatch holds the plan %+v, the tasks %+v and the attempts %+v; Legion launched %v for it",
+		r.t.Fatalf("Legion did not start the first task of %s: Dispatch holds the plan %+v, the tasks %+v and the attempts %+v; Legion launched %v for it",
 			issue.key, held.Plan, held.Tasks, held.Attempts, r.launchedRoles(issue.key))
 	}
 	issue.firstTask, issue.source, issue.group = held.Plan.Tasks[0].Role, held.Plan.Source, held.Plan.Group
@@ -309,6 +309,16 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 		}
 		if issue.variant != want {
 			return fmt.Errorf("%s was drawn into the arm %s of the experiment %s, where the source seeded %d draws the arm %s for it", issue.key, issue.variant, declared.Name, seed, want)
+		}
+		wantPlan := ""
+		for _, variant := range declared.Variants {
+			if variant.Name == want {
+				wantPlan = string(variant.Plan)
+			}
+		}
+		if issue.plan != wantPlan {
+			return fmt.Errorf("%s was drawn into the arm %s with the plan group %q, where the experiment %s gives the arm %s the plan group %q",
+				issue.key, issue.variant, issue.plan, declared.Name, want, wantPlan)
 		}
 	}
 	return nil
