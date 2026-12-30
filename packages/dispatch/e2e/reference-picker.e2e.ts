@@ -444,8 +444,12 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await expect(list).toHaveCount(0);
-    await expect(field).toHaveValue("@ca");
+    await expect(
+      page.getByRole("listbox", { includeHidden: true, name: "References" })
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { exact: true, includeHidden: true, name: "Comment" }).last()
+    ).toHaveValue("@ca");
   } finally {
     longer.resolve();
     emptied.resolve();

@@ -378,7 +378,7 @@ test("on a phone the selection bar stays above an open review panel that grows @
     const sheet = page.getByTestId("margin-sheet");
     await sheet.getByRole("button", { name: /Open review panel/ }).click();
     await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown");
+    await selectEditorText(page, "brown", { behindDialog: true });
     await expect(actionBar(page)).toBeVisible();
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);

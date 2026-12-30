@@ -113,7 +113,7 @@ async function closeAfterTheActWent({
     screen.queryByRole("button", { name: "Copy reference" }),
     `the act stayed drawn once the row lost the focus to the palette${field ? "'s box" : ""}`
   ).toBeNull();
-  const rowFocus = spyOn(screen.getByRole("treeitem"), "focus");
+  const rowFocus = spyOn(screen.getByRole("treeitem", { hidden: true }), "focus");
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
   return { rowFocus, unmount: () => view.unmount() };

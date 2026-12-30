@@ -3036,7 +3036,7 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const doneColumn = within(board).getByRole("region", { name: "Done" });
+      const doneColumn = within(board).getByRole("region", { hidden: true, name: "Done" });
       await waitFor(() =>
         expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
       );
