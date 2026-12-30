@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const root = realpathSync(join(import.meta.dir, ".."));
 const searches: Parameters<typeof ts.sys.readDirectory>[] = [];
-const matched: string[] = [];
+const typeScriptMatches: string[] = [];
 const { config } = ts.readConfigFile(join(root, "tsconfig.json"), ts.sys.readFile);
 ts.parseJsonConfigFileContent(
   config,
@@ -14,7 +14,7 @@ ts.parseJsonConfigFileContent(
     readDirectory: (...search: Parameters<typeof ts.sys.readDirectory>) => {
       searches.push(search);
       const files = ts.sys.readDirectory(...search);
-      matched.push(...files);
+      typeScriptMatches.push(...files.filter((file) => !file.endsWith(ts.Extension.Json)));
       return files;
     },
   },
@@ -25,13 +25,16 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(searches).toHaveLength(1);
   const [path, extensions, excludes] = searches[0] ?? [];
   const empty = (config.include as string[]).filter(
-    (entry) => ts.sys.readDirectory(path ?? root, extensions, excludes, [entry]).length === 0
+    (entry) =>
+      !ts.sys
+        .readDirectory(path ?? root, extensions, excludes, [entry])
+        .some((file) => !file.endsWith(ts.Extension.Json))
   );
   expect(empty).toEqual([]);
 });
 
 test("tsgo checks every file that the tsconfig.json include list matches", () => {
-  expect(matched.length).toBeGreaterThan(0);
+  expect(typeScriptMatches.length).toBeGreaterThan(0);
   const listing = Bun.spawnSync(
     [process.execPath, "x", "--no-install", "tsgo", "--noEmit", "--listFilesOnly"],
     { cwd: root }
@@ -45,8 +48,7 @@ test("tsgo checks every file that the tsconfig.json include list matches", () =>
       .filter((file) => file.startsWith("/"))
       .map((file) => realpathSync(file))
   );
-  const unchecked = matched
-    .filter((file) => !file.endsWith(ts.Extension.Json))
+  const unchecked = typeScriptMatches
     .map((file) => realpathSync(file))
     .filter((file) => !checked.has(file))
     .map((file) => relative(root, file));
