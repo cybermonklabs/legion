@@ -1,0 +1,10 @@
+name = "incbin"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-include", "native/shim.h"]
+
+[[lean_lib]]
+name = "X"
