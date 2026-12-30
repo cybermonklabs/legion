@@ -11,6 +11,8 @@ body: |-
   lets sessions in without the list.
   Connections are cut only where `BROKER_NATS_SERVER_NAMES` is set; elsewhere they stay until their login
   ends.
+  An entry of `BROKER_SIGNIN_WORKSPACE_DOMAINS` with a label that begins with `xn--` and holds a letter
+  outside ASCII, which is no domain name, now refuses the start.
   While Dispatch gives no usable answer, a login with a private or preparing project, or of a limited
   member, ends ten minutes after the last one. The others go on, while all of Dispatch is away too, as
   long as their token lasts: nobody gets a new one then.

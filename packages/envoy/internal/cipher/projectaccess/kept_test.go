@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -613,6 +614,27 @@ func TestASignInAtTheHubIsAnsweredFromTheKeptKindWhicheverItIs(t *testing.T) {
 			requireServed("an hour after Dispatch's last answer", nil)
 		})
 	}
+}
+
+func TestASignInAtTheHubReusesTheYoungAnswerThatTheHoldGateRead(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+	r := keepingClientOf(dispatch, storetest.Open(t))
+	if verdict := hold.New(hold.Config{Access: r.client, Now: r.clock.read}).Decide(t.Context(), keptBob); verdict.Kind != hold.Served {
+		t.Fatalf("the hold gate = %+v, want served", verdict)
+	}
+	dispatch.SetMemberKind(keptBob, projectaccess.MemberFull)
+	requireKind := func(when, want string, asked int) {
+		t.Helper()
+		if kind, err := r.client.MemberKindOrKept(t.Context(), keptBob); err != nil || kind != want || dispatch.Calls() != asked {
+			t.Fatalf("MemberKindOrKept(%s) %s = %q, %v, with Dispatch asked %d times in all; want %q and %d", keptBob, when, kind, err, dispatch.Calls(), want, asked)
+		}
+	}
+	requireKind("beside the gate", projectaccess.MemberRestricted, 1)
+	r.clock.advance(projectaccess.CacheTTL - time.Nanosecond)
+	requireKind("a nanosecond before the gate's answer is old", projectaccess.MemberRestricted, 1)
+	r.clock.advance(time.Nanosecond)
+	requireKind("once the gate's answer is old", projectaccess.MemberFull, 2)
 }
 
 func TestAnAnswerNoWriteKeptStandsOverTheKeptOneAtTheHub(t *testing.T) {

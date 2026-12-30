@@ -914,7 +914,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
   Every other reader of the member kind (`MemberKind`) serves a kept full alone.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
-  Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
+  The broker can ask for a kind wherever Dispatch's address for access is set, but the sign-in at the hub (`natscallout.Deps.EachMember`) and the check of a token for a listener ask only where the applied list judges.
+  There every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
 
 - The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.

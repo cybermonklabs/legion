@@ -1,0 +1,14 @@
+# nats-people-kind-asked-at-every-sign-in: a sign-in asks Dispatch for the person's kind wherever Dispatch can be asked, also where no list of access is applied.
+# package: ./cmd/cipherd/
+# must fail: TestOnlyTheAppliedListMakesTheBrokerAskForThePersonsKind
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -530,7 +530,7 @@
+ 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
+ 		return Decision{}, refused
+ 	}
+-	if deps.EachMember {
++	if deps.Member != nil {
+ 		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
+ 		right := sessionpath.RightOf(read, answer, deps.Member)
+ 		cancel()
