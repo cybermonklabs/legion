@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +24,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	targets, err := s.ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
