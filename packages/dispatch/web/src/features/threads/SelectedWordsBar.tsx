@@ -93,8 +93,8 @@ function BarButton({
   touch: boolean;
 }): ReactNode {
   return (
-    <span className="flex [&_button]:rounded-full">
-      <TextButton data-selection-action={label} onClick={onPress} tone="inherit" wrap>
+    <span className="flex">
+      <TextButton corner="full" data-selection-action={label} onClick={onPress} tone="inherit" wrap>
         <span
           className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
         >
@@ -173,9 +173,9 @@ export function SelectedWordsBar(): ReactNode {
   return createPortal(
     <div
       aria-label="Selected words"
-      className={`fixed ${floatLayer("selection", selection.words)} flex items-center gap-1 rounded-full border px-2 py-1 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      className={`fixed ${floatLayer("selection", selection.words)} flex max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
-          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
+          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 w-max -translate-x-1/2"
           : ""
       }`}
       data-selection-bar=""

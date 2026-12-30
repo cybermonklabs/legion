@@ -62,7 +62,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
       : `${count.format(reading.usage.tokens)} of ${count.format(reading.usage.contextWindow)} tokens`;
   const filled = reading === undefined ? 0 : (CIRCUMFERENCE * reading.share) / 100;
   return (
-    <span className="flex shrink-0 [&_button]:rounded-lg">
+    <span className="flex shrink-0">
       <TextButton
         aria-description={figures}
         aria-expanded={open}
@@ -72,6 +72,7 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
             ? "Context window, no reading"
             : `Context window, ${reading.share} percent used`
         }
+        corner="lg"
         data-testid="agent-context-ring"
         onClick={() => onOpenChange(!open)}
         ref={triggerRef}

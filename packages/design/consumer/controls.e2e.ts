@@ -657,6 +657,25 @@ test("a text button takes the rest of its line and cuts a long label with an ell
   }
 });
 
+test("a text button's focus ring is square, or has the corner the button is given", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const drawn: Record<string, { style: string; radius: string }> = {};
+  for (const name of [SHORT_NAME, "33% of the window"]) {
+    const button = textButtons(page).getByRole("button", { name, exact: true });
+    await focusByKeyboard(page, button);
+    drawn[name] = await button.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { style: style.outlineStyle, radius: style.borderTopLeftRadius };
+    });
+  }
+  expect(drawn).toEqual({
+    [SHORT_NAME]: { style: "solid", radius: "0px" },
+    "33% of the window": { style: "solid", radius: "8px" },
+  });
+});
+
 test("the tooltip has its role and description link on hover and on keyboard focus", async ({
   page,
 }) => {

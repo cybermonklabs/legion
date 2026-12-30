@@ -583,6 +583,56 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
   }
 });
 
+function textOutsideTheBar(page: Page): Promise<string[]> {
+  return page.locator("[data-selection-bar]").evaluate((bar) => {
+    const box = bar.getBoundingClientRect();
+    const left = Math.max(box.left, 0);
+    const right = Math.min(box.right, window.innerWidth);
+    const walker = document.createTreeWalker(bar, NodeFilter.SHOW_TEXT);
+    const outside: string[] = [];
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const line of range.getClientRects()) {
+        if (line.left >= left && line.right <= right) continue;
+        outside.push(
+          `${node.textContent}: ${line.left.toFixed(1)}-${line.right.toFixed(1)} in ${left.toFixed(1)}-${right.toFixed(1)}`
+        );
+      }
+    }
+    return outside;
+  });
+}
+
+for (const pointer of ["mouse", "touch"] as const) {
+  // SLOW(>=2s): a seed and a page.
+  test(`a narrow window with a default font of 32 px holds each word and key of the bar over words selected by ${pointer}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice", {
+      hasTouch: pointer === "touch",
+      viewport: { height: 900, width: 280 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.addInitScript(() => {
+        document.addEventListener("DOMContentLoaded", () => {
+          document.documentElement.style.fontSize = "32px";
+        });
+      });
+      const hand = await openSurface(page, "reading pane", seeded, "phone");
+      if (pointer === "touch") await hand.question.tap();
+      await selectWords(hand.question, WORDS);
+      await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+      expect(await textOutsideTheBar(page)).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 const REFERENCED_TITLE = "Mirror cutover";
 
 // SLOW(>=2s): a seed, a page and a definition.
