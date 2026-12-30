@@ -327,12 +327,15 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		ID: frame.id, Author: core.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
 		Deliveries: []model.MessageDelivery{},
 	}
-	encoded, err := json.Marshal(model.DeliveryFrame{
+	encoded, err := json.Marshal(struct {
+		Event    model.Event `json:"event"`
+		Delivery any         `json:"delivery"`
+	}{
 		Event: model.Event{
 			Type: "message.created", Actor: core.ReviewerActor,
 			Payload: core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
 		},
-		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
+		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
