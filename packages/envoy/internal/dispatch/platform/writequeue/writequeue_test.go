@@ -352,6 +352,17 @@ func TestSendRefusesAStepThatOnlyCommitRuns(t *testing.T) {
 	}
 }
 
+func TestAConditionThatDoesNotHoldFailsTheSend(t *testing.T) {
+	t.Parallel()
+	database := openProbe(t)
+	_, writes := begin(t, database, Hooks{})
+	unmet := errors.New("the event was not queued")
+	writes.Require(func() error { return unmet })
+	if err := writes.Send(context.Background()); !errors.Is(err, unmet) {
+		t.Fatalf("send while a condition does not hold: %v, want its error", err)
+	}
+}
+
 func TestAWriteAfterTheQueueWentRunsAtOnce(t *testing.T) {
 	t.Parallel()
 	database := openProbe(t)

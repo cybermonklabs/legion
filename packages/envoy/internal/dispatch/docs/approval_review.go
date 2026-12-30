@@ -13,9 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // An approval ask's fixed options: the labels a human's answer is matched against, and the ones
@@ -191,7 +190,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		}
 		return nil
 	})
-	if err := broker.QueueAppend(b, documentAskEvent(
+	if err := broker.QueueAppend(b, documentOwnerEvent(
 		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
 		model.ArtifactReviewEventPayload{
 			ArtifactID:     artifact.ID,
@@ -367,14 +366,12 @@ func changesRequestedSince(ctx context.Context, q store.Queryer, review model.Ar
 	return requested, nil
 }
 
-func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, string, error) {
+func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {
 	artifact := model.Artifact{ID: artifactID}
-	var spec *string
-	if err := q.QueryRow(ctx, `select a.name, a.issue_key, `+refs.IssueSpec(`a.issue_key`)+` from artifacts a where a.id = $1`, artifactID).
-		Scan(&artifact.Name, &artifact.IssueKey, &spec); err != nil {
-		return model.Artifact{}, "", fmt.Errorf("read the document for its review: %w", err)
+	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {
+		return model.Artifact{}, fmt.Errorf("read the document for its review: %w", err)
 	}
-	return artifact, stringOf(spec), nil
+	return artifact, nil
 }
 
 func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
