@@ -49,6 +49,10 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('capability-control'), 0)`); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if caller, err = caller.WithViewer(ctx, tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
