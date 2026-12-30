@@ -320,7 +320,8 @@ func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return ctx.Err()
 	}
 	defer guard.letGo()
-	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+	_, err := handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+	return err
 }
 
 func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
@@ -879,15 +880,11 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
-	frame, err := roleframe.Read(msg.Data)
-	if err != nil || frame.Role == "" {
-		return roleFrameResult{}
-	}
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, frame roleframe.Frame, reserve func() bool) roleFrameResult {
 	role := frame.Role
+	if role == "" || m.cfg.edge != nil {
+		return roleFrameResult{}
+	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	giveBack := func(why string, err error) roleFrameResult {
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)

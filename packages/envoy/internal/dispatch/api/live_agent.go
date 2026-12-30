@@ -8,11 +8,11 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,14 +22,14 @@ const (
 	agentEventFrame     = "frame"
 )
 
-func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
+func (s *server) startAgentView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, _ *core.EventsLiveResume) (core.LiveSubscription, *core.LiveError) {
 	if !stream.Holds(model.ScopePerson) {
-		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
+		refusal := core.LiveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
 			model.ScopePerson+" scope, which watching an agent's conversation requires")
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := core.LiveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -38,29 +38,29 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 	}
 	sessionID, problem := agentStreamSessionID(raw)
 	if problem != "" {
-		refusal := liveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
+		refusal := core.LiveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
 		return nil, &refusal
 	}
-	if s.deps.AgentStream == nil {
-		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
+	if s.Deps.AgentStream == nil {
+		refusal := core.LiveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
 	ctx, _, err := s.socketViewContext(ctx, stream)
 	if err != nil {
-		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
+		refusal := core.LiveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
 		return nil, &refusal
 	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 
-func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
+func (s *server) startAgentSubscription(ctx context.Context, stream core.LiveStreamer, sub string, sessionID string) core.LiveSubscription {
 	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
-	running.agentExit = &s.natsExit
+	running.agentExit = &s.NatsExit
 	return running
 }
 
-func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
-	source := s.deps.AgentStream
+func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStreamer, sub, sessionID string) {
+	source := s.Deps.AgentStream
 	queue := newAgentStreamQueue()
 	lost := source.Disconnected()
 	dropped := make(chan struct{})
@@ -91,12 +91,12 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			slog.Warn("dispatch: skipped agent frames that are not JSON", "skipped", skipped)
 		}
 	}()
-	clk := s.clock()
+	clk := s.Clock()
 	var wire agentFrameWire
 	send := func(event string, data []byte) bool {
 		frame := liveAgentFrame(sub, event, data)
 		if event == agentEventFrame {
-			frame.Data, frame.timing = wire.prepare(data)
+			frame.Data, frame.Timing = wire.prepare(data)
 		} else if !json.Valid(data) {
 			frame.Data = nil
 		}
@@ -226,19 +226,19 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}
 }
 
-func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+func (s *server) endAgentAfterFailure(ctx context.Context, stream core.LiveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-	s.log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
+	s.Log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
+	if s.Clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))
 }
 
-func liveAgentFrame(sub, event string, data []byte) LiveAgentFrame {
-	return LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
+func liveAgentFrame(sub, event string, data []byte) core.LiveAgentFrame {
+	return core.LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
 }
 
 type agentFrameWire struct {
@@ -246,14 +246,7 @@ type agentFrameWire struct {
 	decoder jsontext.Decoder
 }
 
-type agentFrameTiming struct {
-	publishedAt int64
-	closing     int
-}
-
-const maxEpochMillis = 1<<53 - 1
-
-func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
+func (w *agentFrameWire) prepare(data []byte) ([]byte, core.AgentFrameTiming) {
 	w.reader = *bytes.NewBuffer(data)
 	d := &w.decoder
 	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
@@ -263,12 +256,12 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 	}()
 	if d.PeekKind() != '{' {
 		if json.Valid(data) {
-			return data, agentFrameTiming{}
+			return data, core.AgentFrameTiming{}
 		}
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	if _, err := d.ReadToken(); err != nil {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	opening := int(d.InputOffset())
 	var output, hasPublishedAt bool
@@ -279,13 +272,13 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		start := int(d.InputOffset())
 		key, err := d.ReadToken()
 		if err != nil {
-			return nil, agentFrameTiming{}
+			return nil, core.AgentFrameTiming{}
 		}
 		name := key.String()
 		if name == "kind" && d.PeekKind() == '"' {
 			kind, err := d.ReadToken()
 			if err != nil {
-				return nil, agentFrameTiming{}
+				return nil, core.AgentFrameTiming{}
 			}
 			switch kind.String() {
 			case "message", "tool-result":
@@ -297,14 +290,14 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 		value, err := d.ReadValue()
 		if err != nil {
-			return nil, agentFrameTiming{}
+			return nil, core.AgentFrameTiming{}
 		}
 		switch name {
 		case "kind":
 			output = false
 		case "publishedAt":
 			if !hasPublishedAt && len(value) <= 16 {
-				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= maxEpochMillis {
+				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= core.MaxEpochMillis {
 					publishedAt = at
 				}
 			} else {
@@ -321,20 +314,20 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 	}
 	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	closing := int(d.InputOffset()) - 1
 	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
-		return nil, agentFrameTiming{}
+		return nil, core.AgentFrameTiming{}
 	}
 	if !output {
 		publishedAt = -1
 	}
 	if len(relayFields) == 0 {
 		if publishedAt < 0 {
-			return data, agentFrameTiming{}
+			return data, core.AgentFrameTiming{}
 		}
-		return data, agentFrameTiming{publishedAt: publishedAt, closing: closing}
+		return data, core.AgentFrameTiming{PublishedAt: publishedAt, Closing: closing}
 	}
 	clean := make([]byte, 0, len(data))
 	copied := 0
@@ -346,22 +339,9 @@ func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 		}
 	}
 	clean = append(clean, data[copied:closing]...)
-	timing := agentFrameTiming{}
+	timing := core.AgentFrameTiming{}
 	if publishedAt >= 0 {
-		timing = agentFrameTiming{publishedAt: publishedAt, closing: len(clean)}
+		timing = core.AgentFrameTiming{PublishedAt: publishedAt, Closing: len(clean)}
 	}
 	return append(clean, data[closing:]...), timing
-}
-
-func (t agentFrameTiming) relay(data []byte, at time.Time) ([]byte, int64, bool) {
-	relayedAt := at.UnixMilli()
-	if relayedAt < 0 || relayedAt > maxEpochMillis {
-		return data, 0, false
-	}
-	const member = `,"relayedAt":`
-	stamped := make([]byte, 0, len(data)+len(member)+16)
-	stamped = append(stamped, data[:t.closing]...)
-	stamped = append(stamped, member...)
-	stamped = strconv.AppendInt(stamped, relayedAt, 10)
-	return append(stamped, data[t.closing:]...), relayedAt - t.publishedAt, relayedAt >= t.publishedAt
 }
