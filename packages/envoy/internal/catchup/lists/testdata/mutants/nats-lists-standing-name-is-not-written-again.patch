@@ -1,0 +1,14 @@
+# nats-lists-standing-name-is-not-written-again: a list goes back without a write where its names stand already, so a look from before can still take one out.
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatGoesBackWritesItsNamesAlsoWhereTheyStand
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -189,7 +189,7 @@
+ 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
+ 		forms.PutUnfinished(record, names)
+ 		return nil
+-	}, len(names) != 0); err != nil {
++	}, false); err != nil {
+ 		return err
+ 	}
+ 	r.owes = nil

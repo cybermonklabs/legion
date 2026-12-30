@@ -209,18 +209,16 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
-		for _, name := range c.request.Replaces {
-			if !slices.Contains(record.Unfinished, name) {
-				record.Unfinished = append(record.Unfinished, name)
-			}
-		}
+		forms.PutUnfinished(record, c.request.Replaces)
 		return nil
 	}
 	if gap := c.owedGap(at, came, decision); gap != nil {
 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
 	}
+	if len(c.request.Replaces) != 0 {
+		return c.settings.Keeper.NoteAnew(ctx, c.store, at, edit)
+	}
 	next := at.Record
-	next.Unfinished = slices.Clone(at.Record.Unfinished)
 	if err := edit(&next); err != nil {
 		return at, err
 	}

@@ -12,7 +12,7 @@ type inheritance struct {
 	newest     map[string]uint64
 	gaps       bool
 	givenAgain bool
-	unfinished []string
+	look       map[string]bool
 }
 
 func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.State) (inheritance, error) {
@@ -21,8 +21,11 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 	if err != nil {
 		return out, err
 	}
+	if out.look, err = looked(read); err != nil {
+		return out, err
+	}
 	for _, each := range read {
-		if each.finished() {
+		if out.look[each.Session] {
 			continue
 		}
 		numbers, err := forms.Numbers(each.Session, each.At.Record)
@@ -33,6 +36,5 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 		out.gaps = out.gaps || len(numbers.Gaps) != 0
 		out.givenAgain = out.givenAgain || numbers.GivenAgain != nil
 	}
-	out.unfinished = finished(at.Record.Unfinished, read)
 	return out, nil
 }

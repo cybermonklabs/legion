@@ -144,7 +144,7 @@ func (k *Keeper) Cut(ctx context.Context, store *stores.Store, at State, first, 
 			return State{}, k.failed(r.Session, "the session's record was not changed", err)
 		}
 	}
-	if err := k.record(ctx, c, r, next); err != nil {
+	if err := k.record(ctx, c, r, next, false); err != nil {
 		return State{}, err
 	}
 	r.Gap = gap

@@ -81,8 +81,9 @@ func fullSession() Session {
 	value.GivenAgain = raw(`{"mailbox_id":%q,"next":%d,"to":%d,"since":%d,"given_at":%d}`, mailbox, last, last, last, last)
 	value.LastGivenAgain = raw(`{"request_id":"%032x","result":{"status":"marked","given_at":%d,"from":%d,"to":%d,"ends_open":false}}`, 1, last, last, last)
 	value.Unfinished = make([]string, 1_000)
+	value.Leaving = &Leaving{Since: int64(last), At: make([]int, 1_000)}
 	for i := range value.Unfinished {
-		value.Unfinished[i] = name(i)
+		value.Unfinished[i], value.Leaving.At[i] = name(i), i
 	}
 	value.StatedRecordsID = store
 	value.OthersPlace, value.OthersPassedUnseen = copyAt, copyAt
@@ -162,6 +163,59 @@ func TestLegalNotedLossesKeepTheirNumbers(t *testing.T) {
 	}
 }
 
+func sessionLeaving(leaving string) []byte {
+	return []byte(`{"v":1,"mailbox_id":"m","log_id":"l","records_id":"r","fanout_id":"f","place":{"seq":0,"log_seq":0},"unfinished":["ses_a","ses_b","ses_c"],"leaving":` + leaving + `}`)
+}
+
+func TestAMalformedLeavingGroupIsRefused(t *testing.T) {
+	for name, leaving := range map[string]string{
+		"a first look at no time":          `{"since":0,"at":[0]}`,
+		"a first look before all time":     `{"since":-5,"at":[0]}`,
+		"a group without its first look":   `{"at":[0]}`,
+		"a place below zero":               `{"since":5,"at":[-1,0]}`,
+		"a place behind the last name":     `{"since":5,"at":[0,3]}`,
+		"places that fall":                 `{"since":5,"at":[1,0]}`,
+		"a place that stands there twice":  `{"since":5,"at":[1,1]}`,
+		"places that fall behind good one": `{"since":5,"at":[0,2,1]}`,
+		"a fraction":                       `{"since":5,"at":[0.5]}`,
+		"a text for a place":               `{"since":5,"at":["0"]}`,
+		"a list for the group":             `[0,2]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeSession(sessionLeaving(leaving))
+			require.Error(t, err)
+		})
+	}
+
+	value, err := DecodeSession(sessionLeaving(`{"since":5,"at":[0,2]}`))
+	require.NoError(t, err)
+	value.Unfinished = value.Unfinished[:2]
+	_, err = EncodeSession(value)
+	require.Error(t, err, "a name has gone and the group still names its place")
+}
+
+func TestALeavingGroupKeepsItsPlacesAndUnknownFields(t *testing.T) {
+	value, err := DecodeSession(sessionLeaving(`{"since":1798525300004,"at":[0,2],"future": { "x": 1 }}`))
+	require.NoError(t, err)
+	require.Equal(t, int64(1_798_525_300_004), value.Leaving.Since)
+	require.Equal(t, []int{0, 2}, value.Leaving.At)
+	value.Leaving.At = []int{2}
+	body, err := EncodeSession(value)
+	require.NoError(t, err)
+	fields, err := jsonobject.Decode(body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"since":1798525300004,"at":[2],"future":{"x":1}}`, string(fields["leaving"]))
+
+	again, err := DecodeSession(body)
+	require.NoError(t, err)
+	again.Leaving = nil
+	body, err = EncodeSession(again)
+	require.NoError(t, err)
+	fields, err = jsonobject.Decode(body)
+	require.NoError(t, err)
+	require.NotContains(t, fields, "leaving")
+}
+
 func TestAPlaceTakesTheLogOfItsNumber(t *testing.T) {
 	body := []byte(`{"v":1,"mailbox_id":"m","log_id":"log-now","records_id":"r","fanout_id":"f","place":{"seq":7,"log_seq":900,"log_id":"log-gone","future":{"x":1}}}`)
 	value, err := DecodeSession(body)
@@ -201,6 +255,7 @@ func TestASessionWithEveryListFullFitsItsRecord(t *testing.T) {
 	require.Equal(t, value.NotedLost, again.NotedLost)
 	require.Equal(t, value.Late, again.Late)
 	require.Equal(t, value.Unfinished, again.Unfinished)
+	require.Equal(t, value.Leaving.At, again.Leaving.At)
 	rewritten, err := EncodeSession(again)
 	require.NoError(t, err)
 	require.Equal(t, body, rewritten)

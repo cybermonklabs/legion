@@ -38,7 +38,7 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 	if r.Copy.Writing != nil {
 		return State{}, &TryAgain{Why: "the list is being written"}
 	}
-	if err := k.tell(ctx, c, r, nil, nil); err != nil {
+	if err := k.tell(ctx, c, r, nil, nil, false); err != nil {
 		return State{}, err
 	}
 	r.Base = next.Base
@@ -199,9 +199,9 @@ func (k *Keeper) noteLoss(ctx context.Context, c *call, r *reading) error {
 		}
 	}
 	if err := k.tell(ctx, c, r, gap, func(record *stores.Session) error {
-		reopen(record, names)
+		forms.PutUnfinished(record, names)
 		return nil
-	}); err != nil {
+	}, len(names) != 0); err != nil {
 		return err
 	}
 	if back != nil {

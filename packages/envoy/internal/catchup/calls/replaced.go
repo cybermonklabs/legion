@@ -160,20 +160,32 @@ func (r replaced) arrival() mailrules.MailboxFinishFacts {
 
 func (r replaced) newest() uint64 { return chains.Index(r.At.Row, r.At.Mailboxes).Newest }
 
-func (r replaced) finished() bool {
+func (r replaced) finished() (bool, error) {
 	if !r.Here {
-		return true
+		return true, nil
 	}
 	numbers, err := forms.Numbers(r.Session, r.At.Record)
 	if err != nil || !r.Passed {
-		return false
+		return false, err
 	}
 	facts := r.arrival()
 	facts.Place, facts.Newest = max(numbers.Place.Seq, numbers.OthersPlace.Seq), r.newest()
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0
 	facts.ReplayOpen, facts.MustAskOpen = numbers.GivenAgain != nil, len(numbers.MustAsk) != 0
-	return mailrules.MailboxFinished(facts)
+	return mailrules.MailboxFinished(facts), nil
+}
+
+func looked(read []replaced) (map[string]bool, error) {
+	look := make(map[string]bool, len(read))
+	for _, each := range read {
+		finished, err := each.finished()
+		if err != nil {
+			return nil, err
+		}
+		look[each.Session] = finished
+	}
+	return look, nil
 }
 
 type takenEntry struct {
