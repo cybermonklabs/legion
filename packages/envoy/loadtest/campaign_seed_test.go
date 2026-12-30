@@ -12,7 +12,7 @@ import (
 func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
-	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot")
+	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot", "-public-projects")
 	start = withCampaignArgs(t, start, "-up-args", "--github-fake", "sample", "--github-fake-image", "example.invalid/github-fake"+testDigest,
 		"--github-fake-graphql-costs", testGraphQLCosts(t))
 	start = withCampaignArgs(t, start, "-replay-args", "--merges-per-day", "1450")
