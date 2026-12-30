@@ -76,9 +76,10 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		}
 		return s.restoreAdmitted(log, journals, next)
 	}
-	row, err := s.holdStore().Restore(r.Context(), natshold.Row{
+	asked := natshold.Row{
 		Gen: uint64(body.Gen), Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig,
-	}, natshold.RestoreJudge{Trust: s.restoreTrusted, Admit: admit})
+	}
+	row, err := s.holdStore().Restore(r.Context(), asked, natshold.RestoreJudge{Trust: s.restoreTrusted, Admit: admit})
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
@@ -100,6 +101,7 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrRowExists):
+		logHoldChange(asked, conflict.Current, "restored", true)
 		s.writeHoldConflict(w, http.StatusConflict, "row_exists", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
@@ -109,6 +111,7 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		writeInternal(w, "restore the hold row", err)
 		return
 	}
+	logHoldChange(asked, &row, "restored", true)
 	if err := s.acceptWritten(row); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
 		return

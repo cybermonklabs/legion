@@ -1,0 +1,14 @@
+# nats-hold-line-not-for-a-restore: a stop's row that the operator puts back leaves no line in the log.
+# package: ./internal/cipher/api/
+# must fail: TestTheLogHasALineForEachStoredChangeOfTheHold
+# must fail: TestAChangeOfTheHoldThatIsNotCommittedLeavesNoLine/a_restore
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -111,7 +111,6 @@
+ 		writeInternal(w, "restore the hold row", err)
+ 		return
+ 	}
+-	logHoldChange(asked, &row, "restored", true)
+ 	if err := s.acceptWritten(row); err != nil {
+ 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
+ 		return

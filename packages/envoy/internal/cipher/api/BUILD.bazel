@@ -150,6 +150,7 @@ go_test(
         "minted_installations_test.go",
         "nats_ends_test.go",
         "nats_ends_times_test.go",
+        "nats_hold_act_log_test.go",
         "nats_hold_reader_clock_test.go",
         "nats_hold_reader_limit_test.go",
         "nats_hold_reader_store_test.go",
