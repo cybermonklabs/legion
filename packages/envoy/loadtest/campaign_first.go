@@ -310,7 +310,11 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 			return err
 		}
 	}
-	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version})
+	spread, err := readReplaySpread(c.st.Config.Schedule, c.st.Config.ScheduleStart)
+	if err != nil {
+		return err
+	}
+	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version, spread: spread})
 	if err != nil {
 		return err
 	}
