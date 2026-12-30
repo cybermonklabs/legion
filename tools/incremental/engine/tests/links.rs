@@ -105,7 +105,9 @@ impl What {
     }
 }
 
-/// One run. Gives what became of each unit, or what was read too early.
+/// One run, as a host runs it. Where a run with a load ends as one that read the path too early, and the engine still counts
+/// the path as it was when the load began, only the engine's own late look at its clocks in the run made it so
+/// ([`before_a_load`]): the host runs again, once. Where the path changed after that, the error stands.
 fn run_once(
     scratch: &Scratch,
     who: Who,
@@ -113,8 +115,33 @@ fn run_once(
     reads: &str,
     makes: &str,
 ) -> Result<BTreeMap<String, End>, String> {
-    before_a_load();
-    let since = (Instant::now(), SystemTime::now());
+    let as_it_was = |(then, at): (Instant, SystemTime)| {
+        let engine = scratch.engine_of_host();
+        engine.share_looks();
+        engine.as_read(then, at, vec![what.question(reads)]).unwrap()[0].1.is_some()
+    };
+    let load = || {
+        before_a_load();
+        (Instant::now(), SystemTime::now())
+    };
+    let since = load();
+    match run_from(scratch, who, what, reads, makes, since) {
+        Err(why) if who == Who::Load && why.ends_with(&format!(" made {reads} anew")) && as_it_was(since) => {
+            run_from(scratch, who, what, reads, makes, load())
+        }
+        ends => ends,
+    }
+}
+
+/// One run, with a load that begins at this moment. Gives what became of each unit, or what was read too early.
+fn run_from(
+    scratch: &Scratch,
+    who: Who,
+    what: What,
+    reads: &str,
+    makes: &str,
+    since: (Instant, SystemTime),
+) -> Result<BTreeMap<String, End>, String> {
     let loaded = what.see(scratch, reads);
     let answer = |_: Option<&str>, asked: &Question| match asked {
         Question::Asks(name) if name == "u" && who == Who::Load => value(json!({"asks": [{"own": ["loaded", ""]}]})),
