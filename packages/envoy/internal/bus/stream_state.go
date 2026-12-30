@@ -26,6 +26,8 @@ func (s sessionStreamState) streamID() (string, error) {
 
 const sessionStreamReadWait = 5 * time.Second
 
+// A hub that does not answer is asked for four stream reads a second for all sessions together,
+// which share them.
 const sessionStreamReadOverlap = 250 * time.Millisecond
 
 type streamRead struct {

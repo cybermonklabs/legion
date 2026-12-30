@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// The listener judges the change that its watcher reports and not the entry that stands when the
+// report comes, so an entry that went and is back already counts as gone. Where the listener writes
+// the entry again before its watcher has reported another listener's delete, its copy can go from
+// the old entry to the new one with no departure, and then only the end of the trust has the
+// consumer read again.
 func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	if d.consumers == nil {
 		return
@@ -39,6 +44,20 @@ func (m *sessionDelivery) bindingHeld() bool {
 
 const trustEndedReadWait = time.Second
 
+// The listener makes the reads that a full registration needs only while the request has 2 seconds
+// left, 1 for the reads and 1 for the writes after them, so a heartbeat that waited long for the
+// session's lock still renews the session's entry. With less time left it logs a WARN line, the
+// heartbeat takes the unchanged path, and the next heartbeat tries again, so where every heartbeat
+// has less than 2 seconds left the trust does not end.
+//
+// A hub that answers these reads but refuses, or does not finish in time, a write that the
+// registration needs refuses the heartbeat. Then each later heartbeat takes the full path until one
+// succeeds, and a session whose heartbeats are refused meanwhile can lapse, where the entry write
+// of the unchanged path alone would have kept it live.
+//
+// The entry's write keeps the rest of the request's 3.5 seconds (sendRequestBudget), and a hub that
+// does not answer is asked for at most one read of the interest row and one of the consumer for
+// each session in a heartbeat's 90 seconds.
 func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, sessionID string) bool {
 	m := d.consumers
 	wait := sendRequestBound(trustEndedReadWait)
@@ -76,6 +95,9 @@ func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, ses
 	return true
 }
 
+// The unchanged path itself needs the session's entry and its known-session record, so a hub that
+// is silent on either refuses the heartbeat on both paths, and the listener reads neither in
+// hubAnswers.
 func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
@@ -199,6 +221,8 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 	return uncaptured
 }
 
+// Where only the repair of a change that came during the registration fails, the heartbeat can
+// still be answered `200`, and the listener does not keep that registration.
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
 	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return

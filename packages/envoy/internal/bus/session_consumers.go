@@ -36,6 +36,14 @@ const (
 	// SessionConsumerCallTimeout is how long one call on a session consumer waits for the server's
 	// answer. The server weighs every two filters of a consumer at each write of it, whichever
 	// setting the write changes, so a write of the longest filter list takes seconds.
+	// nats-server takes about 3.1 seconds for the longest list that the tests hold, 4,806 filters.
+	//
+	// With a wait of 2 seconds, each restart of such a session that has a message awaiting an
+	// acknowledgement would fail on its second update, and the session would receive nothing. The
+	// same still happens while nats-server takes longer than about 5 seconds for one update: each
+	// restart fails, and the relay tries again until an update is answered in its time. The
+	// session's messages wait in the stream meanwhile, unacknowledged, so this holds them back and
+	// loses none that the stream still keeps.
 	SessionConsumerCallTimeout = 5 * time.Second
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
@@ -114,6 +122,12 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 	return name, nil
 }
 
+// nats-server can still make a filter update that got no answer, so the listener remembers that
+// update's list for the consumer, and until it forgets the list the next registration, filter write
+// or restart that keeps the consumer sends its own update, even where the consumer already shows
+// its plan. nats-server starts on the updates of all connections in the order it received them, but
+// it checks several at a time and makes each one when its check ends, so it can make a short list
+// before a longer one that it received first.
 type SessionConsumers struct {
 	client                     *Client
 	ackWait                    time.Duration
@@ -458,6 +472,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // past the stream's end, where the server answers an update that the consumer is gone, and where a
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
+//
+// It sets the consumer's AckWait to requeueAckWait, waits requeueWait, and sets AckWait back. The
+// short AckWait can stay on the consumer in three ways: the listener crashes between the two
+// updates, the second update fails or gets no answer in its time, or nats-server makes an
+// unanswered first update after it answered the second.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }

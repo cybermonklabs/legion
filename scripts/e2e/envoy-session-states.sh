@@ -1409,6 +1409,20 @@ check_unchanged_heartbeats() {
   return "$status"
 }
 
+# A listener trusts a kept registration for 10 to 15 minutes from the session's last full
+# registration, so that trust ends inside the window for both sessions. Each session must take a
+# full registration in the window, and can take a second one, since its trust can already be some
+# minutes old when the window starts. Listener A's counter `envoy_listener_registrations_total` has
+# no session label, so the check tells a session's full registration by the write of its known
+# record, which a full registration makes once the trust has ended. The known record's writes count
+# until the watcher stops, a moment after the end read, since the counter rises before a full
+# registration writes that record.
+#
+# An unchanged registration is one compare-and-swap of the session's entry, so each session must
+# also have at least 145 entry writes after the writes that may be something else are taken off.
+# Those are the two sessions' total less the rise of `{path="unchanged"}`, plus two, and never fewer
+# than 0: the two are the other session's heartbeats that the rise can hold and the watcher not see
+# inside the window, one at each read.
 unchanged_heartbeats_window() {
   local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
@@ -1615,6 +1629,9 @@ record_name() {
   esac
 }
 
+# A watcher of the session's key in the buckets `envoy_sessions`, `envoy_interests` and
+# `envoy_known_sessions`, started before the window's first read, sees each write that a bucket
+# stored, and none that it refused.
 watch_entry_writes() {
   local out=$1 prefix="\$KV." key bucket subjects=()
   shift

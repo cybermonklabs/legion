@@ -542,6 +542,9 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 
 const giveUpSetting = "BROKER_TEST_GIVE_UP="
 
+// The broker ends some reads of a token request 2 s before the request's own deadline
+// (exchangeReadReserve), so with a deadline at the test's give-up a request for a session's mail
+// path in the last 2 s before it would be answered `try_again`, although the database answers.
 func giveUpLine(t *testing.T) string {
 	end, bounded := testwait.GiveUpAt(t)
 	return giveUpSetting + clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded).String()

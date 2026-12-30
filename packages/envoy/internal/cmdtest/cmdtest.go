@@ -184,6 +184,14 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
 }
 
+// A caller that starts a process for each test can build the commands once and name them in
+// ENVOY_TEST_SHARED_BINARIES, a list of {name, dir, target, flags, env, unread, path} with absolute
+// paths. The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in dir, with PWD set
+// to dir and with the PATH that its tests will have: go test puts $GOROOT/bin first, and only the
+// go of the first directory counts as the same. Nothing compares such a program with its sources,
+// or with the files that the environment points to, such as the toolchain and the file of
+// `go env -w`. So the caller builds it anew before each run, and changes none of those while the
+// tests run.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	if path, configured, err := prebuiltCommand(c); configured {

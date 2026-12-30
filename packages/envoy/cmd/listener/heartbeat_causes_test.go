@@ -436,6 +436,11 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 	}
 }
 
+// A create that got no answer, that was still in flight when the registration answered, or that
+// ended with a consumer another listener had published does not count, and costs the session one
+// more full registration. In the fixed naming mode nats-server answers a create that equals the
+// consumer it already has as if it had made it, so a consumer that another listener made a moment
+// before with the same settings counts as this listener's own.
 func TestARegistrationThatLostTheCreateToAnotherListenerIsNotKept(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
