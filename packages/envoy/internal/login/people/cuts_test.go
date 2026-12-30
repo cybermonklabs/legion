@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
+const nightlyJob = "example-org/example-repo/nightly.yaml@refs/heads/main"
+
 func lossBody(t *testing.T, state accesswire.ProjectState, limited, held []string) []byte {
 	t.Helper()
 	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
-		{Key: "P", State: state, Named: []string{"kept@example.com", "named-job"}},
+		{Key: "P", State: state, Named: []string{"example-fleet", nightlyJob, "kept@example.com"}},
 		{Key: "Q", State: accesswire.Public},
 	}, Limited: limited, OnHold: held})
 	if err != nil {
@@ -42,15 +44,7 @@ func authorityReader(a applying, reads *int) people.AuthorityReader {
 		}
 		var out people.Authorities
 		for _, row := range held {
-			person, service := row.List.Identity, ""
-			if len(person) >= 7 && person[:7] == "person:" {
-				person = person[7:]
-			} else {
-				service, person = person[8:], ""
-			}
-			out.Held = append(out.Held, people.Authority{Session: row.Session, ID: row.ID, Subject: rights.Subject{
-				Person: person, Service: service, Scope: row.List.Access, Granted: row.List.Projects,
-			}})
+			out.Held = append(out.Held, people.Authority{Session: row.Session, ID: row.ID, Subject: row.List.Subject()})
 		}
 		out.Legacy = []people.Path{{Session: "old-path", ID: "known-legacy"}}
 		return out, nil
@@ -81,7 +75,9 @@ func TestLossResolutionUsesAdmittedAuthority(t *testing.T) {
 		{"q-only", "person:lost@example.com", []string{"Q"}, rights.MemberFull},
 		{"kept", "person:kept@example.com", []string{"P"}, rights.MemberFull},
 		{"job", "service:unnamed-job", []string{"P"}, rights.MemberUnknown},
-		{"named-job", "service:named-job", []string{"P"}, rights.MemberUnknown},
+		{"named-job", "service:" + nightlyJob, []string{"P"}, rights.MemberUnknown},
+		{"named-machine", "service:example-fleet", []string{"P"}, rights.MemberUnknown},
+		{"machine-under-a-name", "service:example-fleet", []string{"Q"}, rights.MemberUnknown},
 		{"old-path", "person:lost@example.com", []string{"P"}, rights.MemberFull},
 		{"limited", "person:limited@example.com", []string{"Q"}, rights.MemberFull},
 		{"limited-unknown", "person:limited@example.com", []string{"Q"}, rights.MemberUnknown},
@@ -100,6 +96,7 @@ func TestLossResolutionUsesAdmittedAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	open = slices.DeleteFunc(open, func(row ends.Row) bool { return !slices.Contains(loss.Cuts, row.Number) })
+	open = append(open, ends.Row{Number: -1, Kind: "credential", Record: "P"}, ends.Row{Number: -2, Kind: "dispatch-later", Record: "P"})
 	reads := 0
 	resolved, err := a.store.Resolve(t.Context(), open, &people.Access{Keys: a.keys}, authorityReader(a, &reads), cutLabel, isPersonCutLabel)
 	if err != nil {
@@ -112,45 +109,48 @@ func TestLossResolutionUsesAdmittedAuthority(t *testing.T) {
 	for _, row := range resolved.Rows {
 		byKind[row.Row.Kind] = row
 	}
+	for _, unknown := range []string{"credential", "dispatch-later"} {
+		if row, resolved := byKind[unknown]; resolved {
+			t.Errorf("unknown-kind: a row of the kind %s is resolved, and cuts a connection without labels: %t", unknown, row.Holds("session/lost", nil))
+		}
+	}
+	list := func(id string) string { return cutLabel("list", id) }
+	hold := func(person string) string { return cutLabel("hold", person+"@example.com") }
 	for _, row := range []struct {
-		name, kind, session, list, path string
-		want                            bool
+		name, kind, session string
+		labels              []string
+		want                bool
 	}{
-		{"P-lost", people.KindProject, "lost", lists["lost"], "", true},
-		{"Q-kept", people.KindProject, "q-only", lists["q-only"], "", false},
-		{"other-person-P-kept", people.KindProject, "kept", lists["kept"], "", false},
-		{"unnamed-job", people.KindProject, "job", lists["job"], "", true},
-		{"named-job", people.KindProject, "named-job", lists["named-job"], "", false},
-		{"positive-old-path", people.KindProject, "old-path", lists["old-path"], "known-legacy", false},
-		{"unknown-path", people.KindProject, "old-path", lists["old-path"], "unknown-path", true},
-		{"missing-list", people.KindProject, "missing", "", "", true},
-		{"superseded-list", people.KindProject, "q-only", "older-list", "", true},
-		{"unknown-list", people.KindProject, "lost", "unresolved", "", true},
-		{"member-loss", people.KindMember, "limited", lists["limited"], "", true},
-		{"unknown-member-open-loss", people.KindMember, "limited-unknown", lists["limited-unknown"], "", true},
-		{"limited-authority-kept", people.KindMember, "already-limited", lists["already-limited"], "", false},
-		{"other-member-kept", people.KindMember, "kept", lists["kept"], "", false},
-		{"represented-machine-hold", people.KindHold, "machine", lists["machine"], "", true},
+		{"P-lost", people.KindProject, "lost", []string{list(lists["lost"])}, true},
+		{"Q-kept", people.KindProject, "q-only", []string{list(lists["q-only"])}, false},
+		{"other-person-P-kept", people.KindProject, "kept", []string{list(lists["kept"])}, false},
+		{"unnamed-job", people.KindProject, "job", []string{list(lists["job"])}, true},
+		{"named-job", people.KindProject, "named-job", []string{list(lists["named-job"])}, false},
+		{"machines-own-service-that-P-names", people.KindProject, "named-machine", []string{list(lists["named-machine"])}, true},
+		{"positive-old-path", people.KindProject, "old-path", []string{list(lists["old-path"]), cutLabel("path", "known-legacy")}, false},
+		{"unknown-path", people.KindProject, "old-path", []string{list(lists["old-path"]), cutLabel("path", "unknown-path")}, true},
+		{"old-program-on-native", people.KindProject, "old-program", []string{list(people.NoList), cutLabel("path", "native-path"), cutLabel("person", "lost@example.com")}, false},
+		{"native-without-a-word-of-its-list", people.KindProject, "old-program", []string{cutLabel("path", "native-path"), cutLabel("person", "lost@example.com")}, true},
+		{"missing-list", people.KindProject, "missing", nil, true},
+		{"superseded-list", people.KindProject, "q-only", []string{list("older-list")}, true},
+		{"unknown-list", people.KindProject, "lost", []string{list("unresolved")}, true},
+		{"unknown-list-under-the-name-of-P", people.KindProject, "lost", []string{list("unresolved"), hold("kept")}, true},
+		{"member-loss", people.KindMember, "limited", []string{list(lists["limited"])}, true},
+		{"unknown-member-open-loss", people.KindMember, "limited-unknown", []string{list(lists["limited-unknown"])}, true},
+		{"limited-authority-kept", people.KindMember, "already-limited", []string{list(lists["already-limited"]), cutLabel("member", "limited"), cutLabel("person", "limited@example.com")}, false},
+		{"other-member-kept", people.KindMember, "kept", []string{list(lists["kept"])}, false},
+		{"machine-under-the-name-of-a-limited-person", people.KindMember, "machine-under-a-name", []string{list(lists["machine-under-a-name"]), hold("limited")}, false},
+		{"represented-machine-hold", people.KindHold, "machine", []string{list(lists["machine"])}, true},
+		{"machine-under-the-name-of-a-held-person", people.KindHold, "machine-under-a-name", []string{list(lists["machine-under-a-name"]), hold("held")}, true},
+		{"machine-under-the-name-of-another-person", people.KindHold, "machine-under-a-name", []string{list(lists["machine-under-a-name"]), hold("kept")}, false},
+		{"machine-from-before-the-label", people.KindHold, "machine-under-a-name", []string{list(lists["machine-under-a-name"])}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			labels := []string{}
-			if row.list != "" {
-				labels = append(labels, cutLabel("list", row.list))
-			}
-			if row.path != "" {
-				labels = append(labels, cutLabel("path", row.path))
-			}
-			if row.session == "already-limited" {
-				labels = append(labels, cutLabel("member", "limited"), cutLabel("person", "limited@example.com"))
-			}
-			if row.session == "machine" {
-				labels = append(labels, cutLabel("person", "held@example.com"))
-			}
 			resolved, ok := byKind[row.kind]
 			if !ok || resolved.Holds == nil {
 				t.Fatalf("%s: no semantic matcher for %s", row.name, row.kind)
 			}
-			if got := resolved.Holds("session/"+row.session, labels); got != row.want {
+			if got := resolved.Holds("session/"+row.session, row.labels); got != row.want {
 				t.Fatalf("%s: matched %t, want %t", row.name, got, row.want)
 			}
 		})
