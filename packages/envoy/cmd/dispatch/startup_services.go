@@ -63,7 +63,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := events.NewBroker()
+	broker := newBroker(boot)
 	broker.Count(startup.met)
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
@@ -126,11 +126,6 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	testModels, err := newTestModels(boot.Writing, pacer)
-	if err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
@@ -165,7 +160,6 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
@@ -173,6 +167,10 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		startup.exitBoot()
+	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -246,8 +244,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -296,9 +293,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
-	built.TestHooksEnabled = boot.TestHooksEnabled
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -319,4 +314,15 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+}
+
+// newBroker is the broker that the server and migrate append through. The commands that a person
+// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
+// event with no mark.
+func newBroker(boot bootConfig) *events.Broker {
+	broker := events.NewBroker()
+	if boot.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
+	return broker
 }

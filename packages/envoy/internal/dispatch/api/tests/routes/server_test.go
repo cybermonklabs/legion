@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -46,6 +47,26 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 	}
 }
 
+func TestNoListenerMeansNoDirectory(t *testing.T) {
+	t.Parallel()
+	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
+		Identity:    identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
+		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
+	}))
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	if deps.Envoy != nil {
+		t.Fatalf("without an EnvoyURL the API holds the directory %#v, want none", deps.Envoy)
+	}
+	mux := http.NewServeMux()
+	testserver.RegisterJoined(t, mux, deps)
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+		t.Fatalf("the agents list without a listener: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+}
+
 func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -60,7 +81,9 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public table names: %v", err)
 	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	tables = slices.DeleteFunc(tables, func(table string) bool {
+		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up"
+	})
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
 		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
