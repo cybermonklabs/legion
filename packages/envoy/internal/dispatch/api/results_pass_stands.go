@@ -185,8 +185,9 @@ func ciUnread(check displaymodel.CheckBlock, compared comparison) bool {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		ci, read := compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)]
-		subject := subjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
+		key := ciHeadKeyOf(head.repo, head.basis.Commit)
+		ci, read := compared.ci[key]
+		subject := subjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci, compared.ciFallbackRepos[key]...)
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:
@@ -225,7 +226,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	return stands
 }
 
-func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo string, allowFallback bool, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
+func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo string, allowFallback bool, conflicted map[string]bool, ci *model.CheckCI, fallbackRepos ...string) model.PassStandsSubject {
 	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
 	if ci != nil && ci.Result == "" {
 		switch ci.State {
@@ -239,9 +240,9 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 		}
 	}
 	atCommit := func(result *displaymodel.CheckResult) bool {
-		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit))
+		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit, fallbackRepos...))
 	}
-	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit)) {
+	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit, fallbackRepos...)) {
 		var pass, fail *displaymodel.CheckResult
 		for index := range check.Results {
 			result := &check.Results[index]

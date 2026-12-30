@@ -167,7 +167,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 func fetchCompletingPullRequest(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, owner, repo, key string, number int) (FetchedPullRequest, error) {
 	var head storedHead
 	if err := pool.QueryRow(ctx, `
-		select pull_request_head_repository('', s.head_repo, s.read_via), coalesce(s.head_repo_id, 0),
+		select pull_request_head_repository('', s.head_repo, s.read_via), `+storedHeadIdentityID("s")+`,
 			coalesce(s.head_repository_refused_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -383,6 +385,108 @@ func TestAParentScopedFallbackRecordedAsTheParentsBeforeTheRollKeepsItsKeyAndSta
 				t.Errorf("a new pass once the parent's run superseded the result: status=%d body=%s, want 409 CHECK_PROVED_BY_CI for the counted run",
 					response.Code, response.Body.String())
 			}
+		})
+	}
+}
+
+func newSharedParentAbsenceRig(t *testing.T, listener bool) *parentAbsenceRig {
+	t.Helper()
+	r := newParentAbsenceRig(t, listener)
+	writeHead(t, r.database, matrixParent, 71, eachHeadH1, "open", "")
+	r.exec(t, `update pull_request_heads set head_ref = 'fix', head_repo = $1, head_repo_id = 4243
+		where repo = $2 and number = 71`, matrixThird, matrixParent)
+	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.issue, "https://github.com/"+matrixParent+"/pull/71")
+	if r.records != nil {
+		r.records.set(siblingListenerRecord(matrixParent))
+	}
+	return r
+}
+
+func wantSharedParentAbsence(t *testing.T, r *parentAbsenceRig, id string) {
+	t.Helper()
+	wantResults := []string{id}
+	stands := checkOf(t, readResults(t, r.route, r.issue), "pa").PassStands
+	if stands.Answer != model.PassStandsYes || len(stands.Subjects) != 2 {
+		t.Errorf("unnamed results answer %q with %d subjects, want yes at both parent pull requests: %+v",
+			stands.Answer, len(stands.Subjects), stands.Subjects)
+	}
+
+	r.owe(t, r.issue)
+	events := eventsOfCheck(settleOwed(t, r.checkStatesRig), "pa", eachHeadH1)
+	for _, pull := range []struct {
+		fork   string
+		number int
+	}{{matrixFork, 70}, {matrixThird, 71}} {
+		if !slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+			basis := subject.Basis
+			return basis.Repo == matrixParent && basis.Commit == eachHeadH1 &&
+				basis.PullRequest != nil && *basis.PullRequest == pull.number &&
+				subject.Answer == model.PassStandsYes && slices.Equal(subject.Results, wantResults)
+		}) {
+			t.Errorf("unnamed results at %s#%d: want yes on result %s, got subjects %+v",
+				matrixParent, pull.number, id, stands.Subjects)
+		}
+		row, held := publishedRow(t, r.database, r.issue, pull.fork, eachHeadH1, "pa")
+		if !held || row.state != model.PassStandsYes {
+			t.Errorf("settled state at %s@%s is %+v (held %t), want yes", pull.fork, eachHeadH1, row, held)
+		}
+		at := eventsAt(events, pull.fork, eachHeadH1)
+		if len(at) != 1 {
+			t.Errorf("settler published %d events at %s@%s for pa, want one yes on result %s",
+				len(at), pull.fork, eachHeadH1, id)
+		} else if event := at[0]; event.state() != model.PassStandsYes || !slices.Equal(event.Payload.Results, wantResults) ||
+			!slices.Equal(event.Payload.PullRequests, []int{pull.number}) {
+			t.Errorf("settler published %s, want yes on result %s at %s#%d", event.Raw, id, matrixParent, pull.number)
+		}
+	}
+
+	named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa").PassStands
+	if named.Answer != model.PassStandsYes || named.Commit != eachHeadH1 || !slices.Equal(named.Results, wantResults) {
+		t.Errorf("results naming commit %s answer %q at %s on results %v, want yes at that commit on result %s",
+			eachHeadH1, named.Answer, named.Commit, named.Results, id)
+	}
+
+	var sha, repo, role, verdict string
+	var absent bool
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select commit_sha, coalesce(commit_repo, ''), role, verdict, ci_absent
+		from check_results where id = $1::uuid and issue_key = $2 and check_block_id = 'pa'`, id, r.issue).
+		Scan(&sha, &repo, &role, &verdict, &absent); err != nil {
+		t.Fatalf("read the stored result %s for pa on %s: %v", id, r.issue, err)
+	}
+	if sha != eachHeadH1 || repo != matrixParent || role != "tester" || verdict != "pass" || !absent {
+		t.Errorf("result %s stored %s %s at %s@%s with ci_absent=%t, want tester pass at %s@%s with ci_absent=true",
+			id, role, verdict, repo, sha, absent, matrixParent, eachHeadH1)
+	}
+}
+
+func TestParentScopedFallbackStoredUnderTheParentStandsAtBothForksSharedCommit(t *testing.T) {
+	t.Parallel()
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSharedParentAbsenceRig(t, mode.listener)
+			id := storedParentAbsence(t, r.checkStatesRig, "pa", eachHeadH1, matrixParent)
+			wantSharedParentAbsence(t, r, id)
+		})
+	}
+}
+
+func TestParentScopedFallbackAtTwoForksSharedCommitIsRecordedUnderTheParent(t *testing.T) {
+	t.Parallel()
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSharedParentAbsenceRig(t, mode.listener)
+
+			response := r.recordFallback(t)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("record the parent-scoped tester pass at the two forks' shared commit: status=%d body=%s, want 201",
+					response.Code, response.Body.String())
+			}
+			id := decodeBody[recordedResult](t, response).Result.ID
+			wantSharedParentAbsence(t, r, id)
 		})
 	}
 }

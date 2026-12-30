@@ -800,6 +800,200 @@ func TestARenamedThenDeletedForkKeepsTheIssue(t *testing.T) {
 	}
 }
 
+func TestAnEditedPullRequestKeepsVerifiedCreditAfterItsForkIsDeleted(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
+	checkCredit := func(step string, p writerPull, want string) {
+		t.Helper()
+		var title string
+		var issue *string
+		if err := r.pool.QueryRow(r.ctx, `select title, issue_key from pull_request_heads where repo = $1 and number = $2`,
+			p.repo, p.number).Scan(&title, &issue); err != nil {
+			t.Fatalf("%s: read %s: %v", step, p.key(), err)
+		}
+		if title != p.title || creditedTo(issue) != want {
+			t.Fatalf("%s: %s has title %q and issue credit %q, want title %q and credit %q",
+				step, p.key(), title, creditedTo(issue), p.title, want)
+		}
+	}
+	writeEvent := func(p writerPull, action, updatedAt string) {
+		t.Helper()
+		repositoryID := testRepositoryID(p.repo)
+		pull := p.json()
+		pull["updated_at"] = updatedAt
+		payload := envelopePayload(t, map[string]any{
+			"action":       action,
+			"repository":   repositoryJSON(p.repo, repositoryID),
+			"pull_request": pull,
+		})
+		if payload["pull_repository_id"] != strconv.FormatInt(repositoryID, 10) ||
+			payload["pull_request_id"] != strconv.FormatInt(testPullRequestID(p.repo, p.number), 10) {
+			t.Fatalf("%s event for %s omitted or changed the parent and pull request IDs: %v", action, p.key(), payload)
+		}
+		headID, hasHeadID := payload["head_repo_id"]
+		_, hasHeadName := payload["head_repo"]
+		deleted, hasDeleted := payload["head_repo_deleted"]
+		if p.deleted {
+			if deleted != "true" || hasHeadID || hasHeadName {
+				t.Fatalf("%s event for %s with head.repo null: %v; want the deletion marker without a head name or ID", action, p.key(), payload)
+			}
+		} else if hasDeleted || payload["head_repo"] != p.headRepo || headID != strconv.FormatInt(p.headID, 10) {
+			t.Fatalf("%s event for %s with a live fork: %v; want the fork name and ID", action, p.key(), payload)
+		}
+		if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, p.number); err != nil {
+			t.Fatalf("write the %s event for %s: %v", action, p.key(), err)
+		}
+	}
+
+	unverified := writerPull{repo: parentRepo, number: 1601, deleted: true, headRef: "legion/" + r.issue, title: "First seen after deletion"}
+	writeEvent(unverified, "edited", writerLaterAt)
+	checkCredit("edited event for a fork with no verified history", unverified, "")
+
+	verified := writerPull{repo: parentRepo, number: 1602, headRepo: forkRepo, headID: writerForkID,
+		headRef: "legion/" + r.issue, title: "Before the fork was deleted"}
+	writeEvent(verified, "opened", writerStoredAt)
+	checkCredit("opened event with a live fork", verified, r.issue)
+
+	verified.deleted, verified.title = true, "After the fork was deleted"
+	r.serve(verified)
+	if err := r.refresh(verified); err != nil {
+		t.Fatalf("refresh the deleted fork's pull request: %v", err)
+	}
+	checkCredit("refresh with a deleted fork", verified, r.issue)
+	stored, err := storedHeadOf(r.ctx, r.pool, verified.repo, verified.number)
+	if err != nil || stored.name != forkRepo || stored.id != writerForkID || stored.refusedID != 0 {
+		t.Fatalf("after refresh %s has fork name %q, verified ID %d, refused ID %d, error %v; want %q, %d, 0",
+			verified.key(), stored.name, stored.id, stored.refusedID, err, forkRepo, writerForkID)
+	}
+
+	verified.title = "Edited after the fork was deleted"
+	writeEvent(verified, "edited", writerLaterAt)
+	checkCredit("edited event with a deleted verified fork", verified, r.issue)
+}
+
+func TestADeletedForkRefreshKeepsCreditWithOnlyAHeldRepositoryID(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, false)
+	p := writerPull{repo: parentRepo, number: 1605, deleted: true, headRef: "legion/" + r.issue, title: "Before the fork was deleted"}
+	r.seed(p, writerSeed{readVia: forkRepo, pullRepoID: testRepositoryID(parentRepo), issue: r.issue})
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set held_repository_id = $3, pull_request_id = $4
+		where repo = $1 and number = $2`, p.repo, p.number, writerForkID, testPullRequestID(p.repo, p.number)); err != nil {
+		t.Fatalf("seed the held-only fork ID of %s: %v", p.key(), err)
+	}
+	p.title = "After the fork was deleted"
+	r.serve(p)
+	if err := r.refresh(p); err != nil {
+		t.Fatalf("refresh %s through its fork: %v", p.key(), err)
+	}
+	var title string
+	var issue *string
+	var heldID int64
+	if err := r.pool.QueryRow(r.ctx, `
+		select title, issue_key, coalesce(held_repository_id, 0)
+		from pull_request_heads where repo = $1 and number = $2`, p.repo, p.number).Scan(&title, &issue, &heldID); err != nil {
+		t.Fatalf("read the refreshed head of %s: %v", p.key(), err)
+	}
+	if title != p.title {
+		t.Fatalf("refresh of %s stored title %q, want %q", p.key(), title, p.title)
+	}
+	if creditedTo(issue) != r.issue || heldID != writerForkID {
+		t.Errorf("refresh of deleted fork %s left issue credit %q and held repository ID %d, want %q and %d",
+			p.key(), creditedTo(issue), heldID, r.issue, writerForkID)
+	}
+}
+
+func TestADeletedForkEditKeepsAHeldOnlyHeadWaitingForItsProjectRepositoryID(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
+	seedProjectRepositoryID(t, r.ctx, r.pool, "OMP", writerRenamed, 0)
+	parentID := testRepositoryID(parentRepo)
+
+	edited := writerPull{repo: parentRepo, number: 1606, deleted: true, headRef: "legion/" + r.issue, title: "Waiting for the project ID"}
+	control := edited
+	control.number = 1607
+	seedWaiting := func(p writerPull, headID int64) {
+		t.Helper()
+		r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: headID, pullRepoID: parentID})
+		if _, err := r.pool.Exec(r.ctx, `
+			update pull_request_heads set held_repository_id = $3, pull_request_id = $4, attribution_rule = $5
+			where repo = $1 and number = $2`, p.repo, p.number, writerForkID,
+			testPullRequestID(p.repo, p.number), attributionRuleUncredited); err != nil {
+			t.Fatalf("seed %s waiting for its project repository ID: %v", p.key(), err)
+		}
+	}
+	seedWaiting(edited, 0)
+	seedWaiting(control, writerForkID)
+	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
+		t.Fatalf("before the edit, heads due with no project repository ID = %+v, %v; want none", due, err)
+	}
+
+	edited.title = "Edited while waiting for the project ID"
+	r.serve(edited)
+	r.serve(control)
+	payload := envelopePayload(t, map[string]any{
+		"action":       "edited",
+		"repository":   repositoryJSON(parentRepo, parentID),
+		"pull_request": edited.json(),
+	})
+	_, hasHeadID := payload["head_repo_id"]
+	_, hasHeadName := payload["head_repo"]
+	if payload["head_repo_deleted"] != "true" || hasHeadID || hasHeadName ||
+		payload["pull_repository_id"] != strconv.FormatInt(parentID, 10) ||
+		payload["pull_request_id"] != strconv.FormatInt(testPullRequestID(edited.repo, edited.number), 10) {
+		t.Fatalf("unexpected normalized edited event for a deleted fork: %v", payload)
+	}
+	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
+	if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, edited.number); err != nil {
+		t.Fatalf("write the deleted fork's edited event: %v", err)
+	}
+	var title string
+	var issue *string
+	var heldID int64
+	var rule int
+	if err := r.pool.QueryRow(r.ctx, `
+		select title, issue_key, coalesce(held_repository_id, 0), attribution_rule
+		from pull_request_heads where repo = $1 and number = $2`, edited.repo, edited.number).Scan(&title, &issue, &heldID, &rule); err != nil {
+		t.Fatalf("read the edited head of %s: %v", edited.key(), err)
+	}
+	if title != edited.title {
+		t.Fatalf("edited event for %s stored title %q, want %q", edited.key(), title, edited.title)
+	}
+	if issue != nil || heldID != writerForkID || rule != attributionRuleUncredited {
+		t.Errorf("edited event for %s left issue credit %q, held repository ID %d and rule %d; want no credit, ID %d and rule -1",
+			edited.key(), creditedTo(issue), heldID, rule, writerForkID)
+	}
+	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
+		t.Errorf("after the edit, heads due with no project repository ID = %+v, %v; want none", due, err)
+	}
+
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, writerForkID)
+	due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch)
+	if err != nil {
+		t.Fatalf("list heads after recording the project repository ID: %v", err)
+	}
+	offered := map[int]bool{}
+	for _, head := range due {
+		if head.Repo == parentRepo {
+			offered[head.Number] = true
+		}
+	}
+	if len(due) != 2 || !offered[edited.number] || !offered[control.number] {
+		t.Errorf("after recording the project repository ID, heads due = %v; want %s and unedited %s",
+			offered, edited.key(), control.key())
+	}
+	if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcilePullRequestHeads(r.ctx, time.Now()); err != nil {
+		t.Fatalf("reconcile the heads after recording the project repository ID: %v", err)
+	}
+	for _, p := range []writerPull{edited, control} {
+		if row := r.row(p.repo, p.number); !row.found || row.issue != r.issue {
+			t.Errorf("after the scheduled refresh, %s has issue credit %q, want %q", p.key(), row.issue, r.issue)
+		}
+	}
+}
+
 // TestARepositorysOwnPullRequestWaitsForTheMovedIssuesRepositoryID holds rows A28 and A29.
 // A pull request keeps its issue until the project's recorded repository ID confirms the move.
 func TestARepositorysOwnPullRequestWaitsForTheMovedIssuesRepositoryID(t *testing.T) {
@@ -1178,6 +1372,43 @@ func TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository(t *testing.T) 
 			t.Errorf("S2: the move of #502 gives the reason %q, want one that names the held fork %s", event.Payload.Reason, forkRepo)
 		}
 	}
+}
+
+func TestTheStoredPassKeepsVerifiedForkCreditWithAnUnknownProjectRepositoryID(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
+	p := r.serve(writerPull{number: 1603, headRepo: forkRepo, headID: writerForkID,
+		headRef: "legion/" + r.issue, title: "Fix the popup", state: "closed"})
+	seed := writerSeed{headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: testRepositoryID(parentRepo), issue: r.issue}
+	r.storedPassRow(p, &p.headRepo, seed, &r.issue)
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", p.repo, p.number), func(w http.ResponseWriter, _ *http.Request) {
+		payload := p.json()
+		payload["merged"], payload["merged_at"], payload["merge_commit_sha"] = true, writerReadAt, p.sha()
+		mustEncode(t, w, payload)
+	})
+	if err := r.refresh(p); err != nil {
+		t.Fatalf("refresh S1 while the project repository ID is unknown: %v", err)
+	}
+	r.storedCredits("S1 after refresh with an unknown project repository ID", p, r.issue, r.issue)
+
+	r.storedPass()
+	r.storedCredits("S1 after the stored pass with an unknown project repository ID", p, r.issue, r.issue)
+
+	control := p
+	control.number = 1604
+	r.storedPassRow(control, &control.headRepo, seed, &r.issue)
+	r.storedCredits("S1 control before recording a different project repository ID", control, r.issue, r.issue)
+
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, writerOtherID)
+	if err := r.refresh(p); err != nil {
+		t.Fatalf("refresh S1 after recording a different project repository ID: %v", err)
+	}
+	r.storedCredits("S1 after refresh with a different project repository ID", p, "", "")
+
+	r.storedPass()
+	r.storedCredits("S1 after the stored pass with a different project repository ID", p, "", "")
+	r.storedCredits("S1 control after the stored pass alone with a different project repository ID", control, "", "")
 }
 
 // TestTheStoredPassMovesNothingForAnUnknownHeadRepository is row S5: a delivery row naming another

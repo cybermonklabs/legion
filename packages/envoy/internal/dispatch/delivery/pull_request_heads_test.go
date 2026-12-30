@@ -368,7 +368,7 @@ func TestAnOvertakenCommitReadThroughMarksTheRowUnread(t *testing.T) {
 		t.Fatalf("read through the fork: got %+v, %v, want one parent head", pulls, err)
 	}
 	head := pulls.Heads[0]
-	if head.Repo != pull.repo || head.identity == nil || head.identity.judge != nil || head.attributionCheck != nil || head.AttributionComplete {
+	if head.Repo != pull.repo || head.identity == nil || head.attributionCheck != nil || head.AttributionComplete {
 		t.Fatalf("read-through of %s: complete %t, identity %v, attribution check %v; want incomplete with identity and no attribution check",
 			pull.key(), head.AttributionComplete, head.identity, head.attributionCheck)
 	}
@@ -1599,15 +1599,15 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
 				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
-			if _, _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
+			if _, err := upsertHeadRow(ctx, pool, head, false); err != nil {
 				t.Fatal(err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
-			applied, _, _, err := upsertHeadRow(ctx, pool, head)
-			if err != nil || !applied {
-				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
+			row, err := upsertHeadRow(ctx, pool, head, false)
+			if err != nil || !row.applied {
+				t.Fatalf("write the incomplete merge = %v, %v, want applied", row.applied, err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, tc.wantRepository, tc.wantPull)
 		})

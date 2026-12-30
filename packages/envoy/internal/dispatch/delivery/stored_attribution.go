@@ -118,11 +118,12 @@ type storedJudgement struct {
 	outdated       bool
 }
 
-// keepsIssue answers whether a pull request with its head in its own repository keeps its
-// issue while a repository id is unknown. The batch reads that with the verdict, so a later
-// recording of the id cannot give an older verdict the standing of one that knew both ids.
 func (j storedJudgement) keepsIssue() bool {
-	return j.identified && j.out.answer == identitySame && !j.out.fork && j.unidentified
+	heldID := j.heldID
+	if j.out.fork && heldID != j.out.writeID {
+		heldID = 0
+	}
+	return j.unidentified && canKeepUnidentifiedCredit(j.identified && j.out.answer == identitySame, j.out.fork, heldID)
 }
 
 type followedHead struct {
@@ -290,7 +291,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
 			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+`,
-				coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
+				coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), `+storedHeadIdentityID("h")+`,
 				coalesce(h.head_repository_refused_id, 0)
 			from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
@@ -597,7 +598,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := tx.QueryRow(ctx, `
 		select h.repo, s.issue_key, r.issue_key,
 			coalesce(s.reopen_event_at > $3::timestamptz, false), s.attribution_source, s.event_at,
-			pull_request_head_repository('', s.head_repo, s.read_via), coalesce(s.head_repo_id, 0),
+			pull_request_head_repository('', s.head_repo, s.read_via), `+storedHeadIdentityID("s")+`,
 			coalesce(`+heldRepositoryIDSQL("s", "$4::text")+`, 0), coalesce(s.head_repository_refused_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`

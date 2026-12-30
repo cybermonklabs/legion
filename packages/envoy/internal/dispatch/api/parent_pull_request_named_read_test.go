@@ -77,6 +77,59 @@ func TestAParentScopedFallbackStandsAtTheResultsRoutesReadAtTheHeadAsAtItsUnname
 	}
 }
 
+// The results route must use the writer's and settler's choice of fork listener key.
+// Keeping the newest learned pull request's number reads the missing #71 record.
+func TestResultsReadUsesTheForkListenerRecordChosenByTheWriterAndSettler(t *testing.T) {
+	t.Parallel()
+	const check = "unit"
+	verification := checkStatesBlock(check, ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit job runs.")
+	r := newParentAbsenceRigOf(t, true, verification, false, false)
+	writeHead(t, r.database, matrixParent, 71, eachHeadH1, "open", "")
+	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.issue, "https://github.com/"+matrixParent+"/pull/71")
+	r.exec(t, `update pull_request_heads
+		set head_ref = 'fix', head_repo = $1, head_repo_id = 4242, read_via = $1,
+			checked_at = now() - (71 - number) * interval '1 second',
+			event_at = now() - (71 - number) * interval '1 second'
+		where repo = $2 and number in (70, 71)`, matrixFork, matrixParent)
+
+	response := r.recordFallbackOf(t, check)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("write the tester's pass with the job absent at %s#70: status=%d body=%s, want 201",
+			matrixFork, response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	var repo *string
+	var absent bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select commit_repo, ci_absent from check_results where id = $1::uuid`, id).
+		Scan(&repo, &absent); err != nil {
+		t.Fatalf("read the stored result %s: %v", id, err)
+	}
+	if repo == nil || *repo != matrixFork || !absent {
+		t.Fatalf("result %s is stored with commit_repo %v and ci_absent %t, want %q and true", id, repo, absent, matrixFork)
+	}
+
+	r.settle(t)
+	if row, held := publishedRow(t, r.database, r.issue, matrixFork, eachHeadH1, check); !held ||
+		row.state != "yes" || !slices.Equal(row.roles, []string{"tester"}) {
+		t.Errorf("the settler publishes %+v at %s (held %t), want yes from the tester", row, eachHeadH1, held)
+	}
+
+	unnamed := checkOf(t, readResults(t, r.route, r.issue), check)
+	counts := slices.ContainsFunc(unnamed.PassStands.Subjects, func(subject model.PassStandsSubject) bool {
+		return slices.Contains(subject.Results, id)
+	})
+	if unnamed.PassStands.Answer != model.PassStandsYes || !counts {
+		t.Errorf("GET results without at answers %+v with CI %+v, want yes on result %s from %s#70",
+			unnamed.PassStands, unnamed.CI, id, matrixFork)
+	}
+	named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), check)
+	if named.PassStands.Answer != model.PassStandsYes || !slices.Contains(named.PassStands.Results, id) {
+		t.Errorf("GET results?at=%s answers %+v with CI %+v, want yes on result %s from %s#70",
+			eachHeadH1, named.PassStands, named.CI, id, matrixFork)
+	}
+}
+
 // TestAParentScopedCIResultStandsAtTheResultsRoutesReadAtTheHeadAsAtItsUnnamedRead: the parent's
 // record holds a success of pa's job at the head of the installed parent's pull request the issue
 // links, and the fork's holds a success too. The CI result Dispatch derives from the parent's
@@ -330,4 +383,128 @@ func TestResultsReadAtCommitCountsAFormerSiblingInTheParentListenerRecord(t *tes
 		check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:912" {
 		t.Errorf("pa stands %+v with CI %+v, want no on former #71's failed run 912", check.PassStands, check.CI)
 	}
+}
+
+// Filtering by branches before choosing the writer's CI record makes it read the missing
+// fork record. The named results read uses the installed parent's record, which proves absence.
+func TestCIAbsenceWriterUsesTheSameParentRecordAsTheNamedResultsRead(t *testing.T) {
+	t.Parallel()
+	const check = "build"
+	const attributes = ciCheckOrdinary + ` ci_check="` + checkStatesJob + `" branches="fix"`
+	records := &parentAbsenceRecords{}
+	records.set(parentAbsenceState(matrixParent))
+
+	rig := newCheckStatesRig(t, checkStatesBlock(check, attributes, "CI builds the fix branch."))
+	route, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database, stagedCI: true, ciRecords: records})
+	r := &parentMatrixRig{checkStatesRig: rig, route: route}
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[1])
+	writeHead(t, r.database, matrixFork, 80, eachHeadH1, "open", r.issue)
+	r.exec(t, `update pull_request_heads set head_ref = 'fix' where repo = $1 and number = 80`, matrixFork)
+
+	stored := storedParentAbsence(t, rig, check, eachHeadH1, matrixFork)
+	named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), check)
+	if named.PassStands.Answer != model.PassStandsYes || !slices.Contains(named.PassStands.Results, stored) {
+		t.Fatalf("GET results?at=%s answers %+v with CI %+v, want yes on stored pass %s from %s#70",
+			eachHeadH1, named.PassStands, named.CI, stored, matrixParent)
+	}
+
+	response := recordResult(t, r.route, r.issue, resultBody(check, "pass", eachHeadH1, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("POST results at %s: status=%d body=%s, want 201 using %s#70 as the named read does",
+			eachHeadH1, response.Code, response.Body.String(), matrixParent)
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	var absent bool
+	if err := r.database.Pool.QueryRow(t.Context(),
+		`select ci_absent from check_results where id = $1::uuid and commit_repo = $2`, id, matrixFork).
+		Scan(&absent); err != nil || !absent {
+		t.Fatalf("new result %s was not stored as CI-absent under %s: ci_absent=%t err=%v", id, matrixFork, absent, err)
+	}
+	if named := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), check); named.PassStands.Answer != model.PassStandsYes ||
+		!slices.Contains(named.PassStands.Results, id) {
+		t.Errorf("GET results?at=%s after POST answers %+v with CI %+v, want yes on newly written pass %s",
+			eachHeadH1, named.PassStands, named.CI, id)
+	}
+}
+
+// A counted failure in a second fork listener record can veto a fallback even when the
+// preferred pull request's record proves the job absent.
+func TestAForkListenerSiblingFailureVetoesCIAbsence(t *testing.T) {
+	t.Parallel()
+	const check = "unit"
+	r := newForkListenerSiblingRig(t, check)
+	control := r.recordFallbackOf(t, check)
+	if control.Code != http.StatusCreated {
+		t.Fatalf("with the job absent at %s#70 and no record at #71: status=%d body=%s, want 201",
+			matrixFork, control.Code, control.Body.String())
+	}
+	id := decodeBody[recordedResult](t, control).Result.ID
+	r.records.set(siblingListenerRecord(matrixFork, parentAbsenceJob("failure")))
+	response := r.recordFallbackOf(t, check)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+		t.Errorf("with counted failure 912 at %s#71: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
+			matrixFork, response.Code, response.Body.String())
+	}
+	var count int
+	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from check_results
+		where issue_key = $1 and check_artifact_id = $2::uuid and check_block_id = $3 and commit_sha = $4`,
+		r.issue, r.verification, check, eachHeadH1).Scan(&count); err != nil || count != 1 {
+		t.Errorf("stored result count is %d (err=%v), want only the original pass %s", count, err, id)
+	}
+
+	for _, read := range []struct {
+		name    string
+		results issueResults
+	}{
+		{"without at", readResults(t, r.route, r.issue)},
+		{"with at", readResultsAt(t, r.route, r.issue, eachHeadH1)},
+	} {
+		got := checkOf(t, read.results, check)
+		if got.PassStands.Answer != model.PassStandsNo || got.CI == nil || got.CI.State != model.CIStateFail || got.CI.Result != "ci-run:912" {
+			t.Errorf("GET results %s answers %+v with CI %+v, want no on failed run 912", read.name, got.PassStands, got.CI)
+		}
+	}
+}
+
+func TestAPassingForkListenerSiblingLeavesTheCanonicalFallbackStanding(t *testing.T) {
+	t.Parallel()
+	const check = "unit"
+	r := newForkListenerSiblingRig(t, check)
+	response := r.recordFallbackOf(t, check)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("with no record at %s#71: status=%d body=%s, want 201", matrixFork, response.Code, response.Body.String())
+	}
+	id := decodeBody[recordedResult](t, response).Result.ID
+	for _, sibling := range []string{"missing", "passing"} {
+		if sibling == "passing" {
+			r.records.set(siblingListenerRecord(matrixFork, parentAbsenceJob("success")))
+		}
+		ordinary, named := parentNamedStands(t, r, check)
+		if named.Answer != model.PassStandsYes || !slices.Equal(named.Results, []string{id}) {
+			t.Errorf("with a %s #71 record, named answer %+v must stand on %s from #70", sibling, named, id)
+		}
+		if ordinary.Answer != model.PassStandsYes || len(ordinary.Subjects) != 2 {
+			t.Errorf("with a %s #71 record, ordinary answer %+v must have two passing subjects", sibling, ordinary)
+		}
+		for _, subject := range ordinary.Subjects {
+			if subject.Answer != model.PassStandsYes || !slices.Equal(subject.Results, []string{id}) {
+				t.Errorf("with a %s #71 record, ordinary subject %+v must stand on %s from #70", sibling, subject, id)
+			}
+		}
+	}
+}
+
+func newForkListenerSiblingRig(t *testing.T, check string) *parentAbsenceRig {
+	t.Helper()
+	verification := checkStatesBlock(check, ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit job runs.")
+	r := newParentAbsenceRigOf(t, true, verification, false, false)
+	writeHead(t, r.database, matrixParent, 71, eachHeadH1, "open", "")
+	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.issue, "https://github.com/"+matrixParent+"/pull/71")
+	r.exec(t, `update pull_request_heads
+		set head_ref = 'fix', head_repo = $1, head_repo_id = 4242, read_via = $1,
+			checked_at = now() - (71 - number) * interval '1 second',
+			event_at = now() - (71 - number) * interval '1 second'
+		where repo = $2 and number in (70, 71)`, matrixFork, matrixParent)
+	return r
 }

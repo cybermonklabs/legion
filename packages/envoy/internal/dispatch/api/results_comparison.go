@@ -63,6 +63,7 @@ type comparisonReader struct {
 	exactCommits      map[[3]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	ciFallbackRepos   map[string]map[ciHeadKey][]string
 	wholeReads        []delivery.CIWholeRead
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
@@ -104,6 +105,9 @@ type comparison struct {
 	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
+
+	ciFallbackRepos map[ciHeadKey][]string
+
 	// namedKey is, in the gate's read for a parent's pull request at its head (namedBasis), the CI
 	// key of that head; nil elsewhere.
 	namedKey *ciHeadKey
@@ -217,7 +221,7 @@ func (c *comparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 
 // derivedForScope is whether result, a result Dispatch derived from CI (ciResultIDPrefix) or a
 // CI-absent result Dispatch wrote after it verified the job's absence in the CI record the check
-// reads (resultCISubject), is at a head a basis compared names under both scope and the result's
+// reads (resultCIRecords), is at a head a basis compared names under both scope and the result's
 // repository (repo): a parent's pull request whose head is the fork's commit, whose CI record the
 // check's ci_repo chose (ciRecordHead). Under a ci_repo of the parent, only that CI, or the fallback
 // its absence allows, stands at the head; a recorded result does not, since the head is named by its
@@ -320,6 +324,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
+	compared.ciFallbackRepos = c.ciFallbackRepos[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
@@ -841,6 +846,9 @@ func (c *comparisonReader) commitStands(
 	if !valid {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
+	if basis := compared.ciFallbackBasis(result); basis != nil {
+		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+	}
 	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
 		if repo == "" {
@@ -926,6 +934,28 @@ func (c *comparisonReader) commitStands(
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
 	for _, subject := range c.subjects {
 		if read := c.ci[ciHeadKeyOf(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
+			basis := subject.basis
+			return &basis
+		}
+	}
+	return nil
+}
+
+func (c comparison) ciFallbackBasis(result displaymodel.CheckResult) *model.CheckBasis {
+	if !result.CIAbsent || len(c.ciFallbackRepos) == 0 {
+		return nil
+	}
+	if named, ok := c.namedCommit(); ok {
+		for key, repos := range c.ciFallbackRepos {
+			if key.commit == named.Commit && (c.namedKey == nil || key == *c.namedKey) && fallbackAt(&result, key.repo, key.commit, repos...) {
+				return &named
+			}
+		}
+		return nil
+	}
+	for _, subject := range c.subjects {
+		key := ciHeadKeyOf(subject.repo, subject.basis.Commit)
+		if repos, held := c.ciFallbackRepos[key]; held && fallbackAt(&result, key.repo, key.commit, repos...) {
 			basis := subject.basis
 			return &basis
 		}

@@ -219,16 +219,70 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	})
 }
 
+// CommitPullReadKey identifies the commit read a head write can invalidate.
+type CommitPullReadKey struct {
+	Repo string
+	SHA  string
+}
+
+const commitPullReadLockKey = `hashtextextended('dispatch.commit-pull-read:' || lower(repo) || ':' || lower(sha), 0)`
+
+const commitPullReadHeld = `exists (select from commit_pull_reads where sha = $2 and lower(repo) = lower($1))`
+
+// LockCommitPullReads reserves the rows head writes can invalidate. Reserve all
+// keys before taking an issue owner lock. Ordering the advisory keys also
+// keeps overlapping sets in order when two commits hash to the same key.
+func LockCommitPullReads(ctx context.Context, tx pgx.Tx, reads []CommitPullReadKey) error {
+	if len(reads) == 0 {
+		return nil
+	}
+	repos := make([]string, 0, len(reads))
+	shas := make([]string, 0, len(reads))
+	for _, read := range reads {
+		repos = append(repos, read.Repo)
+		shas = append(shas, read.SHA)
+	}
+	if err := store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct `+commitPullReadLockKey+` as key
+		      from unnest($1::text[], $2::text[]) as reads(repo, sha)
+		      order by key offset 0) locked`, repos, shas); err != nil {
+		return fmt.Errorf("reserve the commit pull reads: %w", err)
+	}
+	return nil
+}
+
+func endHeadCommitPullReads(ctx context.Context, tx pgx.Tx, repo, headRepo, sha string) error {
+	reads := []CommitPullReadKey{{Repo: repo, SHA: sha}}
+	if headRepo != "" && !strings.EqualFold(repo, headRepo) {
+		reads = append(reads, CommitPullReadKey{Repo: headRepo, SHA: sha})
+		if strings.ToLower(headRepo) < strings.ToLower(repo) {
+			reads[0], reads[1] = reads[1], reads[0]
+		}
+	}
+	if err := LockCommitPullReads(ctx, tx, reads); err != nil {
+		return err
+	}
+	for _, read := range reads {
+		if err := endCommitPullReads(ctx, tx, read.Repo, read.SHA); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
-	`, repoFull, sha).Scan(&held); err != nil {
+	if err := tx.QueryRow(ctx, `select `+commitPullReadHeld, repoFull, sha).Scan(&held); err != nil {
 		return fmt.Errorf("read the holds of %s at %s: %w", repoFull, sha, err)
 	}
 	if !held {
 		return nil
 	}
+	return deleteCommitPullRead(ctx, tx, repoFull, sha)
+}
+
+func deleteCommitPullRead(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	if _, err := tx.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha); err != nil {
 		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
 	}

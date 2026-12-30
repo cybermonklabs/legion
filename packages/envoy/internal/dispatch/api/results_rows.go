@@ -217,14 +217,16 @@ func (r *ciSupersessionReads) asked() []ciSupersessionAsk {
 	seen := make(map[ciSupersessionKey]bool)
 	for _, p := range r.proved {
 		for index, head := range p.heads {
-			if !hasCIAbsenceAt(p.check, head.CommitRepo(), head.HeadSHA) {
+			if !p.fallbackHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] {
 				continue
 			}
-			for _, repo := range ciAbsenceRepos(head.CommitRepo(), p.records[index].CommitRepo()) {
-				key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, repo, head.HeadSHA}
-				if !seen[key] {
-					seen[key] = true
-					asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
+			for _, record := range p.records[index] {
+				for _, repo := range ciAbsenceRepos(head.CommitRepo(), record.CommitRepo()) {
+					key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, repo, head.HeadSHA}
+					if !seen[key] {
+						seen[key] = true
+						asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
+					}
 				}
 			}
 		}

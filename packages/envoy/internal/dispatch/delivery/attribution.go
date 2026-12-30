@@ -541,7 +541,8 @@ func attributionBatchInputsQuery() string {
 			limit $1
 		) pr
 		left join lateral (
-			select h.repo, h.head_repo, h.read_via, h.head_repo_id, h.issue_key, h.head_repository_refused_id from pull_request_heads h
+			select h.repo, h.head_repo, h.read_via, ` + storedHeadIdentityID("h") + ` as head_repo_id,
+				h.issue_key, h.head_repository_refused_id from pull_request_heads h
 			where lower(h.repo) = lower(pr.repo) and h.number = pr.number
 			order by ` + spellingOrder("h.repo", "pr.repo") + ` limit 1
 		) h on true

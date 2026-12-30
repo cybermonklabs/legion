@@ -379,7 +379,7 @@ func TestEveryReaderAgreesAtAParentPullRequestsHeadInItsOtherShapes(t *testing.T
 		t.Parallel()
 		rig := newParentMatrixRig(t, checkStatesBlock("k3", ciCheck, "CI builds the server."))
 		seedTwo(t, rig, 90)
-		everyReader(t, rig, "k3", success, matrixFork)
+		everyReader(t, rig, "k3", failure, matrixFork)
 	})
 	t.Run("a former head of the lower number", func(t *testing.T) {
 		t.Parallel()

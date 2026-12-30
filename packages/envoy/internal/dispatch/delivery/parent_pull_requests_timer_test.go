@@ -781,6 +781,64 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	}
 }
 
+func TestAMoveOntoAnUncreditedParentRowRecordsTheLostAttribution(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 193
+	issue := seedHeadIssue(t, ctx, pool, number)
+	seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, 0)
+
+	readAt := time.Now().Add(-48 * time.Hour)
+	url, sha := parentURL(number), fmt.Sprintf("%040x", number)
+	storeForkKeyedRow(t, ctx, pool, number, url, "open", issue, readAt)
+	stampLegacyAttributionRule(t, ctx, pool, forkRepo, number)
+	if row := readHead(t, ctx, pool, forkRepo, number); creditedTo(row.IssueKey) != issue || row.attributionRule != 0 {
+		t.Fatalf("the fork row credits %q under rule %d, want %s under rule 0", creditedTo(row.IssueKey), row.attributionRule, issue)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(PullRequestHead{
+		Repo: parentRepo, Number: number, HeadSHA: sha, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		HeadRepo: forkRepo, HeadRepoID: testRepositoryID(forkRepo), HeldRepositoryID: testRepositoryID(forkRepo),
+		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
+		URL: url, EventAt: &readAt, CheckedAt: &readAt,
+	})); err != nil {
+		t.Fatalf("store the uncredited parent row of %s#%d: %v", parentRepo, number, err)
+	}
+	if before := attributionEvents(t, ctx, pool, issue); len(before) != 0 {
+		t.Fatalf("%s's timeline has %d attribution events before the move, want none", issue, len(before))
+	}
+
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
+		fmt.Sprintf("%s#%d", parentRepo, number): parentPullJSON(number, "the work", "legion/work", sha, "open"),
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if moved, _, err := reconcile.moveParentPullRequests(ctx); err != nil || moved != 1 {
+		t.Fatalf("the parent move answered %d, %v; want one move and no error", moved, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, number); held {
+		t.Fatalf("the credited row %s#%d still exists after the move", forkRepo, number)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, number); !held || row.issueKey != nil {
+		t.Fatalf("the surviving %s#%d row is present %t and credits %q, want it present and uncredited",
+			parentRepo, number, held, creditedTo(row.issueKey))
+	}
+
+	history := attributionEvents(t, ctx, pool, issue)
+	if len(history) != 1 {
+		t.Fatalf("%s's timeline has %d attribution events after the move, want one loss of credit for %s#%d",
+			issue, len(history), parentRepo, number)
+	}
+	loss := history[0].Payload
+	reason := "the head row stored as " + forkRepo + " was dropped for the one stored as " + parentRepo
+	if loss.Repo != parentRepo || loss.Number != number || loss.URL != url || creditedTo(loss.From) != issue ||
+		loss.To != nil || loss.Source != string(sourceNone) || loss.Reason != reason {
+		t.Fatalf("the attribution event on %s has payload %+v, want %s#%d at %s from %s to nobody, source none, because %q",
+			issue, loss, parentRepo, number, url, issue, reason)
+	}
+}
+
 func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

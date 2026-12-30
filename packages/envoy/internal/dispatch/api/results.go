@@ -64,9 +64,7 @@ type checkResolution struct {
 	pinnedDocumentVersion int
 	commitRepo            *string
 	ciAbsent              bool
-	// ciRecordRepo is, for a CI-absent result, the repository whose CI record the check reads at the
-	// head (resultCISubject): commitRepo's, or a parent's.
-	ciRecordRepo string
+	ciResultRepos         []string
 }
 
 type resolvedCheck struct {
@@ -1081,7 +1079,7 @@ func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool,
 
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck, sha string) error {
 	if check.ciAbsent {
-		return refuseSupersededCIResult(ctx, q, check, *check.commitRepo, check.ciRecordRepo, sha)
+		return refuseSupersededCIResult(ctx, q, check, check.ciResultRepos, sha)
 	}
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

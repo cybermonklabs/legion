@@ -767,15 +767,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	// A CI-absent result main stored under the repository whose CI record a check read at a subject,
-	// a parent's (preRollCIAbsenceRepo), stands there as one written now does.
-	for index, subject := range subjects {
-		for i := range checks {
-			if read, held := reads[index].cis[checks[i].BlockID]; held {
-				carryCIAbsence(&checks[i], preRollCIAbsenceRepo(subject.repo, read.record), subject.repo, subject.head)
-			}
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -821,7 +812,16 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
+	if read.fallback {
+		own.Results = slices.Clone(own.Results)
+		for i := range own.Results {
+			result := &own.Results[i]
+			if fallbackAt(result, subject.repo, subject.head, read.fallbackRepos...) {
+				result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &basis}
+			}
+		}
+	}
+	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci, read.fallbackRepos...)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -1093,7 +1093,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 // fallbackInScope is whether result, a CI-absent result whose repository is resultRepo, stands under
 // scope, a ci_repo that names another repository: where resultRepo is the commit repository of a
 // head, at the result's commit, of a pull request keyed under scope, a parent's, whose CI record the
-// check reads there and in which Dispatch verified the job's absence (resultCISubject). Placed at
+// check reads there and in which Dispatch verified the job's absence (resultCIRecords). Placed at
 // former, a former subject, it is whether former is that head.
 func (p checkStatesPlacement) fallbackInScope(result displaymodel.CheckResult, scope, resultRepo string, former *checkStateSubject) bool {
 	if resultRepo == scope {

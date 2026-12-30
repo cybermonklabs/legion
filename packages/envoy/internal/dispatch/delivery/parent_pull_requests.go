@@ -507,8 +507,16 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 	} else {
 		leftUnread := out.refusedID == 0 && keptIssue == nil && droppedIssue != nil
 		broker := r.events
-		if leftUnread || out.refusedID > 0 {
+		if out.refusedID > 0 {
 			broker = nil
+		} else if broker != nil && leftUnread && out.answer == identitySame && out.writeID > 0 {
+			canRestore, _, err := RepositoryIDHeld(ctx, tx, *droppedIssue, out.writeID)
+			if err != nil {
+				return false, failed(err)
+			}
+			if canRestore {
+				broker = nil
+			}
 		}
 		dropped, err := rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, keptIssue)
 		if err != nil {
