@@ -528,7 +528,6 @@ func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T
 }
 
 const repinnedRepositoryID = 5_000_000_002
-const repinnedRepositoryOwnerID = 15_000_000_007
 
 func TestAFormerRepositoryIDCannotDecideOrVetoAtTheSameNamedCommit(t *testing.T) {
 	t.Parallel()
@@ -583,44 +582,5 @@ func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testi
 	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, bases)
 	if err != nil || inventory == nil || len(inventory) != 0 {
 		t.Fatalf("declarations = %v, %v; want the current repository's accepted empty inventory", inventory, err)
-	}
-}
-
-func TestAnUnpinnedBasisUsesTheIssuingProjectsRepositoryPin(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	old := report(merge, "main", 10, 1)
-	old.Project = "ISSUER"
-	insert(t, db, old, binding(testB, "fail", revision))
-	basis := MainAt(repo, merge)
-	wantState(t, db, basis, "fail")
-
-	if _, err := db.Pool.Exec(t.Context(), `insert into project_default_repo_ids (project, repo, repo_id, owner_id)
-		values ('ISSUER', 'acme/widgets', 1, $1)`, int64(repinnedRepositoryOwnerID)); err != nil {
-		t.Fatal(err)
-	}
-	answer := wantState(t, db, basis, "none")
-	if len(answer.Observations) != 1 || answer.Observations[0].Applicable || answer.Observations[0].State != "fail" {
-		t.Fatalf("observations = %+v; want the old report visible but inapplicable", answer.Observations)
-	}
-	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
-	if err != nil || inventory != nil {
-		t.Fatalf("declarations = %v, %v; want no report with the issuing project's pin", inventory, err)
-	}
-
-	current := report(merge, "main", 10, 1)
-	current.Project, current.RepositoryOwnerID = "ISSUER", repinnedRepositoryOwnerID
-	current.PayloadSHA256 = strings.Repeat("d", 64)
-	insert(t, db, current, binding(testA, "pass", revision))
-	for _, pinned := range []Basis{basis, basis.WithRepositoryIdentity(1, repinnedRepositoryOwnerID)} {
-		answer = wantState(t, db, pinned, "pass")
-		if len(answer.Observations) != 2 || answer.Observations[0].AttemptConflict ||
-			answer.Observations[1].Applicable || answer.Observations[1].RepositoryOwnerID != 10 {
-			t.Fatalf("observations = %+v; want the former owner's failure retained but inapplicable", answer.Observations)
-		}
-	}
-	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
-	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
-		t.Fatalf("declarations = %v, %v; want the issuing project's newly pinned declaration", inventory, err)
 	}
 }

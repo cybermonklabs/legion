@@ -9,14 +9,11 @@ const declarationInventory = `
 with held as (
     select r.id, r.repository_id, r.repository_owner_id, r.workflow, r.run_id, r.run_attempt
     from test_reports r
-    left join project_default_repo_ids pin on pin.project = r.project and pin.repo = lower(r.repository)
-        and ($8::bigint, $9::bigint) = (0, 0)
     where lower(r.repository) = lower($1) and r.commit_sha = $2 and r.run_kind = $3
       and ($3 <> 'group' or (run_id = $4 and run_attempt = $5))
       and ($7 = '' or r.project = $7)
       and ($3 <> 'main' or dispatch_mode is distinct from 'labels')
-      and (($8, $9) = (0, 0) or (r.repository_id, r.repository_owner_id) = ($8, $9))
-      and (pin.repo_id is null or (r.repository_id, r.repository_owner_id) = (pin.repo_id, pin.owner_id))
+      and ($8::bigint = 0 or r.repository_id = $8) and ($9::bigint = 0 or r.repository_owner_id = $9)
 ), newest as (
     select repository_id, repository_owner_id, workflow, run_id, run_attempt
     from held order by run_id desc, run_attempt desc, id desc limit 1

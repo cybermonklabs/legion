@@ -41,8 +41,9 @@ func (basis Basis) WithProject(project string) Basis {
 	return basis
 }
 
-// WithRepositoryIdentity pins evidence to the verified repository and owner. Older identities
-// with the same name stay in history. A zero pair uses the issuing project's pin if one exists.
+// WithRepositoryIdentity pins evidence to the repository's numeric GitHub ID that its settings
+// name, and to its owner's where ownerID is not zero. Older identities with the same name stay in
+// history. A zero id pins nothing.
 func (basis Basis) WithRepositoryIdentity(id, ownerID int64) Basis {
 	basis.repositoryID, basis.repositoryOwnerID = id, ownerID
 	return basis
@@ -107,11 +108,8 @@ select r.id, r.repository_id, r.repository_owner_id, r.run_id, r.run_attempt, r.
        b.test_id, b.outcome, b.revision, b.branch
 from test_reports r
 left join test_report_bindings b on b.report_id = r.id and b.issue_key = $3 and b.block_id = $4
-left join project_default_repo_ids pin on pin.project = r.project and pin.repo = lower(r.repository)
-    and ($6::bigint, $7::bigint) = (0, 0)
 cross join lateral (
-    select (($6, $7) = (0, 0) or (r.repository_id, r.repository_owner_id) = ($6, $7))
-       and (pin.repo_id is null or (r.repository_id, r.repository_owner_id) = (pin.repo_id, pin.owner_id)) as compatible
+    select ($6::bigint = 0 or r.repository_id = $6) and ($7::bigint = 0 or r.repository_owner_id = $7) as compatible
 ) scope
 where lower(r.repository) = lower($1) and r.commit_sha = $2
   and ($5 = '' or r.project = $5)
