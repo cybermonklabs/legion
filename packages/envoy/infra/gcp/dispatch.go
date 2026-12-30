@@ -1675,10 +1675,6 @@ func resolveDispatchAdoptedNetwork(args *DispatchArgs) (*DispatchAdoptedNetworkA
 	if adopted == nil {
 		return nil, nil
 	}
-	if args.ExistingNetwork != nil || args.ExistingCluster != nil || args.ExistingDatabaseInstance != nil || args.RegionalNetwork != nil {
-		return nil, core.InputErrorf("adoptedNetwork",
-			"adoptedNetwork requires the component's own cluster and database: unset existingNetwork, existingCluster, existingDatabaseInstance and regionalNetwork")
-	}
 	match := existingNetworkRule.FindStringSubmatch(adopted.Network)
 	if match == nil || match[1] == "" {
 		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.network must be a VPC's project-qualified network path or Compute self link")
