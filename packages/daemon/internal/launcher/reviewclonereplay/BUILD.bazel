@@ -35,11 +35,20 @@ go_test(
     size = "small",  # keep
     srcs = [
         "github_session_test.go",
+        "rolearg_fork_test.go",
         "rolearg_test.go",
     ],
     embed = [":reviewclonereplay_lib"],
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/launcher",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
 )
