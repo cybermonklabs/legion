@@ -1786,11 +1786,16 @@ func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		refusing bool
+		requests bool
 		commit   func(ctx context.Context, pool *Pool) error
 	}{
-		{"the server closes the preparation", false, transaction},
-		{"the cancel ends the close", true, transaction},
-		{"a snapshot's bare commit", false, func(ctx context.Context, pool *Pool) error {
+		{"the server closes the preparation", false, false, transaction},
+		{"the cancel ends the close", true, false, transaction},
+		{"a request's statement in a transaction of its own", false, true, func(ctx context.Context, pool *Pool) error {
+			_, err := pool.Exec(WithViewer(ctx, Viewer{}), evicting, pgx.QueryExecModeCacheStatement, 1)
+			return err
+		}},
+		{"a snapshot's bare commit", false, false, func(ctx context.Context, pool *Pool) error {
 			first := &pgx.Batch{}
 			first.Queue(evicting, 1)
 			snapshot, err := pool.ReadSnapshot(ctx, first)
@@ -1803,6 +1808,12 @@ func TestACommitAfterAnEvictionKeepsItsConnection(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool, hold := closeHoldingPool(t, database, 1)
+			if row.requests {
+				var err error
+				if pool, err = OpenRequestPoolForTest(context.Background(), pool); err != nil {
+					t.Fatalf("open the request pool of one connection: %v", err)
+				}
+			}
 			backend := backendRunning(t, pool.pool)
 			before := pool.pool.Stat().NewConnsCount()
 			hold.refusing.Store(row.refusing)
