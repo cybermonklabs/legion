@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -169,13 +170,46 @@ func (r *ownerRig) writeAt(key, status, session string, seq int64) intake.Dispat
 	return fact
 }
 
+// applyEvent delivers fact as the daemon's issue worker hands a Dispatch event to the workflow
+// (daemon applyTaskLifecycle). A status of a root that began work carries the read of its event log
+// since its record, which found no close (recoverVerifiedCloseBeforeTaskStop, recoverTaskRootReopen);
+// the workflow waits for that read otherwise (workflow.TaskRootStatusWaitsForHistory). The worker's
+// custody write goes first in the same transaction (issueWorkerCustody).
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 	r.t.Helper()
-	if r.mirrored {
-		applyMirrored(r.t, r.pool, r.admission, eventID, fact, r.engine)
-		return
+	if recorded := maybeIssue(r.t, r.pool, fact.Key); recorded != nil && fact.TaskRootHistory == nil && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
-	apply(r.t, r.pool, r.admission, eventID, fact, r.engine)
+	handlers := []intake.Handler{issueWorkerCustody{}}
+	if r.mirrored {
+		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
+	}
+	if _, err := applyRankedFact(r.t, context.Background(), r.pool, "dispatch", eventID, fact, append(handlers, r.engine, r.admission)...); err != nil {
+		r.t.Fatalf("ApplyFact %s: %v", eventID, err)
+	}
+}
+
+// issueWorkerCustody is the issue worker's custody write ahead of the workflow (daemon
+// applyTaskLifecycle): an authorized move of a stopped issue back to todo that the record has not
+// passed clears the stop (workflow.TodoMoveClearsStop, record ResumeStopped), unless the event
+// that holds the issue is known and not earlier than the todo (record.Issue.TodoClearsHold). A hold
+// with no known event stands for one the issue's own log shows before the todo: Dispatch writes
+// the stop's notice there when the stop reaches the issue.
+type issueWorkerCustody struct{}
+
+func (issueWorkerCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	records := record.NewStore()
+	stored, err := records.Issue(ctx, tx, move.Key)
+	if err != nil || stored == nil || stored.StoppedBy == "" || !stored.Behind(move.Seq) || !workflow.TodoMoveClearsStop(*stored, move) ||
+		stored.StopSeq != 0 && !stored.TodoClearsHold(move.Seq) {
+		return intake.Result{}, err
+	}
+	_, err = records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
 }
 
 func (r *ownerRig) pullRequest(key string, number int, state record.PullRequestState) {
