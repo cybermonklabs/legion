@@ -1385,3 +1385,30 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
         other.end();
     }
 }
+
+/// Somebody has a file open for writing. A unit that reads it has its content for an answer, but not where the last write was
+/// just now: the next one can have the same time, and then nothing would tell the two apart.
+#[test]
+fn a_file_that_somebody_has_open_has_no_answer_just_after_a_write_and_has_one_later() {
+    let (scratch, settings) = ready("written-now");
+    let mut worker = start(&settings, &scratch.at);
+    let mut writer = std::fs::File::options().write(true).open(scratch.at.join("a.txt")).unwrap();
+    let mut write = || std::io::Write::write_all(&mut writer, b"x").unwrap();
+    let mut answer_of = |unit: &str| {
+        for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+    };
+    // On a slow machine the look can come long after the write, and has an answer then.
+    let has_none = (0..50).any(|number| {
+        write();
+        answer_of(&format!("one{number}")) == Some(Got::Unknown)
+    });
+    assert!(has_none, "each look had an answer, though the write was just before it");
+    write();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let later = answer_of("two");
+    assert!(matches!(later, Some(Got::Found(_))), "{later:?}");
+    worker.end();
+}

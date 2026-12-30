@@ -662,8 +662,11 @@ impl World {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
             None => match answer::hash(&had.path) {
-                Ok(sum) if is_same() => {
-                    if is_steady {
+                // Somebody who has it open wrote to it just now, and the next write can have the same time.
+                Ok((_, true)) if !is_steady => Got::Unknown,
+                Ok((sum, is_held)) if is_same() => {
+                    // Whoever has it mapped can change it with the same stamp, so its digest is good for this answer alone.
+                    if !is_held && is_steady {
                         self.digests().note(was, &sum);
                         let digest = Digest { path: answer::path(&had.path), stamp: was, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
@@ -673,7 +676,6 @@ impl World {
                 // Where the stamp is another one now, it may be that the work could read it.
                 Err(error @ (EACCES | EPERM)) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
-                // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,
             },
         });
@@ -2512,7 +2514,7 @@ mod tests {
             kept_its_stamp += 1;
             let known = world.digests().get(&stamp).cloned();
             assert!(
-                known.is_none_or(|sum| Ok(sum) == answer::hash(path)),
+                known.is_none_or(|sum| answer::hash(path).is_ok_and(|(now, _)| now == sum)),
                 "time {time}: the digest of what it held before"
             );
         }

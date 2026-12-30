@@ -30,9 +30,10 @@ impl Scratch {
         }
         std::fs::write(&at, what).expect("a file");
         // The other tests of this process start programs meanwhile, and until such a one has its own program it holds all
-        // that is open here, this file too. The recorder rightly takes no answer from a file that somebody can write to.
+        // that is open here, this file too. The recorder reads a file that somebody can write to each time.
         let begin = std::time::Instant::now();
-        while answer::hash(at.as_os_str().as_encoded_bytes()) == Err(libc::EBUSY) && begin.elapsed().as_secs() < 10 {
+        while matches!(answer::hash(at.as_os_str().as_encoded_bytes()), Ok((_, true))) && begin.elapsed().as_secs() < 10
+        {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         at
