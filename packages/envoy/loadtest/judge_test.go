@@ -15,6 +15,7 @@ import (
 	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -1804,11 +1805,11 @@ func TestTheDeployOpenChecksBelowTheMultipleFailTheRun(t *testing.T) {
 }
 
 func dirtyAges(delta map[string]float64, seconds ...float64) {
-	histObsAt(delta, hubDirtyAgeMetric, nil, dispatchapi.DeliveryViewDirtyAgeBuckets, seconds...)
+	histObsAt(delta, hubDirtyAgeMetric, nil, core.DeliveryViewDirtyAgeBuckets, seconds...)
 }
 
 func recomputeTimes(delta map[string]float64, seconds ...float64) {
-	histObsAt(delta, hubRecomputeMetric, nil, dispatchapi.DeliveryViewRecomputeBuckets, seconds...)
+	histObsAt(delta, hubRecomputeMetric, nil, core.DeliveryViewRecomputeBuckets, seconds...)
 }
 
 // The hub's measures: the dirty age's p99 passes at 3 s and fails above it, a series with a p99
@@ -1908,11 +1909,11 @@ func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservatio
 // counts the observations at or below it exactly.
 func TestEveryHubLimitIsABoundOfItsSeries(t *testing.T) {
 	t.Parallel()
-	if !slices.Contains(dispatchapi.DeliveryViewDirtyAgeBuckets, hubDirtyAgeLimit) {
+	if !slices.Contains(core.DeliveryViewDirtyAgeBuckets, hubDirtyAgeLimit) {
 		t.Errorf("the dirty age limit %g is not a bound of %s", hubDirtyAgeLimit, hubDirtyAgeMetric)
 	}
 	for _, limit := range []float64{hubRecomputeP95Limit, hubRecomputeP99Limit} {
-		if !slices.Contains(dispatchapi.DeliveryViewRecomputeBuckets, limit) {
+		if !slices.Contains(core.DeliveryViewRecomputeBuckets, limit) {
 			t.Errorf("the recompute limit %g is not a bound of %s", limit, hubRecomputeMetric)
 		}
 	}
@@ -1923,8 +1924,8 @@ func TestEveryHubLimitIsABoundOfItsSeries(t *testing.T) {
 func TestTheHubSeriesAreTheServers(t *testing.T) {
 	t.Parallel()
 	for _, series := range []struct{ judged, server string }{
-		{hubDirtyAgeMetric, dispatchapi.DeliveryViewDirtyAgeMetric},
-		{hubRecomputeMetric, dispatchapi.DeliveryViewRecomputeMetric},
+		{hubDirtyAgeMetric, core.DeliveryViewDirtyAgeMetric},
+		{hubRecomputeMetric, core.DeliveryViewRecomputeMetric},
 	} {
 		if series.judged != series.server {
 			t.Errorf("the judge reads the series %q, and the server registers %q", series.judged, series.server)
@@ -1939,7 +1940,7 @@ func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
 	t.Parallel()
 	for _, name := range []struct{ judged, server string }{
 		{githubRequestsMetric, dispatchapi.GitHubRequestsMetric},
-		{githubResultsCaller, dispatchapi.ResultsCaller},
+		{githubResultsCaller, core.ResultsCaller},
 	} {
 		if name.judged != name.server {
 			t.Errorf("the judge reads %q, and the server names it %q", name.judged, name.server)

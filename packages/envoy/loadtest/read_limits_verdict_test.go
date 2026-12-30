@@ -127,7 +127,7 @@ func (v *verdictWitness) run(mode string) (int, string) {
 	if len(v.listed) > 0 {
 		reduce = append(reduce, "--routes", writeLatencyInput(v.t, v.log+".routes", strings.Join(v.listed, "\n")+"\n"))
 	}
-	_ = serverLatency(reduce, io.Discard, io.Discard)
+	_ = serverLatency(reduce, io.Discard)
 	var output strings.Builder
 	code, err := readLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
 		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output)

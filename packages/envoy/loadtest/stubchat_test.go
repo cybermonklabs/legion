@@ -61,11 +61,11 @@ func stubChatAsk(t *testing.T, server, key, words string) (*going.Outcome, agent
 	hit := going.Hit{Kind: "issue", ID: "DEMO-12", Title: "The route", Href: "/issues/DEMO-12"}
 	err = answerer.Run(context.Background(), going.Request{
 		Words: words,
-		Search: func(_ context.Context, q string) ([]going.Hit, error) {
+		Search: func(_ context.Context, q string) (going.Found, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			searches = append(searches, q)
-			return []going.Hit{hit}, nil
+			return going.Found{Hits: []going.Hit{hit}}, nil
 		},
 		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
 			return map[string]going.Body{hit.Key(): {Passage: "The route answers one question from what Dispatch holds."}}, nil

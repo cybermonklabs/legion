@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -153,31 +154,34 @@ func (s *routeSpy) PublishEachWithin(_ context.Context, item contracts.Envelope,
 // MaxPayload answers no limit known, so the route weighs no envelope before its publish.
 func (s *routeSpy) MaxPayload(context.Context) (int64, bool) { return 0, false }
 
-func (s *routeSpy) Record(context.Context, contracts.CIObservation) error {
+func (s *routeSpy) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	s.mu.Lock()
 	s.recorded++
 	s.mu.Unlock()
-	return nil
+	return cistore.DecisionNew, nil
 }
 
-func (s *routeSpy) RecordSuite(ctx context.Context, o contracts.CIObservation) error {
+func (s *routeSpy) RecordSuite(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
 	return s.Record(ctx, o)
 }
 
-func (s *routeSpy) RecordHeld(ctx context.Context, o contracts.CIObservation) ([]contracts.CIHead, error) {
-	return nil, s.Record(ctx, o)
+func (s *routeSpy) RecordHeld(ctx context.Context, o contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	_, err := s.Record(ctx, o)
+	return nil, err
 }
 
-func (s *routeSpy) RecordSuiteEvent(ctx context.Context, _ contracts.SuiteEventObservation) error {
+func (s *routeSpy) RecordSuiteEvent(ctx context.Context, _ contracts.SuiteEventObservation) (cistore.Decision, error) {
 	return s.Record(ctx, contracts.CIObservation{})
 }
 
-func (s *routeSpy) RecordSuiteEventHeld(ctx context.Context, o contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	return nil, s.RecordSuiteEvent(ctx, o)
+func (s *routeSpy) RecordSuiteEventHeld(ctx context.Context, o contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+	_, err := s.RecordSuiteEvent(ctx, o)
+	return nil, err
 }
 
-func (s *routeSpy) RecordStatusHeld(ctx context.Context, _ contracts.StatusObservation) (int, error) {
-	return 1, s.Record(ctx, contracts.CIObservation{})
+func (s *routeSpy) RecordStatusHeld(ctx context.Context, _ contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	_, err := s.Record(ctx, contracts.CIObservation{})
+	return []cistore.HeldRecord{{}}, err
 }
 
 func (s *routeSpy) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {

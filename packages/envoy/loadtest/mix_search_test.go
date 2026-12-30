@@ -73,7 +73,7 @@ func fillSearchSeed(ctx context.Context, database *store.Store) error {
 			break
 		}
 	}
-	_, err := database.FillSearchWordCounts(ctx)
+	_, err := database.FillSearchWordCounts(ctx, map[string]int{})
 	return err
 }
 

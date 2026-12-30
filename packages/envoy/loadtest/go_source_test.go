@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
@@ -290,7 +290,7 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	}
 	tabled := map[string]bool{}
 	var buf bytes.Buffer
-	if err := dispatchapi.WriteRouteIndex(&buf, 1); err != nil {
+	if err := app.WriteRouteIndex(&buf, 1); err != nil {
 		t.Fatal(err)
 	}
 	var v1 struct {
@@ -303,7 +303,7 @@ func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 		tabled[route.Method+" "+route.Path] = true
 	}
 	buf.Reset()
-	if err := dispatchapi.WriteRouteIndex(&buf, 2); err != nil {
+	if err := app.WriteRouteIndex(&buf, 2); err != nil {
 		t.Fatal(err)
 	}
 	var v2 struct {

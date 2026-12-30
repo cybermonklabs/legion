@@ -627,7 +627,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 	fkReasons := map[string]string{}
 	tables := s.keptOwnedTables()
 	for n, table := range tables {
-		if s.nodeOrTuples(table) || table == "session_titles" || table == "refs" || table == "index_upkeep_tables" {
+		if s.nodeOrTuples(table) || table == "session_titles" || table == "refs" {
 			continue
 		}
 		tableStart := time.Now()
@@ -871,13 +871,6 @@ func plantPrivateCustomRows(t *testing.T, ctx context.Context, database *store.S
 			"to_kind":   "the session discriminator keeps to_id linked to the planted private session",
 			"kind":      "the mentions relation is the reference protocol value",
 		}},
-		{"index_upkeep_tables", map[string]string{
-			"table_name": "public." + strings.ToLower(marker) + "_upkeep",
-			"held":       partition + " " + markerCandidates(marker, "held")[0],
-		}, map[string]string{
-			"cleanup_readings": "indexupkeep guards records only the typed reading.paused boolean, not caller text",
-			"cleanup_phase":    "indexupkeep progress records only PostgreSQL's vacuum phase, not caller text",
-		}},
 	} {
 		if err := insertMarkedRow(ctx, database, s, row.table, row.values, private, marker, n); err != nil {
 			t.Errorf("add a complete private row to %s: %v", row.table, err)
@@ -899,23 +892,7 @@ func plantPrivateCustomRows(t *testing.T, ctx context.Context, database *store.S
 			out = append(out, p)
 		}
 	}
-	for _, project := range []string{private[0], "PUB"} {
-		var table string
-		if err := database.Pool.QueryRow(ctx, `select 'public.' || public.meaning_vectors_partition_name($1)`, project).Scan(&table); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := database.Pool.Exec(ctx, `insert into index_upkeep_tables
-			(table_name, option_owned, first_seen_option_off, rebuilt, held, cleanup_readings, cleanup_phase)
-			values ($1, true, false, array[$1 || '_document_hnsw'],
-				jsonb_build_object('reason', 'give_way', 'statement', 'vacuum (index_cleanup on) ' || $1, 'pid', 4411),
-				'{"reading":{"paused":false}}', 'scanning heap')`, table); err != nil {
-			t.Fatal(err)
-		}
-		var selected bool
-		if err := database.Pool.QueryRow(ctx, "select "+s.privateWhere("index_upkeep_tables", "t", 0)+" from index_upkeep_tables t where t.table_name = $2", private, table).Scan(&selected); err != nil || selected != (project == private[0]) {
-			t.Errorf("writer-shaped upkeep partition %s selected=%v: %v", table, selected, err)
-		}
-	}
+
 	return out
 }
 
@@ -970,10 +947,6 @@ func insertMarkedRow(ctx context.Context, database *store.Store, s *ownedSchema,
 		switch {
 		case c.Generated:
 			continue
-		case table == "index_upkeep_tables" && c.Name == "cleanup_readings":
-			v = `'{"reading":{"paused":false}}'::jsonb`
-		case table == "index_upkeep_tables" && c.Name == "cleanup_phase":
-			v = "'scanning heap'"
 		case values[c.Name] != "":
 			v = typedValue(c, param(values[c.Name]))
 		case c.Name == s.owner[table]:

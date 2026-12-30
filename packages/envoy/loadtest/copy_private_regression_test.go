@@ -216,9 +216,6 @@ func TestTheCopyKeepsCopiedDeltaVersionsSearchableAtTheirCut(t *testing.T) {
 	if !edited.After(cut) {
 		t.Fatalf("the copy's second versions are from %s, not after the cut %s, so no first version is newest at the cut", edited, cut)
 	}
-	if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
-		t.Fatalf("fill document_search over the copy: %v", err)
-	}
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String(), func() (string, bool) {
 		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -81,20 +80,7 @@ type copyBootWorkRun struct {
 
 const copyQueueOfALoop = "a queue or debt a running server's loop drains, which reads no record a migration inserted"
 
-func copyFill(fill func(*store.Store) func(context.Context) (int64, error)) copyBootWorkRun {
-	return copyBootWorkRun{run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
-		_, err := fill(database)(ctx)
-		return err
-	}}
-}
-
 var copyBootWork = map[string]copyBootWorkRun{
-	"document_search_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) {
-		return func(ctx context.Context) (int64, error) { return s.FillDocumentSearch(ctx, versions.HeadForm) }
-	}),
-	"session_titles_backfill":         copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSessionTitles }),
-	"issue_sessions_fill":             copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillIssueSessions }),
-	"embeddings_project_key_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillEmbeddingProjectKeys }),
 	"meaning_vectors": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			return err
@@ -111,7 +97,6 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 		return err
 	}},
-	"search_items_fill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillSearchItems }),
 	"search_items_bm25_terms_fill": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
 			return err
@@ -119,11 +104,7 @@ var copyBootWork = map[string]copyBootWorkRun{
 		_, err := database.FillBM25CountsWhen(ctx, nil)
 		return err
 	}},
-	"search_text_versions_fill":    {run: runCopyKeywordFill},
-	"priority_members_fill":        copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillPriorityMembers }),
-	"issue_resolved_fill":          copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillIssueResolved }),
-	"priority_members_fields_fill": copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillPriorityMembersFields }),
-	"priority_members_order_fill":  copyFill(func(s *store.Store) func(context.Context) (int64, error) { return s.FillPriorityMembersOrder }),
+	"search_text_versions_fill": {run: runCopyKeywordFill},
 	"search_indexes": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		_, err := database.BuildSearchIndexes(ctx)
 		return err
@@ -133,9 +114,6 @@ var copyBootWork = map[string]copyBootWorkRun{
 		return err
 	}},
 	"text_tree_rebuild": {run: runCopyDisplayTreeFill},
-	"search_coverage_filled": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
-		return embedqueue.FillCoverage(ctx, database)
-	}},
 	"search_items_queue": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		for {
 			n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
@@ -176,21 +154,13 @@ var copyBootWork = map[string]copyBootWorkRun{
 }
 
 func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store) error {
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		return err
-	}
-	leases, err := textversions.ReserveLeases(callers)
-	if err != nil {
-		return err
-	}
 	serving := make(chan struct{})
 	close(serving)
 	fillCtx, stop := context.WithCancel(ctx)
 	stopped := make(chan error, 1)
 	go func() {
 		stopped <- textversions.Run(fillCtx, textversions.Config{
-			Leases: leases, Horizon: events.NewHorizon(database.Pool), Latency: sessionanswers.NewLatency(time.Now), Serving: serving,
+			Leases: storetest.RawLeases(t, database.Pool), Horizon: events.NewHorizon(database.Pool), Latency: sessionanswers.NewLatency(time.Now), Serving: serving,
 		})
 	}()
 	settled := awaitCopyWorkSettled(t, ctx, database, "search_text_versions_fill")

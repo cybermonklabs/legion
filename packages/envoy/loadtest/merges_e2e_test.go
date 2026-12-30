@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,7 +41,7 @@ func hubSeriesCounts(base string) (dirty, recompute float64, err error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	return series[dispatchapi.DeliveryViewDirtyAgeMetric+"_count"], series[dispatchapi.DeliveryViewRecomputeMetric+"_count"], nil
+	return series[core.DeliveryViewDirtyAgeMetric+"_count"], series[core.DeliveryViewRecomputeMetric+"_count"], nil
 }
 
 func startMergesE2EDispatch(t *testing.T, databaseURL, natsURL, github string) (string, *cmdtest.Process) {
@@ -183,7 +183,7 @@ func TestTheMergesDriverMovesTheHubsSeries(t *testing.T) {
 			}
 		}
 		last := ""
-		testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to pass %g, a recompute of a delivery view after merge %d", dispatchapi.DeliveryViewRecomputeMetric, before, n), func() bool {
+		testwait.Eventually(t, fmt.Sprintf("%s_count on /metrics to pass %g, a recompute of a delivery view after merge %d", core.DeliveryViewRecomputeMetric, before, n), func() bool {
 			select {
 			case <-process.Exited:
 				t.Fatal("envoy-dispatch exited")

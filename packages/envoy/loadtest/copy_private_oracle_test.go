@@ -130,7 +130,6 @@ func readFrozenCopyIDSchema(t *testing.T, ctx context.Context, pool *store.Pool)
 		{"issue_role_holders", "", "issue_key"},
 		{"issue_role_session_holders", "", "issue_key"},
 		{"issue_sessions", "", "issue_key"},
-		{"issue_sessions_fill", "", "issue_key"},
 		{"issue_task_progress_rules", "", "issue_key"},
 		{"issues", "project_key", "key"},
 		{"issues_never_appended", "", "key"},
@@ -535,9 +534,6 @@ var frozenCopyPrivateWhere = map[string]string{
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id in (t.source_issue_key, t.suggested_issue_key) and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = t.source_ask_id::text and gn.visibility = 'author')
 		)`,
-	"index_upkeep_tables": `exists (select 1 from unnest($1::text[]) k (key)
-			where t.table_name = 'public.' || public.meaning_vectors_partition_name(k.key)
-			   or lower(coalesce(t.held::text, '')) ~ (public.meaning_vectors_partition_name(k.key) || '([^a-z0-9]|$)'))`,
 }
 
 func seedCopyRecursiveOwnership(t *testing.T, ctx context.Context, database *store.Store) {
@@ -615,11 +611,6 @@ func TestCopyPrivateRowsIncludeFrozenBaseAndCustomRules(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedCopyRecursiveOwnership(t, ctx, database)
-	if _, err := database.Pool.Exec(ctx, `insert into index_upkeep_tables (table_name, first_seen_option_off, held) values
-		('public.copy_oracle_private', false, jsonb_build_object('table', public.meaning_vectors_partition_name('RPRIV'))),
-		('public.copy_oracle_public', false, jsonb_build_object('table', public.meaning_vectors_partition_name('RPUB')))`); err != nil {
-		t.Fatal(err)
-	}
 	base := readFrozenCopyIDSchema(t, ctx, database.Pool)
 	candidate, err := readCopyIDSchema(ctx, database.Pool)
 	if err != nil {
@@ -647,9 +638,9 @@ func TestCopyPrivateRowsIncludeFrozenBaseAndCustomRules(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	seeded := []string{"projects", "issues", "comments", "comment_mentions", "asks", "ask_followers", "artifacts", "block_refs", "graph_nodes", "events", "search_records", "search_opened_hits", "refs", "artifact_versions", "artifact_version_forms", "session_titles", "session_projects", "index_upkeep_tables"}
+	seeded := []string{"projects", "issues", "comments", "comment_mentions", "asks", "ask_followers", "artifacts", "block_refs", "graph_nodes", "events", "search_records", "search_opened_hits", "refs", "artifact_versions", "artifact_version_forms", "session_titles", "session_projects"}
 	baseSeeded := []string{"projects", "issues", "comments", "comment_mentions", "asks", "ask_followers", "artifacts", "block_refs", "graph_nodes", "events", "artifact_versions", "session_projects"}
-	customSeeded := []string{"issues", "comments", "asks", "artifacts", "graph_nodes", "events", "search_records", "refs", "artifact_versions", "artifact_version_forms", "session_titles", "index_upkeep_tables"}
+	customSeeded := []string{"issues", "comments", "asks", "artifacts", "graph_nodes", "events", "search_records", "refs", "artifact_versions", "artifact_version_forms", "session_titles"}
 	var populated, empty, customPopulated, customEmpty, visited []string
 	for _, table := range tables {
 		rule, ok := copyRules[table.name]
@@ -737,7 +728,6 @@ func TestCopyPrivateRowsIncludeFrozenBaseAndCustomRules(t *testing.T) {
 		{"refs", "t.from_kind || ':' || t.from_id || ':' || t.to_kind || ':' || t.to_id", "comment:10000000-0000-4000-8000-000000000001:session:wrenref", "comment:10000000-0000-4000-8000-000000000002:session:gullref"},
 		{"artifact_version_forms", "t.version_id::text", "50000000-0000-4000-8000-000000000001", "50000000-0000-4000-8000-000000000002"},
 		{"session_titles", "t.session_id", "ternsession", "gullsession"},
-		{"index_upkeep_tables", "t.table_name", "public.copy_oracle_private", "public.copy_oracle_public"},
 	} {
 		t.Run("literal keys/"+check.table, func(t *testing.T) {
 			query := "select " + check.key + " from " + quoteIdent(check.table) + " t where " + candidate.private(check.table, "t", 0, nil) + " order by 1"

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func TestCopyFillsCommandRequiresAnExplicitPlan(t *testing.T) {
@@ -166,63 +164,6 @@ func TestCopyTargetTriggersReplaceTheOtherSixFills(t *testing.T) {
 				t.Fatalf("embedding owner mismatch: %v", err)
 			}
 			t.Log("multiple 2: whole document_search, priority_members (all fields/order/hour), issue_resolved and embeddings rows match target-owned triggers")
-		})
-	}
-}
-
-func TestOldFillSQLCompatibilityMatrix(t *testing.T) {
-	t.Parallel()
-	for _, commit := range fillCompatibilityServers(t) {
-		t.Run(commit, func(t *testing.T) {
-			t.Parallel()
-			db := openFillCompatibilityDatabase(t, commit)
-			fills := []struct {
-				name, table, reset string
-				run                func(context.Context) (int64, error)
-			}{
-				{"search_items", "search_items", `update public.search_items_fill set kind='',id='',done=false,completed_at=null`, db.FillSearchItems},
-				{"document_search", "document_search", `update public.document_search_backfill set artifact_id='00000000-0000-0000-0000-000000000000',done=false`, func(ctx context.Context) (int64, error) { return db.FillDocumentSearch(ctx, versions.HeadForm) }},
-				{"embedding_project_key", "embeddings", `update public.embeddings_project_key_backfill set kind='',id='',done=false`, db.FillEmbeddingProjectKeys},
-				{"priority_members", "priority_members", `update public.priority_members_fill set cursor='',done=false,migration_xid='1',completed_at=null`, db.FillPriorityMembers},
-				{"priority_fields", "priority_members", `update public.priority_members_fields_fill set cursor='',done=false,migration_xid='1',completed_at=null`, db.FillPriorityMembersFields},
-				{"priority_order", "priority_members", `update public.priority_members_order_fill set cursor='',done=false,migration_xid='1',completed_at=null`, db.FillPriorityMembersOrder},
-				{"issue_resolved", "issue_resolved", `update public.issue_resolved_fill set cursor='',done=false,migration_xid='1',completed_at=null`, db.FillIssueResolved},
-			}
-			for _, fill := range fills {
-				t.Run(fill.name, func(t *testing.T) {
-					var cursor bool
-					relation := map[string]string{
-						"search_items": "search_items_fill", "document_search": "document_search_backfill",
-						"embedding_project_key": "embeddings_project_key_backfill", "priority_members": "priority_members_fill",
-						"priority_fields": "priority_members_fields_fill", "priority_order": "priority_members_order_fill",
-						"issue_resolved": "issue_resolved_fill",
-					}[fill.name]
-					if err := db.Pool.QueryRow(t.Context(), `select to_regclass($1) is not null`, "public."+relation).Scan(&cursor); err != nil {
-						t.Fatal(err)
-					}
-					if !cursor {
-						if _, err := fill.run(t.Context()); err == nil || !strings.Contains(err.Error(), "does not exist") {
-							t.Fatalf("old fill on dropped cursor: %v, want missing relation", err)
-						}
-						t.Log("old operation refuses the target's dropped progress relation")
-						return
-					}
-					var before []any
-					if fill.name != "search_items" {
-						before = fillCompatibilityRows(t, db, fill.table, "to_jsonb(t)::text")
-					}
-					if _, err := db.Pool.Exec(t.Context(), fill.reset); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := fill.run(t.Context()); err != nil {
-						t.Fatal(err)
-					}
-					if before != nil && !reflect.DeepEqual(before, fillCompatibilityRows(t, db, fill.table, "to_jsonb(t)::text")) {
-						t.Fatal("old fill differs from target trigger-written whole rows")
-					}
-					t.Log("old SQL runs and keeps target trigger-written whole rows")
-				})
-			}
 		})
 	}
 }

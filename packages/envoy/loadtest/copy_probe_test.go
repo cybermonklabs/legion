@@ -82,9 +82,6 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("copyDatabase -probe-projects: %v", err)
 	}
 
-	if _, err := database.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill search_items over the copy: %v", err)
-	}
 	for {
 		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
@@ -94,7 +91,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			break
 		}
 	}
-	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
+	requireBootWorkSettled(t, ctx, database.Pool, "search_items_queue")
 
 	diskRec, err := readCopyRecordFile(outDir)
 	if err != nil {

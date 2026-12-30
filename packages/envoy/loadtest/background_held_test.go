@@ -134,9 +134,12 @@ func startableDeliveryIntakes(t *testing.T, c backgroundCopy, cancels []cancel.E
 	return func() func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(context.Background())
-		stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{c.natsURL}, bus.WithName(name))
-		}, c.database.Pool, leases, app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, cancels, delivery.WithShortTestHolds(true))
+		stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+			Connect: func(name string) (*bus.Client, error) {
+				return bus.Connect([]string{c.natsURL}, bus.WithName(name))
+			},
+			Pool: c.database.Pool, Leases: leases, GitHub: app, Broker: events.NewBroker(), Attributor: delivery.NewAttributor(), Cancels: cancels,
+		}, delivery.WithShortTestHolds(true))
 		if err != nil {
 			cancel()
 			t.Fatal(err)

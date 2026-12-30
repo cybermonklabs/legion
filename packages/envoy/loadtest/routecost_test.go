@@ -429,7 +429,7 @@ func TestStepNameBoundaryKeepsTagsAndWindowJoins(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := serverLatency([]string{"--log", logPath, "--window", windowPath, "--out", reportPath}, io.Discard, io.Discard); err != nil {
+			if err := serverLatency([]string{"--log", logPath, "--window", windowPath, "--out", reportPath}, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			report, err := readLatencyReport(reportPath)
