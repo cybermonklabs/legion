@@ -203,5 +203,59 @@ describe.skipIf(!dispatchStackEnabled)(
         "Rows save on every edit.",
       ]);
     }, 120_000);
+
+    test("responds_to puts an ask or a comment right after the row it responds to and that row's replies", async () => {
+      const issue = await createIssue(PROJECT, "Respond beside a row");
+      const top = `dispatch://${issue.key}`;
+      const first = await runAs(SESSION, "comment", [
+        "--under",
+        top,
+        "--body",
+        "Rows load from the saved file.",
+      ]);
+      expect(first.code, first.stderr + first.stdout).toBe(0);
+      const named = `${top}/comment/${/^Posted comment (\S+) under /.exec(first.stdout)?.[1]}`;
+      const last = await runAs(SESSION, "comment", [
+        "--under",
+        top,
+        "--body",
+        "Rows save on every edit.",
+      ]);
+      expect(last.code, last.stderr + last.stdout).toBe(0);
+
+      const reply = await runAs(SESSION, "comment", [
+        "--responds-to",
+        named,
+        "--body",
+        "And a missing file loads no rows.",
+      ]);
+      expect(reply.code, reply.stderr + reply.stdout).toBe(0);
+      expect(reply.stdout).toStartWith("Posted comment ");
+      expect(reply.stdout).toContain(` under ${top}`);
+      const question = await runAs(SESSION, "ask", [
+        "--under",
+        top,
+        "--responds-to",
+        named,
+        "--question",
+        "Should a missing file stop the load?",
+      ]);
+      expect(question.code, question.stderr + question.stdout).toBe(0);
+
+      const read = await runAs(SESSION, "read", ["--issue", issue.key, "--view", "conversation"]);
+      expect(read.code, read.stderr + read.stdout).toBe(0);
+      const lines = read.stdout
+        .split("\n")
+        .map((line) => line.trimStart())
+        .filter((line) => line.startsWith("| ") || line.startsWith("responds to "));
+      expect(lines, read.stdout).toEqual([
+        "| Rows load from the saved file.",
+        "| And a missing file loads no rows.",
+        `responds to ${named}`,
+        "| Should a missing file stop the load?",
+        `responds to ${named}`,
+        "| Rows save on every edit.",
+      ]);
+    }, 120_000);
   }
 );

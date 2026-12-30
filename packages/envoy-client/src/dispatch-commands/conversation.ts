@@ -582,6 +582,7 @@ async function ownedComment(
   const mentions = optionalStringArray(args, "mentions");
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
   const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
@@ -592,6 +593,7 @@ async function ownedComment(
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
     ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
     ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
   let comment: Advised<CommentWriteResponse>;
@@ -609,13 +611,13 @@ async function ownedComment(
       return issueMessageResult(context, issue(), written.message, written.inReplyTo);
     }
     comment = written.comment;
-    refuseUnplacedComment(comment, under);
   } else {
     comment =
       resolved?.owner.kind === "project"
         ? await client.artifactComment(resolved.artifact.id, commentInput)
         : await client.comment(issue(), commentInput);
   }
+  refuseUnplacedComment(comment, under, respondsTo);
   const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
   const commentDetails =
     resolved === undefined

@@ -423,6 +423,10 @@ const askOwner = documentOwnerValidation(true);
 const ASK_UNDER_RULE =
   "under places the ask in its issue's conversation tree: name no project, artifact or anchor with it.";
 const ASK_UNDER_EXCLUDES = ["project", "artifact", "anchor"] as const;
+const ASK_RESPONDS_TO_RULE =
+  "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
+const COMMENT_RESPONDS_TO_RULE =
+  "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
@@ -432,9 +436,10 @@ function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
 
 function standsUnderAlone(
   input: Readonly<Record<string, unknown>>,
-  excludes: readonly string[]
+  excludes: readonly string[],
+  field: "under" | "responds_to" = "under"
 ): boolean {
-  return input["under"] === undefined || excludes.every((name) => input[name] === undefined);
+  return input[field] === undefined || excludes.every((name) => input[name] === undefined);
 }
 
 function askProblem(value: unknown): string | undefined {
@@ -444,11 +449,19 @@ function askProblem(value: unknown): string | undefined {
       standsUnderAlone(value as Readonly<Record<string, unknown>>, ASK_UNDER_EXCLUDES),
       ASK_UNDER_RULE,
     ],
+    [
+      standsUnderAlone(
+        value as Readonly<Record<string, unknown>>,
+        ASK_UNDER_EXCLUDES,
+        "responds_to"
+      ),
+      ASK_RESPONDS_TO_RULE,
+    ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,
@@ -457,11 +470,11 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_TURN_RULE =
-  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn.";
+  "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
 const COMMENT_UNDER_MESSAGE_RULE =
   "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
 const COMMENT_AFTER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply in that message's thread, which takes no after: drop after.";
+  "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -507,6 +520,7 @@ function commentProblem(value: unknown): string | undefined {
     readonly mentions?: unknown;
     readonly under?: unknown;
     readonly after?: unknown;
+    readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   return brokenParts([
@@ -518,6 +532,7 @@ function commentProblem(value: unknown): string | undefined {
       COMMENT_TURN_RULE,
     ],
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
+    [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES, "responds_to"), COMMENT_RESPONDS_TO_RULE],
     [
       typeof input.under !== "string" ||
         underMessage(input.under) === undefined ||
@@ -527,7 +542,7 @@ function commentProblem(value: unknown): string | undefined {
     ],
     [afterHasUnder(input), AFTER_RULE],
     [
-      input.after === undefined ||
+      (input.after === undefined && input.responds_to === undefined) ||
         typeof input.under !== "string" ||
         underMessage(input.under) === undefined,
       COMMENT_AFTER_MESSAGE_RULE,
@@ -536,7 +551,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -1624,6 +1639,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
           "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."
         )
         .optional(),
+      responds_to: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the earlier ask or comment of the issue that the ask responds to, one that stands right under the same node: without --under the ask goes under that node too, and without --after right after that row and the rows that respond to it."
+        )
+        .optional(),
       question: z
         .string()
         .describe(
@@ -1890,6 +1911,12 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "With --under, pass the dispatch:// address of the node right above the comment's place among the nodes right under that node, or the --under address itself for the first place. A reply to a message takes none."
+        )
+        .optional(),
+      responds_to: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the earlier ask or comment of the issue that the comment responds to, one that stands right under the same node: without --under the comment goes under that node too, and without --after right after that row and the rows that respond to it. A reply to a message takes none."
         )
         .optional(),
       quote: z

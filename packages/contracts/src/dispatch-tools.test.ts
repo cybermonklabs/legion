@@ -1321,6 +1321,10 @@ describe("dispatchToolSpecs", () => {
     expect(
       comment.safeParse({ ...body, under: `dispatch://DSP-1/ask/${id}`, turn: "agent" }).success
     ).toBe(true);
+    expect(
+      comment.safeParse({ ...body, responds_to: `dispatch://DSP-1/comment/${id}`, turn: "agent" })
+        .error?.message
+    ).toContain("With responds_to, add under with the address of the ask");
     for (const under of ["dispatch://DSP-1", `dispatch://DSP-1/comment/${id}`]) {
       expect(comment.safeParse({ ...body, under, turn: "agent" }).error?.message, under).toContain(
         "turn requires reply_to_ask or an under that names an ask"

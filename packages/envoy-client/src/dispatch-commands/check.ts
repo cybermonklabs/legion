@@ -342,20 +342,22 @@ export function ownerConflictProblems(
             (ref.kind === "block" && ref.item === undefined)
           ? ref.id
           : undefined;
-  const under = optionalString(args, "under");
-  const underOwner = under === undefined ? undefined : parseDispatchRef(under)?.owner;
-  if (underOwner?.kind === "issue") {
+  for (const field of ["under", "responds_to"] as const) {
+    const place = optionalString(args, field);
+    const placeOwner = place === undefined ? undefined : parseDispatchRef(place)?.owner;
+    if (placeOwner?.kind !== "issue") continue;
     const named =
       issue !== undefined
-        ? nativeIssueKeyPattern.test(issue) && issue !== underOwner.issue
+        ? nativeIssueKeyPattern.test(issue) && issue !== placeOwner.issue
           ? `issue ${issue}`
           : undefined
-        : ref?.owner.kind === "issue" && ref.owner.issue !== underOwner.issue
+        : ref?.owner.kind === "issue" && ref.owner.issue !== placeOwner.issue
           ? `ref ${refText}`
           : undefined;
     if (named !== undefined) {
+      const flag = field === "under" ? "--under" : "--responds-to";
       problems.push(
-        `${named} and under ${under} name two issues; --under ${under} alone writes on ${underOwner.issue}`
+        `${named} and ${field} ${place} name two issues; ${flag} ${place} alone writes on ${placeOwner.issue}`
       );
     }
   }
@@ -637,18 +639,24 @@ export async function resolveOwnerArguments(
   if (tool === "dispatch_spec_form" && typeof args["root"] === "string") {
     return { args, ref, owner: null };
   }
-  const underOwner =
-    (tool === "dispatch_ask" || tool === "dispatch_comment") && typeof args.under === "string"
-      ? parseDispatchRef(args.under)?.owner
-      : undefined;
-  if (underOwner?.kind === "issue") {
-    return { args: { ...args, issue: underOwner.issue }, ref, owner: underOwner };
+  const placeField =
+    tool !== "dispatch_ask" && tool !== "dispatch_comment"
+      ? undefined
+      : typeof args["under"] === "string"
+        ? "under"
+        : typeof args["responds_to"] === "string"
+          ? "responds_to"
+          : undefined;
+  const place = placeField === undefined ? undefined : (args[placeField] as string);
+  const placeOwner = place === undefined ? undefined : parseDispatchRef(place)?.owner;
+  if (placeOwner?.kind === "issue") {
+    return { args: { ...args, issue: placeOwner.issue }, ref, owner: placeOwner };
   }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(
-      (tool === "dispatch_ask" || tool === "dispatch_comment") && typeof args.under === "string"
-        ? `under ${JSON.stringify(args.under)} names no issue, so ${ownerRequiredProblem}`
+      place !== undefined
+        ? `${placeField} ${JSON.stringify(place)} names no issue, so ${ownerRequiredProblem}`
         : tool === "dispatch_comment" &&
             typeof replyTo === "string" &&
             normalizeUUID(replyTo) === undefined

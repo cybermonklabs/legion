@@ -606,7 +606,10 @@ issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. 
 message, a requirement or a check of the issue puts it under that item; a requirement or a check
 address names no issue, so give `--issue` with it. `--after REF` puts the new ask or comment right
 below REF, a node that stands right under the same item, and `--after` with the `--under` address
-itself puts it first. A comment under an ask or a comment is the reply to
+itself puts it first. `--responds-to REF` names the earlier ask or comment that the new one responds
+to, one that stands right under the same item: without `--under` the new ask or comment goes under
+that item too, and without `--after` right after REF and the rows that respond to it. `dispatch read
+--view conversation` prints the link as `responds to REF`. A comment under an ask or a comment is the reply to
 it, and a comment under a message is sent as that message's reply, so you need not know which kind
 of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
 `in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`

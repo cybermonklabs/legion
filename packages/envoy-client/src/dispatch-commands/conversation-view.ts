@@ -77,6 +77,9 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
     lines.push(`${pad}  withdrawn by ${writer(node.withdrawn_by)}${atTime(node.withdrawn_at)}`);
   }
   if (node.under !== undefined) lines.push(`${pad}  under ${inline(node.under)}`);
+  if (node.responds_to !== undefined) {
+    lines.push(`${pad}  responds to ${inline(node.responds_to)}`);
+  }
   if (node.on?.quote !== undefined) {
     const slug = node.on.slug === undefined ? "a document" : inline(node.on.slug);
     lines.push(`${pad}  on ${slug}: ${oneLineJson(node.on.quote)}`);
@@ -155,7 +158,7 @@ export async function conversationViewRead(
     "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
     "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
-    "`under` is the address a post was placed under.",
+    "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",
     ...(pages[0]?.may_write === false
       ? [
           "You may not write here: the issue is closed, or your credential may not write in its project.",

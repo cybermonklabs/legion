@@ -42,8 +42,17 @@ export function refuseServerWithoutDueDate(issue: IssueDetails): void {
   );
 }
 
-const UNPLACED =
-  "this Dispatch server predates under and wrote it at the top of the issue; upgrade the server";
+function unplaced(under: string | undefined, respondsTo: string | undefined): string | undefined {
+  const [field, place] =
+    under !== undefined
+      ? ["under", `under ${under}`]
+      : respondsTo !== undefined
+        ? ["responds_to", `beside ${respondsTo}`]
+        : [];
+  return field === undefined
+    ? undefined
+    : `without its place ${place}: this Dispatch server predates ${field} and wrote it at the top of the issue; upgrade the server`;
+}
 
 export function refuseUnplacedComment(
   comment: {
@@ -52,18 +61,28 @@ export function refuseUnplacedComment(
     readonly ask_id?: string | null;
     readonly reply_to?: string | null;
   },
-  under: string
+  under: string | undefined,
+  respondsTo: string | undefined
 ): void {
-  if (comment.under != null || comment.ask_id != null || comment.reply_to != null) return;
-  throw new Error(`Dispatch posted comment ${comment.id} without its place under ${under}: ${UNPLACED}`);
+  const lost = unplaced(under, respondsTo);
+  if (
+    lost === undefined ||
+    comment.under != null ||
+    comment.ask_id != null ||
+    comment.reply_to != null
+  )
+    return;
+  throw new Error(`Dispatch posted comment ${comment.id} ${lost}`);
 }
 
 export function refuseUnplacedAsk(
   ask: { readonly id: string; readonly under?: string | null },
-  under: string | undefined
+  under: string | undefined,
+  respondsTo: string | undefined
 ): void {
-  if (under === undefined || ask.under != null) return;
-  throw new Error(`Dispatch opened ask ${ask.id} without its place under ${under}: ${UNPLACED}`);
+  const lost = unplaced(under, respondsTo);
+  if (lost === undefined || ask.under != null) return;
+  throw new Error(`Dispatch opened ask ${ask.id} ${lost}`);
 }
 
 export function needsChangeFrom(

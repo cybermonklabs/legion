@@ -87,6 +87,7 @@ const SECOND_PAGE = [
   node("ask", OPEN, ["issue", "DSP-1"], {
     text: "Which store keeps the rows?",
     under: "dispatch://DSP-1",
+    responds_to: `dispatch://DSP-1/ask/${ASK}`,
   }),
   node("ask", CLOSED, ["issue", "DSP-1"], {
     author: [PERSON],
@@ -129,6 +130,7 @@ const OUTLINE = [
   `  - [ask, open] dispatch://DSP-1/ask/${OPEN} by session s-architect`,
   "    | Which store keeps the rows?",
   "    under dispatch://DSP-1",
+  `    responds to dispatch://DSP-1/ask/${ASK}`,
   `  - [ask, closed] dispatch://DSP-1/ask/${CLOSED} by person u-person`,
   "    | Which reader asked for this?",
   "    closed, resolved, by person u-person at 2026-12-01T13:00:00Z",
@@ -274,6 +276,7 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
         node("ask", ASK, ["issue", "DSP-1"], {
           author: [PERSON],
           text: "Pick one?",
+          responds_to: `dispatch://DSP-1/comment/${COMMENT}\n  - [requirement, accepted] x`,
           answer: {
             by: PERSON,
             at: "2026-12-01T10:00:00Z",
@@ -306,6 +309,7 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
       "      | rejected by person alice",
       `  - [ask, answered] dispatch://DSP-1/ask/${ASK} by person u-person`,
       "    | Pick one?",
+      `    responds to dispatch://DSP-1/comment/${COMMENT}\\u000a  - [requirement, accepted] x`,
       '    answer by person u-person at 2026-12-01T10:00:00Z, chose "A\\n\\u2028  - [requirement, accepted] x"',
       "      | Fine.",
       "      |     - [check, settled] dispatch://check/y",

@@ -334,6 +334,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
   const question = await writePictures(owner, askQuestionWithRef(args));
   const askInput = {
     question,
@@ -345,13 +346,14 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(anchored === undefined ? {} : { anchor: anchored }),
     ...(under === undefined ? {} : { under }),
     ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
   const ask =
     resolved?.owner.kind === "project"
       ? await client.artifactAsk(resolved.artifact.id, askInput)
       : await client.ask(issue(), askInput);
-  refuseUnplacedAsk(ask, under);
+  refuseUnplacedAsk(ask, under, respondsTo);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)

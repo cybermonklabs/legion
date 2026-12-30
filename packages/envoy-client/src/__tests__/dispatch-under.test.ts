@@ -37,6 +37,10 @@ function keyed(answer: Response, request: Request): Response {
   return answer;
 }
 
+function placedUnder(body: Record<string, unknown> | undefined): unknown {
+  return body?.under ?? (typeof body?.responds_to === "string" ? "dispatch://DSP-1" : undefined);
+}
+
 function commentAnswer(under: unknown): Record<string, unknown> {
   const base = { id: "comment-1", issue_key: "DSP-1", advice: ADVICE };
   if (olderServer) return base;
@@ -54,7 +58,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const body = text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>);
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
-    return keyed(Response.json(commentAnswer(body?.under), { status: 201 }), request);
+    return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
   }
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
     return keyed(
@@ -80,7 +84,9 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
           question: body?.question,
           urgency: "med",
           advice: ADVICE,
-          ...(typeof body?.under === "string" && !olderServer ? { under: body.under } : {}),
+          ...(typeof placedUnder(body) === "string" && !olderServer
+            ? { under: placedUnder(body) }
+            : {}),
         },
         { status: 201 }
       ),
@@ -389,6 +395,120 @@ describe("dispatch comment --under", () => {
     expect(posted()).toEqual([]);
   });
 
+  test("responds_to alone names the issue, and Dispatch places the comment beside that row", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--responds-to",
+      respondsTo,
+      "--body",
+      "Then the saved file is the state.",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toStartWith("Posted comment comment-1 under dispatch://DSP-1");
+    expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/comments"]);
+    expect(posted()[0]?.body).toMatchObject({ responds_to: respondsTo });
+    expect(posted()[0]?.body).not.toHaveProperty("under");
+  });
+
+  test("under and responds_to go together", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--under",
+      "dispatch://DSP-1",
+      "--responds-to",
+      respondsTo,
+      "--body",
+      "Then the saved file is the state.",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", responds_to: respondsTo });
+  });
+
+  test("responds_to beside reply_to, or under a message, is refused before anything is sent", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const beside = await run([
+      "comment",
+      "--issue",
+      "DSP-1",
+      "--responds-to",
+      respondsTo,
+      "--reply-to",
+      COMMENT,
+      "--body",
+      "Seen.",
+    ]);
+    expect(beside.code, beside.stdout).toBe(2);
+    expect(beside.stdout).toContain(
+      "responds_to places the comment beside an earlier ask or comment"
+    );
+    const reply = await run([
+      "comment",
+      "--under",
+      `dispatch://DSP-1/message/${MESSAGE}`,
+      "--responds-to",
+      respondsTo,
+      "--body",
+      "Seen.",
+    ]);
+    expect(reply.code, reply.stdout).toBe(2);
+    expect(reply.stdout).toContain("which takes no after or responds_to");
+    expect(posted()).toEqual([]);
+  });
+
+  test("turn with responds_to alone is refused, and the refusal says to add under", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--responds-to",
+      respondsTo,
+      "--turn",
+      "agent",
+      "--body",
+      "Still on it.",
+    ]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain(
+      "With responds_to, add under with the address of the ask that the row responds_to names stands under."
+    );
+    expect(posted()).toEqual([]);
+  });
+
+  test("responds_to of another issue than --issue names is refused before anything is sent", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--issue",
+      "DSP-2",
+      "--responds-to",
+      respondsTo,
+      "--body",
+      "Seen.",
+    ]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain(
+      `issue DSP-2 and responds_to ${respondsTo} name two issues; --responds-to ${respondsTo} alone writes on DSP-1`
+    );
+    expect(posted()).toEqual([]);
+  });
+
+  test("a server older than responds_to is reported, not taken as placed", async () => {
+    olderServer = true;
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout, stderr } = await run([
+      "comment",
+      "--responds-to",
+      respondsTo,
+      "--body",
+      "Placed?",
+    ]);
+    expect(code, stdout).not.toBe(0);
+    expect(`${stdout}${stderr}`).toContain(
+      `Dispatch posted comment comment-1 without its place beside ${respondsTo}: this Dispatch server predates responds_to`
+    );
+  });
+
   test("its help names each flag in one sentence", async () => {
     const { code, stdout } = await run(["comment", "--help"]);
     expect(code, stdout).toBe(0);
@@ -399,6 +519,10 @@ describe("dispatch comment --under", () => {
     expect(stdout).toContain("--after");
     expect(stdout).toContain(
       "With --under, pass the dispatch:// address of the node right above the comment's place among the nodes right under that node, or the --under address itself for the first place."
+    );
+    expect(stdout).toContain("--responds-to");
+    expect(stdout).toContain(
+      "Pass the dispatch:// address of the earlier ask or comment of the issue that the comment responds to, one that stands right under the same node: without --under the comment goes under that node too, and without --after right after that row and the rows that respond to it."
     );
   });
 });
@@ -481,6 +605,53 @@ describe("dispatch ask --under", () => {
     expect(posted()).toEqual([]);
   });
 
+  test("responds_to alone names the issue, and Dispatch places the ask beside that row", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "ask",
+      "--responds-to",
+      respondsTo,
+      "--question",
+      "Which file holds the rows?",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toStartWith("Asked ask-a on DSP-1 under dispatch://DSP-1 (urgency med)");
+    expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/asks"]);
+    expect(posted()[0]?.body).toMatchObject({ responds_to: respondsTo });
+    expect(posted()[0]?.body).not.toHaveProperty("under");
+  });
+
+  test("under and responds_to go together", async () => {
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "ask",
+      "--under",
+      "dispatch://DSP-1",
+      "--responds-to",
+      respondsTo,
+      "--question",
+      "Which file holds the rows?",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", responds_to: respondsTo });
+  });
+
+  test("a server older than responds_to is reported, not taken as placed", async () => {
+    olderServer = true;
+    const respondsTo = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout, stderr } = await run([
+      "ask",
+      "--responds-to",
+      respondsTo,
+      "--question",
+      "Placed?",
+    ]);
+    expect(code, stdout).not.toBe(0);
+    expect(`${stdout}${stderr}`).toContain(
+      `Dispatch opened ask ask-a without its place beside ${respondsTo}: this Dispatch server predates responds_to`
+    );
+  });
+
   test("its help names each flag in one sentence", async () => {
     const { code, stdout } = await run(["ask", "--help"]);
     expect(code, stdout).toBe(0);
@@ -490,6 +661,9 @@ describe("dispatch ask --under", () => {
     );
     expect(stdout).toContain(
       "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."
+    );
+    expect(stdout).toContain(
+      "Pass the dispatch:// address of the earlier ask or comment of the issue that the ask responds to, one that stands right under the same node: without --under the ask goes under that node too, and without --after right after that row and the rows that respond to it."
     );
   });
 });

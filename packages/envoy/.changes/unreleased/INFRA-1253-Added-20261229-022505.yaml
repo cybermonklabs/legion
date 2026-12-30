@@ -3,8 +3,9 @@ body: |-
   `dispatch read --issue KEY --view conversation` prints an issue's conversation tree as an
   outline. Each node shows its kind, state, address, writer (a person or a session), revision and
   words, indented under the node it stands under. An ask is open or answered, with its answer. A
-  rejected or withdrawn requirement or check names who rejected or withdrew it, and a placed post
-  names the address it stands under. Each line of words a writer wrote starts with `|`, which the
+  rejected or withdrawn requirement or check names who rejected or withdrew it, a placed post
+  names the address it stands under, and a post that responds to an earlier ask or comment names
+  that row on a `responds to` line. Each line of words a writer wrote starts with `|`, which the
   command never puts at the start of its own lines, so words can not pass for a state or a node. The
   command reads every page, and reads from the first page again when the tree changes under its
   cursor.
