@@ -126,6 +126,10 @@ pub struct Owned {
     last: HashMap<Vec<u8>, usize>,
     /// What each span left at such a place, where another one changed it after that.
     left: HashMap<Vec<u8>, Vec<(usize, Left)>>,
+    /// A clock of its own, which goes on at each listing and at each name that comes or goes.
+    clock: usize,
+    /// When a name came or went by the work, by which span, and whether it was there until then.
+    turns: HashMap<Vec<u8>, Vec<(usize, usize, bool)>>,
 }
 
 /// Under what the rights at a place are kept. No path has a zero byte.
@@ -291,6 +295,28 @@ impl Owned {
         }
     }
 
+    /// Whether the work changed anything yet.
+    pub fn has_changes(&self) -> bool {
+        !self.last.is_empty()
+    }
+
+    pub fn tick(&mut self) -> usize {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// The name at a path comes or goes.
+    fn turns(&mut self, name: &[u8], by: usize, was_there: bool) {
+        let now = self.tick();
+        self.turns.entry(name.to_vec()).or_default().push((now, by, was_there));
+    }
+
+    /// Whether a name was there when these spans changed it first after this time. `None` where they did not.
+    pub fn was_there(&self, name: &[u8], after: usize, is_own: &dyn Fn(usize) -> bool) -> Option<bool> {
+        let mut turns = self.turns.get(name)?.iter();
+        turns.find(|(when, by, _)| *when > after && is_own(*by)).map(|(.., was_there)| *was_there)
+    }
+
     /// What the work made at this very path.
     pub fn made_at(&self, path: &[u8]) -> Option<&Made> {
         self.made.get(path).filter(|made| made.is_there(path))
@@ -356,8 +382,9 @@ impl Owned {
         self.acts(name, by.span, || Left::at(name));
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
+        // A file that had more names stays under its number: who wrote to it by another name did not see this.
         if let Ok(there) = answer::stat(name, true)
-            && there.st_nlink > 1
+            && (there.st_nlink > 1 || self.has_numbers && self.last.contains_key(&number(&there)))
         {
             self.has_numbers = true;
             let number = number(&there);
@@ -392,6 +419,7 @@ impl Owned {
             self.left.remove(&number);
         }
         self.forget(name);
+        self.turns(name, by.span, true);
         self.links.remove(name);
         self.taken.insert(name.to_vec(), by);
     }
@@ -406,6 +434,7 @@ impl Owned {
         } else {
             self.links.remove(name);
         }
+        self.turns(name, by.span, !new);
         let was_taken = self.taken.remove(name).is_some();
         // What a run makes, takes away and makes again was not there before it either.
         let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);

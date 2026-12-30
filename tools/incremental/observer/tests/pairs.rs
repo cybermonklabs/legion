@@ -10,7 +10,7 @@ mod common;
 
 use common::{Lists, Scratch, Worker, settings};
 use observer::{Ask, Fact, Got, answer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -142,6 +142,17 @@ impl End {
 
 fn pair() -> &'static str {
     env!("CARGO_BIN_EXE_pair")
+}
+
+/// The files with more than one name, by all their names.
+fn names_of_one(all: &BTreeMap<PathBuf, What>) -> BTreeSet<Vec<&PathBuf>> {
+    let mut names: BTreeMap<u64, Vec<&PathBuf>> = BTreeMap::new();
+    for (path, what) in all {
+        if let What::File(_, _, number) = what {
+            names.entry(*number).or_default().push(path);
+        }
+    }
+    names.into_values().filter(|names| names.len() > 1).collect()
 }
 
 /// Whether a question about the files of a case has this answer for the files in another directory. All else is as it was.
@@ -336,7 +347,12 @@ impl Cases {
     ) -> End {
         let root = &self.scratch.at.join("alone");
         let mut end = End { saw, gaps, facts, broken: [Vec::new(), Vec::new()], alone: [None, None] };
+        // A move of a file to another name of it does nothing, and whether two names are of one file is no question.
+        let moves = end.saw.iter().any(|(order, _)| order.starts_with("rename "));
         for (on, state) in states.iter().enumerate() {
+            if on == 1 && moves && names_of_one(state) != names_of_one(&states[0]) {
+                continue;
+            }
             put_back(root, state);
             end.broken[on] = end.facts.iter().filter(|fact| !holds(case, root, fact)).cloned().collect();
             if end.is_kept(on) || always {
@@ -427,6 +443,15 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "b hold r/d1/f; a open r/d1/f; b cut; a get; b put f",
         "b hold r/l/f; a sleep 30; a open r/ll/f; b cut; a get; b put f",
         "a remove r/l/f; b write r/d1/f f; a read r/d1/f",
+        // The way of a path leads elsewhere, or nowhere, once another one was there.
+        "b remove r/l; a write r/d1/z n; a stat r/ll/z; a remove r/d1/z; b symlink d1 r/l",
+        "b remove r/l; a write r/d1/z n; a list r/ll; a remove r/d1/z; b symlink d1 r/l",
+        "a write r/d1/x f; b remove r/d1/x; b write r/d1/y 0; a read r/l/y; b link r/d1/y r/d1/x",
+        "a symlink x r/d1/t/n; b write r/d1/t 1; a lstat r/d1/t/n; b remove r/d1/t",
+        "a stat r/d1/t/n; b mkdir r/d1/t; b new r/d1/t/n; a lstat r/d1/t/n; b remove r/d1/t/n; b rmdir r/d1/t",
+        // It lists a name that is another one's, and makes that name itself once it is gone.
+        "b write r/d1/z n; a list r/l; b remove r/d1/z; a new r/l/z",
+        "a remove r/d1/f; b write r/d1/f f; a list r/d1; a remove r/l/f",
         // It wrote to the file by its other name, and that one was gone by then.
         "a read r/d1/y; b remove r/d1/y; a write r/d1/x n; a stat r/d1/y; b link r/d1/x r/d1/y",
         // The directory in which it works gets another name, or goes.
@@ -496,6 +521,7 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         // Nothing is not the same as a link that leads nowhere.
         ("a new r/d1/z; a remove r/d1/z", "symlink no/where r/d1/z"),
         ("a write r/d1/z f; a lstat r/d1/z; a remove r/d1/z", "symlink ../d2/z r/d1/z"),
+        ("a link r/d1/z r/k", "symlink x r/d1/z"),
         // From a directory that is gone, the kernel still gets to the one above.
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f", "write r/d1/f 1"),
         ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read /proc/self/cwd/../../d1/f", "write r/d1/f 1"),
@@ -505,6 +531,7 @@ fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
         assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
     }
     for orders in [
+        "a list r/d1; a new r/d1/z; a list r/l; a remove r/d1/z; a list r/d1; a remove r/d1/f; a write r/d1/f f; a list r/d1",
         "a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f",
         "a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a stat ..; a list ..; a read p; a read /proc/self/cwd/../../d1/f",
     ] {
@@ -623,6 +650,31 @@ impl Around<'_> {
 }
 
 /// A case by chance: both units look at the same few places and change them, by all kinds of names.
+/// Takes orders out for as long as a unit is still kept wrongly. Where that hangs on who is first, not each run shows it.
+fn smaller(cases: &mut Cases, mut orders: Vec<String>, mut end: End) -> (Vec<String>, End) {
+    let mut at = 0;
+    while at < orders.len() {
+        let mut others = vec![Vec::new()];
+        if let Some((one, other)) = orders[at].strip_prefix("both ").and_then(|both| both.split_once('|')) {
+            others.extend([vec![format!("a {one}")], vec![format!("b {other}")]]);
+            others.extend([
+                vec![format!("a {one}"), format!("b {other}")],
+                vec![format!("b {other}"), format!("a {one}")],
+            ]);
+        }
+        let found = others.into_iter().find_map(|instead| {
+            let less = [&orders[..at], &instead, &orders[at + 1..]].concat();
+            let wrong = (0..3).find_map(|_| cases.case(&less, false).into_iter().find(End::is_wrong));
+            wrong.map(|end| (less, end))
+        });
+        match found {
+            Some((less, less_end)) => (orders, end, at) = (less, less_end, 0),
+            None => at += 1,
+        }
+    }
+    (orders, end)
+}
+
 fn by_chance(number: u64) -> Vec<String> {
     let mut chance = Chance(number);
     // A case has few places, so that the two meet there.
@@ -672,12 +724,14 @@ fn no_unit_of_a_pair_by_chance_is_kept_with_what_it_does_not_see_alone() {
             }
             let orders = by_chance(number);
             for (unit, end) in ["a", "b"].iter().zip(cases.case(&orders, number % 8 == 0)) {
-                let orders = orders.join("; ");
                 kept += u64::from(end.is_kept(0) || end.is_kept(1));
                 met += u64::from(number % 8 == 0 && end.alone[0].as_ref().is_some_and(|alone| *alone != end.saw));
                 if end.is_wrong() {
-                    println!("kept wrongly: PAIRS_FROM={number}, unit {unit}"); // also where nobody waits for the end
-                    wrong.push(format!("PAIRS_FROM={number} PAIRS=1, unit {unit}: {orders}\n{}", end.text()));
+                    let (orders, end) = smaller(&mut cases, orders.clone(), end);
+                    let text =
+                        format!("PAIRS_FROM={number} PAIRS=1, unit {unit}: {}\n{}", orders.join("; "), end.text());
+                    println!("kept wrongly: {text}"); // also where nobody waits for the end
+                    wrong.push(text);
                 }
             }
         }

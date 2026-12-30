@@ -47,7 +47,9 @@ impl Names {
             };
             let goes_on = follow || below.len() < path.len();
             if text == up && !(goes_on && is_link(below)) {
-                return Place { name: path.to_vec(), by: Vec::new() };
+                // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
+                let by = if below.len() < path.len() { vec![below.to_vec()] } else { Vec::new() };
+                return Place { name: path.to_vec(), by };
             }
         }
         self.walk(path, follow)
@@ -171,12 +173,12 @@ mod tests {
             ("ll/../a/b", true, "a/b", &["ll", "l", "real"]),
             ("a/f", true, "real/f", &["a/f", "a"]),
             ("a/f", false, "a/f", &[]),
-            ("real/none/x/y", true, "real/none/x/y", &[]),
+            ("real/none/x/y", true, "real/none/x/y", &["real/none"]),
             ("l/none/x", true, "real/none/x", &["l", "real/none"]),
             ("a/none/../b", true, "a/none/../b", &["a/none"]),
             ("dead/x", true, "gone/on/x", &["dead", "gone"]),
             ("dead", true, "gone/on", &["dead", "gone"]),
-            ("real/f/x", true, "real/f/x", &[]),
+            ("real/f/x", true, "real/f/x", &["real/f"]),
         ];
         for (path, follow, name, by) in cases {
             let place = names.place(bytes(&at.join(path)), *follow);

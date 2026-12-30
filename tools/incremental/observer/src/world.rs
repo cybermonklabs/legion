@@ -66,6 +66,8 @@ struct Answers {
     names: Option<Vec<(Vec<u8>, u32)>>,
     /// The stamp that the directory had right before that, where it says whether a name came or went since.
     names_at: Option<Stamp>,
+    /// When it was listed, by the clock of [`Owned`].
+    listed: usize,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
     /// The work changed the path after these answers, so they are not asked again.
@@ -467,7 +469,11 @@ impl World {
         let place = state.place(path, kind);
         state.note_leads(place, kind, &to);
         state.answers[place].by = target;
+        let was_listed = state.answers[place].names.is_some();
         let gap = look(self, &mut state.answers[place]);
+        if !was_listed && state.answers[place].names.is_some() {
+            state.answers[place].listed = state.owned.tick();
+        }
         if let Some((stamp, _)) = state.answers[place].stamp {
             let same = state.by_file.entry((stamp.dev, stamp.ino)).or_default();
             if !same.contains(&place) {
@@ -475,11 +481,17 @@ impl World {
             }
         }
         state.spans.note(target, Item::Path(place, kind), who.program);
+        // Once the work has changed something, another way of the links could lead to that. So they are asked too.
+        let pins_way = !to.by.is_empty() && state.owned.has_changes();
         if matches!(others, Others::AtWork(_)) {
             self.close_one(&mut state, place); // the next one that asks gets the answer after the change
         }
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
+        }
+        drop(state);
+        if pins_way {
+            self.by_way_of(tid, &to);
         }
         true
     }
@@ -1070,6 +1082,13 @@ impl World {
             return;
         }; // it moves nothing
         let (is_dir, is_link) = (there.st_mode & S_IFMT == S_IFDIR, there.st_mode & S_IFMT == S_IFLNK);
+        if answer::stat(to, false).is_ok_and(|other| (other.st_dev, other.st_ino) == (there.st_dev, there.st_ino)) {
+            // The kernel does nothing then. Whether two names are of one file is no question.
+            if self.way(tid, from, false).name != self.way(tid, to, false).name {
+                self.gap_at(tid, "call", from, "a file was moved to another name of its own");
+            }
+            return;
+        }
         self.right_beside(tid, from);
         self.right_beside(tid, to);
         // The name `..` in it changes with the directory that it is in.
@@ -1648,9 +1667,12 @@ impl World {
                 let is_link = Cell::new(false);
                 with(from_dir, from, &|path| {
                     let there = answer::stat(path, false);
-                    is_link.set(!follows && there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
-                    if is_link.get() {
-                        return self.look_at(tid, path);
+                    is_link.set(!follows && there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
+                    if !follows {
+                        self.look_at(tid, path);
+                        if is_link.get() || there.is_err() {
+                            return;
+                        }
                     }
                     // Read under its new name, the file would count as the span's own. The new name moves its stamp.
                     self.content(tid, path);
@@ -1696,7 +1718,18 @@ impl World {
             SYS_utime | SYS_utimes => with(cwd, args[0], &|path| self.sets_times(tid, path)),
             // A null path changes the descriptor's own file, whose opening was seen.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
+            SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
+                self.write_at(tid, path);
+            }),
             SYS_utimensat | SYS_futimesat => with(args[0], args[1], &|path| self.sets_times(tid, path)),
+            SYS_fchmodat2 | SYS_fchownat if !follows(args[if call.nr as c_long == SYS_fchownat { 4 } else { 3 }]) => {
+                with(args[0], args[1], &|path| {
+                    self.write_at(tid, path);
+                    if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT != S_IFLNK) {
+                        self.sets_rights(tid, path);
+                    }
+                });
+            }
             SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => with(args[0], args[1], &|path| {
                 self.write(tid, path);
                 self.sets_rights(tid, path);
@@ -2215,8 +2248,16 @@ impl World {
                         state.owned.doer(&join(&at, name)).is_some_and(|by| state.spans.is_own(by, target))
                     };
                     let has_moved = !strayed.iter().all(is_own);
-                    let without = own_names.get(&at).map_or(&[][..], Vec::as_slice);
-                    let kept: Vec<_> = names.into_iter().filter(|(name, _)| !without.contains(name)).collect();
+                    // Before it made or took one away, the span asked what was there. Where the list says something else of
+                    // that name, another unit changed it in between, and the name stays in the question.
+                    let is_known = |name: &&Vec<u8>| {
+                        let was_there =
+                            state.owned.was_there(&join(&at, name), had.listed, &|by| state.spans.is_own(by, target));
+                        was_there.is_none_or(|was| was == names.iter().any(|(one, _)| one == *name))
+                    };
+                    let without: Vec<Vec<u8>> =
+                        own_names.get(&at).into_iter().flatten().filter(is_known).cloned().collect();
+                    let kept: Vec<_> = names.iter().filter(|(name, _)| !without.contains(name)).cloned().collect();
                     let left_out = without.iter().map(|name| answer::text(name)).collect();
                     if is_question("dir", has_moved, "its list of names changed while the work ran") {
                         facts.push((Ask::Dir(self.named(&path), left_out), Got::Found(answer::list(&kept))));
