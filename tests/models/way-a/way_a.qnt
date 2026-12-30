@@ -14830,13 +14830,17 @@ module wayAReadService {
   action rsLossDealt: bool =
     rsNextRound("listSign").then(wk("r1")).then(rsLossDealtWith).then(rsConfirmRecovery)
   action rsListSeen(s: str): bool = rsListOpen("r1", s, false).then(rsListWork("r1", s))
+  action rsReadAgain: bool =
+    rsLossDealt.then(r1Again).then(readList("r1", false)).then(rsCopy("s1")).then(rsCopy("s1")).then(rsCopy("s2"))
+      .then(rsCopy("s2")).then(wk("r1"))
+  run rsLossDealtReadAgainCaseTest =
+    rsReadAgain.expect(wayAChecks and rsChecks and bkt.plog == 2 and bkt.pseq == 4 and not(bkt.sign)
+      and SESSIONS.forall(s => held(s, ent(3).uid)))
   action rsLossDealtRead: bool =
-    rsLossDealt.then(r1Again).then(rsCopy("s1")).then(rsCopy("s1")).then(rsCopy("s2")).then(rsCopy("s2")).then(wk("r1"))
-      .then(tick(4)).then(rsListSeen("s1")).then(rsListSeen("s2")).then(rsMail("r1", "s1a", 1))
+    rsReadAgain.then(tick(4)).then(rsListSeen("s1")).then(rsListSeen("s2")).then(rsMail("r1", "s1a", 1))
       .then(rsMail("r1", "s2a", 2))
   run rsLossDealtToldOnceCaseTest =
-    rsLossDealtRead.expect(wayAChecks and rsChecks and bkt.plog == 2 and bkt.pseq == 4 and held("s1", ent(3).uid)
-      and held("s2", ent(3).uid) and rs.last.answer.status == "page"
+    rsLossDealtRead.expect(wayAChecks and rsChecks and rs.last.answer.status == "page"
       and SESSIONS.forall(s => rs.records.get(s).gaps.map(rsCauses) == Set(Set(("log", 2)))))
   run rsSignEndsInSilenceFaultControl = rsLossDealt.then(rsMail("r1", "s1a", 1)).expect(not(RSLookToldOnce))
 
