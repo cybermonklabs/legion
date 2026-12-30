@@ -142,7 +142,7 @@ func TopologyOwner() ConsumerOwner {
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineIDInMode),
+// hubMachineID takes each id a hub takes for a static listener (infra/core's CheckMachineID),
 // which is wider than ServiceMachineID: an id the inventory refused would leave that listener's
 // durable without a deny.
 func hubMachineID(id string) bool {
