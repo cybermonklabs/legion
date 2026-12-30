@@ -27,7 +27,7 @@ func TestABackgroundConnectionBacksOffFromAServerThatKeepsRefusingIt(t *testing.
 	}
 	redials := make(chan redial, 64)
 	conn, err := bus.Dial("refused-redial-test", []string{hub.URL()},
-		func(name string) (string, bool) { return tokenFile, name == bus.ServiceTokenFileEnvVar },
+		lookupOf(map[string]string{bus.ServiceTokenFileEnvVar: tokenFile}),
 		bus.WithConnectInBackground(), bus.WithRedialWait(func(pass int, wait time.Duration) time.Duration {
 			select {
 			case redials <- redial{pass, wait}:
