@@ -25,7 +25,6 @@ outputs=(
   testdata/task-form-live.json
   testdata/task-form-paste.json
   testdata/typed-fence-lines.json
-  schema/editor-node-names.json
   "$answers"
 )
 scratch=$(mktemp -d)
@@ -42,7 +41,7 @@ for round in 1 2 3 4 5; do
     fi
   done
   status=0
-  (cd "$envoy" && PMDOC_ENGINE_QUESTIONS="$questions" go test -count=1 "${run[@]}" ./internal/dispatch/pmdoc/) > "$log" 2>&1 || status=$?
+  (cd "$envoy" && PMDOC_ENGINE_QUESTIONS="$questions" go test -count=1 -tags testhooks "${run[@]}" ./internal/dispatch/pmdoc/) > "$log" 2>&1 || status=$?
   if [ ! -s "$questions" ] || {
     [ "$status" -ne 0 ] && grep -Eq '^panic: |\[(build|setup) failed\]|panic: test timed out' "$log"
   }; then

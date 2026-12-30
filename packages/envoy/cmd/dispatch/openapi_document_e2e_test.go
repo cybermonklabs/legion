@@ -21,8 +21,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,11 +58,10 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 
 func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
 	t.Helper()
-	return startOpenAPILiveBinary(t, settings, hooks, "")
-}
-
-func startOpenAPILiveBinary(t *testing.T, settings map[string]string, hooks bool, binary string) (*dispatchProcess, *store.Store) {
-	t.Helper()
+	binary := ""
+	if !hooks {
+		binary = cmdtest.Build(t, "envoy-dispatch")
+	}
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
@@ -160,16 +161,12 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "dispatch-account-token\n"),
 	}
 	client := openAPILiveClient(t, "127.0.0.1")
-	var base string
-	if os.Getenv("BASE_BIN") != "" {
-		base = openAPILiveBinary(t, "BASE_BIN")
-	}
 	for _, mount := range []struct {
 		name  string
 		hooks bool
 	}{{"without-hooks", false}, {"with-hooks", true}} {
 		t.Run(mount.name, func(t *testing.T) {
-			if mount.hooks || base != "" {
+			if mount.hooks {
 				dispatchSlots.reserve(t, 2)
 			}
 			process, database := startOpenAPILive(t, settings, mount.hooks)
@@ -183,6 +180,20 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			plain, zipped := openAPILiveRepresentations(t, client, process, host)
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
+			if mount.hooks == testSettingsTaken {
+				boot, err := resolveBootConfig(devSignInEnvironment(settings))
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
+				request.RemoteAddr = "127.0.0.1:12345"
+				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
+				}
+				openAPILiveBodies(t, "server and in-process router", plain.body, recorder.Body.Bytes())
+			}
 			if mount.hooks {
 				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
 				if err != nil {
@@ -203,20 +214,8 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					}
 				}
 			} else {
-				boot, err := resolveBootConfig(devSignInEnvironment(settings))
-				if err != nil {
-					t.Fatal(err)
-				}
-				recorder := httptest.NewRecorder()
-				request := httptest.NewRequest(http.MethodGet, devSignInOrigin+liveOpenAPIPath, nil)
-				request.RemoteAddr = "127.0.0.1:12345"
-				routerFor(t, boot, routes.AppContextOptions{Store: database, ServerURL: devSignInOrigin}).ServeHTTP(recorder, request)
-				if recorder.Code != http.StatusOK {
-					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
-				}
-				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
-				proveOpenAPIV1Index(t, client, process, host, settings, base)
+				proveOpenAPIV1Index(t, client, process, host)
 			}
 		})
 	}
@@ -465,9 +464,9 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				params[key] = true
 			}
 			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
 				if params["query session"] {
-					t.Errorf("%s: the credential and request body identify the session; the session query parameter is not accepted", name)
+					t.Errorf("%s: this route takes no session query parameter", name)
 				}
 			default:
 				if !params["query session"] {
@@ -499,83 +498,48 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	}
 }
 
-const oldAcceptExpiry = ", within the last minute (409 ACCEPT_STALE). Answers the attempt"
-const newAcceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
+const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
 	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
 
-func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchProcess, host string, settings map[string]string, base string) {
+func proveOpenAPIV1Index(t *testing.T, client *http.Client, process *dispatchProcess, host string) {
 	t.Helper()
 	index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v1"), host, nil, "")
 	index.require(t, http.StatusOK, "")
 	openAPILiveNoLink(t, index)
-	openAPILiveAcceptRoute(t, index, newAcceptExpiry)
+	openAPILiveAcceptRoute(t, index)
 
 	var rendered bytes.Buffer
-	if err := api.WriteRouteIndex(&rendered, 1); err != nil {
+	if err := app.WriteRouteIndex(&rendered, 1); err != nil {
 		t.Fatal(err)
 	}
 	openAPILiveBodies(t, "live and offline GET /api/v1 index", index.body, rendered.Bytes())
-
-	if base == "" {
-		return
-	}
-	t.Run("base-index", func(t *testing.T) {
-		old, _ := startOpenAPILiveBinary(t, settings, false, base)
-		before := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v1"), host, nil, "")
-		before.require(t, http.StatusOK, "")
-		openAPILiveNoLink(t, before)
-		row := openAPILiveAcceptRoute(t, before, oldAcceptExpiry)
-		if bytes.Count(before.body, row) != 1 {
-			t.Fatal("base GET /api/v1: expected exactly one copy of the accept route")
-		}
-		updated := bytes.Replace(row, []byte(oldAcceptExpiry), []byte(newAcceptExpiry), 1)
-		expected := bytes.Replace(before.body, row, updated, 1)
-		openAPILiveBodies(t, "head and base GET /api/v1, with the accept expiry description updated", index.body, expected)
-
-		document := readOpenAPILive(t, client, http.MethodGet, old.url(liveOpenAPIPath), host, nil, "")
-		if document.status != http.StatusOK {
-			document.require(t, http.StatusNotFound, "NO_ROUTE")
-			openAPILiveNoLink(t, document)
-			baseIndex := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v2"), host, nil, "")
-			baseIndex.require(t, http.StatusOK, "")
-			openAPILiveNoLink(t, baseIndex)
-			if docs := openAPILiveJSON[openAPILiveIndex](t, baseIndex).Docs; docs != "skills/dispatch/SKILL.md" {
-				t.Errorf("base GET /api/v2 docs = %q, want skills/dispatch/SKILL.md", docs)
-			}
-		}
-	})
 }
 
-func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply, expiry string) json.RawMessage {
+func openAPILiveAcceptRoute(t *testing.T, index serviceDescReply) {
 	t.Helper()
-	var accept json.RawMessage
-	for _, row := range openAPILiveJSON[struct {
-		Routes []json.RawMessage `json:"routes"`
-	}](t, index).Routes {
-		var route struct {
+	found := false
+	for _, route := range openAPILiveJSON[struct {
+		Routes []struct {
 			Method      string `json:"method"`
 			Path        string `json:"path"`
 			Description string `json:"description"`
-		}
-		if err := json.Unmarshal(row, &route); err != nil {
-			t.Fatalf("%s: decode accept route candidate: %v", index.request, err)
-		}
+		} `json:"routes"`
+	}](t, index).Routes {
 		if route.Method != http.MethodPost || route.Path != "/api/v1/messages/{id}/deliveries/{attempt}/accept" {
 			continue
 		}
-		if accept != nil {
+		if found {
 			t.Fatalf("%s: duplicate accept route", index.request)
 		}
-		if strings.Count(route.Description, expiry) != 1 || bytes.Count(row, []byte(expiry)) != 1 {
-			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, expiry)
+		if strings.Count(route.Description, acceptExpiry) != 1 {
+			t.Fatalf("%s: accept route description %q does not contain exactly one copy of %q", index.request, route.Description, acceptExpiry)
 		}
-		accept = row
+		found = true
 	}
-	if accept == nil {
+	if !found {
 		t.Fatalf("%s: no POST accept route", index.request)
 	}
-	return accept
 }

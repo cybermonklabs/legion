@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -24,7 +24,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legiontest/legiontest_test.tsv",
     embed = [":legiontest"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store/storetest",

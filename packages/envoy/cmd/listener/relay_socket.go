@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -80,6 +81,8 @@ type relaySockets struct {
 	brokers                   *brokerTokens
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
+	records                   *censusRecords
+	laneRefused               *metrics.Counter
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration
@@ -143,7 +146,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, ok := brokerCaller(r)
-	if !ok {
+	expires, timed := brokerTokenExpires(r)
+	if !ok || !timed {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -153,11 +157,6 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
-		return
-	}
-	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
-	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{
@@ -177,17 +176,20 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
+	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
 	if err != nil {
 		return
 	}
+	socket.pairing = s.records.socketOpened(session)
+	s.records.testHooks().socketBeforeAttach()
 	if !s.attach(socket, conn) {
+		s.records.socketClosed(socket.pairing, session, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(relaySocketWriteWait))
 		_ = conn.Close()
 		return
 	}
-	s.logger.Info("listener: relay socket opened", slog.String("session_id", session))
 	socket.read()
 }
 
@@ -228,6 +230,7 @@ type relaySocket struct {
 	sockets      *relaySockets
 	conn         *websocket.Conn
 	session      string
+	pairing      uint64
 	admitted     ciphertoken.Caller
 	caller       *relayCaller
 	expires      time.Time
@@ -253,6 +256,7 @@ type relaySocket struct {
 	strayLogged atomic.Bool
 	unknownNaks atomic.Int64
 	noticeHolds atomic.Int64
+	pendingGap  atomic.Uint32
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -304,7 +308,11 @@ func (socket *relaySocket) read() {
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
-			socket.end(0, "")
+			recorded := 0
+			if errors.Is(err, websocket.ErrReadLimit) {
+				recorded = websocket.CloseMessageTooBig
+			}
+			socket.endRecorded(0, "", recorded)
 			_ = conn.Close()
 			<-socket.pumped
 			return
@@ -451,10 +459,23 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
+	verdict = lastFrameStep(verdict, msg.Data, true, socket.session, socket.sockets.logger)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict, cause)
 		return
+	}
+	for key := range msg.Header {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) || strings.EqualFold(key, bus.RelayHeaderProjects) {
+			delete(msg.Header, key)
+		}
+	}
+	if pending := socket.pendingGap.Swap(0); pending != 0 {
+		reason := bus.RelayGapReason(pending - 1)
+		if marked, own := bus.RelayGapOf(msg.Header); marked {
+			reason = bus.JoinRelayGap(true, reason, own)
+		}
+		bus.MarkRelayGap(msg.Header, reason)
 	}
 	if verdict.projected != nil {
 		projected := *msg
@@ -466,13 +487,21 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
+	marked, gapReason := bus.RelayGapOf(msg.Header)
 	switch {
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
-		answer = bus.RelayReplyNak
-	default:
-		if socket.repositories != nil {
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
+	case verdict.action == frameEnd:
+		if marked {
+			socket.owePendingGap(gapReason)
 		}
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, marked:
+		answer = bus.RelayReplyNak
+	}
+	switch {
+	case laneRefusal(verdict.reason):
+		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
+		subject = verdict.storedSubject
+	case answer == bus.RelayReplyDone && socket.repositories != nil:
+		socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 	}
 	switch {
 	case verdict.action == frameHold:
@@ -484,13 +513,23 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
-	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
-	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
-	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
-	marked.Header.Set(relayHeaderWithheld, "true")
-	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
+	withheld := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	withheld.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	withheld.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	withheld.Header.Set(relayHeaderWithheld, "true")
+	if err := socket.sockets.client.Connection().PublishMsg(withheld); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
+	}
+}
+
+func (socket *relaySocket) owePendingGap(reason bus.RelayGapReason) {
+	for {
+		held := socket.pendingGap.Load()
+		joined := uint32(bus.JoinRelayGap(held != 0, bus.RelayGapReason(max(held, 1)-1), reason)) + 1
+		if socket.pendingGap.CompareAndSwap(held, joined) {
+			return
+		}
 	}
 }
 
@@ -580,7 +619,7 @@ func (socket *relaySocket) write(frame any) error {
 		return err
 	}
 	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+		if socket.ended.Load() || errors.Is(err, websocket.ErrCloseSent) {
 			return errRelaySocketEnded
 		}
 		return err
@@ -626,8 +665,11 @@ func (socket *relaySocket) endNATS(step string, err error) {
 	socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 }
 
-func (socket *relaySocket) end(code int, reason string) {
+func (socket *relaySocket) end(code int, reason string) { socket.endRecorded(code, reason, code) }
+
+func (socket *relaySocket) endRecorded(code int, reason string, recorded int) {
 	socket.endOnce.Do(func() {
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, recorded, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
@@ -688,7 +730,7 @@ func (socket *relaySocket) ping() {
 	}
 	go func() {
 		defer socket.pinging.Store(false)
-		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !socket.ended.Load() {
+		if err := socket.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(socket.sockets.writeWait)); err != nil && !errors.Is(err, websocket.ErrCloseSent) && !socket.ended.Load() {
 			socket.end(0, "")
 		}
 	}()

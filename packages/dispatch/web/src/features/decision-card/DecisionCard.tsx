@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { heldOrDisabled, heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -36,7 +37,6 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
 import { usePlainHeadline } from "../refs/plain-text";
-import { Timestamp } from "../refs/Timestamp";
 import { blockTextScope } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
@@ -325,6 +325,7 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
+                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice, so the key holds the index
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}

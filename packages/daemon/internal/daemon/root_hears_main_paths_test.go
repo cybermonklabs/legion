@@ -176,10 +176,20 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
+// rootMoved applies a move of the root to status as the issue worker does: with the move its event
+// shows, and the read of the root's event log since the last event its record took, which found no
+// verified close. A root that has begun work waits for that read.
+func (r *mainPathRig) rootMoved(id, status string) {
+	r.t.Helper()
+	seq := r.nextSeq()
+	r.apply(id, intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
+		Status: status, StatusChanged: true, Title: "root", Rank: "A", HandedOver: true,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: r.issue().LastDispatchSeq, Through: seq}})
+}
+
 func (r *mainPathRig) park() {
 	r.t.Helper()
-	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
+	r.rootMoved("backlog", "backlog")
 	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
 		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
 	}
@@ -188,8 +198,7 @@ func (r *mainPathRig) park() {
 func (r *mainPathRig) handBack() {
 	r.t.Helper()
 	before := r.issue().Generation
-	r.apply("todo-again", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true})
+	r.rootMoved("todo-again", "todo")
 	got := r.issue()
 	if got.Generation != before+1 || got.Status != "in_progress" || got.Lingers() {
 		r.t.Fatalf("the re-admitted root = %+v, want generation %d running again", got, before+1)
@@ -237,7 +246,7 @@ func (r *mainPathRig) runSuspend() {
 	r.t.Helper()
 	var row record.OutboxRow
 	if err := r.pool.QueryRow(r.ctx, `select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'architect' order by id desc limit 1`,
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect' order by id desc limit 1`,
 		r.key).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 		r.t.Fatalf("read the architect's suspend row: %v", err)
 	}
@@ -246,8 +255,8 @@ func (r *mainPathRig) runSuspend() {
 		r.t.Fatalf("run the architect suspend row %d: %v", row.ID, err)
 	}
 	r.waitMachine()
-	if got := r.machine().Claim().State; got != supervise.StateSuspended {
-		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateSuspended)
+	if got := r.machine().Claim().State; got != supervise.StateQueued {
+		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateQueued)
 	}
 }
 
@@ -263,7 +272,7 @@ func (r *mainPathRig) machine() *supervise.Machine {
 func (r *mainPathRig) launchArchitect() {
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.key, Issue: r.key,
-		Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+		Role: claim.RoleArchitect, State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
 	}
@@ -316,7 +325,7 @@ func (r *mainPathRig) takeTheTask() {
 
 func (r *mainPathRig) recordClaim() {
 	r.t.Helper()
-	if err := r.trees.PutClaim(r.ctx, r.machine().Claim()); err != nil {
+	if _, err := r.trees.PutClaim(r.ctx, r.machine().Claim()); err != nil {
 		r.t.Fatalf("persist the architect claim: %v", err)
 	}
 }

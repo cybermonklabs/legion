@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -181,7 +182,7 @@ func TestARenewRenewsAClaimTheCopyLostFromTheRecordItIsGiven(t *testing.T) {
 	reads := rig.reg.RoleClaimRepair().Completed
 	at := beat(rig)
 
-	control, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, Interest{SessionID: holder}, 0, nil, nil, nil)
+	control, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, Interest{SessionID: holder}, 0, nil, HolderStatement{})
 	if err != nil {
 		t.Fatalf("the renewal from the copy alone: %v", err)
 	}
@@ -193,7 +194,7 @@ func TestARenewRenewsAClaimTheCopyLostFromTheRecordItIsGiven(t *testing.T) {
 	}
 
 	row := registered(t, rig.reg, holder, own)
-	renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, nil, nil)
+	renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, HolderStatement{})
 	if err != nil {
 		t.Fatalf("renew %s's role claims: %v", holder, err)
 	}
@@ -265,7 +266,7 @@ func TestTheSetReadFromTheStoreRenewsARoleAStaleInterestCacheHides(t *testing.T)
 	}
 	registrationReads := interests.reads() - start
 
-	renewal, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, nil, nil)
+	renewal, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, HolderStatement{})
 	if err != nil {
 		t.Fatalf("renew %s's role claims: %v", holder, err)
 	}
@@ -350,7 +351,7 @@ func TestARenewalThatLandsClearsItsFailureRecord(t *testing.T) {
 
 	roles.failGets.Store(true)
 	readFailedAt := beat(rig)
-	if _, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, nil, nil); !errors.Is(err, errClaimReadFailed) {
+	if _, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, HolderStatement{}); !errors.Is(err, errClaimReadFailed) {
 		t.Fatalf("a renewal whose claim read failed answered %v, want %v", err, errClaimReadFailed)
 	}
 	requireRenewalFailure(t, rig.reg, role, holder, readFailedAt, errClaimReadFailed)
@@ -358,14 +359,14 @@ func TestARenewalThatLandsClearsItsFailureRecord(t *testing.T) {
 
 	roles.failUpdates.Store(true)
 	writeFailedAt := beat(rig)
-	if _, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, nil, nil); !errors.Is(err, errClaimWriteFailed) {
+	if _, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, row, 0, nil, HolderStatement{}); !errors.Is(err, errClaimWriteFailed) {
 		t.Fatalf("a renewal whose write failed answered %v, want %v", err, errClaimWriteFailed)
 	}
 	requireRenewalFailure(t, rig.reg, role, holder, writeFailedAt, errClaimWriteFailed)
 	roles.failUpdates.Store(false)
 
 	beat(rig)
-	stood, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimSecondInstance, row, 0, nil, nil, nil)
+	stood, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimSecondInstance, row, 0, nil, HolderStatement{})
 	if err != nil || len(stood.Renewed) != 0 {
 		t.Fatalf("a renewal by another process renewed %v with %v, want nothing and no error", stood.Renewed, err)
 	}
@@ -374,7 +375,7 @@ func TestARenewalThatLandsClearsItsFailureRecord(t *testing.T) {
 	landedAt := beat(rig)
 	withUnclaimed := row
 	withUnclaimed.Topics = append(slices.Clone(row.Topics), contracts.RoleTopicPrefix+unclaimed)
-	landed, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, withUnclaimed, 0, nil, nil, nil)
+	landed, err := rig.reg.RenewRoleClaims(ctx, holder, roleClaimInstance, withUnclaimed, 0, nil, HolderStatement{})
 	if err != nil {
 		t.Fatalf("a renewal with reads and writes answering: %v", err)
 	}
@@ -386,6 +387,16 @@ func TestARenewalThatLandsClearsItsFailureRecord(t *testing.T) {
 	}
 	assertNoRenewalFailure(t, rig.reg, role, holder)
 	assertNoRenewalFailure(t, rig.reg, unclaimed, holder)
+}
+
+type countedRenewalCause struct {
+	text  string
+	calls int
+}
+
+func (cause *countedRenewalCause) Error() string {
+	cause.calls++
+	return cause.text
 }
 
 // If this test fails because it is brittle, delete it.
@@ -402,7 +413,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	)
 	ctx := context.Background()
 	alive := func(string) bool { return true }
-	cause := errors.New("the interest bucket did not answer the registration's read")
+	cause := &countedRenewalCause{text: "the interest bucket did not answer: " + strings.Repeat("padding", 300)}
 	rig := newRepairRig(t, nil)
 	claimRoleAs(t, rig.reg, holder, "m1", both, roleClaimInstance)
 	claimRoleAs(t, rig.reg, holder, "m1", lostRole, roleClaimInstance)
@@ -417,12 +428,18 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	roles := countRoleReads(t, rig.reg)
 
 	recorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(holder, cause)
+	rig.reg.RecordRenewalFailures(holder, cause, rig.reg.CopiedRoles(holder), nil)
+	if cause.calls != 0 {
+		t.Errorf("recording failures formatted the shared cause %d times, want none", cause.calls)
+	}
 	if got := interests.reads() + roles.reads(); got != 0 {
 		t.Fatalf("recording the registration's failures read the buckets %d times, want none", got)
 	}
 	for _, role := range []string{both, lostRole, copyRole} {
-		requireRenewalFailure(t, rig.reg, role, holder, recorded, cause)
+		failure := requireRenewalFailure(t, rig.reg, role, holder, recorded, cause)
+		if text := failure.Err.Error(); !strings.Contains(text, holder) || !strings.Contains(text, cause.text) {
+			t.Errorf("the failure lost its holder or shared cause: %q", text)
+		}
 	}
 	assertNoRenewalFailure(t, rig.reg, both, other)
 	assertNoRenewalFailure(t, rig.reg, otherRole, holder)
@@ -430,7 +447,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 
 	rig.clock.Set(recorded.Add(2 * window))
 	otherRecorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(other, cause)
+	rig.reg.RecordRenewalFailures(other, cause, rig.reg.CopiedRoles(other), nil)
 	requireRenewalFailure(t, rig.reg, otherRole, other, otherRecorded, cause)
 	if _, err := rig.reg.ReapRoleClaims(ctx, alive, 0, window); err != nil {
 		t.Fatalf("the role claim reaper's pass: %v", err)
@@ -446,6 +463,93 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	}
 	if _, kept := rig.reg.RenewalFailedWithin(otherRole, other, 2*window); !kept {
 		t.Fatalf("the reaper's pass pruned %s's failure younger than the live window", other)
+	}
+}
+
+// TestARequestKeepsNoRecordOfAnEarlierHolderOutsideTheLimits holds a role that a session held in one outage and only
+// states in the next. The statement is a record of its own, of one whole window, and gives way like each other one that
+// rests on a request. It does not prolong the record of the first outage, and that one stays for its own window. The
+// reaper ages each of the two by its own time, and a renewal that writes clears both.
+func TestARequestKeepsNoRecordOfAnEarlierHolderOutsideTheLimits(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "ses_states_what_it_held"
+		early   = "held-in-an-early-outage"
+		late    = "held-in-a-late-outage"
+		window  = contracts.SessionLiveWindow
+	)
+	rig := newRepairRig(t, nil)
+	cause := errors.New("the list of private projects did not answer")
+	state := func(session string, roles ...string) {
+		t.Helper()
+		epochs := HolderEpochs{}
+		for _, role := range roles {
+			epochs[role] = 1
+		}
+		if onlyStated := rig.reg.RecordRenewalFailures(session, cause, nil, epochs); len(onlyStated) != len(roles) {
+			t.Fatalf("%d of the %d roles that %s states were recorded as stated alone, want each", len(onlyStated), len(roles), session)
+		}
+	}
+	onRecord := func(role string) bool {
+		_, failed := rig.reg.RenewalFailedWithin(role, session, window)
+		return failed
+	}
+	reap := func() {
+		t.Helper()
+		if _, err := rig.reg.ReapRoleClaims(context.Background(), func(string) bool { return true }, 0, window); err != nil {
+			t.Fatalf("the role claim reaper's pass: %v", err)
+		}
+	}
+
+	start := rig.clock.Now()
+	rig.reg.RecordRenewalFailures(session, cause, []string{early}, nil)
+	rig.clock.Set(start.Add(window - time.Second))
+	rig.reg.RecordRenewalFailures(session, cause, []string{late}, nil)
+	state(session, early, late)
+	rig.clock.Set(start.Add(window + time.Second))
+	if !onRecord(early) {
+		t.Errorf("2 seconds after the statement %s is not on record, while the record of the first outage still stands beside it", early)
+	}
+	reap()
+	if !onRecord(early) || !onRecord(late) {
+		t.Fatalf("2 seconds after the statement %s is on record %v and %s %v, want both", early, onRecord(early), late, onRecord(late))
+	}
+
+	for request := range 4096 / 64 {
+		var roles []string
+		for i := range 64 {
+			roles = append(roles, fmt.Sprintf("made-up-%d-%d", request, i))
+		}
+		state("ses_makes_up_roles", roles...)
+	}
+	if failure, kept := rig.reg.RenewalFailedWithin(early, session, 3*window); kept {
+		t.Errorf("%s is on record from %s after 4,096 newer statements and a reaper's pass past the window of the outage in which the session held it", early, failure.At)
+	}
+	if !onRecord(late) {
+		t.Errorf("4,096 statements pushed out the record of %s, inside the window of the outage in which the session held it", late)
+	}
+
+	state(session, late)
+	claimRoleAs(t, rig.reg, session, "m1", late, roleClaimInstance)
+	if !onRecord(late) {
+		t.Fatalf("the claim of %s cleared its record, want it to stand until a renewal", late)
+	}
+	rig.clock.Set(rig.clock.Now().Add(time.Minute))
+	if _, err := rig.reg.RenewRoleClaims(context.Background(), session, roleClaimInstance, registeredRow(t, rig.reg, session), 0, nil, HolderStatement{}); err != nil {
+		t.Fatalf("the renewal of %s: %v", late, err)
+	}
+	if failure, kept := rig.reg.RenewalFailedWithin(late, session, 3*window); kept {
+		t.Errorf("%s is on record from %s after a renewal that wrote its claim", late, failure.At)
+	}
+
+	const lastMadeUp = "made-up-63-63"
+	if _, kept := rig.reg.RenewalFailedWithin(lastMadeUp, "ses_makes_up_roles", window); !kept {
+		t.Fatalf("%s is not on record a minute after its statement", lastMadeUp)
+	}
+	rig.clock.Set(rig.clock.Now().Add(window))
+	reap()
+	if failure, kept := rig.reg.RenewalFailedWithin(lastMadeUp, "ses_makes_up_roles", 3*window); kept {
+		t.Errorf("the reaper's pass kept the statement of %s from %s, more than a live window old", lastMadeUp, failure.At)
 	}
 }
 
@@ -483,7 +587,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					row := registered(t, rig.reg, holder, own)
 					beat(rig)
 
-					renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, nil, nil)
+					renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, HolderStatement{})
 					if err != nil {
 						t.Fatalf("renew %s's role claims: %v", holder, err)
 					}
@@ -510,7 +614,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 			row := registered(t, rig.reg, holder, own)
 			at := beat(rig)
 
-			renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, nil, nil)
+			renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, HolderStatement{})
 			if err != nil {
 				t.Fatalf("renew %s's role claims: %v", holder, err)
 			}
@@ -564,7 +668,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); !reflect.DeepEqual(stored, claimed) {
 						t.Fatalf("the claim is now %+v, want it as the store held it, %+v: the store gives the role to %q", stored, claimed, storeHolder)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -594,7 +698,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != 0 {
 						t.Fatalf("the claim is now %+v, want it released: the store gave the session the role", stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -686,7 +790,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 				roles.failGets.Store(fails)
 				at := beat(rig)
 
-				renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, nil, nil)
+				renewal, err := rig.reg.RenewRoleClaims(context.Background(), holder, roleClaimInstance, row, 0, nil, HolderStatement{})
 				roles.failGets.Store(false)
 				stored := storedRoleClaim(t, rig.reg, role)
 				if !fails {
@@ -730,7 +834,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					if err != nil || stored.Revision != 0 {
 						t.Fatalf("with the claim read working the deregistration answered %v and left the claim %+v, want no error and the claim released", err, stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 					return
 				}
 				if !errors.Is(err, errClaimReadFailed) {
@@ -783,10 +887,6 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					},
 					"PlanInterestAfterConflict": func() error {
 						_, err := rig.reg.PlanInterestAfterConflict(ctx, holder, requested)
-						return err
-					},
-					"UpsertWithin": func() error {
-						_, err := rig.reg.UpsertWithin(ctx, Interest{SessionID: holder, MachineID: "m1"}, requested, nil)
 						return err
 					},
 				} {

@@ -1,6 +1,6 @@
 import { cutText } from "@legion/contracts/text-cut";
 
-import { BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   parseIssuePath,
   parseProjectPath,
@@ -38,7 +38,7 @@ function blockText(text: string): string {
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
 
-export function scopeAtCursor(): string | undefined {
+export function scopeAtCursor(): { label: string; id: string } | undefined {
   const focused = document.activeElement;
   if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
     return undefined;
@@ -48,11 +48,17 @@ export function scopeAtCursor(): string | undefined {
   const inside = focused.contains(from) ? from : focused;
   const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
   const text = block === null ? "" : blockText(block.textContent ?? "");
-  return text === "" ? undefined : `the block “${text}”`;
+  return text === ""
+    ? undefined
+    : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
-export function scopeOfProject(pathname: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+export function scopeOfProject(
+  pathname: string,
+  search: string,
+  newPage = false
+): string | undefined {
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
@@ -64,7 +70,7 @@ export function scopeOfPage(
   selected: readonly string[],
   newPage = false
 ): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -76,11 +82,11 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return documentName ?? project.slug;
   }
-  return selected.length === 0 ? scopeOfProject(pathname) : joinKeys(selected);
+  return selected.length === 0 ? scopeOfProject(pathname, search, newPage) : joinKeys(selected);
 }
 
 export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 

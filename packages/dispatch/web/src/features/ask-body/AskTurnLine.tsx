@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Actor, Ask } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import {
   pageMutedText,
@@ -11,7 +12,6 @@ import {
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";
-import { Timestamp } from "../refs/Timestamp";
 import { HandOnOutcome } from "./AskHandOn";
 import { AskAgent } from "./ask-agent";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
@@ -65,7 +65,7 @@ export function AskTurnLine({
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`${tooltips ? (turnHolder === "you" ? "max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
               {...marks?.pageChrome}
             >

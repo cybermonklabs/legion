@@ -28,7 +28,7 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 			t.Fatalf("the hold of %s ends at %s and then at %s, want one moment", sha, end, again)
 		}
 		if end.Before(claimed.Add(CommitPullHeldMost/2)) || !end.Before(claimed.Add(CommitPullHeldMost)) {
-			t.Fatalf("the hold of %s ends %s after its claim, want 12 h or more and under 24 h", sha, end.Sub(claimed))
+			t.Fatalf("the hold of %s ends %s after its claim, want %s or more and under %s", sha, end.Sub(claimed), CommitPullHeldMost/2, CommitPullHeldMost)
 		}
 		if end.Sub(claimed)%time.Second != 0 {
 			t.Fatalf("the hold of %s ends %s after its claim, want a whole number of seconds", sha, end.Sub(claimed))
@@ -44,8 +44,8 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 	if len(ends) < 100 {
 		t.Fatalf("200 commits held at one moment end at %d distinct moments, want at least 100", len(ends))
 	}
-	if spread := latest.Sub(earliest); spread < 11*time.Hour {
-		t.Fatalf("200 commits held at one moment end within %s of each other, want at least 11 h", spread)
+	if spread := latest.Sub(earliest); spread < 35*time.Hour {
+		t.Fatalf("200 commits held at one moment end within %s of each other, want at least 35 h", spread)
 	}
 
 	pool, ctx := deliveryTestPool(t)
@@ -71,6 +71,66 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 		if held, found := answered[[2]string{"acme/widgets", sha}]; found != read.answered || held != read.held {
 			t.Fatalf("the shared row %s before its end: answered %v, held %v; want answered %v, held %v",
 				end.Sub(read.at), found, held, read.answered, read.held)
+		}
+	}
+}
+
+// A results sweep reads every listed issue at once, and every commit GitHub named no pull request
+// headed at is asked about again once its hold ends. With holds of 12 to 24 h, a daily sweep found
+// most of them unheld and asked GitHub once for each: 5,599 to 7,240 calls on cybermonklabs'
+// installation in each of 24 Dec 21Z, 26 Dec 06Z and 27 Dec 01Z (INFRA-3663). A hold of 36 h or
+// more and under 72 h covers the next day's sweep. A stored ETag would not do it: each pull
+// request in GitHub's answer carries its repository's pushed_at, so the answer and its ETag change
+// at every push to the repository.
+func TestAHeldAnswerLastsADayAndAHalfOrMore(t *testing.T) {
+	t.Parallel()
+	claimed := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC)
+	for index := range 200 {
+		sha := fmt.Sprintf("%040x", index*7919+1)
+		if held := CommitPullHeldUntil(sha, claimed).Sub(claimed); held < 36*time.Hour || held >= 72*time.Hour {
+			t.Fatalf("the hold of %s ends %s after its claim, want 36 h or more and under 72 h", sha, held)
+		}
+	}
+}
+
+// A results sweep claims every commit at one moment, and a sweep each day after it, at the same
+// hour, asks again about each commit whose hold has ended and holds it anew. With holds spread by
+// the commit alone, each commit kept the length of its hold: the commits due every second day and
+// those due every third day all came due at the sixth day's sweep, all 200 of these, and again
+// every sixth day. Spread by the commit and the claim, the next day's sweep asks about none, the
+// second and third days' sweeps ask about each commit once, and no later sweep asks about more
+// than two thirds of them.
+func TestDailySweepsKeepTheHeldCommitsSpread(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 12, 24, 21, 10, 0, 0, time.UTC)
+	shas := make([]string, 200)
+	ends := make([]time.Time, len(shas))
+	for index := range shas {
+		shas[index] = fmt.Sprintf("%040x", index*7919+1)
+		ends[index] = CommitPullHeldUntil(shas[index], first)
+	}
+	const days = 60
+	asked := make([]int, days+1)
+	for day := 1; day <= days; day++ {
+		sweep := first.Add(time.Duration(day) * 24 * time.Hour)
+		for index, sha := range shas {
+			if !sweep.Before(ends[index]) {
+				asked[day]++
+				ends[index] = CommitPullHeldUntil(sha, sweep)
+			}
+		}
+	}
+	if asked[1] != 0 {
+		t.Fatalf("the sweep a day after the first asked about %d of %d commits, want none; per day: %v", asked[1], len(shas), asked[1:])
+	}
+	if asked[2]+asked[3] != len(shas) {
+		t.Fatalf("the sweeps two and three days after the first asked about %d and %d of %d commits, want each commit once; per day: %v",
+			asked[2], asked[3], len(shas), asked[1:])
+	}
+	for day := 4; day <= days; day++ {
+		if asked[day]*3 > len(shas)*2 {
+			t.Fatalf("the sweep %d days after the first asked about %d of %d commits, want at most two thirds; per day: %v",
+				day, asked[day], len(shas), asked[1:])
 		}
 	}
 }
@@ -198,7 +258,10 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
+		keyed := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+			return fmt.Errorf("discovery transaction ran the request's commit hook")
+		})
+		done <- RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
 	}()
 	type outcome struct {
 		answered bool
@@ -256,6 +319,8 @@ func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 		{"a run applied now", `insert into applied_deliveries (delivery_id, effect) values ('d-run', 'run')`, false},
 		{"a head applied 25 h ago", `insert into applied_deliveries (delivery_id, effect, applied_at)
 			values ('d-old', 'pull_request_head', now() - interval '25 hours')`, false},
+		{"a head applied 23 h ago", `insert into applied_deliveries (delivery_id, effect, applied_at)
+			values ('d-recent', 'pull_request_head', now() - interval '23 hours')`, true},
 		{"a head applied now", `insert into applied_deliveries (delivery_id, effect) values ('d-now', 'pull_request_head')`, true},
 	} {
 		if row.insert != "" {

@@ -1,0 +1,14 @@
+# nats-verify-disjoint-deny-per-pattern: disjoint-pair judges the client deny on each whole import pattern rather than on the pair's intersection.
+# package: ./infra/core/
+# must fail: TestTheContainmentRenderPassesItsVerifierWithContextRows
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -843,7 +843,7 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
++		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return subjectUnder(d.First, deny) || subjectUnder(d.Second, deny) }) {
+ 			j.refuse(RuleDisjointPair, d.Account, d.Second, "its deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 		}
+ 		for _, o := range j.placed(d.Account) {

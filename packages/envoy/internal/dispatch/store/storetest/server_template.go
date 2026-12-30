@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,7 +18,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
@@ -41,7 +44,58 @@ var openSet = struct {
 	migrate func(databaseURL string) error
 }{openScheme, sync.OnceValues(templateDigest), migrateWithThisTree}
 
-var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps()), "\n")
+const bazelTemplateEnv = "DISPATCH_TEST_BAZEL_TEMPLATE"
+
+// BazelTemplateTime is the time that the clock of the snapshot action's server stands at: the newest
+// migration's. So a row that a migration writes with now() is later than every row that a migration
+// dates itself, as in a served database.
+func BazelTemplateTime() (time.Time, error) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return time.Time{}, err
+	}
+	newest := slices.MaxFunc(set, func(a, b pgmigrate.Migration) int { return cmp.Compare(a.Version, b.Version) })
+	at, err := time.Parse("20060102150405", strconv.Itoa(newest.Version))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the time in the name of the newest migration %s: %w", newest.Name, err)
+	}
+	return at, nil
+}
+
+// BuildBazelTemplate makes Open's template on the snapshot action's private PostgreSQL server.
+func BuildBazelTemplate(socketDir string) (string, error) {
+	server := url.URL{
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		RawQuery: url.Values{"host": {socketDir}, "sslmode": {"disable"}}.Encode(),
+	}
+	c, err := openTemplateConn(server, time.Time{}, false)
+	if err != nil {
+		return "", err
+	}
+	defer c.conn.Close(context.Background())
+	// The catalog's files keep the build's name.
+	c.suffix = func() (string, error) { return "snapshot", nil }
+	digest, err := openSet.digest()
+	if err != nil {
+		return "", err
+	}
+	name, made, _, err := serverTemplate(c, openSet.scheme, digest, openSet.migrate, time.Time{}, false)
+	if err != nil {
+		return "", err
+	}
+	if !made {
+		return "", fmt.Errorf("the snapshot server already has template %s", name)
+	}
+	if _, err := c.conn.Exec(context.Background(), "comment on database "+pgx.Identifier{name}.Sanitize()+" is '"+digest+"'"); err != nil {
+		return "", fmt.Errorf("mark the snapshot template %s: %w", name, err)
+	}
+	return name, nil
+}
+
+var templateForm = strings.Join(slices.Concat([]string{testdb.WithoutJIT("<template>")}, templateSteps, searchIndexStatements(), retiredIndexSteps(), []string{textTreePartitionStep}), "\n")
+
+var textTreePartitionStep = fmt.Sprintf("partition text_trees for version %d", pmdoc.DisplayTreeVersion)
 
 func searchIndexStatements() []string {
 	var statements []string
@@ -111,6 +165,7 @@ type templateConn struct {
 	server url.URL
 	conn   *pgx.Conn
 	held   map[string]bool
+	suffix func() (string, error)
 }
 
 func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateConn, error) {
@@ -118,7 +173,7 @@ func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateCon
 	if err != nil {
 		return nil, err
 	}
-	return &templateConn{server: server, conn: conn, held: map[string]bool{}}, nil
+	return &templateConn{server: server, conn: conn, held: map[string]bool{}, suffix: randomSuffix}, nil
 }
 
 func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
@@ -167,6 +222,22 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 		}
 		c.held[name] = true
 	}
+	if migrate == nil {
+		// A service with a declared snapshot must never migrate a replacement.
+		var present bool
+		err := c.conn.QueryRow(ctx, `select exists (
+			select from pg_database
+			where datname = $1 and not datallowconn and datconnlimit <> -2
+				and shobj_description(oid, 'pg_database') = $2
+		)`, name, digest).Scan(&present)
+		if err != nil {
+			return "", false, nil, fmt.Errorf("read the Bazel snapshot's template %s: %w", name, err)
+		}
+		if !present {
+			return "", false, nil, fmt.Errorf("Bazel snapshot has no current template %s", name)
+		}
+		return name, false, nil, nil
+	}
 	found, err := c.exists(name)
 	if err != nil {
 		return "", false, nil, err
@@ -210,7 +281,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if err := c.dropUnfinishedBuilds(s, login); err != nil {
 		return false, err
 	}
-	suffix, err := randomSuffix()
+	suffix, err := c.suffix()
 	if err != nil {
 		return false, err
 	}
@@ -305,24 +376,28 @@ func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
 }
 
 func (c *templateConn) endSessionsOn(build string) error {
-	ctx := context.Background()
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	var listed int
 	var readErr error
-	if err := testwait.InHelper("storetest", "the client sessions on the template's build "+build+" to end", func() bool {
+	err := testwait.InHelper("storetest", "the client sessions on the template's build "+build+" to end", func() bool {
 		if _, readErr = c.conn.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); readErr != nil {
-			return true
+			where datname = $1 and backend_type = 'client backend' and usename = current_user`, build); readErr == nil {
+			readErr = c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
+				where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed)
 		}
-		readErr = c.conn.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'`, build).Scan(&listed)
-		return readErr != nil || listed == 0
-	}); err != nil {
-		return err
-	}
-	if readErr != nil {
+		if readErr != nil {
+			return c.conn.IsClosed()
+		}
+		return listed == 0
+	})
+	switch {
+	case readErr != nil && err != nil:
+		return fmt.Errorf("%w; its last read failed: %w", err, readErr)
+	case readErr != nil:
 		return fmt.Errorf("end the sessions on the template's build %s: %w", build, readErr)
 	}
-	return nil
+	return err
 }
 
 func (c *templateConn) sweep(s scheme, name, login string) []string {
@@ -393,6 +468,8 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template on %s could not be made after %s: %v\n", host, took, err)
 	case made:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s made in %s\n", name, host, took)
+	case os.Getenv(bazelTemplateEnv) == "1":
+		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s (Bazel snapshot)\n", name, host, took)
 	default:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
@@ -419,7 +496,11 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	if err != nil {
 		return "", false, server.Host, err
 	}
-	name, made, _, err = serverTemplate(c, openSet.scheme, digest, openSet.migrate, end, bounded)
+	migrate := openSet.migrate
+	if os.Getenv(bazelTemplateEnv) == "1" {
+		migrate = nil
+	}
+	name, made, _, err = serverTemplate(c, openSet.scheme, digest, migrate, end, bounded)
 	return name, made, server.Host, err
 }
 

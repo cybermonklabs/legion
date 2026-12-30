@@ -10,10 +10,9 @@ module's own requirements, not this repository's go.work, so its build is the on
 
 The action runs the SDK rules_go selects for go.work, with that SDK as GOROOT, a build and module
 cache in a temporary directory of its own, no go env file, workspace or toolchain switch, and
-modules from `proxy` alone: a go_module_proxy (bazel/go/module_proxy.bzl) of the same go.mod and
-go.sum, the tree of the modules they pin, verified against their sums. It builds for the target
-platform without cgo and with -trimpath, with the build tags and -X values the release's own build
-gives (gotags, x_defs), so the binary depends on the SDK and those pinned modules alone.
+modules from `proxy` alone, a file proxy verified against the checksums of the same
+go.mod and go.sum. It builds for the target platform without cgo and with -trimpath.
+The release's build tags and -X values (`gotags`, `x_defs`) apply unchanged.
 """
 
 _BUILD = """set -eu
@@ -26,6 +25,9 @@ cd "$tmp"
 export HOME="$tmp" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/mod" GOPATH="$tmp/path" \\
   GOENV=off GOFLAGS='-mod=readonly -modcacherw' GOWORK=off GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 "$go" build -trimpath -tags "$tags" -ldflags "$ldflags" -o "$out" "$package"
 """
 
@@ -67,7 +69,7 @@ go_module_command = rule(
     attrs = {
         "gotags": attr.string_list(doc = "The build tags the release's own build gives."),
         "package": attr.string(mandatory = True, doc = "The main package to build, by import path, a package of a module go.mod requires."),
-        "proxy": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_proxy of srcs: the only source of the modules the build reads."),
+        "proxy": attr.label(allow_single_file = True, mandatory = True, doc = "The verified file proxy for the modules in srcs."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The go.mod that pins the package's module and its go.sum."),
         "x_defs": attr.string_dict(doc = "The -X values the release's own build gives, by variable."),
     },

@@ -9,9 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -83,7 +85,16 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 			cold = append(cold, artifactID)
 		}
 	}
-	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
+	var stamps []DocumentStamp
+	var stampErr error
+	if len(cold) > 0 {
+		stampErr = whileLoading(ctx, func() error {
+			return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
+				stamps, err = s.persistence.DocumentStamps(ctx, cold)
+				return err
+			}))
+		})
+	}
 	texts := make([]AskedText, 0, len(held))
 	for index := range held {
 		artifactID := artifactIDs[index]
@@ -232,7 +243,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
 	lineFed := stored
-	lineFed.Text = pmdoc.LineFeeds(markdown)
+	lineFed.Text = lineending.ToLF(markdown)
 	tree, err := ReadStoredVersion(lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
@@ -330,52 +341,22 @@ type askNodeAnswer struct {
 	planned bool
 }
 
-var askNodeAnswersQuery = `
-	select a.id::text, f.kind, f.to_id
-	from asks a
-	left join lateral (` + asks.NodeAnswerTuples(`a.id::text`) + `) f on f.asserted
-	where a.id = any($1::uuid[]) and a.node_kind is not null`
-
 func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askNodeAnswer, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, askNodeAnswersQuery, ids)
+	held, err := asks.NodeAnswersUnchecked(ctx, tx, ids)
 	if err != nil {
-		return nil, fmt.Errorf("read the answers of the document's asks off their nodes: %w", err)
-	}
-	defer rows.Close()
-	held := map[string]*askNodeAnswer{}
-	for rows.Next() {
-		var id string
-		var kind, value *string
-		if err := rows.Scan(&id, &kind, &value); err != nil {
-			return nil, fmt.Errorf("read an answer of the document's asks off its node: %w", err)
-		}
-		answer := held[id]
-		if answer == nil {
-			answer = &askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true}}
-			held[id] = answer
-		}
-		if kind == nil {
-			continue
-		}
-		if err := answer.Read(*kind, *value); err != nil {
-			return nil, fmt.Errorf("read the answer of ask %s off its node: %w", id, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the answers of the document's asks off their nodes: %w", err)
+		return nil, err
 	}
 	answers := make(map[string]askNodeAnswer, len(held))
 	for id, answer := range held {
-		answers[id] = *answer
+		answers[id] = askNodeAnswer{NodeAnswer: answer}
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for _, id := range ids {
-			if settled, planned := ledger.settledAsks[id]; planned {
-				answers[id] = plannedAskNodeAnswer(settled.Ask)
-			}
+	unsent := unsentAsks(ctx, tx)
+	for _, id := range ids {
+		if settled, planned := unsent.Settled(id); planned {
+			answers[id] = plannedAskNodeAnswer(settled)
 		}
 	}
 	return answers, nil

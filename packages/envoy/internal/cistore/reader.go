@@ -5,27 +5,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type Reader struct {
-	bucket  bus.KeyValue
-	settler bool
-	maxAge  atomic.Int64
+	bucket   bus.KeyValue
+	settler  bool
+	clock    clock.Clock
+	mu       sync.Mutex
+	maxAge   time.Duration
+	maxAgeAt time.Time
 }
 
 type readerOpts struct {
 	settler bool
+	clock   clock.Clock
 }
 
 type ReaderOption func(*readerOpts)
@@ -36,28 +44,47 @@ func WithSettlerLookup() ReaderOption {
 	}
 }
 
-func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
-	var o readerOpts
+// WithReaderClock sets the clock a reader reads the time on, clock.Real() by default and when c is
+// nil: for a settler's reader the moment past which it leaves a key out of its fold (pastMaxAge),
+// when it reads the bucket's MaxAge again (every revisionsProbeEvery), and its wait for a head's
+// keys; for a ClientReader when it names the missing bucket again (pace.MissingStoreLine).
+func WithReaderClock(c clock.Clock) ReaderOption {
+	return func(o *readerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
+func readerOptsOf(opts []ReaderOption) readerOpts {
+	o := readerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
+	return o
+}
+
+func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
+	o := readerOptsOf(opts)
 	bucket, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{bucket: bucket, settler: o.settler}, nil
+	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
 type ClientReader struct {
-	client *bus.Client
-	opts   []ReaderOption
-	mu     sync.Mutex
-	conn   *nats.Conn
-	reader *Reader
+	client  *bus.Client
+	opts    []ReaderOption
+	clock   clock.Clock
+	mu      sync.Mutex
+	conn    *nats.Conn
+	reader  *Reader
+	missing pace.Repeat
 }
 
 func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
-	return &ClientReader{client: client, opts: opts}
+	return &ClientReader{client: client, opts: opts, clock: readerOptsOf(opts).clock}
 }
 
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
@@ -93,23 +120,34 @@ func (r *ClientReader) bind() (*Reader, error) {
 	if !r.client.Connected() {
 		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
 	}
-	conn, js := r.client.Connection(), r.client.JS()
+	reader, nameMissing, err := r.open(r.client.Connection(), r.client.JS())
+	if nameMissing {
+		slog.Error("cistore: the CI bucket is missing, so no head's CI record can be read", "bucket", bus.CIStateBucket,
+			"error", bus.MissingStore("KV_"+bus.CIStateBucket, r.client.StreamsOperatorMade(), false, err))
+	}
+	return reader, err
+}
+
+func (r *ClientReader) open(conn *nats.Conn, js nats.JetStreamContext) (reader *Reader, nameMissing bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.reader == nil || r.conn != conn {
-		reader, err := OpenReader(conn, js, r.opts...)
-		if err != nil {
-			return nil, err
-		}
-		r.conn, r.reader = conn, reader
+	if r.reader != nil && r.conn == conn {
+		return r.reader, false, nil
 	}
-	return r.reader, nil
+	reader, err = OpenReader(conn, js, r.opts...)
+	if err != nil {
+		return nil, bus.BucketMissing(err) && r.missing.Due(r.clock.Now(), 0), err
+	}
+	r.missing.End()
+	r.conn, r.reader = conn, reader
+	return reader, false, nil
 }
 
 func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
+	countRead(ctx, 0, 1)
 	entry, err := r.bucket.GetFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, false, nil
@@ -128,24 +166,29 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
-	if err != nil || len(scanned) == 0 {
+	keys, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
+	if err != nil || len(keys) == 0 {
 		return State{}, false, err
 	}
-	maxAge, err := r.bucketMaxAge()
+	maxAge, err := r.bucketMaxAge(ctx)
 	if err != nil {
 		return State{}, false, err
 	}
+	now := r.clock.Now()
 	var states []State
 	var earliest, latest time.Time
 	overflowed := false
-	for _, found := range scanned {
-		entry, err := r.bucket.GetFromLeader(ctx, found.Key())
+	for _, key := range keys {
+		countRead(ctx, 0, 1)
+		entry, err := kvwatch.ReadListed(ctx, r.bucket, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
 		if err != nil {
 			return State{}, false, err
+		}
+		if pastMaxAge(entry.Created(), maxAge, now) {
+			continue
 		}
 		var state State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
@@ -178,42 +221,66 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	}
 	merged := MergeStates(states...)
 	merged.ExpiresAt, merged.LastExpiresAt, merged.MultiKey = expiresAt, lastExpiresAt, len(states) > 1
+	merged.HeadRecords = states
 	return merged, true, nil
 }
 
-func (r *Reader) bucketMaxAge() (time.Duration, error) {
-	if age := r.maxAge.Load(); age != 0 {
-		return max(time.Duration(age), 0), nil
+// ReadCount counts what a Reader asks of the bucket under a context that carries it (WithReadCount):
+// one for each listing of a head's keys (headKeys) and one for each key it then reads, whatever each
+// answered. It leaves out the listings and the second read that kvwatch.ReadListed sends where the
+// first read of a listed key finds none. The merge gate writes the count of its read at a head in a
+// log line.
+type ReadCount struct {
+	listings, gets atomic.Int64
+}
+
+// Listings is the count of listings of a head's keys.
+func (c *ReadCount) Listings() int64 { return c.listings.Load() }
+
+// Gets is the count of gets of a key.
+func (c *ReadCount) Gets() int64 { return c.gets.Load() }
+
+type readCountKey struct{}
+
+// WithReadCount is ctx carrying a new ReadCount, which each read of a Reader under it adds to.
+func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
+	count := &ReadCount{}
+	return context.WithValue(ctx, readCountKey{}, count), count
+}
+
+func countRead(ctx context.Context, listings, gets int64) {
+	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
+		count.listings.Add(listings)
+		count.gets.Add(gets)
 	}
-	status, err := r.bucket.Status()
+}
+
+func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
+	now := r.clock.Now()
+	r.mu.Lock()
+	maxAge, at := r.maxAge, r.maxAgeAt
+	r.mu.Unlock()
+	if !at.IsZero() && now.Sub(at) < revisionsProbeEvery {
+		return maxAge, nil
+	}
+	state, err := r.bucket.ReadStreamState(ctx)
+	eventline.APIError("Reader.bucketMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}
-	age := time.Duration(maxAgeNone)
-	if ttl := status.TTL(); ttl > 0 {
-		age = ttl
-	}
-	r.maxAge.Store(int64(age))
-	return max(age, 0), nil
+	r.mu.Lock()
+	r.maxAge, r.maxAgeAt = state.MaxAge, now
+	r.mu.Unlock()
+	return state.MaxAge, nil
 }
 
-func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
-	ctx, cancel := c.WithTimeout(ctx, RecordWait)
+func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]string, error) {
+	ctx, cancel := clock.WithShownTimeout(c, ctx, RecordWait)
 	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
+	countRead(ctx, 1, 0)
+	listed, err := kv.StoredKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cistore: list the records of #%s at %s: %w", number, sha, err)
 	}
-	var matched []jetstream.KeyValueEntry
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return matched, nil
-		}
-		if strings.EqualFold(key, entry.Key()) {
-			matched = append(matched, entry)
-		}
-	}
-	return nil, fmt.Errorf("cistore: the watch of the keys of #%s at %s ended before it delivered them all: %w", number, sha, ctx.Err())
+	return slices.DeleteFunc(listed, func(stored string) bool { return !strings.EqualFold(stored, key) }), nil
 }

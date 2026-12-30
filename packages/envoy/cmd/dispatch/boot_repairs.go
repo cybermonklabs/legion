@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -22,12 +23,12 @@ const bootRepairRetryMaxMultiplier = 64
 const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
-	api.Deps
-	documents            *docs.Service
+	core.Deps
 	people               *peoplestore.PgPeopleStore
 	canRevoke            bool
 	issueLeases          duty.Leases
 	retry                time.Duration
+	leaseInterval        time.Duration
 	repairParentStatuses bool
 }
 
@@ -52,30 +53,38 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
-	{name: "restore-decided-wordings", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		restored, copies, err := deps.documents.RestoreDecidedWordings(ctx)
-		return logBootRepair(ctx, "dispatch: restore decided asks' wordings", "dispatch: restored decided asks' wordings",
-			err, "restored", restored, "copies", copies)
-	}},
 	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry)
+		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
 	}},
 }
 
-func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.Leases, deps *bootRepairDeps) {
+func oneShotBootRepairLeases() []string {
+	var leases []string
+	for _, job := range bootRepairJobs {
+		if !job.periodic {
+			leases = append(leases, job.name)
+		}
+	}
+	return leases
+}
+
+func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {
 	if deps.retry == 0 {
 		deps.retry = bootRepairRetry
 	}
 	for _, job := range bootRepairJobs[:] {
-		if job.periodic {
+		if job.periodic && runner.recordJob(jobIssueAskRepair) {
 			workers.Go(func() { job.run(ctx, deps) })
 		}
+	}
+	if !runner.recordJob(jobBootRepairs) {
+		return
 	}
 	workers.Go(func() {
 		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {

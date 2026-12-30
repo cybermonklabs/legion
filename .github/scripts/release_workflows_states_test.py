@@ -1,0 +1,110 @@
+import json
+
+from release_workflows_test import (
+    CLAUDE_GROUPS,
+    ENVOY_GROUPS,
+    FAMILIES,
+    LEGION_GROUPS,
+    PLUGIN_GROUPS,
+    POSTGRES_INDEX,
+    ReleaseWorkflowTestCase,
+    WorkflowRun,
+    oci_bytes,
+)
+
+
+class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
+    def test_family_states_preserve_independent_publications(self):
+        cases = (
+            ("pi-envoy-deferred", dict(deferred=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("claude-deferred", dict(deferred=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-dispatch-deferred", dict(deferred=["pi_dispatch"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
+            ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
+            ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
+            ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("pi-legion-superseded", dict(superseded=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
+            ("claude-superseded", dict(superseded=["claude_envoy"]), ("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats")),
+            ("all-superseded", dict(superseded=list(FAMILIES)), ("nats",)),
+        )
+        for name, options, groups in cases:
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), **options)
+                run.assert_published(*groups, "postgres")
+                plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+                for family in FAMILIES:
+                    state = "superseded" if family in options.get("superseded", ()) else "skipped" if family in options.get("skipped", ()) else "deferred" if family in options.get("deferred", ()) else "reserved"
+                    self.assertEqual(plan[family]["state"], state)
+                    self.assertEqual(run.results["plan_and_reserve"]["outputs"][family + "_state"], state)
+                if name == "pi-envoy-skipped":
+                    self.assertIn(("consume", "legion", "linux/amd64", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
+                    [worker] = run.ledger("worker-input")
+                    self.assertIn("PI_ENVOY_VERSION=32.3.4", worker)
+                    self.assert_infra_notes(run, "")
+                if options.get("superseded") and name != "all-superseded":
+                    self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
+                    self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
+                if options.get("deferred"):
+                    summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
+                    self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
+
+
+class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
+    def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
+        rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
+        without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)
+        without_dist = (*PLUGIN_GROUPS, "worker", "worker_version", "legion_release", *rest)
+
+        def wrong_index(files):
+            name = "postgres-fixture.oci.tar"
+            archive = files[name]
+            index = POSTGRES_INDEX.encode()
+            self.assertIn(index, archive)
+            return {name: archive.replace(index, index.replace(b"2", b"3"), 1)}
+
+        def wrong_nats_readback(run):
+            run.base["FIXTURE_NATS_READBACK_DIGEST"] = "sha256:" + "0" * 64
+
+        for name, options, groups in (
+            ("pi-envoy-build", dict(failures=["pi_envoy_build"]), ("pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
+            ("claude-build", dict(failures=["claude_envoy_build"]), ("pi_envoy", "pi_legion", "pi_dispatch", *rest)),
+            ("pi-dispatch-build", dict(failures=["pi_dispatch_build"]), ("pi_envoy", "pi_legion", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS, *rest)),
+            ("worker-and-archives", dict(failures=["worker_image", "envoy_archive_build"]), (*PLUGIN_GROUPS, "infra", "nats", "postgres")),
+            ("legion-and-receiver", dict(failures=["legion_build.1:Build legion", "intake_receiver_docker"]), (*PLUGIN_GROUPS, "worker", "infra", "nats", "postgres")),
+            ("infra-build", dict(failures=["infra_build"]), (*without_infra, "nats", "postgres")),
+            ("nats-build", dict(failures=["nats_hub_build"]), (*without_infra, "infra", "postgres")),
+            ("postgres-build", dict(failures=["postgres_fixture_build"]), (*without_infra, "infra", "nats")),
+            ("postgres-only", dict(failures=["infra_build", "nats_hub_build"]), (*without_infra, "postgres")),
+            ("claude-npm", dict(failures=["publish:claude"]), ("pi_envoy", "pi_legion", "pi_dispatch", "codex_npm", "worker", *LEGION_GROUPS, *rest)),
+            ("pi-legion-names", dict(failures=["publish:pi_legion_names"]), ("pi_envoy", "pi_dispatch", *CLAUDE_GROUPS, *rest)),
+            ("worker-attest", dict(failures=["publish_worker:worker_attest"]), (*PLUGIN_GROUPS, *rest)),
+            ("worker-digest", dict(plant={"worker-oci": lambda _: {"worker.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), (*PLUGIN_GROUPS, *rest)),
+            ("legion-archive", dict(plant={"legion-assets-1": lambda _: {}}), (*PLUGIN_GROUPS, "worker", *rest)),
+            ("legion-attest", dict(failures=["publish_worker:legion_attest"]), (*PLUGIN_GROUPS, "worker", "worker_version", *rest)),
+            ("distribution-build", dict(failures=["dist_build"]), without_dist),
+            ("distribution-attest", dict(failures=["publish_worker:dist_attest"]), without_dist),
+            ("distribution-digest", dict(plant={"legion-dist": lambda _: {"dist.oci.tar": oci_bytes("sha256:" + "0" * 64)}}), without_dist),
+            ("nats-readback", dict(on_before_job={"infra_publish/publish": wrong_nats_readback}), (*without_infra, "nats", "postgres")),
+            ("postgres-digest", dict(plant={"postgres-fixture-oci": wrong_index}), (*without_infra, "infra", "nats")),
+            ("postgres-missing", dict(plant={"postgres-fixture-oci": lambda _: {}}), (*without_infra, "infra", "nats")),
+            ("postgres-attest", dict(failures=["publish_postgres:postgres_attest"]), (*without_infra, "infra", "nats", "postgres")),
+            ("infra-notes", dict(plant={"envoy-infra-notes": lambda _: {"other.md": b"unplanned"}}), (*without_infra, "nats", "postgres")),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), **options)
+                run.assert_published(*groups)
+                self.assertEqual(("attest", "assets/*.tar.gz") in run.ledger("attest"), "legion_release" in groups)
+                if name == "nats-readback":
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
+                if name in ("postgres-digest", "postgres-missing", "postgres-attest"):
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "success")
+                    self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "failure")
+                    self.assertEqual(run.results["infra_publish"]["result"], "failure")
+                if name == "postgres-build":
+                    self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "skipped")
+                if name == "postgres-only":
+                    self.assertEqual(run.job_results["infra_publish/publish"]["result"], "skipped")
+                    self.assertEqual(run.job_results["infra_publish/publish_postgres"]["result"], "success")

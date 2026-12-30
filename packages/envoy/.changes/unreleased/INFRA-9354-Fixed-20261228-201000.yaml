@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's comment that it did not deliver an event to a role could be false, and could ask you to
+  send work again that had arrived. This happened where Envoy's answer to a kept copy was lost, and a
+  session took the role before Dispatch tried again. That session got the event, but the kept copy
+  expired later, and Dispatch counted that as one more hour in which no session took the event. It
+  now leaves such an expiry alone and logs one line.
+time: 2026-12-28T20:10:00Z
+custom:
+  Issue: INFRA-9354

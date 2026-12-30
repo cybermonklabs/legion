@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,8 +36,18 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		cases = "readers"
 	}
 	available := map[string]func(*testing.T){
-		"readers":        composedReaders,
-		"obsolete-holds": composedObsoleteHolds,
+		"readers":                       composedReaders,
+		"child-wait-defaults":           func(t *testing.T) { composedChildWaitDefaults(t, true) },
+		"needs":                         composedNeeds,
+		"unplanned-takeover":            composedUnplannedTakeover,
+		"handover":                      composedHandover,
+		"subset":                        composedSubset,
+		"outside-verified-close":        composedOutsideGrantDeliversVerifiedClose,
+		"launch-identity":               composedLaunchIdentity,
+		"review-pass-first":             composedReviewPassFirst,
+		"review-pass-merge-only":        composedReviewPassMergeOnly,
+		"review-pass-ci-ok":             composedReviewPassCIOK,
+		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
@@ -270,19 +282,8 @@ func composedReaders(t *testing.T) {
 		"read": json.RawMessage(written), "log": string(readerLog),
 	}, r.baseURL, "http://dispatch.example")
 
-	r.scratch.stop()
-	r.scratch.binary = previous
-	r.scratch.dir = filepath.Join(previousRoot, "packages", "envoy")
-	r.scratch.start()
-	older := composedHTTP(t, r, "readers-previous-refusal.json", http.MethodGet, versionPath, nil, http.StatusConflict)
-	if !strings.Contains(string(older), "DOC_NEWER_CONTENT") {
-		t.Fatalf("previous build did not refuse newer content: %s", older)
-	}
-	out, code = shell.bun(nil, dispatchCLI(previousRoot), "doc-read", "--ref", documentRef)
-	if code == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), "DOC_NEWER_CONTENT") {
-		t.Fatalf("previous CLI lost refusal: %d %s %s", code, out.stdout, out.stderr)
-	}
-	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
+	composedPreviousDispatchRefusesNewerContent(t, board, artifact, previousRoot, previous)
+
 	composedCapture(t, "readers-complete.json", map[string]any{
 		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": issueCreatableSince,
 		"writer":            "the testhooks server binary, which creates the issue scalar without a test hook",
@@ -291,4 +292,99 @@ func composedReaders(t *testing.T) {
 		"previous_readers_on_current_server": []string{"dispatch doc-read", "dispatch doc-read --blocks", "daemon dispatch.PlanDocument"},
 		"previous_reader_overlay":            composedPreviousReaderOverlay,
 	})
+}
+
+func composedPreviousDispatchRefusesNewerContent(t *testing.T, current *scratchDispatch, artifact, previousRoot, previous string) {
+	t.Helper()
+	ctx := t.Context()
+	currentDB, err := pgx.Connect(ctx, current.database)
+	if err != nil {
+		t.Fatalf("open the current Dispatch fixture database: %v", err)
+	}
+	defer currentDB.Close(context.Background())
+	var markdown string
+	var update []byte
+	if err := currentDB.QueryRow(ctx, `
+		select v.markdown, u.update
+		from artifact_versions v join doc_updates u on u.artifact_id = v.artifact_id and u.version = v.doc_update_version
+		where v.artifact_id = $1 and v.number = 1 and u.version = 1 and u.content_changed
+		  and not exists (select 1 from doc_checkpoints where artifact_id = $1)
+		  and (select count(*) from doc_updates where artifact_id = $1) = 1`, artifact).Scan(&markdown, &update); err != nil {
+		t.Fatalf("read the current document's written version and single initial live update: %v", err)
+	}
+	compatible := strings.Replace(markdown, ` issue="dispatch://ACME-2"`, "", 1)
+	if compatible == markdown || len(update) == 0 {
+		t.Fatal("the current fixture did not store the newer issue attribute and its live update")
+	}
+
+	old := startScratchDispatchOn(t, scratchDispatchOptions{
+		root: previousRoot, binary: previous,
+		log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch-previous-refusal.log")),
+	})
+	scratchProject(t, old.base, "ACME", "acme/widgets")
+	for _, title := range []string{"Service boundary", "Parser implementation"} {
+		dispatchCallAs(t, old.base, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "ACME", "title": title, "spec": "The reader fixture.\n",
+		}, nil, asPerson)
+	}
+	var uploaded struct {
+		Artifact struct{ ID string }
+		Version  struct{ Number int }
+	}
+	dispatchCallAs(t, old.base, http.MethodPost, "/api/v1/issues/ACME-1/artifacts", map[string]string{
+		"name": "binding.md", "content": compatible,
+	}, &uploaded, asPerson)
+	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
+		t.Fatalf("the previous Dispatch did not create version 1 of the compatible document: %+v", uploaded)
+	}
+	ref := dispatch.DocumentRef("ACME-1", false, "binding-md")
+	path := "/api/v1/artifacts/" + uploaded.Artifact.ID + "/versions/1?blocks=true"
+	reader := &personHandoverRig{t: t, baseURL: old.base}
+	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-previous-refusal", base: old.base,
+		token: reader.mintPersonalToken("composed-previous-refusal", "person")}
+	status, answer := dispatchAnswerAs(t, old.base, http.MethodGet, path, nil, asPerson)
+	if status != http.StatusOK || !strings.Contains(string(answer), "Build the parser.") {
+		t.Fatalf("previous Dispatch could not read the compatible fixture: HTTP %d %s", status, answer)
+	}
+	out, code := shell.bun(nil, dispatchCLI(previousRoot), "doc-read", "--ref", ref)
+	if code != 0 || !strings.Contains(string(out.stdout), "Build the parser.") {
+		t.Fatalf("previous CLI could not read the compatible fixture: %d %s %s", code, out.stdout, out.stderr)
+	}
+	if !old.stop() {
+		t.Fatal("previous Dispatch did not stop before replacing its fixture's stored content")
+	}
+
+	oldDB, err := pgx.Connect(ctx, old.database)
+	if err != nil {
+		t.Fatalf("open the previous Dispatch fixture database: %v", err)
+	}
+	defer oldDB.Close(context.Background())
+	var copied int
+	if err := oldDB.QueryRow(ctx, `
+		with stored as (
+			update artifact_versions set markdown = $2
+			where artifact_id = $1 and number = 1 returning doc_update_version
+		), live as (
+			update doc_updates u set update = $3 from stored
+			where u.artifact_id = $1 and u.version = stored.doc_update_version and u.content_changed
+			returning 1
+		)
+		select count(*)::int from live`, uploaded.Artifact.ID, markdown, update).Scan(&copied); err != nil || copied != 1 {
+		t.Fatalf("copy the newer document into the previous schema: %d live rows, error %v", copied, err)
+	}
+	old.start()
+
+	status, answer = dispatchAnswerAs(t, old.base, http.MethodGet, path, nil, asPerson)
+	var refusal struct{ Code string }
+	if err := json.Unmarshal(answer, &refusal); err != nil || status != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
+		t.Fatalf("previous Dispatch version read returned HTTP %d %s (%v), want 409 DOC_NEWER_CONTENT", status, answer, err)
+	}
+	composedCapture(t, "readers-previous-refusal.json", map[string]any{
+		"method": http.MethodGet, "path": path, "status": status, "body": json.RawMessage(answer),
+	})
+	out, code = shell.bun(nil, dispatchCLI(previousRoot), "doc-read", "--ref", ref)
+	if code == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), "DOC_NEWER_CONTENT") {
+		t.Fatalf("previous CLI lost refusal: %d %s %s", code, out.stdout, out.stderr)
+	}
+	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 }

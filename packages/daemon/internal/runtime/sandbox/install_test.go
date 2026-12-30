@@ -68,9 +68,9 @@ func TestCheckInstalledNamesEveryMissingPiece(t *testing.T) {
 				crds = append(crds, tc.crd)
 			}
 			dyn := newDynamic(t, crds...)
-			kube := kubefake.NewClientset()
+			kube := kubefake.NewSimpleClientset()
 			if tc.deployment != nil {
-				kube = kubefake.NewClientset(tc.deployment)
+				kube = kubefake.NewSimpleClientset(tc.deployment)
 			}
 			if tc.forbidCRD {
 				dyn.PrependReactor("get", "customresourcedefinitions", forbid("customresourcedefinitions"))

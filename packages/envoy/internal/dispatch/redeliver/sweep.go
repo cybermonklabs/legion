@@ -29,7 +29,9 @@ const (
 	// the listing: a running sweep lists back to its cursor less cursorOverlap.
 	//
 	// Its value, the longest backoff and three sweep intervals, holds the whole-bucket read to one
-	// sweep in a little over an hour for as long as the back-fills land (indexKey).
+	// sweep in a little over an hour for as long as the back-fills land (indexKey). It is also how
+	// long an open delivery whose record names an index entry that no sweep reads, one that is
+	// missing or older than the sweeps' window, can wait to be indexed again.
 	Lookback = maxBackoff + 3*Interval
 
 	retention       = 72 * time.Hour
@@ -178,21 +180,6 @@ const webhookRedeliveryLease = "webhook-redelivery"
 
 var jittered = duty.JitteredWithin
 
-// Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
-// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
-//
-// Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
-// of the interval, so one sweep's listings are what the installation's rate limit pays for that
-// period however many processes sweep - a process that starts in the middle of another's period,
-// which is what a rolling update makes, finds that period swept and skips. The period follows
-// interval, the loop's own tick, and not the package's Interval. Each sweep's due time, the moment
-// it hands duty.Exclusive and the one its period is judged by, is the moment Run started for the
-// first and the moment its timer fired for every later one - never the moment the lease was taken,
-// which a slow lease would carry into the next period and so cost the sweep after it that period.
-// A timer armed once the sweep before has returned waits longer than one period, so it always
-// reaches the next period, and neither a slow lease nor the jitter ever makes a process skip its
-// own next sweep. leases is required, as it is of every leased loop (cmd/dispatch exits at boot if
-// the lease pool cannot be opened).
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration, leases duty.Leases) {
 	s.run(ctx, interval, leases, duty.Exclusive)
 }
@@ -286,7 +273,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, err
 	}
 	if run.continuous {
-		filled, err := s.backfillIndex(now, opts.DryRun, olderBuild)
+		filled, err := s.backfillIndex(floor, now, opts.DryRun, olderBuild)
 		if err != nil {
 			return Report{}, err
 		}

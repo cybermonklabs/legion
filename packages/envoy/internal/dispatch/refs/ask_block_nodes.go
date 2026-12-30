@@ -1,12 +1,7 @@
 package refs
 
-import (
-	"context"
+var _ = declareNodeKind("ask_block", resolvedKind(loadAskBlockNodes).withAccess(itemBlockSourceReadable(ItemAsk)))
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func loadAskBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadItemBlockNodes(ctx, q, who, ItemAsk, kind, ids, nodes)
+func loadAskBlockNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	return loadItemBlockNodes(read, ItemAsk, kind, ids, nodes)
 }

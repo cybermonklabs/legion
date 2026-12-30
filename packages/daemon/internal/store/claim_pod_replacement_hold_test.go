@@ -21,7 +21,7 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "issue", PodUID: "old-pod", Container: runtime.IssuePodContainer, Generation: 4}}
 	opened := at(1)
 	c.UpdateRound, c.UpdateOpenedAt = supervise.PodRound("old-pod"), &opened
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	hold := supervise.PodReplacementHold{Operation: "replacement-1", Incarnation: "old-pod/4", PodUID: "old-pod"}
@@ -44,7 +44,7 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 	other = hold
 	other.PodUID = "another-pod"
 	prepare(supervise.PodRound(other.PodUID), opened, other, false)
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	got := onlyClaim(t, st)
@@ -66,7 +66,7 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 	if err := st.ReleasePodReplacement(ctx, c.Token, hold); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, got); err != nil {
+	if _, err := st.PutClaim(ctx, got); err != nil {
 		t.Fatal(err)
 	}
 	if c := onlyClaim(t, st); c.PodReplacement != (supervise.PodReplacementHold{}) {
@@ -74,7 +74,7 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 	}
 	prepare(c.UpdateRound, opened, hold, true)
 	c.Locator = nil
-	if err := st.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "outbox:42/retry", Task: "continue", Interrupted: true}); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "outbox:42/retry", Task: "continue", Interrupted: true}); err != nil {
 		t.Fatal(err)
 	}
 	got = onlyClaim(t, st)

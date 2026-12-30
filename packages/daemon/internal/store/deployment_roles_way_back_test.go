@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
+const deploymentRolesWayBackSource = "deployment_roles_way_back.sql"
 
 func deploymentRolesWayBack(t *testing.T) string {
 	t.Helper()
@@ -28,15 +28,10 @@ func deploymentRolesWayBack(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("read the outbox's way back of the release whose deployment defines roles: %v", err)
 	}
-	_, fenced, found := strings.Cut(string(text), "```sql\n")
-	if !found {
-		t.Fatalf("%s carries no SQL block", deploymentRolesWayBackSource)
+	if strings.TrimSpace(string(text)) == "" {
+		t.Fatalf("%s carries no SQL", deploymentRolesWayBackSource)
 	}
-	body, _, closed := strings.Cut(fenced, "\n```")
-	if !closed || strings.TrimSpace(body) == "" {
-		t.Fatalf("%s carries no complete nonempty SQL block", deploymentRolesWayBackSource)
-	}
-	return body
+	return string(text)
 }
 
 func deploymentRolesWayBackFor(t *testing.T, project string) string {
@@ -72,18 +67,24 @@ type mergeForwardBeforeTheRoles struct {
 func (mergeForwardBeforeTheRoles) OutboxKind() record.OutboxKind { return historicalMergeForwardKind }
 
 func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
-	if legacy, ok := payload.(mergeForwardBeforeTheRoles); ok {
-		raw, err := json.Marshal(legacy)
-		return record.OutboxRow{Kind: historicalMergeForwardKind, Issue: issue, Payload: raw, NextAt: at}, err
+	switch payload.(type) {
+	case mergeForwardBeforeTheRoles, deploymentRolesWorkspaceCheck:
+		raw, err := json.Marshal(payload)
+		return record.OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: raw, NextAt: at}, err
 	}
 	return record.NewOutboxRow(issue, payload, at)
 }
 
 func decodeDeploymentRolesRow(row record.OutboxRow) (record.OutboxPayload, error) {
-	if row.Kind == historicalMergeForwardKind {
+	switch row.Kind {
+	case historicalMergeForwardKind:
 		var message mergeForwardBeforeTheRoles
 		err := decodedStrictly(row.Payload, &message)
 		return message, err
+	case deploymentRolesWorkspaceCheck{}.OutboxKind():
+		var check deploymentRolesWorkspaceCheck
+		err := decodedStrictly(row.Payload, &check)
+		return check, err
 	}
 	return record.DecodeOutboxPayload(row)
 }
@@ -204,6 +205,16 @@ type deploymentRolesQueued struct {
 	waiting bool
 }
 
+type deploymentRolesWorkspaceCheck struct {
+	Tree           string       `json:"tree"`
+	Generation     uint64       `json:"generation"`
+	TreeGeneration uint64       `json:"treeGeneration"`
+	Role           claim.Role   `json:"role"`
+	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
+}
+
+func (deploymentRolesWorkspaceCheck) OutboxKind() record.OutboxKind { return "issue_bundle" }
+
 const (
 	deploymentRolesRollingBack            = "LEGION"
 	deploymentRolesStaying                = "OTHER"
@@ -260,11 +271,10 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Reason: "The start of checker on " + issue + " waits for its pod, which was built before the deployment defined checker."}),
 		keeps("a held notice to the controller", issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning,
 			Reason: "escalated"}),
+		keeps("a held notice to the controller of a role of the deployment", issue, record.ControllerNotice{Kind: "held", Role: checker,
+			Phase: phase.Step, Reason: "escalated"}),
 		keeps("a phase-finished notice of a role of the deployment's step", issue, record.Notice{Kind: "phase-finished", Role: checker,
 			Phase: phase.Step, Summary: "The check found nothing the change breaks.", Verdict: "pass"}),
-		keeps("a provider-errors notice to the controller of a role of the deployment", issue, record.ControllerNotice{
-			Kind: record.ProviderErrorsNotice, Role: checker,
-			Reason: "the turns of checker on " + issue + " ended six times in a row in an error the model's provider returned"}),
 		{name: "a catch-up whose tree has two issues at a role's step", keyed: issue, payload: catchUp(atStep), left: catchUp(stripped)},
 		keeps("a catch-up whose tree has no issue at step", issue, catchUp(atNoStep)),
 		{name: "a merge-forward review at step, waiting to retry", keyed: issue, payload: review, left: review, waiting: true},
@@ -290,9 +300,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 1, Reason: "task a of " + issue + " was stopped by its owner"}),
 		keeps("a task's stop of the implementer", issue, record.SuperviseRequest{Op: "step_stop", Tree: issue, Role: claim.RoleImplementer,
 			Generation: 1, Reason: "task a of " + issue + " was stopped by its owner"}),
-		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: checker,
-			Generation: 1, Reason: "the pod is idle"}),
-		deletes("an idle release of a role of the deployment", issue, record.SuperviseRequest{Op: "release", Tree: issue, Role: checker,
+		deletes("a suspension of a role of the deployment", issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: checker,
 			Generation: 1, Reason: "the pod is idle"}),
 		deletes("a tree's close of a role of the deployment", issue, record.SuperviseRequest{Op: "tree_close", Tree: issue, Role: checker,
 			Generation: 1, Linger: 1}),
@@ -301,8 +309,8 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		deletes("a retirement of the task of a role of the deployment's stopped step", issue, record.SuperviseRequest{Op: "retire_task",
 			Tree: issue, Role: checker, Generation: 1, Phase: phase.Step, Entry: 2}),
 		deletes("a wake's start of a role of the deployment", issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: checker,
-			Generation: 1, Task: "The backstop of " + issue + " came due: read the issue and go on with your step.", WakeKind: "backstop",
-			WakeDetail: "the backstop of " + issue}),
+			Generation: 1, Task: "CI settled on the head of " + issue + ": read it and go on with your step.", WakeKind: "checks",
+			WakeDetail: "head c0de passed"}),
 		keeps("a phase start of a role of the deployment at step", issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: checker,
 			Generation: 1, Phase: phase.Step, Task: "Run the deployment's own check of " + issue + ".", Entry: 3, NeedsSlot: true}),
 		keeps("a start that brings a role of the deployment back while its issue stands in implementing", issue, record.SuperviseRequest{
@@ -340,9 +348,9 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Body: conflictBody, Conflict: conflictAt(phase.Step)}),
 		keeps("a conflict notice to the tester's claim", issue, record.RoleMessage{Role: string(testerClaim), Body: conflictBody,
 			Conflict: conflictAt(phase.Testing)}),
-		keeps("an idle release's workspace check read through a role of the deployment", issue, record.IssueWorkspaceCheck{Tree: issue,
+		keeps("an idle release's workspace check read through a role of the deployment", issue, deploymentRolesWorkspaceCheck{Tree: issue,
 			Generation: 1, TreeGeneration: 1, Role: checker}),
-		keeps("a left pod's close check that stops a role of the deployment", issue, record.IssueWorkspaceCheck{Tree: issue,
+		keeps("a left pod's close check that stops a role of the deployment", issue, deploymentRolesWorkspaceCheck{Tree: issue,
 			Generation: 1, TreeGeneration: 1, Role: checker, CloseRoles: []claim.Role{checker, claim.RoleImplementer}}),
 		keeps("a step record of a step of a role of the deployment", issue, record.StepRecord{ID: "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b",
 			Task: "a", Step: 2, Kind: "step", Role: string(checker), Type: "testing", Agent: string(checker), Generation: 1}),
@@ -368,7 +376,8 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, 20261222043506)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"

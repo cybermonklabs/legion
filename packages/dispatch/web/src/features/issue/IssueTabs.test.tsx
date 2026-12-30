@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -24,7 +25,9 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
   const user = userEvent.setup();
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
-      <TabsHarness />
+      <QueryClientProvider client={new QueryClient()}>
+        <TabsHarness />
+      </QueryClientProvider>
     </MemoryRouter>
   );
 
@@ -34,7 +37,6 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
       "Spec",
       "Verification",
       "Plan",
-      "Steps",
       "Conversation",
       "Children",
       "Artifacts",
@@ -52,8 +54,6 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/verification");
     await user.click(screen.getByRole("tab", { name: "Plan" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/plan");
-    await user.click(screen.getByRole("tab", { name: "Steps" }));
-    expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/steps");
     await user.click(screen.getByRole("tab", { name: "Collaborators" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/collaborators");
   } finally {
@@ -64,12 +64,14 @@ test("IssueTabs exposes the Conversation tab at its canonical route", async () =
 test("IssueTabs counts the issue's uploaded artifacts on the Artifacts tab", () => {
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
-      <IssueTabs
-        activeTab="spec"
-        artifactCount={2}
-        issueKey="CORE-1"
-        onBeforeTabChange={() => {}}
-      />
+      <QueryClientProvider client={new QueryClient()}>
+        <IssueTabs
+          activeTab="spec"
+          artifactCount={2}
+          issueKey="CORE-1"
+          onBeforeTabChange={() => {}}
+        />
+      </QueryClientProvider>
     </MemoryRouter>
   );
 

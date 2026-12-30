@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -135,7 +136,7 @@ func watcherGuard(t *testing.T, owner any) sync.Locker {
 		lock = "openMu"
 	case *session.SessionRegistry:
 		lock = "mu"
-	case *store.Registry:
+	case *store.Registry, *cistore.Store:
 		return noLock{}
 	default:
 		t.Fatalf("replaceWatcher does not know which lock guards the watcher of a %T", owner)
@@ -152,6 +153,7 @@ func (noLock) Unlock() {}
 func unwrappedKV(kv jetstream.KeyValue) jetstream.KeyValue { return kv }
 
 type listRig struct {
+	ctx          context.Context
 	server       *testnats.Server
 	relay        *subjectStallRelay
 	client       *bus.Client
@@ -166,6 +168,7 @@ type listRig struct {
 type listRigOptions struct {
 	release    map[string]<-chan struct{}
 	hookCaches func([]listenerCache) []listenerCache
+	receiving  string
 	stallRelay bool
 }
 
@@ -177,9 +180,15 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		relay = startSubjectStallRelay(t, uri)
 		uri = relay.relayed
 	}
-	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	wait := untilGiveUp(t)
+	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect(),
+		bus.WithRequestWait(wait), bus.WithBucketReadTimeout(wait), startGuardAtGiveUp(t)}
 	if options.stallRelay {
 		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	}
+	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
+	if options.stallRelay {
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -188,19 +197,16 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	openOptions := []store.OpenOption{store.WithReplicas(1)}
-	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
-	}
 	registry, err := store.Open(ctx, client.Conn, openOptions...)
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(wait))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
 	rig := &listRig{
+		ctx:          ctx,
 		server:       server,
 		relay:        relay,
 		client:       client,
@@ -220,7 +226,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release} }
 		}
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
-		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now)}
+		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now), kvwatch.WithRequestWait(wait)}
 		if options.stallRelay {
 			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
 		}
@@ -248,18 +254,28 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	var served atomic.Pointer[listenerDeps]
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream})
+	if options.receiving != "" {
+		receiving := startReceiverRigOnHeldLeaseClock(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
+		receiving.awaitState(t, receiveActive, 10*time.Second)
+		deps.receiver = receiving.receiver
+	}
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
 	mux.Handle("/v1/", gate)
+	if deps.receiver != nil {
+		var published atomic.Pointer[listenerDeps]
+		published.Store(deps)
+		mux.Handle("/healthz", healthzHandler(&published, nil, nil, nil))
+	}
 	rig.handler = mux
 	return rig
 }
 
 func (rig *listRig) get(path string) *http.Response {
 	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	rig.handler.ServeHTTP(recorder, httptest.NewRequestWithContext(rig.ctx, http.MethodGet, path, nil))
 	return recorder.Result()
 }
 
@@ -622,7 +638,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		testwait.Receive(t, "the reconnect hook to run its Rewatch", failed)
 		var probeErr error
 		testwait.Until(t, "the self-health probe to report a copy that needs a read", func() (string, bool) {
-			probeErr = checkSelfHealth(rig.caches, nil, nil)
+			probeErr = checkSelfHealth(rig.caches, nil, nil, nil)
 			return fmt.Sprint(probeErr), errors.Is(probeErr, errCacheNeedsRead)
 		})
 		for _, c := range rig.caches {
@@ -636,11 +652,11 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig.assertBothListsRefilling(t)
 
 		monitorUntilRecovered(t, "the copies the reconnect left unread",
-			func() error { return checkSelfHealth(rig.caches, nil, nil) },
+			func() error { return checkSelfHealth(rig.caches, nil, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")

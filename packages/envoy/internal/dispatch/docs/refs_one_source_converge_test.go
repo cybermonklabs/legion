@@ -1,11 +1,13 @@
+//go:build testhooks
+
 // refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
-// R2) that builds and runs on both sides of its release. It reads and writes only what the release
-// before has too: the edge tables, the forms queues that release drains, the texts' own tables,
-// rebuild-refs (refs.RebuildAll), the block-index reconciliation, and the forms duty as
-// cmd/dispatch's main starts it (Service.RunRefsFormsReconciliation). So the same file runs
-// against the release before, where it fails on the edges it reads, and against this one, where
-// it passes. The tests of this release's own queues - its seed, its relay and its drain, each with
-// a control that takes it away - are in refs_one_source_drain_test.go.
+// R2): edges stored by the rule before converge to the one source rule's through rebuild-refs
+// (refs.RebuildAll) with the block-index reconciliation, and through the forms duty as
+// cmd/dispatch's main starts it (Service.RunRefsFormsReconciliation), with its idle wait shortened
+// (formsDutyIdleInTest). It reads and writes the edge tables, the forms queues the release before
+// drains and the texts' own tables. The tests of this release's own queues - its seed, its
+// relay and its drain, each with a control that takes it away - are in
+// refs_one_source_drain_test.go.
 package docs
 
 import (
@@ -181,10 +183,8 @@ func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, w
 // SQL each edge of the rule before that this build's rule did not: the ask's own edge to CORE-2
 // and its question part's, and the edge to CORE-3, which every text writes bare in a code span,
 // of the document and its paragraph, of the comment and its block, and of the message and its
-// block. Those inserts owe no queue, as nothing owes a text an index for its edges alone. Run
-// against the release before, its own rule wrote each of them already and the inserts add nothing
-// (an edge already stored, whatever its block, is not written twice). Either way the texts start
-// from the same sixteen edges (oneSourceEdges), which it checks.
+// block. Those inserts owe no queue, as nothing owes a text an index for its edges alone. The
+// texts start from the sixteen edges of the rule before (oneSourceEdges), which it checks.
 func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, oneSourceTexts) {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -267,15 +267,21 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	return database, service, texts
 }
 
-// formsDutyIntervalPass is the boundary of the period the forms duty's last pass of
-// BlockIndexReconcileInterval served, read from its lease's own row of duty_passes (duty.Exclusive's
-// record, migration 0115), and false before its first pass.
-func formsDutyIntervalPass(t *testing.T, database *store.Store) (time.Time, bool) {
+// formsDutyIdleInTest is the forms duty's idle wait (Service.formsDutyIdle) in the convergence
+// test's forms duty row. It must differ from blockIndexStep, the wait after a pass that left a
+// batch full, so that a pass of the idle period still comes only after a pass that left nothing
+// full (awaitFormsDutyCaughtUp).
+const formsDutyIdleInTest = 3 * time.Second
+
+// formsDutyIntervalPass is the boundary of the period the forms duty's last pass of period served,
+// read from its lease's own row of duty_passes (duty.Exclusive's record, migration 0115), and false
+// before its first pass.
+func formsDutyIntervalPass(t *testing.T, database *store.Store, period time.Duration) (time.Time, bool) {
 	t.Helper()
 	var boundary time.Time
 	err := database.Pool.QueryRow(context.Background(), `
 		select boundary from duty_passes where lease = $1 and period_ns = $2
-	`, RefsFormsLease, BlockIndexReconcileInterval.Nanoseconds()).Scan(&boundary)
+	`, RefsFormsLease, period.Nanoseconds()).Scan(&boundary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false
 	}
@@ -286,22 +292,26 @@ func formsDutyIntervalPass(t *testing.T, database *store.Store) (time.Time, bool
 }
 
 // awaitFormsDutyCaughtUp waits until the forms duty has caught up: until it has made a pass a full
-// BlockIndexReconcileInterval after a pass that left no batch of any queue full. The duty waits
-// that interval after a pass only then, and blockIndexStep after one that left a batch full
-// (RunLeasedAfterEachPassTo); its first pass serves a period of that interval. The lease's own row
-// of duty_passes takes the period of that first pass, and a later boundary only from a pass of the
-// same period (duty's recordPass), so it moves past the first pass's boundary only once a pass of
-// that interval follows a pass that left nothing full. The duty of either release records its
-// passes so, whatever they drain, so this is a fact each reaches; it comes one interval, 30 s,
-// after the pass that left nothing full. The wait's one bound is the test binary's deadline
-// (testwait.Until).
-func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store) {
+// idle wait after a pass that left no batch of any queue full. The duty waits that long after a
+// pass only then, and blockIndexStep after one that left a batch full (RunLeasedAfterEachPassTo);
+// its first pass serves a period of the idle wait. The lease's own row of duty_passes takes the
+// period of that first pass, and a later boundary only from a pass of the same period (duty's
+// recordPass), so it moves past the first pass's boundary only once a pass of the idle period
+// follows a pass that left nothing full, or an attempt that could not run and left the period as
+// it stood. That holds only while the idle wait differs from blockIndexStep, which the wait checks
+// first. The period is the caller's own and is not read back from the service, so a duty that
+// waited the production interval in place of the wait the row set records no pass of this period
+// and the wait fails. The wait's one bound is the test binary's deadline (testwait.Until).
+func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store, idle time.Duration) {
 	t.Helper()
+	if idle == blockIndexStep {
+		t.Fatalf("the forms duty's idle wait is %v, the wait after a full batch: a later pass of it no longer shows that a pass left nothing full", idle)
+	}
 	first := testwait.Until(t, "the forms duty's first pass (the boundary its lease's row of duty_passes records)", func() (time.Time, bool) {
-		return formsDutyIntervalPass(t, database)
+		return formsDutyIntervalPass(t, database, idle)
 	})
-	testwait.Until(t, "the forms duty to pass again a full interval after a pass that left no queue full (the boundary its lease's row of duty_passes records)", func() (time.Time, bool) {
-		boundary, _ := formsDutyIntervalPass(t, database)
+	testwait.Until(t, "the forms duty to pass again a full idle wait after a pass that left no queue full (the boundary its lease's row of duty_passes records)", func() (time.Time, bool) {
+		boundary, _ := formsDutyIntervalPass(t, database, idle)
 		return boundary, boundary.After(first)
 	})
 }
@@ -318,12 +328,12 @@ func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store) {
 //
 // rebuild-refs: the command's rebuild and the block-index reconciliation it owes (rebuildRefs).
 // The forms duty alone: no command runs, and the forms duty runs as cmd/dispatch's main starts it,
-// on a lease pool of its own (RunRefsFormsReconciliation), until it has caught up
-// (awaitFormsDutyCaughtUp).
-//
-// The test reads and writes only what the release before has too, so it runs unchanged against
-// that release, whose rebuild re-reads the texts by the rule before and whose forms duty owes them
-// nothing: the sixteen edges stay, and each row fails naming them.
+// on a lease pool of its own (RunRefsFormsReconciliation with a zero interval), until it has caught
+// up (awaitFormsDutyCaughtUp). The row first checks that a service which leaves formsDutyIdle unset,
+// as production does, waits BlockIndexReconcileInterval; it then sets formsDutyIdleInTest and checks
+// that the duty's wait is what it set, so the duty's pass of the idle period comes in seconds rather
+// than a 30 s interval. A duty that drains nothing leaves the sixteen edges, and the row fails
+// naming them.
 func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -332,9 +342,16 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 	}{
 		{"rebuild-refs", rebuildRefs},
 		{"the forms duty alone", func(t *testing.T, database *store.Store, service *Service) {
+			if idle := service.formsDutyIdleWait(); idle != BlockIndexReconcileInterval {
+				t.Fatalf("a service that leaves the forms duty's idle wait unset waits %v, want the production interval %v", idle, BlockIndexReconcileInterval)
+			}
+			service.formsDutyIdle = formsDutyIdleInTest
+			if idle := service.formsDutyIdleWait(); idle != formsDutyIdleInTest {
+				t.Fatalf("the forms duty waits %v after the row set %v: the duty would keep the production interval and the row would wait it out", idle, formsDutyIdleInTest)
+			}
 			leases := storetest.Leases(t, database.Pool)
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases) })
-			awaitFormsDutyCaughtUp(t, database)
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases, 0) })
+			awaitFormsDutyCaughtUp(t, database, formsDutyIdleInTest)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/IssueTreeAnswer"
+    },
     "attributes": {
       "additionalProperties": {
         "type": "string"
@@ -48,6 +51,9 @@
     "id": {
       "type": "string"
     },
+    "issue": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -57,6 +63,9 @@
         "null",
         "string"
       ]
+    },
+    "on": {
+      "$ref": "#/components/schemas/IssueTreeOn"
     },
     "parent": {
       "anyOf": [
@@ -71,6 +80,21 @@
     "placement_seq": {
       "type": "integer"
     },
+    "plan_cycle": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "plan_done": {
+      "type": "integer"
+    },
+    "plan_position": {
+      "type": "integer"
+    },
+    "plan_start": {
+      "type": "integer"
+    },
     "rank": {
       "type": [
         "null",
@@ -80,12 +104,22 @@
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
     },
+    "revision": {
+      "type": "string"
+    },
     "role": {
       "enum": [
         "tree",
-        "context"
+        "context",
+        "query"
       ],
       "type": "string"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "state": {
       "enum": [

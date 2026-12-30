@@ -138,6 +138,48 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 	}
 }
 
+func TestARelayRestartsAfterALateDisconnectOfAReplacedConnection(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	ctx := testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithReconnectWait(10*time.Millisecond))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.GateOnMarker(nil)
+	if err := consumers.ReadMarker(ctx); err != nil {
+		t.Fatalf("the start's read of the marker: %v", err)
+	}
+	const session = "ses_late_disconnect"
+	subjects := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, subjects, 0); err != nil {
+		t.Fatalf("the session's registration: %v", err)
+	}
+
+	replaced := consumers.client.Connection()
+	report := replaced.DisconnectErrHandler()
+	replaced.SetDisconnectErrHandler(nil)
+	replaced.Close()
+	testwait.Until(t, "the new connection to read the marker", func() (string, bool) {
+		err := consumers.client.MarkerUnread()
+		return fmt.Sprintf("the gate answers %v", err), err == nil && consumers.client.Connection() != replaced
+	})
+	report(replaced, nil)
+
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.RestartAtFloor(ctx, session, subjects)
+		return err
+	}); err != nil {
+		t.Fatalf("the relay's restart after the replaced connection's disconnect was reported: %v", err)
+	}
+}
+
 func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -297,7 +339,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if err != nil {
 				t.Fatalf("observe the create on the server side of the cut: %v", err)
 			}
-			if err := check.FlushWithContext(ctx); err != nil {
+			if err := check.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the create observer: %v", err)
 			}
 			proxy.Cut()

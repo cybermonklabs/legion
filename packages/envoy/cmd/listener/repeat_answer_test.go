@@ -149,7 +149,7 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 
 func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	t.Parallel()
-	denied := listenerGrant("$JS.API.STREAM.MSG.GET." + bus.Stream)
+	denied := listenerGrantConfig("$JS.API.STREAM.MSG.GET." + bus.Stream)
 	server, uri := testnats.StartConfig(t, denied, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -212,7 +212,7 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 				t.Fatalf("the stream holds %d messages on %s after the denied repeat, want the first %s's one", stored, route.subject, route.name)
 			}
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("grant the read: %v", err)
 		}
 		for i, route := range routes {
@@ -268,7 +268,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
 	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
-	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
+	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.KeyedMsgID(sameKey, sameKeyTopic))
 	if err != nil {
 		t.Fatalf("publish the copy under its message id: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	subject := contracts.LegacyAgentSubject(holder)
 	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
 	forward := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "a comment"}, contracts.RoleTopicPrefix+"stored-copy-role", send.DedupeKey)
-	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject))
+	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.KeyedMsgID(forward, subject))
 	if err != nil {
 		t.Fatalf("store the forward on %s: %v", subject, err)
 	}

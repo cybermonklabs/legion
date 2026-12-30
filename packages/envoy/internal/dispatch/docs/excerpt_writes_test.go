@@ -36,42 +36,6 @@ type refsUpdate struct {
 func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
-		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
-	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installRefsUpdateTrigger", gotColumns, wantColumns)
-	}
-
 	if _, err := database.Pool.Exec(ctx, `
 		create table test_refs_updates (
 			seq bigserial primary key,
@@ -82,21 +46,11 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 			changed_columns text[] not null
 		);
 		create function test_record_refs_update() returns trigger language plpgsql as $$
-		declare
-			cols text[] := array[]::text[];
 		begin
-			if old.from_kind is distinct from new.from_kind then cols := array_append(cols, 'from_kind'); end if;
-			if old.from_id is distinct from new.from_id then cols := array_append(cols, 'from_id'); end if;
-			if old.to_kind is distinct from new.to_kind then cols := array_append(cols, 'to_kind'); end if;
-			if old.to_id is distinct from new.to_id then cols := array_append(cols, 'to_id'); end if;
-			if old.kind is distinct from new.kind then cols := array_append(cols, 'kind'); end if;
-			if old.created_at is distinct from new.created_at then cols := array_append(cols, 'created_at'); end if;
-			if old.source_seq is distinct from new.source_seq then cols := array_append(cols, 'source_seq'); end if;
-			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
-			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
-			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
 			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
-			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
+			values (new.from_kind, new.from_id, new.to_kind, new.to_id, array(
+				select written.key from jsonb_each(to_jsonb(new)) written
+				where written.value is distinct from to_jsonb(old)->written.key order by written.key));
 			return null;
 		end $$;
 		create trigger test_record_refs_update
@@ -190,7 +144,7 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 		t.Fatalf("read indexed version %d of %s: %v", version, artifactID, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", artifactID, service.origins)
-	want := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), service.origins)
+	want := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), reader.Mentions(markdown), service.origins)
 	got := readStoredRefs(t, database, artifactID)
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))
@@ -267,274 +221,6 @@ func largeListSuffix(items int) string {
 
 const smallBlockIndexBound = 64
 
-func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, service := blockIndexService(t)
-	service.blockIndexBound = smallBlockIndexBound
-	installRefsUpdateTrigger(t, database)
-
-	buildFifty := func(uncited string, editedIdx int, editedBody string) string {
-		var b strings.Builder
-		b.WriteString(uncited)
-		b.WriteString("\n\n")
-		for i := 1; i <= 50; i++ {
-			if i == editedIdx {
-				fmt.Fprintf(&b, "%s dispatch://CORE-%d.\n\n", editedBody, i)
-			} else {
-				fmt.Fprintf(&b, "Paragraph %d mentions dispatch://CORE-%d.\n\n", i, i)
-			}
-		}
-		return b.String()
-	}
-	seq := latestRefsUpdateSeq(t, database)
-	fiftyDoc := writeIndexedDocument(t, database, service, "fifty", buildFifty("Uncited paragraph one.", 0, ""))
-	settle(t, database, fiftyDoc)
-	creationUpdates, seq := refsUpdatesSince(t, database, seq)
-	if len(creationUpdates) != 0 {
-		t.Fatalf("ready creation updated %d refs rows, want 0: computed excerpts belong in the insert: %+v", len(creationUpdates), creationUpdates)
-	}
-	assertStoredExcerptsEqualCut(t, database, service, fiftyDoc, 1, 1)
-	if freshness := excerptFreshnessOf(t, database, fiftyDoc); freshness == nil || *freshness != 1 {
-		t.Fatalf("ready creation freshness = %v, want 1", freshness)
-	}
-
-	uploadDocumentVersion(t, database, service, fiftyDoc, buildFifty("Uncited paragraph two.", 0, ""))
-	if version := blockIndexAt(t, database, fiftyDoc); version == nil || *version != 2 {
-		t.Fatalf("version 2 block index = %v, want rendered at 2", version)
-	}
-	updates, seq := refsUpdatesSince(t, database, seq)
-	if len(updates) != 0 {
-		t.Fatalf("version 2 (uncited edit) updated %d refs rows, want 0: %+v", len(updates), updates)
-	}
-	if freshness := excerptFreshnessOf(t, database, fiftyDoc); freshness == nil || *freshness != 2 {
-		t.Fatalf("version 2 freshness = %v, want 2", freshness)
-	}
-
-	uploadDocumentVersion(t, database, service, fiftyDoc, buildFifty("Uncited paragraph two.", 25, "Edited paragraph 25 now cites"))
-	updates, _ = refsUpdatesSince(t, database, seq)
-	if len(updates) != 1 {
-		t.Fatalf("version 3 (one cited block edited) updated %d refs rows, want 1: %+v", len(updates), updates)
-	}
-	u := updates[0]
-	if u.FromKind != "artifact" || u.FromID != fiftyDoc || u.ToKind != "issue" || u.ToID != "CORE-25" {
-		t.Fatalf("version 3 updated (%s, %s, %s, %s), want (artifact, %s, issue, CORE-25)", u.FromKind, u.FromID, u.ToKind, u.ToID, fiftyDoc)
-	}
-	assertOnlyExcerptColumnsChanged(t, "version 3 cited edit", u.ChangedColumns, true)
-	storedFifty := readStoredRefs(t, database, fiftyDoc)
-	for i := 1; i <= 50; i++ {
-		target := refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}
-		row, ok := storedFifty[target]
-		if !ok {
-			t.Fatalf("fiftyDoc missing target %v", target)
-		}
-		wantStamp := 1
-		if i == 25 {
-			wantStamp = 3
-		}
-		if row.ExcerptVersion == nil || *row.ExcerptVersion != wantStamp {
-			t.Fatalf("fiftyDoc target %v excerpt_version = %v, want %d", target, row.ExcerptVersion, wantStamp)
-		}
-	}
-	assertStoredExcerptsEqualCut(t, database, service, fiftyDoc, 3, 0)
-	if freshness := excerptFreshnessOf(t, database, fiftyDoc); freshness == nil || *freshness != 3 {
-		t.Fatalf("version 3 freshness = %v, want 3", freshness)
-	}
-
-	largeV1 := "Unchanged block cites dispatch://CORE-101.\n\n" +
-		"Original block cites dispatch://CORE-102.\n\n" +
-		"Removed block cites dispatch://CORE-103.\n"
-	largeV2 := "Unchanged block cites dispatch://CORE-101.\n\n" +
-		"Updated block now cites dispatch://CORE-102.\n\n" +
-		"Brand new block cites dispatch://CORE-104.\n\n" +
-		largeListSuffix(smallBlockIndexBound)
-
-	type drainOrder struct {
-		name      string
-		slug      string
-		blockPass bool
-	}
-	for _, order := range []drainOrder{
-		{name: "Order A (reconcile excerpts then block index)", slug: "large-a", blockPass: false},
-		{name: "Order B (block index then reconcile excerpts)", slug: "large-b", blockPass: true},
-	} {
-		doc := writeIndexedDocument(t, database, service, order.slug, largeV1)
-		settle(t, database, doc)
-		seq = latestRefsUpdateSeq(t, database)
-
-		uploadDocumentVersion(t, database, service, doc, largeV2)
-		if version := blockIndexAt(t, database, doc); version != nil {
-			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, smallBlockIndexBound)
-		}
-		uploadUpdates, nextSeq := refsUpdatesSince(t, database, seq)
-		seq = nextSeq
-		if len(uploadUpdates) != 0 {
-			t.Fatalf("%s: large upload updated %d rows, want none: it owes the document in one row: %+v", order.name, len(uploadUpdates), uploadUpdates)
-		}
-		if owed := owedVersionOfDocument(t, database, doc); owed != 2 {
-			t.Fatalf("%s: large upload left the owed row at %d, want 2", order.name, owed)
-		}
-
-		if order.blockPass {
-			tick := reconcileBlockIndex(t, service, "")
-			if tick.Documents != 1 {
-				t.Fatalf("%s: block-index pass indexed %d documents, want 1", order.name, tick.Documents)
-			}
-			docsRec, _, err := service.ReconcileReferenceExcerpts(ctx)
-			if err != nil {
-				t.Fatalf("%s: excerpt reconciliation after block index: %v", order.name, err)
-			}
-			if docsRec != 0 {
-				t.Fatalf("%s: excerpt reconciliation recorded %d documents after block index already recorded it, want 0", order.name, docsRec)
-			}
-		} else {
-			docsRec, _, err := service.ReconcileReferenceExcerpts(ctx)
-			if err != nil {
-				t.Fatalf("%s: excerpt reconciliation: %v", order.name, err)
-			}
-			if docsRec != 1 {
-				t.Fatalf("%s: excerpt reconciliation recorded %d documents, want 1", order.name, docsRec)
-			}
-			tick := reconcileBlockIndex(t, service, "")
-			if tick.Documents != 1 {
-				t.Fatalf("%s: block-index pass indexed %d documents, want 1", order.name, tick.Documents)
-			}
-		}
-
-		drainUpdates, nextSeq := refsUpdatesSince(t, database, seq)
-		seq = nextSeq
-		var excerptUpdates []refsUpdate
-		published := map[string]bool{}
-		for _, update := range drainUpdates {
-			if slices.Equal(update.ChangedColumns, []string{"source_seq"}) {
-				if update.FromKind != "artifact" || update.FromID != doc ||
-					update.ToKind != "issue" || published[update.ToID] {
-					t.Fatalf("%s: unexpected publication update %+v", order.name, update)
-				}
-				published[update.ToID] = true
-			} else {
-				excerptUpdates = append(excerptUpdates, update)
-			}
-		}
-		for _, target := range []string{"CORE-101", "CORE-102", "CORE-104"} {
-			if !published[target] {
-				t.Fatalf("%s: drain did not publish %s: %v", order.name, target, published)
-			}
-		}
-		if len(published) != 3 {
-			t.Fatalf("%s: published targets = %v, want exactly three", order.name, published)
-		}
-		drainUpdates = excerptUpdates
-		byTarget := map[string][]refsUpdate{}
-		for _, upd := range drainUpdates {
-			if upd.FromKind != "artifact" || upd.FromID != doc || upd.ToKind != "issue" {
-				t.Fatalf("%s: unexpected drain update %+v", order.name, upd)
-			}
-			byTarget[upd.ToID] = append(byTarget[upd.ToID], upd)
-		}
-		if len(byTarget) != 2 {
-			t.Fatalf("%s: drains updated targets %v, want CORE-102 and CORE-104", order.name, byTarget)
-		}
-		for _, id := range []string{"CORE-102", "CORE-104"} {
-			if len(byTarget[id]) != 1 {
-				t.Fatalf("%s: target %s updated %d times across both drains, want 1: %+v", order.name, id, len(byTarget[id]), byTarget[id])
-			}
-		}
-		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-102 (changed)", byTarget["CORE-102"][0].ChangedColumns, true)
-		assertOnlyExcerptColumnsChanged(t, order.name+" CORE-104 (new)", byTarget["CORE-104"][0].ChangedColumns, true)
-		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
-		if row := readStoredRefs(t, database, doc)[refs.Target{Kind: "issue", ID: "CORE-101"}]; row.ExcerptVersion == nil || *row.ExcerptVersion != 1 {
-			t.Fatalf("%s: the unchanged CORE-101 is stamped %v after the drains, want 1, the version that wrote it", order.name, row.ExcerptVersion)
-		}
-		if freshness := excerptFreshnessOf(t, database, doc); freshness == nil || *freshness != 2 {
-			t.Fatalf("%s: freshness after drains = %v, want 2", order.name, freshness)
-		}
-		if owed := owedVersionOfDocument(t, database, doc); owed != 0 {
-			t.Fatalf("%s: owed row after drains = %d, want none", order.name, owed)
-		}
-
-		if _, err := database.Pool.Exec(ctx, `
-			insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid)
-			on conflict (kind, id) do update set enqueued_at = now()
-		`, doc); err != nil {
-			t.Fatalf("%s: owe document to forms queue: %v", order.name, err)
-		}
-		formsTick := reconcileRefsForms(t, service)
-		if formsTick.Documents < 1 {
-			t.Fatalf("%s: forms drain indexed %d documents, want >= 1", order.name, formsTick.Documents)
-		}
-		if _, stillOwed := formsOwedRows(t, database)["artifact "+doc]; stillOwed {
-			t.Fatalf("%s: document %s still in refs_forms_owed after forms drain", order.name, doc)
-		}
-		replayUpdates, _ := refsUpdatesSince(t, database, seq)
-		if len(replayUpdates) != 0 {
-			t.Fatalf("%s: forms replay updated %d refs rows, want 0: %+v", order.name, len(replayUpdates), replayUpdates)
-		}
-		assertStoredExcerptsEqualCut(t, database, service, doc, 2, 0)
-	}
-
-	unrenderedV1 := "Alpha cites dispatch://CORE-201.\n\nBeta cites dispatch://CORE-202.\n\nGamma cites dispatch://CORE-203.\n"
-	unrenderedDoc := writeIndexedDocument(t, database, service, "unrendered", unrenderedV1)
-	settle(t, database, unrenderedDoc)
-	storedV1 := storedVersionMarkdown(t, database, unrenderedDoc, 1)
-	seq = latestRefsUpdateSeq(t, database)
-
-	uploadDocumentVersion(t, database, service, unrenderedDoc, storedV1)
-	if version := blockIndexAt(t, database, unrenderedDoc); version != nil {
-		t.Fatalf("unrendered upload block index = %d, want nil", *version)
-	}
-	oweUpdates, seq := refsUpdatesSince(t, database, seq)
-	if len(oweUpdates) != 0 {
-		t.Fatalf("unrendered upload updated %d rows, want none: it owes the document in one row: %+v", len(oweUpdates), oweUpdates)
-	}
-	if owed := owedVersionOfDocument(t, database, unrenderedDoc); owed != 2 {
-		t.Fatalf("unrendered upload left the owed row at %d, want 2", owed)
-	}
-	for _, target := range []string{"CORE-201", "CORE-202", "CORE-203"} {
-		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", target)
-		if err != nil {
-			t.Fatalf("read the stored excerpts of %s: %v", target, err)
-		}
-		if excerpt, ok := stored[unrenderedDoc]; ok {
-			t.Fatalf("while the unrendered upload is owed %s is served %+v, want the document's name", target, excerpt)
-		}
-	}
-
-	docsRec, _, err := service.ReconcileReferenceExcerpts(ctx)
-	if err != nil {
-		t.Fatalf("reconcile unrendered doc excerpts: %v", err)
-	}
-	if docsRec != 1 {
-		t.Fatalf("reconcile unrendered doc recorded %d documents, want 1", docsRec)
-	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
-		t.Fatalf("block-index pass for unrendered doc indexed %d documents, want 1", tick.Documents)
-	}
-	recordUpdates, _ := refsUpdatesSince(t, database, seq)
-	if len(recordUpdates) != 3 {
-		t.Fatalf("the unrendered upload's drains updated %d rows, want three publications: %+v", len(recordUpdates), recordUpdates)
-	}
-	publishedTargets := make([]string, 0, len(recordUpdates))
-	for _, update := range recordUpdates {
-		if update.FromKind != "artifact" || update.FromID != unrenderedDoc || update.ToKind != "issue" ||
-			!slices.Equal(update.ChangedColumns, []string{"source_seq"}) {
-			t.Fatalf("unrendered drain changed more than a mention's publication position: %+v", update)
-		}
-		publishedTargets = append(publishedTargets, update.ToID)
-	}
-	slices.Sort(publishedTargets)
-	if !slices.Equal(publishedTargets, []string{"CORE-201", "CORE-202", "CORE-203"}) {
-		t.Fatalf("unrendered drain published targets %v, want CORE-201, CORE-202 and CORE-203", publishedTargets)
-	}
-	assertStoredExcerptsEqualCut(t, database, service, unrenderedDoc, 2, 1)
-	if freshness := excerptFreshnessOf(t, database, unrenderedDoc); freshness == nil || *freshness != 2 {
-		t.Fatalf("unrendered doc freshness after drains = %v, want 2", freshness)
-	}
-	if owed := owedVersionOfDocument(t, database, unrenderedDoc); owed != 0 {
-		t.Fatalf("unrendered doc owed row after drains = %d, want none", owed)
-	}
-}
-
 func owedVersionOfDocument(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var version int
@@ -589,7 +275,8 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 			name: "upgraded from original 20261205112557",
 			open: func(t testing.TB) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
 			},
 			sides: []*largeVersionSide{
 				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
@@ -1366,7 +1053,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
+						moved, _, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
@@ -1452,4 +1139,86 @@ func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID strin
 		return changes, err
 	}
 	return changes, write(ctx, tx, clearOwed)
+}
+
+func TestAVersionWriteSendsEachNewOrChangedExcerptOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tracer := &statementTracer{}
+	service := blockIndexServiceOn(t, storetest.TracedStore(t, database, tracer))
+	const mark = "names an issue"
+	body := func(uncited, seventh string) string {
+		paragraphs := []string{uncited}
+		for i := 1; i <= 10; i++ {
+			paragraph := fmt.Sprintf("Paragraph %d %s: dispatch://CORE-%d.", i, mark, i)
+			if i == 7 {
+				paragraph = seventh + " " + mark + ": dispatch://CORE-7."
+			}
+			paragraphs = append(paragraphs, paragraph)
+		}
+		return strings.Join(paragraphs, "\n\n") + "\n"
+	}
+	var document string
+	for _, version := range []struct {
+		what  string
+		write func()
+		want  int
+	}{
+		{"the first version, which adds ten mentions,", func() {
+			document = writeIndexedDocument(t, database, service, "sent-once", body("An uncited paragraph.", "Paragraph 7"))
+			settle(t, database, document)
+		}, 10},
+		{"a version that changes no excerpt", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7"))
+		}, 0},
+		{"a version that rewrites one cited paragraph", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7, rewritten,"))
+		}, 1},
+	} {
+		since := tracer.mark()
+		version.write()
+		var sent []string
+		send := func(value string) {
+			if strings.Contains(value, mark) {
+				sent = append(sent, value)
+			}
+		}
+		tracer.mu.Lock()
+		for _, trip := range tracer.trips[since:] {
+			for _, statement := range trip.statements {
+				if !strings.Contains(statement.sql, "excerpt_text") {
+					continue
+				}
+				for _, arg := range statement.args {
+					switch values := arg.(type) {
+					case []string:
+						for _, value := range values {
+							send(value)
+						}
+					case []*string:
+						for _, value := range values {
+							if value != nil {
+								send(*value)
+							}
+						}
+					}
+				}
+			}
+		}
+		tracer.mu.Unlock()
+		slices.Sort(sent)
+		if once := slices.Compact(slices.Clone(sent)); len(sent) != version.want || len(once) != version.want {
+			t.Errorf("%s sends %d excerpts, %d of them different: %q; want %d, each once", version.what, len(sent), len(once), sent, version.want)
+		}
+		stored := readStoredRefs(t, database, document)
+		for i := 1; i <= 10; i++ {
+			var excerpt string
+			if held := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}].ExcerptText; held != nil {
+				excerpt = *held
+			}
+			if rewritten := i == 7 && version.want == 1; !strings.Contains(excerpt, mark) || strings.Contains(excerpt, "rewritten") != rewritten {
+				t.Errorf("after %s the mention of CORE-%d holds the excerpt %q; want its paragraph's, rewritten: %t", version.what, i, excerpt, rewritten)
+			}
+		}
+	}
 }

@@ -10,7 +10,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
@@ -293,7 +293,11 @@ async function runWorker(options: {
     readonly until: (events: readonly Record<string, unknown>[]) => boolean
     readonly onHold?: () => void
   }
-  readonly subagent?: { readonly marker: string; readonly blocks: readonly Block[] }
+  readonly subagent?: {
+    readonly marker: string
+    readonly blocks: readonly Block[]
+    readonly after: Promise<void>
+  }
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -316,6 +320,7 @@ async function runWorker(options: {
   const registered = await fixture("register.json")
   let ready = false
   let answered = 0
+  const held = new Set<string>()
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
   let assigned = false
@@ -324,6 +329,9 @@ async function runWorker(options: {
       const messages = Array.isArray(body["messages"]) ? body["messages"] : []
       const subagent = options.subagent
       if (subagent !== undefined && JSON.stringify(messages[0] ?? null).includes(subagent.marker)) {
+        held.add("the subagent's reply")
+        await settled("the worker's request that lets the subagent's reply go", subagent.after)
+        held.delete("the subagent's reply")
         return new Response(messageStream(subagent.blocks, `msg_sub_${requests.length}`), {
           headers: { "content-type": "text/event-stream" },
         })
@@ -339,12 +347,14 @@ async function runWorker(options: {
       }
       const hold = options.holdReply
       if (hold !== undefined && hold.reply === index) {
+        held.add("the worker's reply")
         hold.onHold?.()
         while (!hold.until(events)) {
           const next = Promise.withResolvers<void>()
           eventWaiters.push(next.resolve)
           await next.promise
         }
+        held.delete("the worker's reply")
       }
       return new Response(messageStream(blocks, `msg_${index + 1}`), {
         headers: { "content-type": "text/event-stream" },
@@ -455,6 +465,7 @@ async function runWorker(options: {
   )
   cleanup.push(async () => {
     child.kill()
+    await settled("the worker to exit on SIGTERM", child.exited).catch(() => child.kill("SIGKILL"))
     await child.exited
   })
   const prompt = (text: string): void => {
@@ -473,8 +484,24 @@ async function runWorker(options: {
   let buffered = ""
   let sent = 1
   let ended = 0
+  const runs = options.runs ?? options.prompts.length
+  const progress = (): string => {
+    const last = events
+      .slice(-12)
+      .map(({ type, subtype }) => [type, subtype].filter(Boolean).join("/"))
+    return [
+      `the worker had written ${events.length} events, ${ended} of ${runs} results among them`,
+      ...(last.length === 0 ? [] : [`its last events: ${last.join(", ")}`]),
+      `it had asked the stand-in for ${answered} replies, of ${options.replies.length} scripted`,
+      ...(held.size === 0 ? [] : [`the stand-in was holding back ${[...held].join(" and ")}`]),
+    ].join("; ")
+  }
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await settled("the worker's next stdout", reader.read()).catch(
+      (error: Error) => {
+        throw new Error(`${error.message}; ${progress()}`, { cause: error })
+      },
+    )
     if (done) break
     buffered += decoder.decode(value, { stream: true })
     for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
@@ -490,7 +517,7 @@ async function runWorker(options: {
       const next = options.prompts[sent]
       sent += 1
       if (next === undefined) {
-        if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
+        if (ended >= runs) child.stdin.end()
         continue
       }
       await until(
@@ -501,7 +528,7 @@ async function runWorker(options: {
       prompt(next)
     }
   }
-  await child.exited
+  await settled("the worker to exit after its stdin closed", child.exited)
 
   const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
@@ -738,6 +765,7 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
     async () => {
       if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
       const background = kind === "a backgrounded command" ? backgroundCommand() : undefined
+      const turnHeld = Promise.withResolvers<void>()
       const run = await runWorker({
         binary: claude,
         prompts: ["Seed the session.", `Implement ${ISSUE}.`],
@@ -762,11 +790,12 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
         holdReply: {
           reply: 2,
           until: resultQueued,
-          ...(background === undefined ? {} : { onHold: background.finish }),
+          onHold: background?.finish ?? turnHeld.resolve,
         },
         subagent: {
           marker: "SUBAGENT-SCRATCH",
           blocks: [{ type: "text", text: "The scratch check printed nothing." }],
+          after: turnHeld.promise,
         },
       })
 

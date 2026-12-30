@@ -1,5 +1,6 @@
 import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../../api/types";
 import { buildDispatchReference } from "../refs/routes";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 
 /**
  * kept for one release: compat-objects
@@ -14,6 +15,16 @@ export function isDecisionEntry(entry: Pick<DecisionEntry, "answer_state" | "kin
 
 export function isPersonDecision(entry: Pick<DecisionEntry, "decided_by" | "kind">): boolean {
   return entry.kind === "person" || entry.decided_by?.kind === "person";
+}
+
+export function decisionTextSource(
+  entry: Pick<DecisionEntry, "node" | "question_document">,
+  documentId: string | undefined,
+  issueKey: string | undefined
+): TextSource | undefined {
+  return entry.node.kind === "ask"
+    ? textSourceOf("ask", entry.node.id, issueKey, entry.question_document)
+    : documentSourceOf(documentId, issueKey);
 }
 
 export function personDecisionAsk(

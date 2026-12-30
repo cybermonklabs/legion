@@ -1,16 +1,16 @@
+import { Button, IconButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useColumnSide } from "../../hooks/useColumnEdges";
-import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { detailsBackdrop25, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
   pageInkText,
   pageLineBorder,
-  pageMutedText,
   railBg,
   railBorder,
   railHoverBg,
@@ -52,6 +52,7 @@ export function Margin({
   const { key } = useLocation();
   const own = useRef<AbortController | undefined>(undefined);
   const addressActs = given ?? own;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address (`key`) is the trigger: each address starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useLayoutEffect(() => {
     if (given !== undefined) return;
     const acts = abortOnReaderAct();
@@ -200,14 +201,11 @@ export function Margin({
           collapsed={railShown}
           desktopControl={
             isCompactViewport || onCollapsedChange === undefined ? undefined : (
-              <button
-                aria-label="Hide margin"
-                className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
+              <IconButton
+                icon="chevron-right"
+                label="Hide margin"
                 onClick={() => onCollapsedChange(true)}
-                type="button"
-              >
-                <span aria-hidden="true">›</span>
-              </button>
+              />
             )
           }
           model={model}
@@ -362,16 +360,14 @@ function DetailsDrawer({
             <h2 className="flex-1 text-sm font-semibold" {...page.chrome}>
               {page.words.details}
             </h2>
-            <button
-              className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
+            <Button
               data-testid="details-close"
               onClick={() => setOpen(false, "reader")}
               ref={closeButton}
-              type="button"
               {...page.chrome}
             >
               {page.words.close}
-            </button>
+            </Button>
           </div>
         )}
         <MarginSheet drawer model={model} />

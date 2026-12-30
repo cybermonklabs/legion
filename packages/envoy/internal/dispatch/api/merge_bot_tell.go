@@ -9,9 +9,11 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -20,19 +22,25 @@ type MergeBotTeller struct{ s *server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
-func NewMergeBotTeller(deps Deps) *MergeBotTeller {
-	return &MergeBotTeller{s: &server{deps: deps}}
+func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
+	return &MergeBotTeller{s: &server{Server: &core.Server{Deps: deps}}}
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if left.IssueKey != "" {
-		if err := lockPatchOwners(ctx, tx, left.IssueKey); err != nil {
+		if err := core.LockPatchOwners(ctx, tx, left.IssueKey); err != nil {
+			return false, err
+		}
+	}
+	quiet := left.IssueKey == ""
+	if !quiet && mergeBotForkNotice(left) {
+		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
 			return false, err
 		}
 	}
@@ -40,26 +48,27 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if err != nil || !inserted {
 		return false, err
 	}
-	if left.IssueKey == "" {
+	if quiet {
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
-	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
-	if err != nil {
-		return false, err
+	var mode string
+	if left.Reason != mergebot.LeftFromFork {
+		if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
+			return false, err
+		}
 	}
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
 		return false, err
 	}
-	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	created, stored, err := s.QueueIssueComment(ctx, tx, writes, core.IssueOwner(left.IssueKey), model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
 		return false, err
 	}
 	var commentID string
-	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		payload, ok := created.Payload.(model.CommentEventPayload)
 		if !ok {
 			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
@@ -70,15 +79,24 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	}); err != nil {
 		return false, err
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := writes.Commit(ctx); err != nil {
 		return false, err
 	}
-	s.publish(ctx, appendedEvents(created)...)
-	s.storeBodyDisplayTrees(ctx, commentID, stored)
+	s.Publish(ctx, core.AppendedEvents(created)...)
+	s.StoreBodyDisplayTrees(ctx, commentID, stored)
 	return true, nil
 }
 
+func mergeBotForkNotice(left mergebot.StagingLeft) bool {
+	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
+}
+
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+	if left.Reason == mergebot.LeftFromFork {
+		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
+			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
+			"Run: none (the merge bot does not stage code from a fork)\n", left.Number, left.Head, left.Staging, left.Repo, left.Repo), nil
+	}
 	var reason string
 	switch left.Reason {
 	case mergebot.LeftOwnFailure:

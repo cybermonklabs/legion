@@ -273,16 +273,27 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			types = append(types, secretType)
 		}
 	}
-	for _, secretType := range types {
+	names := make([]string, len(types))
+	typed := make([]memory.Secret, len(types))
+	var apps []string
+	for i, secretType := range types {
+		names[i] = "TYPED_KEY_" + strings.ToUpper(strings.ReplaceAll(secretType, "-", "_"))
+		typed[i] = requestTypeSecret(names[i], secretType, policy.TierHuman, "")
+		if policy.ServesGitHubTokens(secretType) {
+			apps = append(apps, names[i])
+		}
+	}
+	machine, firstEnrollment, firstKey, approver := newAppFixture(t, apps...)
+	retag(t, machine, typed...)
+	for i, secretType := range types {
 		t.Run(secretType, func(t *testing.T) {
-			const name = "TYPED_KEY"
-			var apps []string
-			if policy.ServesGitHubTokens(secretType) {
-				apps = []string{name}
+			name := names[i]
+			enrollmentID, key := firstEnrollment, firstKey
+			if i > 0 {
+				enrollmentID, key = newEnrollment(t, machine.Store, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 			}
-			machine, enrollmentID, key, approver := newAppFixture(t, apps...)
-			retag(t, machine, requestTypeSecret(name, secretType, policy.TierHuman, ""))
-			stored := policytest.TypeValue(secretType)
+			t.Cleanup(func() { machine.Minters = nil })
+			stored := typed[i].Value
 			minted := "minted-" + secretType + "-token"
 			request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequestFor(t, machine, key, 60*60, name), "")
 			if err != nil || request.State != "pending" || request.RecordID == nil || request.GrantID != nil {

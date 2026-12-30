@@ -221,9 +221,9 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if err != nil {
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
-	held, err := AskBlockHeld(ctx, tx, ask)
-	if err != nil {
-		t.Fatalf("read the ask's block: %v", err)
+	var held bool
+	if err := tx.QueryRow(ctx, `select `+AskBlockHeldSQL("a")+` from asks a where a.id = $1::uuid`, ask.ID).Scan(&held); err != nil {
+		t.Fatalf("read whether a block holds the ask: %v", err)
 	}
 	indexed := AskIndexedText(ask, held)
 	parts, err := PlanAskParts(index, reader, ask, indexed, at)
@@ -407,7 +407,6 @@ func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
 		{"held control", true, []Target{{Kind: "issue", ID: "ACME-1"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			tx := askPartFixture(t)
 			insertSecondIssue(t, tx)
 			createReferenceProject(t, tx, "ACME")

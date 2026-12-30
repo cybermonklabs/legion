@@ -49,7 +49,7 @@ export function requestVersions(
   return single.version === undefined ? undefined : `${single.artifact_id}@${single.version}`;
 }
 
-export function approvalRefusalRead(artifact: Artifact): {
+export function approvalRefusalRead(artifact: Pick<Artifact, "approval" | "id">): {
   readonly key: string;
   readonly versions: string | undefined;
 } {

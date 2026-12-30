@@ -98,7 +98,7 @@ func RegisterEdge(mux *http.ServeMux, deps Deps, edge Edge) {
 		token = *deps.TokenLimit
 	}
 	address := func(r *http.Request) string { address, _ := edgeClientAddress(r); return address }
-	launchers := newLauncherLimiter(limits, address)
+	launchers := newLauncherLimiter(limits, address, deps.timers().Now)
 	device := DefaultEdgeDeviceLimit
 	if edge.DeviceLimit != nil {
 		device = *edge.DeviceLimit
