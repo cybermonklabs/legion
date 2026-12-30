@@ -3,8 +3,10 @@ package mergewindow
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -56,18 +58,14 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
 	for _, v := range verdicts {
-		var prefix string
-		switch v.Kind {
-		case NotJudged:
-			prefix = notJudgedPrefix
-		case GivesWay:
-			prefix = gaveWayPrefix
-		default:
+		if len(v.Unread) == 0 {
 			continue
 		}
-		if len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
-			return title
+		switch v.Kind {
+		case NotJudged:
+			return fitTitle(fmt.Sprintf("%s#%d waits for ", notJudgedPrefix, v.Number), waitFact(v))
+		case GivesWay:
+			return fitTitle(gaveWayPrefix, v.Unread[0])
 		}
 	}
 	for _, v := range verdicts {
@@ -96,6 +94,118 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		return fmt.Sprintf("No ready pull request of higher delivery rank conflicts with #%d", n)
 	}
 	return ""
+}
+
+func waitFact(v PullRequestVerdict) string {
+	k := slices.IndexFunc(v.Unread, func(f string) bool { return pullAt(f, v.Number) >= 0 })
+	if k < 0 {
+		k = slices.IndexFunc(v.Unread, func(f string) bool { return f != "" })
+	}
+	if k < 0 {
+		return "an unread fact"
+	}
+	return factAbout(v.Unread[k], v.Number)
+}
+
+func pullAt(fact string, n int) int {
+	ref := "#" + strconv.Itoa(n)
+	if strings.HasPrefix(fact, "the owners of ") && strings.Contains(fact, " in #") {
+		if strings.HasSuffix(fact, " in "+ref) {
+			return len(fact) - len(ref)
+		}
+		return -1
+	}
+	for from := 0; ; {
+		k := strings.Index(fact[from:], " "+ref)
+		if k < 0 {
+			return -1
+		}
+		at := from + k + len(" ")
+		end := at + len(ref)
+		if rest := fact[end:]; rest == "" || strings.IndexByte(" ,)", rest[0]) >= 0 || rest == "'s" || strings.HasPrefix(rest, "'s ") {
+			return at
+		}
+		from = end
+	}
+}
+
+func factAbout(fact string, n int) string {
+	if fact == notReadYet {
+		return "a complete read of GitHub"
+	}
+	k := pullAt(fact, n)
+	if k < 0 {
+		return fact
+	}
+	before, rest := fact[:k], fact[k+len("#")+len(strconv.Itoa(n)):]
+	head, of := strings.CutSuffix(before, " of ")
+	if after, possessive := strings.CutPrefix(rest, "'s"); of && possessive {
+		return before + "its" + after
+	}
+	the := strings.LastIndex(" "+head, " the ")
+	if !of || the < 0 {
+		return before + "it" + rest
+	}
+	return head[:the] + "its " + head[the+len("the "):] + rest
+}
+
+func fitTitle(lead, fact string) string {
+	if path, ref, owners := ownersPath(fact); owners {
+		head, tail := lead+ownersOf+`"`, " in "+ref
+		if whole, fits := keepShown(path, maxTitleBytes-len(head)-len(`"`)-len(tail), quotedSegment, false); fits {
+			return head + whole + `"` + tail
+		}
+		cut, _ := keepShown(path, maxTitleBytes-len(head)-len(`"…`)-len(tail), quotedSegment, true)
+		return head + cut + `"…` + tail
+	}
+	if whole, fits := keepShown(fact, maxTitleBytes-len(lead), titleSegment, false); fits {
+		return lead + whole
+	}
+	cut, _ := keepShown(fact, maxTitleBytes-len(lead)-len("…"), titleSegment, false)
+	clipped := strings.TrimRight(lead+cut, " ")
+	if w := strings.LastIndexByte(clipped, ' '); strings.Contains(clipped[w+1:], "#") {
+		clipped = strings.TrimRight(clipped[:w], " ")
+	}
+	return clipped + "…"
+}
+
+const ownersOf = "the owners of "
+
+func ownersPath(fact string) (path, ref string, owners bool) {
+	rest, owners := strings.CutPrefix(fact, ownersOf)
+	at := strings.LastIndex(rest, " in ")
+	if !owners || at < 0 {
+		return "", "", false
+	}
+	return rest[:at], rest[at+len(" in "):], true
+}
+
+func keepShown(s string, budget int, show func(string) string, stopAtHash bool) (string, bool) {
+	var kept strings.Builder
+	for s != "" {
+		_, size := utf8.DecodeRuneInString(s)
+		shown := show(s[:size])
+		if stopAtHash && s[0] == '#' || kept.Len()+len(shown) > budget {
+			return kept.String(), false
+		}
+		kept.WriteString(shown)
+		s = s[size:]
+	}
+	return kept.String(), true
+}
+
+func titleSegment(segment string) string {
+	r, _ := utf8.DecodeRuneInString(segment)
+	if strconv.IsPrint(r) {
+		return string(r)
+	}
+	quoted := strconv.QuoteRune(r)
+	return quoted[1 : len(quoted)-1]
+}
+
+func quotedSegment(segment string) string {
+	quoted := strconv.Quote(segment)
+	return quoted[1 : len(quoted)-1]
 }
 
 // clipTitle is prefix and names joined, within maxTitleBytes: the names that fit, then how many
