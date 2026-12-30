@@ -148,6 +148,18 @@ jobs:
           pattern: envoy-infra-assets-*
           merge-multiple: true
           path: infra-assets
+      - name: Require both archives of every envoy-infra target
+        if: inputs.infra_version != ''
+        run: |
+          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
+          while IFS= read -r target; do
+            for archive in "infra-assets/pulumi-resource-envoy-infra-v$VERSION-${target/\//-}.tar.gz" "infra-assets/envoy-infra-${target/\//-}.tar.gz"; do
+              if [ ! -s "$archive" ]; then
+                echo "::error::The build left no $archive, so envoy-infra $VERSION is not published." >&2
+                exit 1
+              fi
+            done
+          done <<< "$targets"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
