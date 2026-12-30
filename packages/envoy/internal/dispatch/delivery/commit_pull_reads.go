@@ -219,6 +219,21 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	})
 }
 
+func execDiscoveryWriteAsOwner(ctx context.Context, pool *store.Pool, rule store.OwnerRule, sql string, args ...any) error {
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) { b.Queue("", sql, args...) })
+		return nil
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `

@@ -178,7 +178,8 @@ func TestAConversationCountsAProjectsNameOnceAProjectHasIt(t *testing.T) {
 // TestTheFunctionsOfEarlierBuildsJudgeTheSessionsThatTheyRecord: a server of an earlier build writes a session's projects
 // where this build doesn't read them, so agent_sessions names no project for such a session and this build's rule passes
 // it. The two functions that such a server asks have to read what it writes, for the server of a build that knows no
-// request role, which is the tables' owner, and for one of the release before, whose requests run as dispatch_app.
+// request role, which is the tables' owner, and for one of the release before, whose requests run as dispatch_app. The test
+// closes session_projects to requests, so that the functions are held to work without the caller's right to read it.
 func TestTheFunctionsOfEarlierBuildsJudgeTheSessionsThatTheyRecord(t *testing.T) {
 	database := seedAccess(t)
 	execute := func(sql string) {
@@ -196,7 +197,8 @@ func TestTheFunctionsOfEarlierBuildsJudgeTheSessionsThatTheyRecord(t *testing.T)
 		insert into session_owners (session_id, login)
 			select distinct session_id, case session_id when 'wrote in PUB, its person sees PRIV' then 'carol@example.com' else 'erin@example.com' end
 			from session_projects;
-		insert into agent_sessions (id, person) select session_id, login from session_owners`)
+		insert into agent_sessions (id, person) select session_id, login from session_owners;
+		revoke all on session_projects from dispatch_app`)
 	sessions := []struct {
 		id                 string
 		listed, transcript bool
