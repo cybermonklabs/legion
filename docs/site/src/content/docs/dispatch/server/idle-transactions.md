@@ -56,6 +56,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 | `document checks` | `document-checks` |
 | `event horizon` | `horizon` |
 | `display tree fill` | `text-trees` |
+| `background index builds` | `index-builds` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |
 | `GitHub targeted GraphQL` | `github-graphql-targeted` |
 
