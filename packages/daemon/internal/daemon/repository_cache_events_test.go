@@ -489,13 +489,14 @@ func TestDefaultBranchesKeepsNoOverlappingReadThatARepositoryEventCrossed(t *tes
 	}
 }
 
-func TestDefaultBranchesKeepsAnAnswerThatShowedTheEventsChangeOverALaterOldAnswer(t *testing.T) {
+func TestDefaultBranchesKeepsAnAnswerThatNeedsARecheckOnlyWhileNoLaterReadStarted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		laterFails bool
+		more       int32
 	}{
-		{name: "the old answer comes alone"},
+		{name: "the old answer comes alone", more: 1},
 		{name: "a later read fails during the old answer", laterFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,8 +550,8 @@ func TestDefaultBranchesKeepsAnAnswerThatShowedTheEventsChangeOverALaterOldAnswe
 			github.mu.Unlock()
 			reads := github.reads.Load()
 			clock = clock.Add(4 * time.Second)
-			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != reads {
-				t.Fatalf("lookup after the old answer = %+v, %v after %d more reads; want the kept trunk after none", got, err, github.reads.Load()-reads)
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != reads+tc.more {
+				t.Fatalf("lookup after the old answer = %+v, %v after %d more reads; want trunk after %d, as main reads", got, err, github.reads.Load()-reads, tc.more)
 			}
 		})
 	}
