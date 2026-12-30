@@ -39,13 +39,23 @@ func newQuestionMapETagSeal(keys [][]byte) core.QuestionMapETagSeal {
 	return seal
 }
 
-func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
+type questionMapValidator struct {
+	sealed *core.QuestionMapTagState
+	ofBody bool
+	sight  string
+}
+
+func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor, sight string) []byte {
 	cred, _ := graphstore.ActingCredentialBytes(who)
-	return fmt.Appendf(nil,
+	aad := fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.Deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
 	)
+	if sight != "" {
+		aad = fmt.Appendf(aad, "sight=%q\n", sight)
+	}
+	return aad
 }
 
 func parseQuestionMapIfNoneMatch(headerValues []string) []string {
@@ -167,6 +177,9 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 
 	for _, c := range candidates {
+		if !revisions.SeesEveryProject && !c.state.OwnQuestions {
+			continue
+		}
 		if !candidateMatchesRevisions(c.state, revisions) {
 			continue
 		}

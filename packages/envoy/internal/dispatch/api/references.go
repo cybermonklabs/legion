@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -168,6 +169,21 @@ func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 	footnotes := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
+	if core.ViewerHidesRows(ctx) {
+		nodes := make([]*model.GraphNode, 0, 1+2*len(edges))
+		nodes = append(nodes, &node)
+		for index := range edges {
+			nodes = append(nodes, &edges[index].Node)
+			if held := edges[index].Block; held != nil {
+				block := *held
+				edges[index].Block = &block
+				nodes = append(nodes, &block)
+			}
+		}
+		if err := core.ProjectApprovalReferenceNodes(ctx, s.Deps.Store.Pool, nodes); err != nil {
+			return core.GraphNodeRead{}, nil, err
+		}
+	}
 	read := core.GraphNodeRead{GraphNode: node}
 	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
@@ -249,9 +265,15 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = core.RequestWithViewer(r, actor)
+	cache := func() {
+		if kind != "artifact" {
+			w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
+			w.Header().Add("Vary", sourceQuestionsVary)
+		}
+	}
 	var aad []byte
 	if canonicalID != "" && s.QuestionMapSeal.Ready() {
-		aad = s.questionMapAAD(trees, kind, canonicalID, who)
+		aad = s.questionMapAAD(trees, kind, canonicalID, who, core.ListAnswerSight(r.Context()))
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.WriteHandlerError(w, r, checkErr)
@@ -259,52 +281,61 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		}
 		if notModified {
 			w.Header().Set("ETag", matchedETag)
-			if kind != "artifact" {
-				w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
-				w.Header().Add("Vary", sourceQuestionsVary)
-			}
+			cache()
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
+	answer, validator, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
-		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
+	cache()
+	switch {
+	case aad == nil:
+	case validator.ofBody:
+		body, err := json.Marshal(answer)
+		if err != nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("encode the question map: %w", err))
+			return
+		}
+		sum := sha256.Sum256(fmt.Appendf(body, "\ntrees=%t\nbuild=%q\n", trees, s.Deps.BuildCommit))
+		if core.AnswerNotModified(w, r, core.QuotedTag(sum[:])) {
+			return
+		}
+	case validator.sealed != nil:
+		sealed := s.questionMapAAD(trees, kind, canonicalID, who, validator.sight)
+		if etag, sealErr := s.QuestionMapSeal.Seal(sealed, *validator.sealed); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
-	}
-	if kind != "artifact" {
-		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
-		w.Header().Add("Vary", sourceQuestionsVary)
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
-) (displaymodel.ReferenceQuestions, *core.QuestionMapTagState, bool) {
+) (displaymodel.ReferenceQuestions, questionMapValidator, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
 	id, ok := s.QuestionSourceID(w, r, caller, kind, id, human)
 	if !ok {
-		return displaymodel.ReferenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, questionMapValidator{}, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
+	ctx, scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return displaymodel.ReferenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, questionMapValidator{}, false
 	}
 	answer, err := s.answerQuestionMap(kind, id, scope, mapMeta)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return displaymodel.ReferenceQuestions{}, nil, false
+		return displaymodel.ReferenceQuestions{}, questionMapValidator{}, false
 	}
 	if isPrefix {
-		return answer, nil, true
+		return answer, questionMapValidator{}, true
 	}
-	return answer, questionMapTag(kind, scope, mapMeta), true
+	validator := questionMapTag(kind, scope, mapMeta)
+	validator.sight = core.ListAnswerSight(ctx)
+	return answer, validator, true
 }
 
 func (s *server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found refs.QuestionMapMeta) (displaymodel.ReferenceQuestions, error) {
@@ -314,7 +345,7 @@ func (s *server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found 
 	return displaymodel.ReferenceQuestions{Document: scope.Document, Questions: found.Sorted()}, nil
 }
 
-func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (context.Context, refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	hooks := s.QuestionMapHooks
 	var (
 		scope   refs.ScopeMeta
@@ -324,49 +355,49 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
+			return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
 		scope.Document = parsed.String()
 		mapMeta, err = refs.QuestionMap(ctx, s.Deps.Store.Pool, who, scope.Document, s.QuestionBlocksCache)
 		if err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+			return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 		if !mapMeta.HasPendingCopies() {
 			if mapMeta.ProjectKey == "" {
-				return scope, mapMeta, nil
+				return ctx, scope, mapMeta, nil
 			}
 			viewer, err := s.RequestViewer(ctx)
 			if err != nil {
-				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+				return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 			}
 			scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
-			return scope, mapMeta, nil
+			return ctx, scope, mapMeta, nil
 		}
 		if hooks != nil && hooks.BeforeCopySnapshot != nil {
 			hooks.BeforeCopySnapshot()
 		}
 		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta)
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
-		return scope, refs.QuestionMapMeta{}, nil
+		return ctx, scope, refs.QuestionMapMeta{}, nil
 	}
 	snapshot, err := s.Deps.Store.Pool.ReadSnapshot(ctx, first)
 	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	defer snapshot.Rollback(ctx)
 	ctx, viewer, err := core.SnapshotViewerOf(ctx, snapshot.Tx())
 	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	if kind != "artifact" {
 		if scope.Document == "" {
-			return scope, refs.QuestionMapMeta{}, nil
+			return ctx, scope, refs.QuestionMapMeta{}, nil
 		}
 		if hooks != nil && hooks.AfterScope != nil {
 			hooks.AfterScope()
 		}
 		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.QuestionBlocksCache); err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+			return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 	}
 	last := &pgx.Batch{}
@@ -377,29 +408,34 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		refs.QueueQuestionMapCopies(last, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		return ctx, refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
-	return scope, mapMeta, nil
+	return ctx, scope, mapMeta, nil
 }
 
-func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *core.QuestionMapTagState {
+func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) questionMapValidator {
 	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
-		return nil
+		return questionMapValidator{}
+	}
+	own := mapMeta.OwnsEveryQuestion()
+	if !own && !mapMeta.SeesEveryProject {
+		return questionMapValidator{ofBody: true}
 	}
 	state := &core.QuestionMapTagState{
-		DocID:      scope.Document,
-		DocRev:     mapMeta.DocumentRev,
-		ProjectKey: mapMeta.ProjectKey,
-		ProjectRev: mapMeta.ProjectRev,
-		CopyDocs:   copySourceDocsToTag(mapMeta.CopySourceDocs),
+		DocID:        scope.Document,
+		DocRev:       mapMeta.DocumentRev,
+		ProjectKey:   mapMeta.ProjectKey,
+		ProjectRev:   mapMeta.ProjectRev,
+		CopyDocs:     copySourceDocsToTag(mapMeta.CopySourceDocs),
+		OwnQuestions: own,
 	}
 	if kind == "artifact" {
 		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = mapMeta.OwnerIssueKey, mapMeta.OwnerArtifactID, mapMeta.OwnerRev
 	} else {
 		state.OwnerIssueKey, state.OwnerArtifactID, state.OwnerRev = scope.OwnerIssueKey, scope.OwnerArtifactID, scope.OwnerRev
 	}
-	return state
+	return questionMapValidator{sealed: state}
 }
 
 func (s *server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
@@ -599,7 +635,71 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		return err
 	})
+	if err != nil || !core.ViewerHidesRows(ctx) {
+		return list, err
+	}
+	list.edges, err = s.shownFollowerEdges(ctx, query, list.edges)
 	return list, err
+}
+
+func (s *server) shownFollowerEdges(ctx context.Context, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
+	type follow struct{ ask, session string }
+	followOf := func(edge refs.Edge) follow {
+		if query.Direction == "in" {
+			return follow{ask: edge.Node.ID, session: query.ID}
+		}
+		return follow{ask: query.ID, session: edge.Node.ID}
+	}
+	var ids []string
+	for _, edge := range edges {
+		if edge.Kind == "followed_by" {
+			ids = append(ids, followOf(edge).ask)
+		}
+	}
+	if len(ids) == 0 {
+		return edges, nil
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	followers, err := asks.FollowersOfEachUnchecked(ctx, s.Deps.Store.Pool, ids)
+	if err != nil {
+		return nil, err
+	}
+	stored, shown := map[follow]time.Time{}, map[follow]time.Time{}
+	lists := make([]core.AskFollowerList, len(ids))
+	for index, id := range ids {
+		listed := followers[id]
+		for _, follower := range listed {
+			stored[follow{ask: id, session: follower.SessionID}] = follower.Since
+		}
+		lists[index] = core.AskFollowerList{Ask: id, Followers: &listed}
+	}
+	if err := s.ProjectAskFollowers(ctx, core.ViewerFrom(ctx), lists); err != nil {
+		return nil, err
+	}
+	for _, list := range lists {
+		for _, follower := range *list.Followers {
+			shown[follow{ask: list.Ask, session: follower.SessionID}] = follower.Since
+		}
+	}
+	moved := false
+	kept := edges[:0]
+	for _, edge := range edges {
+		if edge.Kind == "followed_by" {
+			since, found := shown[followOf(edge)]
+			if !found {
+				continue
+			}
+			if !since.Equal(stored[followOf(edge)]) {
+				edge.CreatedAt, moved = since, true
+			}
+		}
+		kept = append(kept, edge)
+	}
+	if moved {
+		slices.SortStableFunc(kept, func(a, b refs.Edge) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	}
+	return kept, nil
 }
 
 type oneTripTx struct {

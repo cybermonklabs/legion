@@ -152,7 +152,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	basis.settle()
 	basis.CreatedAt = timeOrZero(createdAt)
 	if ViewerHidesRows(ctx) {
-		basis.Sight = listAnswerSight(ctx)
+		basis.Sight = ListAnswerSight(ctx)
 	}
 	return basis, nil
 }

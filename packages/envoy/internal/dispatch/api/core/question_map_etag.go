@@ -28,6 +28,7 @@ type QuestionMapTagState struct {
 	ProjectKey      string               `json:"p,omitempty"`
 	ProjectRev      int64                `json:"pr,omitempty"`
 	CopyDocs        []QuestionMapCopyDoc `json:"c,omitempty"`
+	OwnQuestions    bool                 `json:"oq,omitempty"`
 }
 
 type QuestionMapETagSeal struct {

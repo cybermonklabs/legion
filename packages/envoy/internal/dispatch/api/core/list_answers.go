@@ -150,12 +150,13 @@ func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey 
 		route: route,
 		owner: owner,
 		Etag:  etag,
-		Sight: listAnswerSight(r.Context()),
+		Sight: ListAnswerSight(r.Context()),
 		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
 }
 
-func listAnswerSight(ctx context.Context) string {
+// ListAnswerSight names what the reader of ctx sees, for a tag that must change with it, and is empty for one who sees every row.
+func ListAnswerSight(ctx context.Context) string {
 	viewer := ViewerFrom(ctx)
 	if access.SeesEveryRow(viewer) {
 		return ""
@@ -179,7 +180,7 @@ func SightedTag(ctx context.Context, etag string) string {
 	if !ViewerHidesRows(ctx) {
 		return etag
 	}
-	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	sum := sha256.Sum256([]byte(etag + ListAnswerSight(ctx)))
 	return QuotedTag(sum[:])
 }
 
