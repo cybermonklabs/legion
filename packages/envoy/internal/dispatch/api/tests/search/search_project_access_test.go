@@ -399,7 +399,8 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 // member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
 // count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
 // which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
+// project, reads as bob does. So does carol, a restricted member of OPEN, on /api/v1/search and on
+// /api/v2/search-results: TestRowsAReaderMayNotRead... reads /api/v1/search/results as such a member.
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
@@ -407,6 +408,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	absent := testserver.SeedProjectAccess(t, false)
 	vault := held.Items["VAULT"]
 	requireVaultWalkCrowd(t, held.Database)
+	testserver.SeedMember(t, held.Database, *api.ServerDepsForTest(held.Served), "carol@example.com", "restricted", "OPEN")
 	word := url.QueryEscape(apitest.ProjectAccessWord)
 
 	type targetCase struct {
@@ -414,9 +416,10 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		target         string
 		everyVaultItem bool
 		excludesVault  bool
+		restricted     bool
 	}
 	present := []targetCase{
-		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true, restricted: true},
 		{name: "/api/v1/search conditions alone, keywords only", target: "/api/v1/search?q=the+-ferryboat&keywords_only=true", everyVaultItem: true},
 		{name: "/api/v1/search the word, keywords only", target: "/api/v1/search?q=" + word + "&keywords_only=true"},
 		{name: "/api/v1/search within VAULT", target: "/api/v1/search?q=" + word + "&project=VAULT"},
@@ -426,8 +429,9 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
 		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
 		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
-		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
+		{name: "/api/v2/search-results the word", target: "/api/v2/search-results?q=" + word, everyVaultItem: true, restricted: true},
 		{name: "/api/v2/search-results within VAULT", target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
+		{name: "/api/v2/search-results within VAULT, a page of one", target: "/api/v2/search-results?q=" + word + "&project=VAULT&limit=1"},
 		{name: "/api/v2/search-results within OPEN and VAULT", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
 		{name: "/api/v2/search-results within OPEN and VAULT, keywords only", target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
 		{name: "/api/v2/search-results within VAULT and a project of no item", target: "/api/v2/search-results?q=" + word + "&project=VAULT&project=NONE"},
@@ -459,7 +463,11 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			t.Run(read.name, func(t *testing.T) {
 				t.Parallel()
 				never := absent.Search(t, read.absentTarget, "bob")
-				for _, reader := range []string{"bob", "token"} {
+				readers := []string{"bob", "token"}
+				if read.restricted {
+					readers = append(readers, "carol@example.com")
+				}
+				for _, reader := range readers {
 					got := held.Search(t, read.target, reader)
 					for _, hit := range got.Hits {
 						if slices.Contains(vault, hit) {

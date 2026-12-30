@@ -89,8 +89,10 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		kinds    []string
 		comments bool
 	}{
+		{"", []string{"document"}, false},
 		{"", []string{"document", "comment"}, true},
 		{fixture.Project, []string{"document"}, false},
+		{fixture.Project, []string{"document", "comment"}, true},
 	} {
 		t.Run(fmt.Sprintf("project=%s/kinds=%s", search.project, strings.Join(search.kinds, "+")), func(t *testing.T) {
 			var oldKeyword explaintest.Statement

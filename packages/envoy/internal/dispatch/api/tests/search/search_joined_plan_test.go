@@ -69,7 +69,7 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	}
 }
 
-const searchResultsItems = 500
+const searchResultsItems = 1500
 
 var searchResultsKinds = []struct{ kind, word string }{
 	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},
