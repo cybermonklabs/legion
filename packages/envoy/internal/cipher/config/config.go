@@ -972,6 +972,9 @@ type Config struct {
 	PersonPodAccount string
 	// BROKER_MANAGED_PERSON_PODS: a JSON object keyed by worker issuer. Its settings govern
 	// verification of protected personal Pods and, on at most one worker, Engineering launches.
+	// A worker without engineering_role needs every setting podperson.ManagedWorker.complete
+	// checks, three protection pins among them, since the broker refuses its namespaces' Pods
+	// without them.
 	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
@@ -2282,6 +2285,9 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		if worker.ManagerAPI != "" && (len(worker.ManagerNamespaces) == 0 || !workloadVersion.MatchString(worker.WorkloadVersion)) {
 			return fmt.Errorf("%s needs manager namespaces and the Workload API version beside a manager API origin", setting)
 		}
+		if missing := missingWorkerSettings(worker); worker.Engineering == nil && len(missing) > 0 {
+			return fmt.Errorf("%s worker %s needs %s: without them or engineering_role the broker refuses every Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
+		}
 		if role := worker.Engineering; role != nil {
 			if role.ServiceAccountUID == "" || strings.TrimSpace(role.ServiceAccountUID) != role.ServiceAccountUID {
 				return fmt.Errorf("%s engineering_role needs the approved service_account_uid", setting)
@@ -2298,6 +2304,32 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		}
 	}
 	return nil
+}
+
+// missingWorkerSettings names the settings a worker lacks that podperson needs to verify a
+// protected Pod with no engineering_role (podperson.ManagedWorker.complete).
+func missingWorkerSettings(worker podperson.ManagedSettings) []string {
+	var missing []string
+	for _, field := range []struct {
+		name string
+		set  bool
+	}{
+		{"api", worker.API != ""},
+		{"audience", worker.Audience != ""},
+		{"name_prefix", worker.NamePrefix != ""},
+		{"class_annotation", worker.ClassAnnotation != ""},
+		{"class_value", worker.ClassValue != ""},
+		{"owner_annotation", worker.OwnerAnnotation != ""},
+		{"owner_issuer", worker.OwnerIssuer != ""},
+		{"launcher_annotation", worker.LauncherAnnotation != ""},
+		{"session_label", worker.SessionLabel != ""},
+		{"protection with three policy and binding pins", len(worker.Protection) == 3},
+	} {
+		if !field.set {
+			missing = append(missing, field.name)
+		}
+	}
+	return missing
 }
 
 func parsePersonPods(cfg *Config, getenv func(string) string) error {
