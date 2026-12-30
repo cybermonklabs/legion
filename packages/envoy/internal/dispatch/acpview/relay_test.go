@@ -43,12 +43,13 @@ func TestAnAgentBehindTheRelay(t *testing.T) {
 	beside, dispatch := testnats.Connect(t, url), testnats.Connect(t, url)
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
+	before := beside.NumSubscriptions()
 	go func() {
 		ended <- acprelay.Serve(ctx, beside, dispatchSession, func(ctx context.Context) (io.ReadWriteCloser, error) {
 			return l.dial(ctx, dispatchSession)
 		}, slog.New(slog.DiscardHandler))
 	}()
-	testwait.Eventually(t, "the program beside the agent listens", func() bool { return beside.NumSubscriptions() == 1 })
+	testwait.Eventually(t, "the program beside the agent listens", func() bool { return beside.NumSubscriptions() > before })
 	if err := beside.Flush(); err != nil {
 		t.Fatal(err)
 	}

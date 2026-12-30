@@ -872,6 +872,9 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 				_, dials := l.counted()
 				return dials == 2 && source.view(dispatchSession).joined() != nil
 			})
+			if name == "lines came meanwhile" {
+				v.waitFor("the lines of the loss, with no line after them", page, func() bool { return strings.Contains(page.text(), "An answer.") })
+			}
 			l.say(programSession, person("d10", "And it goes on."))
 			v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "And it goes on.") })
 			whole := newSource(t, l, agentstream.NewMemory())
