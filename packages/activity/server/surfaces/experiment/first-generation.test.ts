@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { replicaStatusUnavailable } from "../../../shared/contract";
+import { experimentItemSchema } from "../../../shared/experiment-api";
 import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
@@ -13,7 +14,6 @@ import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
-import { experimentSchema, toolCostCoverageSource } from "./contract";
 import { gradeBaselineMs, gradesRefresh } from "./grades";
 import { migrations as experimentMigrations, routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
@@ -81,6 +81,24 @@ function sourcesFor(
       return [];
     },
   };
+}
+
+// The top-level item takes the launch's own ID, so it holds this file's launcher rows.
+async function readItem(handle: (request: Request) => Promise<Response>, experiment: string) {
+  const window = new URLSearchParams({
+    from: new Date(cut.from).toISOString(),
+    to: new Date(cut.to).toISOString(),
+  });
+  const reply = await withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
+    handle(
+      new Request(
+        `http://localhost/api/v2/activity/experiments/${encodeURIComponent(experiment)}?${window}`,
+        { headers: { [callerHeader]: "fixture@example.test" } }
+      )
+    )
+  );
+  expect(reply.status).toBe(200);
+  return experimentItemSchema.parse(await reply.json());
 }
 
 function storeFor(reads: string[]): StoreReader {
@@ -262,15 +280,17 @@ test("the first Experiment page gives the tools and cost of its new member host"
   expect(page.cost?.usd).toBe(2.75);
 });
 
+const replicaUnchecked =
+  "the grade read for exp-a may be incomplete: replica status is unavailable for events.graded_runs";
 test.each([
-  [true, true],
-  [false, true],
-  [true, false],
-  [false, false],
+  [true, true, replicaUnchecked],
+  [false, true, null],
+  [true, false, `the scoped grade read lists no measure for exp-a. ${replicaUnchecked}`],
+  [false, false, "the scoped grade read lists no measure for exp-a"],
 ])(
   "the Experiment API explains missing grades (replica unchecked: %s, saved grade: %s)",
-  async (statusMissing, hasEarlierGrade) => {
-    const experiment = "linux-exp-fixture";
+  async (statusMissing, hasEarlierGrade, reason) => {
+    const experiment = "exp-a";
     const scopedReads: { project: string; experiment: string; since: number; until: number }[] = [];
     const gradeReplicaProbes: string[] = [];
     let refuseGrades = false;
@@ -367,36 +387,16 @@ test.each([
       const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
         createHandler(experimentRoutes({ model, store, sources }))
       );
-      const selection = new URLSearchParams({
-        experiment,
-        from: new Date(cut.from).toISOString(),
-        to: new Date(cut.to).toISOString(),
-      });
-      const readPage = async () => {
-        const reply = await handle(
-          new Request(`http://localhost/api/experiment?${selection}`, {
-            headers: { [callerHeader]: "fixture@example.test" },
-          })
-        );
-        expect(reply.status).toBe(200);
-        return experimentSchema.parse(await reply.json());
-      };
+      const readPage = () => readItem(handle, experiment);
       const page = await readPage();
-      expect(page.graded.functionsAdded).toBeNull();
-      expect(page.graded.repositories.map(({ before }) => before?.commit)).toEqual(
+      expect(page.grades.measures.map(({ before }) => before?.commit)).toEqual(
         hasEarlierGrade ? ["earlier"] : []
       );
-      const replica = page.receipt.coverage.find(({ source }) => source === gradeSource);
-      if (statusMissing) {
-        expect(replica).toMatchObject({ state: "unknown", detail: replicaStatusUnavailable });
-        expect(page.graded.reason).toContain(gradeSource);
-      } else expect(replica?.state).not.toBe("unknown");
-      expect(page.graded.reason).toEqual(expect.any(String));
-      if (!hasEarlierGrade) expect(page.graded.reason).toContain(experiment);
+      expect(page.grades.reason).toBe(reason);
       if (hasEarlierGrade) {
-        expect(page.graded.measures?.[0]).toMatchObject({
+        expect(page.grades.measures[0]).toMatchObject({
           measure: "fixtures",
-          before: { commit: "earlier", functions: 3, proofs: 3, links: 3 },
+          before: { commit: "earlier", build_functions: 3, build_proofs: 3, build_links: 3 },
           runs: statusMissing ? null : [],
           added: null,
         });
@@ -408,13 +408,13 @@ test.each([
           [gradesRefresh(store, fixtureProject)]
         );
         const held = await readPage();
-        expect(held.graded.measures).toEqual(page.graded.measures);
-        expect(held.graded.repositories).toEqual(page.graded.repositories);
+        expect(held.grades.measures).toEqual(page.grades.measures);
         expect(held.sources.grades).toMatchObject({
-          observedAt: page.sources.grades.observedAt,
+          observed_at: page.sources.grades.observed_at,
           version: "2026-12-27T07:15:00.000Z",
-          failure: { kind: "refused", httpStatus: 403 },
         });
+        const refused = "the store refused the scoped grade read (HTTP 403)";
+        expect(held.grades.reason).toBe(reason === null ? refused : `${refused}. ${reason}`);
       }
     } finally {
       model.close();
@@ -473,20 +473,7 @@ test.each(["before", "after", "after, then committed"] as const)(
     const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
       createHandler(experimentRoutes({ model, store, sources }))
     );
-    const selection = new URLSearchParams({
-      experiment: member.experimentId,
-      from: new Date(cut.from).toISOString(),
-      to: new Date(cut.to).toISOString(),
-    });
-    const read = async () => {
-      const result = await handle(
-        new Request(`http://localhost/api/experiment?${selection}`, {
-          headers: { [callerHeader]: "fixture@example.test" },
-        })
-      );
-      expect(result.status).toBe(200);
-      return experimentSchema.parse(await result.json());
-    };
+    const read = () => readItem(handle, member.experimentId);
     const steps = refresh(store, {
       openLoadWait:
         fence === "after, then committed"
@@ -510,12 +497,11 @@ test.each(["before", "after", "after, then committed"] as const)(
     try {
       const generation = await model.refresh(sources, cut, signal, steps);
       const good = await read();
-      expect(good.tools).toMatchObject({
-        state: "costed",
-        through: "2026-12-27T07:00:00.000Z",
-        classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
+      expect(good.total).toMatchObject({
+        tools: [{ class: "git", ms: 1500, work_ms: null, starts: 1 }],
+        tools_unknown: null,
       });
-      expect(good.cost?.usd).toBe(2.75);
+      expect(good.cost).toMatchObject({ usd: 2.75, usd_unknown: null });
       const older = { ...cut, from: cut.from - 3_600_000, observedAt: cut.observedAt + 1 };
       phase = "open";
       await model.refresh(sources, older, signal, steps);
@@ -523,21 +509,18 @@ test.each(["before", "after", "after, then committed"] as const)(
       expect(warm()).toEqual({ tools: [{ ms: 1500 }], costs: [{ usd: 2.75 }] });
       expect(surfacePreparation(model.db, "experiment")?.generation).toBe(generation.id);
       const held = await read();
-      expect(held.tools).toMatchObject({ state: "notRead", hosts: [call.host] });
-      expect(held.cost).toBeNull();
-      expect(held.receipt.coverage).toContainEqual(
-        expect.objectContaining({
-          source: toolCostCoverageSource,
-          state: "unknown",
-          through: "2026-12-27T07:00:00.000Z",
-          detail: expect.any(String),
-        })
-      );
+      const withheld =
+        "Tool time and model cost are unknown because a load has not committed or a load started during the read on experiment-host.";
+      expect(held.total).toMatchObject({ tools: [], tools_unknown: withheld });
+      expect(held.cost).toMatchObject({ usd: null, usd_unknown: withheld });
       phase = "closed";
       await model.refresh(sources, { ...older, observedAt: older.observedAt + 1 }, signal, steps);
       const recovered = await read();
-      expect(recovered.tools).toMatchObject({ state: "costed", classes: [{ ms: 3000 }] });
-      expect(recovered.cost?.usd).toBe(5.5);
+      expect(recovered.total).toMatchObject({
+        tools: [{ class: "git", ms: 3000 }],
+        tools_unknown: null,
+      });
+      expect(recovered.cost).toMatchObject({ usd: 5.5, usd_unknown: null });
     } finally {
       model.close();
     }
