@@ -158,7 +158,7 @@ func readServiceToken(_ context.Context, raw string) (string, bool, time.Time, t
 
 func (r *roleSendRig) startRoleService(t *testing.T) (stop func()) {
 	t.Helper()
-	credential, _ := natscred.RoleService(natscred.ServiceFile(r.serviceTokenFile(t, roleServiceAccount), natscred.ServiceTokenFileEnvVar))
+	credential := natscred.RoleService(natscred.ServiceFile(r.serviceTokenFile(t, roleServiceAccount), natscred.ServiceTokenFileEnvVar))
 	conn, err := nats.Connect(r.hub.URL(), credential, nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 	if err != nil {
 		t.Fatalf("connect as the role service: %v", err)

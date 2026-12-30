@@ -18,7 +18,7 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
+func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, error) {
 	set := func(names ...string) []string {
 		var named []string
 		for _, name := range names {
@@ -31,30 +31,27 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(NkeySeedFileEnvVar, NkeySeedEnvVar)
 	switch {
 	case len(services) == 2:
-		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
 	case len(services) == 1 && len(seeds) > 0:
-		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
 	}
 	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
 		if file == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
+			return nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
 		}
 		reader := ServiceFile(file, ServiceTokenFileEnvVar)
 		if _, err := reader.Read(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		option, keeper := Service(reader)
-		return option, keeper, nil
+		return Service(reader), nil
 	}
 	if audience, ok := lookup(ServiceGoogleAudienceEnvVar); ok {
 		if strings.TrimSpace(audience) == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
+			return nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		option, keeper := Service(ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar))
-		return option, keeper, nil
+		return Service(ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar)), nil
 	}
-	option, err := nkeyCredential(lookup)
-	return option, nil, err
+	return nkeyCredential(lookup)
 }
 
 func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
@@ -96,7 +93,7 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 }
 
 func CredentialName(environment func(string) (string, bool)) string {
-	option, _, err := FromEnvironment(environment)
+	option, err := FromEnvironment(environment)
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"

@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -28,8 +28,8 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
-				"The NATS user expires with the token. " +
-				fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +
+				fmt.Sprintf("The hub ends each connection when its NATS user expires: with the token, and after %g minutes at the latest. ", natsgrant.CalloutUserLife.Minutes()) +
+				"Dispatch then connects again with the token that the file holds. " +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
 			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},

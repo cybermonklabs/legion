@@ -100,7 +100,7 @@ Go back in the other order:
 ## Connection
 
 The service connects to NATS as the CONNECT user `role-service`, with its token as the password.
-It connects in the background and again after each loss, and renews the connection before its token expires.
+It connects in the background and again after each loss, and reads the token again at each connect.
 The auth service ends each connection of this service 10 minutes after its sign-in at the latest (`natsgrant.MailLoginLife`), whatever the token's expiry, so the service signs in again at least that often.
 While it does, about a second, it takes no send, and a caller finds no role service unless a second process runs.
 A send that is running then still gets its answer once the connection is back: the listener's, or `unavailable`, `maybe_stored` where that answer was lost.
