@@ -73,7 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type issueStatusWriteInput struct {
-	Status      *string      `json:"status" required:"true"`
+	Status      *string      `json:"status" closedset:"issue_status" required:"true"`
 	ExpectedSeq *int64       `json:"expected_sequence" required:"true"`
 	WriteID     string       `json:"write_id" required:"true"`
 	Actor       *model.Actor `json:"actor"`

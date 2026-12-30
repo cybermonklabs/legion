@@ -69,9 +69,15 @@ func (e refusedError) Unwrap() error { return e.error }
 const recordWake = `insert into session_wakes (nonce, event_id, dedupe_key, session_id, request_id, state, lane, recorded_at, send_after)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $8)`
 
+// Recording reports whether Record writes a wake: the broker publishes wakes on its own lane, or
+// sends them through a listener. A broker with neither records none and owes none.
+func (w *Wakes) Recording() bool {
+	return w.OnLane || w.Listener != nil
+}
+
 // Record writes in tx, the transaction that ends requestID as state, the wake owed to sessionID.
 func (w *Wakes) Record(ctx context.Context, tx pgx.Tx, sessionID, requestID, state string, now time.Time) error {
-	if !w.OnLane && w.Listener == nil {
+	if !w.Recording() {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, recordWake, id.New(), id.New(), bus.PublishDedupePrefix+id.New(), sessionID, requestID, state, w.OnLane, now); err != nil {

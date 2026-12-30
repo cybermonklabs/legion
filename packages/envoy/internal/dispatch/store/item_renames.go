@@ -10,7 +10,7 @@ import (
 
 func itemRenamesInstalled(ctx context.Context, q Queryer) (bool, error) {
 	var installed bool
-	if err := q.QueryRow(ctx, `select exists (select from public.schema_migrations where version = 20261230153144)`).Scan(&installed); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select from public.schema_migrations where version = 20261230213509)`).Scan(&installed); err != nil {
 		return false, fmt.Errorf("read whether a rename of a repository is recorded: %w", err)
 	}
 	return installed, nil

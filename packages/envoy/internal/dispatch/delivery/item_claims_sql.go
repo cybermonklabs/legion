@@ -51,11 +51,6 @@ alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
--- A pull request may name a key or cite an address that is too long for an index entry, so the searches compare hashes.
-create function public.item_search_hashes(p_entries text[]) returns bigint[]
-language sql immutable strict parallel safe as $$ select array(select hashtextextended(entry, 0) from unnest(p_entries) entry) $$;
--- Whoever writes a row of an indexed table runs this function.
-grant execute on function public.item_search_hashes(text[]) to public;
 -- The save of an issue or a link waits for these searches, so no pending list may grow before them.
 create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (public.item_search_hashes(unfound_issue_keys))
     with (fastupdate = off) where unfound_issue_keys <> '{}';
@@ -298,7 +293,6 @@ drop function if exists public.pull_request_item_pick(text, text[], text[], text
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
-drop function if exists public.item_search_hashes(text[]);
 `
 }
 

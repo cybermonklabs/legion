@@ -161,6 +161,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -214,6 +215,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
@@ -481,6 +483,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestASearchIndexStepLetsAnAutomaticVacuumFinish",
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
             "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
         ],
@@ -853,6 +856,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
+    tags = ["cpu:2"],  # keep
     tools = [
         "git",
         "jq",
@@ -893,7 +897,6 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -1241,6 +1244,7 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
+        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in [

@@ -21,8 +21,8 @@ import (
 
 const (
 	claimedRepositoryID    = 9001
-	repositoryNamesVersion = 20261230153144
-	versionBeforeNames     = 20261230065219
+	repositoryNamesVersion = 20261230213509
+	versionBeforeNames     = 20261230165500
 
 	firstClaimedName, secondClaimedName, presentClaimedName = "acme/old", "acme/new", "octo/moved"
 )
@@ -753,7 +753,7 @@ func TestTheRepositoryNamesMigrationRunsBothWaysOnStoredPullRequests(t *testing.
 		r.requireStored(t, "after the migration", firstClaimedName, number, "HIDE-1", "PUB-1")
 		r.requireAdmission(t, "after the migration", firstClaimedName, number, hiddenFromSome)
 
-		for _, name := range []string{"20261230153144_pull_request_item_repository_names.down.sql", "20261230153143_github_repository_observations_names.down.sql"} {
+		for _, name := range []string{"20261230213509_pull_request_item_repository_names.down.sql", "20261230213508_github_repository_observations_names.down.sql"} {
 			down, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
 			if err != nil {
 				t.Fatal(err)

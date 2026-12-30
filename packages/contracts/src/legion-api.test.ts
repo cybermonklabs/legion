@@ -20,6 +20,7 @@ import {
   LEGION_RELEASED_CLAIM_ENDS,
   LegionActivityRequest,
   LegionAgentActionResponse,
+  LegionCancelTurnResponse,
   LegionCapabilityReport,
   LegionCheckRescheduleResponse,
   LegionClaimRequest,
@@ -582,6 +583,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
+  "cancel-turn": [LegionCancelTurnResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
@@ -639,6 +641,7 @@ const CENSUS_LEAF_KINDS: Record<string, true> = {
   boolean: true,
   enum: true,
   literal: true,
+  never: true,
   number: true,
   string: true,
   unknown: true,
@@ -2408,6 +2411,32 @@ test("a state message carries a change, an admission block and a boot", () => {
     const alone = { ...message, firstSeq: event.seq, seq: event.seq, events: [event] };
     expect(legionStateMessage.safeParse(alone).error?.issues ?? [], event.kind).toEqual([]);
     expect<unknown>(legionStateMessage.parse(alone)).toEqual(alone);
+  }
+});
+
+test("an admission event names no issue, and drops a member it does not name", () => {
+  const { admission } = fixture("state.json") as { admission: unknown };
+  const admissionMessage = (event: Record<string, unknown>) => ({
+    ...stateMessage(),
+    firstSeq: 42,
+    seq: 42,
+    events: [event],
+  });
+  const event = { seq: 42, kind: "admission", admission };
+  const accepted = admissionMessage(event);
+  expect(legionStateMessage.safeParse(accepted).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateMessage.parse(accepted)).toEqual(accepted);
+
+  const later = legionStateMessage.safeParse(admissionMessage({ ...event, laterMember: 1 }));
+  expect(later.error?.issues ?? []).toEqual([]);
+  expect<unknown>(later.data).toEqual(accepted);
+
+  for (const issue of ["INFRA", "INFRA-12", "", null]) {
+    const refused = legionStateMessage.safeParse(admissionMessage({ ...event, issue }));
+    expect(
+      refused.error?.issues.map(({ code, path }) => ({ code, path })),
+      JSON.stringify(issue)
+    ).toEqual([{ code: "invalid_type", path: ["events", 0, "issue"] }]);
   }
 });
 

@@ -18,7 +18,7 @@ var (
 const (
 	claimsMigration   = "20261229080704_pull_request_item_claims"
 	triggersMigration = "20261229080705_pull_request_item_claim_triggers"
-	namesMigration    = "20261230153144_pull_request_item_repository_names"
+	namesMigration    = "20261230213509_pull_request_item_repository_names"
 )
 
 func itemClaimMigration(t *testing.T, name string) string {
