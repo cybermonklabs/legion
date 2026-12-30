@@ -1,4 +1,4 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
   type UseQueryResult,
@@ -36,12 +36,12 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { ENTRY_CONTROLS } from "./details-leaves";
+import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -65,7 +65,7 @@ import {
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome, pressLine } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
@@ -602,43 +602,40 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className={`self-start ${pressLine}`}>
-          <PaletteScope name="page">
-            <Button
-              count={
-                readsPage
-                  ? undefined
-                  : {
-                      marks: { "data-history-left": "", ...authorText },
-                      unit: CONTROL_LABELS.show_more_left,
-                      value: log.hasNextPage ? `${drawn.left}+` : `${drawn.left}`,
-                    }
+        <div className="self-start">
+          <Button
+            onClick={(event) => {
+              const control = event.currentTarget;
+              if (document.activeElement === control && pressed.held()?.control !== control) {
+                pressed.start(
+                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  (node) => control.contains(node)
+                );
               }
-              onClick={(event) => {
-                const control = event.currentTarget;
-                if (document.activeElement === control && pressed.held()?.control !== control) {
-                  pressed.start(
-                    { before: heldParts(), control, kind: "more", reads: pressReads },
-                    (node) => control.contains(node)
-                  );
-                }
-                keepEntryBeside("under");
-                if (pressReads) {
-                  setAsked(true);
-                  readOlderPage();
-                } else {
-                  setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
-                }
-              }}
-              pending={readsPage}
-              ref={more}
-              variant="link"
-              wrap
-              {...pageChrome}
-            >
-              {readsPage ? ANSWER_LINES.loading_older : CONTROL_LABELS.show_more}
-            </Button>
-          </PaletteScope>
+              keepEntryBeside("under");
+              if (pressReads) {
+                setAsked(true);
+                readOlderPage();
+              } else {
+                setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
+              }
+            }}
+            pending={readsPage}
+            presentation="show-more"
+            ref={more}
+            variant="inline"
+            {...pageChrome}
+          >
+            {readsPage ? (
+              ANSWER_LINES.loading_older
+            ) : (
+              <ShowMoreWords>
+                <span data-history-left="" {...authorText}>
+                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+                </span>
+              </ShowMoreWords>
+            )}
+          </Button>
         </div>
       ) : null}
     </section>
