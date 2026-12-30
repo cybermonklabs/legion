@@ -66,8 +66,9 @@ pushTest("acceptance: two waiting asks delivered out of order", async ({ browser
   }
 });
 
+for (let turn = 0; turn < 10; turn += 1) {
 pushTest(
-  "an older push for the same ask cannot make a later wait disappear",
+  `an older push for the same ask cannot make a later wait disappear PROBE ${turn}`,
   async ({ browser, rig }) => {
     const context = await signInAt(browser, rig.origin);
     try {
@@ -116,6 +117,7 @@ pushTest(
     }
   }
 );
+}
 
 interface PushRaceGate {
   readonly firstShow: Promise<void>;
