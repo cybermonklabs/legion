@@ -3213,7 +3213,7 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the issue keys of the lists of issue_continuations, which go with them",
 	},
 	"issue_list_times": {
-		Table:       copyRuleReplicate,
+		Table:       copyRuleOmit,
 		IssueKeyCol: "key",
 		KeyCols:     []string{"key"},
 		PKCols:      []string{"key"},
