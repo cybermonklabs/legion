@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type restampAtFirstRead struct {
@@ -805,6 +807,12 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 }
 
+func letSettlementsQueueAtOnce(process *store.Store) {
+	limits := process.Pool.TurnLimits()
+	limits.GiveWay = 0
+	process.Pool.SetTurnLimitsForTest(limits)
+}
+
 // Two processes can settle one attempt from the same read. Both settles and, between them, the
 // lapse of the first one's claim queue on the comment's owner lock, and PostgreSQL grants a queued
 // lock in order. So the second settle runs after the first committed and after its claim lapsed,
@@ -829,7 +837,12 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 		t.Fatalf("hold the comment's owner lock: %v", err)
 	}
-	settle := func() (bool, error) { return served.settleUndeliverableMention(ctx, owed[0]) }
+	other := &server{deps: served.deps}
+	other.deps.Store = storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	settleIn := func(process *server) func() (bool, error) {
+		letSettlementsQueueAtOnce(process.deps.Store)
+		return func() (bool, error) { return process.settleUndeliverableMention(ctx, owed[0]) }
+	}
 	lapse := func() (bool, error) {
 		return true, pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 			if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
@@ -847,7 +860,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 		name string
 		run  func() (bool, error)
 		want bool
-	}{{"the first settle", settle, true}, {"the lapse of its claim", lapse, true}, {"the second settle", settle, false}}
+	}{{"the first settle", settleIn(served), true}, {"the lapse of its claim", lapse, true}, {"the second settle", settleIn(other), false}}
 	answers := make([]chan answer, len(steps))
 	for i, step := range steps {
 		answers[i] = make(chan answer, 1)
@@ -895,6 +908,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 		t.Fatalf("hold the comment's owner lock: %v", err)
 	}
+	letSettlementsQueueAtOnce(database)
 	type settle struct {
 		settled bool
 		err     error
@@ -1210,54 +1224,30 @@ type settlementLockTrace struct {
 	result chan error
 }
 
-type ownerLockQueryKey struct{}
+type attemptUpdateKey struct{}
 
 func (tr *settlementLockTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if sweepCutoffFrom(ctx).clock != tr.wall || data.SQL != store.OwnerLockStatement {
+	if sweepCutoffFrom(ctx).clock != tr.wall || !strings.Contains(data.SQL, "update comment_deliveries") {
 		return ctx
 	}
-	tr.isolate(ctx, conn)
-	return context.WithValue(ctx, ownerLockQueryKey{}, true)
+	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		tr.t.Errorf("isolate the attempt's lock timeout: %v", err)
+	}
+	return context.WithValue(ctx, attemptUpdateKey{}, true)
 }
 
 func (tr *settlementLockTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if ctx.Value(ownerLockQueryKey{}) == true {
-		tr.record(data.Err)
+	if ctx.Value(attemptUpdateKey{}) != true {
+		return
 	}
-}
-
-func (tr *settlementLockTrace) isolate(ctx context.Context, conn *pgx.Conn) {
-	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		tr.t.Errorf("isolate the owner lock's timeout: %v", err)
-	}
-}
-
-func (tr *settlementLockTrace) record(err error) {
 	select {
-	case tr.result <- err:
+	case tr.result <- data.Err:
 	default:
-		tr.t.Error("the cutoff pass returned more than one owner-lock result")
+		tr.t.Error("the cutoff pass updated the attempt more than once")
 	}
 }
 
-func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queries := data.Batch.QueuedQueries
-	if sweepCutoffFrom(ctx).clock != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
-		return ctx
-	}
-	tr.isolate(ctx, conn)
-	return ctx
-}
-
-func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if sweepCutoffFrom(ctx).clock == tr.wall && data.SQL == store.OwnerLockStatement {
-		tr.record(data.Err)
-	}
-}
-
-func (*settlementLockTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T) {
+func TestASettlementWaitingOnItsAttemptsRowAcrossTheCutoffRollsBack(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{false, true} {
 		name := "undeliverable"
@@ -1274,7 +1264,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 				envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
 			})
 			rig := sweepRig{t: t, database: database}
-			issue := createTestIssue(t, handler, "LOCK", "Owner held at the cutoff")
+			issue := createTestIssue(t, handler, "LOCK", "Attempt held at the cutoff")
 			id := rig.strandMentions(issue, 1, "10 minutes", superseded)[0]
 			if superseded {
 				rig.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
@@ -1286,7 +1276,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 				t.Fatal(err)
 			}
 			defer func() { _ = holder.Rollback(ctx) }()
-			if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+			if _, err := holder.Exec(ctx, `select from comment_deliveries where comment_id = $1 and attempt = 1 for update`, id); err != nil {
 				t.Fatal(err)
 			}
 			ticks := clocktest.New(time.Now())
@@ -1298,9 +1288,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 				cutoff = sweepCutoff{clock: wall, at: wall.Now().Add(time.Second)}
 				return served.settleOwedDeliveries(context.WithValue(ctx, sweepCutoffKey{}, cutoff))
 			})
-			if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the resume's settlement", done); early {
-				t.Fatalf("pass returned while the owner lock was held: %v", err)
-			}
+			storetest.WaitForLockWaiters(t, holder, 1)
 			if err := testwait.Receive(t, "the interrupted settlement to roll back", done); err != nil {
 				t.Fatal(err)
 			}
@@ -1308,10 +1296,10 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			select {
 			case err = <-lockResult:
 			default:
-				t.Fatal("pgx did not trace Postgres' answer to the blocked owner lock")
+				t.Fatal("pgx did not trace Postgres' answer to the blocked update")
 			}
 			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
-				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
+				t.Fatalf("the update returned %v, want Postgres lock_timeout (55P03)", err)
 			}
 			if err := wall.Sleep(ctx, cutoff.at.Sub(wall.Now())); err != nil {
 				t.Fatal(err)
@@ -1328,6 +1316,124 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			}
 			if failed := rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'failed'`, id); failed != 1 {
 				t.Errorf("failed attempts after the next pass: %d, want 1", failed)
+			}
+		})
+	}
+}
+
+func TestTheCutoffOfASweepEndsASettlementsWaitForItsTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error)
+		wait func(t *testing.T, database *store.Store, done <-chan error) (error, bool)
+	}{
+		{"in memory, behind a write of its own process",
+			func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error) {
+				return database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) })
+			},
+			func(t *testing.T, database *store.Store, done <-chan error) (error, bool) {
+				return storetest.AwaitWriterInMemory(t, database, "the sweep's settlement", done)
+			}},
+		{"in Postgres, behind a write of another process",
+			func(ctx context.Context, database *store.Store, owner store.Owner) (pgx.Tx, error) {
+				tx, err := database.Pool.Begin(ctx)
+				if err == nil {
+					err = store.LockOwner(ctx, tx, owner)
+				}
+				return tx, err
+			},
+			func(t *testing.T, database *store.Store, done <-chan error) (error, bool) {
+				err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settlement", done)
+				return err, early
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener, _ := newBroadcastListener(t, agentSessions)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+			rig := sweepRig{t: t, database: database}
+			issue := createTestIssue(t, handler, "TURN", "Owner held at the cutoff")
+			awaitNoSettlementOwed(t, database)
+			id := rig.strandMentions(issue, 1, "10 minutes", false)[0]
+			letSettlementsQueueAtOnce(database)
+			ctx := context.Background()
+			holder, err := row.hold(ctx, database, store.IssueOwner(issue))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			attempts := func(state string) int {
+				return rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = '`+state+`'`, id)
+			}
+			ticks := clocktest.New(time.Now())
+			leases := sweepLeases(t, database)
+			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
+			if err, early := row.wait(t, database, done); early {
+				t.Fatalf("the pass returned while the issue was busy: %v", err)
+			}
+			ticks.Advance(MaintenanceSweepInterval)
+			if err := testwait.Receive(t, "the pass to end at its cutoff while the issue is busy", done); err != nil {
+				t.Fatalf("the pass ended at its cutoff with %v, want no error", err)
+			}
+			if waiting := database.Pool.WritersInMemoryForTest(); waiting != 0 {
+				t.Errorf("%d writers wait in memory after the cutoff, want none", waiting)
+			}
+			testwait.Until(t, "no backend to wait for the issue after the cutoff", func() (int, bool) {
+				waiting, _ := storetest.OwnerLockWaiters(t, database)
+				return waiting, waiting == 0
+			})
+			if pending := attempts("pending"); pending != 1 {
+				t.Fatalf("pending attempts after the cutoff: %d, want 1", pending)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			done = startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
+			if err := testwait.Receive(t, "the next pass to settle the attempt", done); err != nil {
+				t.Fatal(err)
+			}
+			if failed := attempts("failed"); failed != 1 {
+				t.Errorf("failed attempts after the next pass: %d, want 1", failed)
+			}
+		})
+	}
+}
+
+func TestASettlementOfTheSweepWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, superseded := range []bool{false, true} {
+		name := "undeliverable"
+		if superseded {
+			name = "superseded"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener, _ := newBroadcastListener(t, agentSessions)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+			rig := sweepRig{t: t, database: database}
+			issue := createTestIssue(t, handler, "TURN", "A busy issue with an attempt to settle")
+			awaitNoSettlementOwed(t, database)
+			id := rig.strandMentions(issue, 1, "10 minutes", superseded)[0]
+			if superseded {
+				rig.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+					values ($1, 'session:s1', 2, 'steer', 's1', 'sent')`, id)
+			}
+			published, unsubscribe := served.deps.Events.Subscribe()
+			defer unsubscribe()
+			storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner(issue), "the sweep", func(ctx context.Context) error {
+				pass, stop := withSweepCutoff(poolguard.WithTransactionTracking(ctx), clock.Real(), time.Hour)
+				defer stop()
+				return served.settleOwedDeliveries(pass)
+			})
+			if failed := rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'failed'`, id); failed != 1 {
+				t.Errorf("failed attempts after the pass: %d, want 1", failed)
+			}
+			if receipts := rig.count(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1`, id); receipts != 1 {
+				t.Errorf("the attempt has %d receipts, want 1", receipts)
+			}
+			if sent := len(published); sent != 1 {
+				t.Errorf("the broker's subscriber holds %d events, want the receipt alone", sent)
 			}
 		})
 	}

@@ -528,6 +528,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document keeps its turn until the publish is over (`store.HoldTurn`).
   A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for at most 5 s, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  What follows from something that has already happened, such as the outcome of a send or the close of a deleted document's room, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
   When it gives back locks that it held while it waited for another one, each write that waits for one of them goes before it takes them again.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 

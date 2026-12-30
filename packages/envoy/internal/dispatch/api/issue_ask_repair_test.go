@@ -365,6 +365,53 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	}
 }
 
+func TestARepairOfAnIssuesAsksWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		repair func(ctx context.Context, f repairFixture, issue string) (IssueAskRepair, error)
+	}{
+		{"in the loop", func(ctx context.Context, f repairFixture, _ string) (IssueAskRepair, error) {
+			return RepairIssueAsks(ctx, f.deps, nil)
+		}},
+		{"on request", func(ctx context.Context, f repairFixture, issue string) (IssueAskRepair, error) {
+			return f.served.repairIssueAsksOf(poolguard.WithTransactionTracking(ctx), issue, new([]string))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRepairFixture(t)
+			issue := createInteractionIssue(t, f.handler, "TEST", "Repaired while it is busy", "A spec.\n")
+			ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+			awaitSettled(t, f.database, issue.PrimaryArtifactID)
+			closer := repairActor("session-closer")
+			closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+			published, unsubscribe := f.deps.Events.Subscribe()
+			defer unsubscribe()
+			storetest.RequireWaitWithoutConnection(t, f.database, store.IssueOwner(issue.Key), "the repair", func(ctx context.Context) error {
+				repair, err := row.repair(ctx, f, issue.Key)
+				if err == nil && repair.Withdrawn != 1 {
+					err = fmt.Errorf("the repair answered %+v, want one ask withdrawn", repair)
+				}
+				return err
+			})
+			requireWithdrawn(t, f.handler, issue.Key, ask, closer)
+			if count := askEventCount(t, f.database, ask, "ask.resolved"); count != 1 {
+				t.Errorf("the ask has %d ask.resolved events, want 1", count)
+			}
+			resolved := 0
+			for len(published) > 0 {
+				if event := <-published; event.Type == "ask.resolved" {
+					resolved++
+				}
+			}
+			if resolved != 1 {
+				t.Errorf("the broker's subscriber got %d ask.resolved events, want 1", resolved)
+			}
+		})
+	}
+}
+
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
