@@ -162,10 +162,16 @@ With `XDG_RUNTIME_DIR` set, a reader can rely on this: every process that a use 
   To run without a record, unset `XDG_RUNTIME_DIR`.
 
 - If a revoke on this machine marks the release ended between those two steps, the command does not run.
-  The use command asks the broker nothing after it adds the names, and it holds the records' lock from that check until its command takes its place, so a revoke on this machine either marks the release first or waits until the command runs.
+  A revoke marks it twice: it writes `releases/.ended-<grant id>` without the lock, and then sets `ended_at` in each record under the lock.
+  The use command checks both, asks the broker nothing after that check, and holds the lock from the check until its command takes its place.
+  So a revoke either marks the release before the check, or waits for the lock until the command runs.
+  Where another process holds the lock for more than 5 seconds, the revoke says on stderr that the records were not marked, and its first mark still stops every run that has not reached the check.
   So once `agent-secrets revoke` has returned, every process that holds or will hold the grant's values is in a record that names the grant.
 
 - The use command never follows a symbolic link at `XDG_RUNTIME_DIR`, at either directory under it, at the lock or at a record's name.
+
+- It refuses an `XDG_RUNTIME_DIR` whose path, after any link on the way, passes through a directory that another user owns or may write in, since that user could point a writer and a reader at two different directories.
+  A sticky directory, such as `/tmp`, is allowed where the entry the path takes there is the user's or root's.
 
 - It runs nothing where a release would put a value in, change or take away `XDG_RUNTIME_DIR` or a variable it reads its session from (`OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`), whether the command line or the broker's answer names it.
   A use command that its command runs would read that value as its runtime directory or its session.
@@ -214,7 +220,7 @@ A record is one JSON object:
 
 - `grant_id` and `request_id` are the grant whose values the process holds and the request it rests on.
 
-- `session_id` is the session the use command named, null when it named none.
+- `session_id` is the session the use command's request named, null when it named none.
   When the broker answered with a live grant that another session of the same enrollment asked for, it differs from that request's `request_session_id`.
 
 - `expires_at` is when the grant expires.
@@ -231,7 +237,7 @@ A record is one JSON object:
 ### Reading the records
 
 - Only a file named by a pid in plain decimal digits, with no sign and no leading zero, is a record.
-  `.lock`, `.writing` and every other name are not.
+  `.lock`, `.writing`, `.ended-<grant id>` and every other name are not.
 
 - Read a record only in the pid namespace its `pid_namespace` names.
   Writers, revokes and readers that share one `XDG_RUNTIME_DIR` must share one pid namespace; a use command refuses to write over the record of another namespace at its pid.
@@ -242,10 +248,15 @@ A record is one JSON object:
 
 - Skip a record of a version you do not know, except to judge it stale by its first four fields.
 
+- To stop the processes that hold a grant's values, stop each process whose live record has a release of that grant, whether or not its `names` are filled in or its `ended_at` is set.
+  A release with no names yet is a use command that may already hold the values and has not yet run its command, and its pid stays the same when it does.
+
 - A grant has ended once `ended_at` is set or `expires_at` has passed.
   Its processes still hold its values, so a revoke leaves the record in place.
 
 - Only a revoke made on this machine, under the same `XDG_RUNTIME_DIR`, sets `ended_at`: `agent-secrets revoke`, `agent-secrets grant revoke`, and the revoke a use command makes when the broker gives its request a lifetime other than its `--ttl`.
+  It marks the grant the revoke names.
+  A grant the broker ends along with it stays unmarked: an operator's revoke of a grant the session got without asking also ends the session's other grants that got those secrets without asking.
   A revoke made anywhere else, in Dispatch, by the end of the session or from another machine, leaves the file as it is.
   Ask the broker with `agent-secrets self --json` whether a grant is still live.
 

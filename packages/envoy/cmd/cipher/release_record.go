@@ -28,6 +28,7 @@ const (
 	releaseRecordsDir     = "releases"
 	releaseLockName       = ".lock"
 	releaseTempName       = ".writing"
+	releaseEndedPrefix    = ".ended-"
 	releaseRecordMaxBytes = 1 << 20
 	// releaseRecordWriteMaxBytes leaves a revoke room to mark every release ended: marking one puts
 	// a quoted time of at most 37 bytes in place of null, and each release takes more than that.
@@ -172,6 +173,12 @@ func (p *pendingRelease) complete(held, childEnv []string, expiresAt *time.Time,
 		if own.EndedAt != nil {
 			return errEndedBeforeRun{p.grantID}
 		}
+		switch _, err := root.Lstat(releaseEndedPrefix + canonicalGrantID(p.grantID)); {
+		case err == nil:
+			return errEndedBeforeRun{p.grantID}
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("read whether grant %s was revoked on this machine: %w", p.grantID, withoutPath(err))
+		}
 		own.Names, own.ExpiresAt = names, expiresAt
 		kept := make([]recordedRelease, 0, len(record.Releases))
 		for _, earlier := range record.Releases[:p.index] {
@@ -218,6 +225,7 @@ func endReleaseRecords(environ []string, grantID string, at time.Time) error {
 
 func endReleaseRecordsWith(environ []string, grantID string, at time.Time, liveness releaseLiveness) error {
 	ended, grant := at.UTC(), canonicalGrantID(grantID)
+	marked := markGrantEnded(environ, grant)
 	err := withReleaseRecords(environ, false, func(root *os.Root, scope releaseScope) error {
 		return tidyReleaseRecords(root, scope, liveness, func(record *releaseRecord) (bool, error) {
 			if record.Version != releaseRecordVersion {
@@ -232,10 +240,43 @@ func endReleaseRecordsWith(environ []string, grantID string, at time.Time, liven
 			return changed, nil
 		})
 	})
+	return errors.Join(noRecordsIsNil(marked), noRecordsIsNil(err))
+}
+
+// noRecordsIsNil is err, or nil where it says there are no records to mark.
+func noRecordsIsNil(err error) error {
 	if errors.Is(err, errNoRuntimeDir) || errors.Is(err, errors.ErrUnsupported) || errors.Is(err, errNoRecords) {
 		return nil
 	}
 	return err
+}
+
+// markGrantEnded leaves releases/.ended-<grant>, which a run checks before its command runs. It
+// takes no lock, so a holder that keeps the lock from the revoke cannot keep the mark from a run
+// that began before the revoke. Only a run that began before the broker ended the grant got its
+// values, and that run's record names the grant, so tidyReleaseRecords removes the mark once no
+// record does.
+func markGrantEnded(environ []string, grant string) error {
+	base := envValue(environ, "XDG_RUNTIME_DIR")
+	if base == "" {
+		return errNoRuntimeDir
+	}
+	root, err := openReleaseRecords(base, false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := uuid.Parse(grant); err != nil || grant != canonicalGrantID(grant) {
+		return fmt.Errorf("grant id %q is not a UUID as the broker spells one, which the mark is named by", grant)
+	}
+	f, err := root.OpenFile(releaseEndedPrefix+grant, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("mark grant %s ended in %s: %w", grant, releaseRecordsShown, withoutPath(err))
+	}
+	return f.Close()
 }
 
 // canonicalGrantID is the spelling the broker answers a grant id in, which it accepts in any of
@@ -311,6 +352,13 @@ func openReleaseRecords(base string, create bool) (*os.Root, error) {
 	}
 	// A trailing slash would make Lstat follow a link at the last name.
 	base = filepath.Clean(base)
+	err := checkRuntimePath(base)
+	if errors.Is(err, fs.ErrNotExist) && !create {
+		return nil, errNoRecords
+	}
+	if err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(base)
 	if errors.Is(err, fs.ErrNotExist) && !create {
 		return nil, errNoRecords
@@ -343,6 +391,75 @@ func openReleaseRecords(base string, create bool) (*os.Root, error) {
 		root = next
 	}
 	return root, nil
+}
+
+// checkRuntimePath refuses a path to XDG_RUNTIME_DIR that another user could point elsewhere, so
+// that a writer and a later reader find one directory: one that passes through a directory, after
+// any link on the way, that is neither root's nor this user's, or that others may write in, unless
+// it is sticky and the entry the path takes there is root's or this user's, which then nobody else
+// can move or replace. It follows each link before the last name as the kernel does; the last name
+// itself, which openReleaseRecords checks, is not followed.
+func checkRuntimePath(base string) error {
+	pending := strings.Split(strings.TrimPrefix(filepath.Dir(base), "/"), "/")
+	dir, links := "/", 0
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		next := filepath.Join(dir, name)
+		info, err := trustedEntry(dir, next, "a directory on the way to "+runtimeDirShown)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			dir = next
+			continue
+		}
+		if links++; links > 40 {
+			return fmt.Errorf("the way to %s passes through more than 40 symbolic links", runtimeDirShown)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return fmt.Errorf("a link on the way to %s: %w", runtimeDirShown, withoutPath(err))
+		}
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		pending = append(strings.Split(target, "/"), pending...)
+	}
+	_, err := trustedEntry(dir, filepath.Join(dir, filepath.Base(base)), runtimeDirShown)
+	return err
+}
+
+// trustedEntry is the entry at path, in dir, a directory with no link on its path, where no user but
+// root and this one can change what path names. shown names path in a message.
+func trustedEntry(dir, path, shown string) (fs.FileInfo, error) {
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("a directory on the way to %s: %w", runtimeDirShown, withoutPath(err))
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", shown, withoutPath(err))
+	}
+	me := os.Getuid()
+	ours := func(info fs.FileInfo) bool {
+		uid, known := fileowner.Of(info)
+		return !known || uid == 0 || uid == me
+	}
+	switch {
+	case !ours(dirInfo):
+		return nil, fmt.Errorf("a directory on the way to %s is another user's", runtimeDirShown)
+	case dirInfo.Mode().Perm()&0o022 == 0, dirInfo.Mode()&fs.ModeSticky != 0 && ours(info):
+		return info, nil
+	}
+	return nil, fmt.Errorf("a directory on the way to %s lets other users write in it", runtimeDirShown)
 }
 
 func openPrivateDir(parent *os.Root, shown, name string, shuts fs.FileMode, create bool) (*os.Root, error) {
@@ -445,6 +562,7 @@ func tidyReleaseRecords(root *os.Root, scope releaseScope, liveness releaseLiven
 	}
 	_, procErr := liveness(scope.pid)
 	var errs error
+	named, allNamed := map[string]bool{}, true
 	for _, entry := range entries {
 		pid, ok := recordPID(entry.Name())
 		if !ok {
@@ -452,6 +570,7 @@ func tidyReleaseRecords(root *os.Root, scope releaseScope, liveness releaseLiven
 		}
 		record, err := readReleaseRecord(root, entry.Name())
 		if err != nil {
+			allNamed = false
 			errs = errors.Join(errs, fmt.Errorf("the release record %s/%s cannot be read: %w", releaseRecordsShown, entry.Name(), err))
 			continue
 		}
@@ -462,6 +581,10 @@ func tidyReleaseRecords(root *os.Root, scope releaseScope, liveness releaseLiven
 				continue
 			}
 		}
+		allNamed = allNamed && record.Version == releaseRecordVersion
+		for _, release := range record.Releases {
+			named[canonicalGrantID(release.GrantID)] = true
+		}
 		if keep == nil {
 			continue
 		}
@@ -470,6 +593,11 @@ func tidyReleaseRecords(root *os.Root, scope releaseScope, liveness releaseLiven
 			err = putReleaseRecord(root, record, releaseRecordMaxBytes)
 		}
 		errs = errors.Join(errs, err)
+	}
+	for _, entry := range entries {
+		if grant, ok := strings.CutPrefix(entry.Name(), releaseEndedPrefix); ok && allNamed && !named[grant] {
+			_ = root.Remove(entry.Name())
+		}
 	}
 	return errs
 }

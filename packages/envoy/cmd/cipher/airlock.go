@@ -599,9 +599,11 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	return (releasedEnv{}).proxyURL(release)
 }
 
-func airlockCommandUser() string {
+// airlockCommandUser is the proxy user the command's requests name: own is the session the run's
+// request named, read once for the run.
+func airlockCommandUser(own string) string {
 	host, _ := os.Hostname()
-	session := cmp.Or(requestSessionID(), os.Getenv("LEGION_SESSION_ID"))
+	session := cmp.Or(own, os.Getenv("LEGION_SESSION_ID"))
 	return cipheraddr.AirlockProxyUserFor(session, host, rand.Text())
 }
 

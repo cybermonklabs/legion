@@ -1116,7 +1116,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+	// One reading of the session for both the request and the record: requestSessionID reads the
+	// process tree, which can change while the run waits.
+	own := requestSessionID()
+	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, own, *wait, src, stderr)
 	switch end {
 	case askRefused:
 		return 1
@@ -1150,7 +1153,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var session *string
-	if own := requestSessionID(); own != "" {
+	if own != "" {
 		session = &own
 	}
 	pending, err := beginRelease(environ, recordedRelease{GrantID: *grantID, RequestID: requestID, SessionID: session})
@@ -1190,7 +1193,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 
 	var files airlockFiles
 	if values.Airlock != nil {
-		released.proxyUser = airlockCommandUser()
+		released.proxyUser = airlockCommandUser(own)
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal

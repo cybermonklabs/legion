@@ -356,7 +356,10 @@ func TestARevokeBetweenReleaseAndRunRunsNothing(t *testing.T) {
 	if err := endReleaseRecords(environ, grant, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	done, err := pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	if done != nil {
+		done()
+	}
 	var ended errEndedBeforeRun
 	if !errors.As(err, &ended) || ended.grantID != grant {
 		t.Errorf("complete after a revoke = %v; want errEndedBeforeRun for %s", err, grant)
@@ -469,6 +472,61 @@ func TestNoReleaseRecordIsWrittenThroughALink(t *testing.T) {
 			t.Errorf("stat of the lock link's target: %v; want it never made", err)
 		}
 	})
+}
+
+// Another user who may write in a directory on the way to XDG_RUNTIME_DIR could point the writer and
+// a later reader at two different directories, by a link there or by moving what is there. A
+// sticky directory lets nobody move another's entry, and a link only this user can change leads
+// nowhere else, so neither is refused.
+func TestReleaseRecordsAreOnAPathNoOtherUserCanRedirect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		mode    fs.FileMode
+		link    bool
+		refusal string
+	}{
+		{"a link in a directory others may write in", 0o777, true, "a directory on the way to $XDG_RUNTIME_DIR lets other users write in it"},
+		{"a directory others may write in", 0o777, false, "a directory on the way to $XDG_RUNTIME_DIR lets other users write in it"},
+		{"a link in a sticky directory others may write in", 0o777 | fs.ModeSticky, true, ""},
+		{"a link in a directory only this user may write in", 0o700, true, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			actual, open := filepath.Join(base, "actual"), filepath.Join(base, "open")
+			for _, dir := range []string{filepath.Join(actual, "run"), open} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(open, row.mode); err != nil {
+				t.Fatal(err)
+			}
+			via := filepath.Join(open, "actual")
+			if row.link {
+				if err := os.Symlink(actual, via); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(actual, via); err != nil {
+				t.Fatal(err)
+			}
+			runtime := filepath.Join(via, "run")
+			pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"))
+			if row.refusal == "" {
+				if err != nil || pending == nil {
+					t.Errorf("control: beginRelease = %v, %v; want a pending release", pending, err)
+				}
+				return
+			}
+			if pending != nil || err == nil || !strings.Contains(err.Error(), row.refusal) || strings.Contains(err.Error(), base) {
+				t.Errorf("beginRelease = %v, %v; want the refusal %q, which does not print the path", pending, err, row.refusal)
+			}
+			if _, err := os.Lstat(filepath.Join(runtime, "agent-secrets")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("stat of agent-secrets under the runtime directory: %v; want nothing written", err)
+			}
+		})
+	}
 }
 
 // An agent-secrets directory others may only read is allowed because the key directory may
@@ -974,4 +1032,167 @@ func TestARunKeepsEveryVariableARecordIsWrittenFrom(t *testing.T) {
 	if err := keepsRecordVariables(environ, []string{"XDG_RUNTIME_DIR=/run/user/1000", "OMP_SESSION_ID=session-unit", "OTHER=b"}, nil); err != nil {
 		t.Errorf("control: a run that changes OTHER alone: %v", err)
 	}
+}
+
+// A revoke that cannot take the records' lock, because another holds it past the wait, still
+// stops a run that began before the revoke and has not yet run its command, since the mark that
+// run checks needs no lock.
+func TestARevokeThatCannotTakeTheLockStillStopsAWaitingRun(t *testing.T) {
+	t.Parallel()
+	binary, keyDir, runtime := buildAgentSecrets(t), newKeyDir(t), t.TempDir()
+	const grant = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18"
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	var revoked atomic.Bool
+	var enteredOnce, unblockOnce sync.Once
+	resume := func() { unblockOnce.Do(func() { close(unblock) }) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"request_id": "request-unit", "grant_id": grant, "state": "granted"})
+	})
+	mux.HandleFunc("POST /v1/grants/"+grant+"/values", func(w http.ResponseWriter, _ *http.Request) {
+		if revoked.Load() {
+			http.Error(w, "revoked", http.StatusForbidden)
+			return
+		}
+		writeJSON(w, map[string]any{"values": map[string]string{"DEMO": "unit-value"}})
+	})
+	mux.HandleFunc("POST /v1/grants/"+grant+"/revoke", func(w http.ResponseWriter, _ *http.Request) {
+		revoked.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-unblock:
+			writeJSON(w, fakeSettings)
+		case <-r.Context().Done():
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	defer resume()
+	env := []string{"XDG_RUNTIME_DIR=" + runtime, "OMP_SESSION_ID=session-unit"}
+	use := startAgentSecrets(t, binary, server.URL, keyDir, env, "DEMO", "--", "sh", "-c", `printf %s "${DEMO:+ran}"`)
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		resume()
+		t.Fatalf("the use command never asked for the broker's settings: exit %d, stderr %q", use.end(t), use.stderr.String())
+	}
+	lock, err := os.OpenFile(filepath.Join(runtime, "agent-secrets", "releases", ".lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, exit := runAgentSecrets(t, binary, server.URL, keyDir, env, "revoke", grant)
+	if exit != 0 || !revoked.Load() || !strings.Contains(stderr, "were not marked ended") {
+		t.Fatalf("revoke under a held lock: exit %d, stderr %q; want the grant revoked, and the warning that its records were not marked", exit, stderr)
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	if code := use.end(t); code == 0 || use.stdout.String() != "" || !strings.Contains(use.stderr.String(), "revoked on this machine before its command ran") {
+		t.Errorf("after the revoke: exit %d, stdout %q, stderr %q; want nothing run", code, use.stdout.String(), use.stderr.String())
+	}
+}
+
+// The session a use command records is the one its request named, though the process tree that
+// session was read from changed in between. The exec fails, so cmdExec returns and the test reads
+// the record.
+func TestARunRecordsTheSessionItsRequestNamed(t *testing.T) {
+	const grant = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18"
+	for _, ancestryChanges := range []bool{false, true} {
+		t.Run("ancestry changes "+strconv.FormatBool(ancestryChanges), func(t *testing.T) {
+			var gone atomic.Bool
+			var requested atomic.Value
+			original := nearestHarness
+			nearestHarness = func(...string) string {
+				if gone.Load() {
+					return ""
+				}
+				return "codex"
+			}
+			t.Cleanup(func() { nearestHarness = original })
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					SessionID string `json:"session_id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				requested.Store(body.SessionID)
+				gone.Store(ancestryChanges)
+				writeJSON(w, map[string]any{"request_id": "request-unit", "grant_id": grant, "state": "granted"})
+			})
+			mux.HandleFunc("POST /v1/grants/"+grant+"/values", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{"values": map[string]string{"DEMO": "unit-value"}})
+			})
+			mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, fakeSettings) })
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			t.Setenv("AGENT_SECRETS_URL", server.URL)
+			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "missing.sock"))
+			t.Setenv("CODEX_THREAD_ID", "codex-session")
+			t.Setenv("OMP_SESSION_ID", "omp-session")
+			runtime := t.TempDir()
+			t.Setenv("XDG_RUNTIME_DIR", runtime)
+			command := filepath.Join(t.TempDir(), "exec-fails")
+			if err := os.WriteFile(command, []byte("#!/nonexistent-interpreter\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := cmdExec([]string{"DEMO", "--", command}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "exec "+command) {
+				t.Fatalf("cmdExec: exit %d, stderr %q; want the exec to fail", code, stderr.String())
+			}
+			record := readOwnRecord(t, runtime)
+			if len(record.Releases) != 1 || record.Releases[0].SessionID == nil || requested.Load() != "codex-session" || *record.Releases[0].SessionID != "codex-session" {
+				t.Errorf("the request named %v and the record holds %+v; want codex-session in both", requested.Load(), record.Releases)
+			}
+		})
+	}
+}
+
+// The mark a revoke leaves without the lock stops a run that began before it, and stays while a
+// record names its grant, since only such a run can still be waiting to run its command.
+func TestAnEndedMarkStaysWhileARecordNamesItsGrant(t *testing.T) {
+	t.Parallel()
+	const grant, other, unnamed = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18", "0f1e5b3a-18ef-4508-9146-b17ed6398b0a", "bdbfa865-aa2f-4374-89a6-eccbbc1f2219"
+	runtime := t.TempDir()
+	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+	dir := filepath.Join(runtime, "agent-secrets", "releases")
+	pending, err := beginRelease(environ, unitRelease(grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []string{grant, unnamed} {
+		if err := markGrantEnded(environ, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := beginRelease(environ, unitRelease(other)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".ended-"+grant)); err != nil {
+		t.Errorf("the mark of %s, which a record names: %v; want it kept", grant, err)
+	}
+	requireGone(t, filepath.Join(dir, ".ended-"+unnamed), "no record names its grant")
+	done, err := pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	if done != nil {
+		done()
+	}
+	var ended errEndedBeforeRun
+	if !errors.As(err, &ended) {
+		t.Errorf("complete of a release whose grant is marked ended = %v; want errEndedBeforeRun", err)
+	}
+	if err := endReleaseRecords(environ, unnamed, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	requireGone(t, filepath.Join(dir, ".ended-"+unnamed), "the revoke of a grant no record names leaves no mark")
 }

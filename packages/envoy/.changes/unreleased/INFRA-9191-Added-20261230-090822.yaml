@@ -4,12 +4,13 @@ body: |-
   its release in `$XDG_RUNTIME_DIR/agent-secrets/releases/<pid>`, so whoever ends a session can
   find the processes that still hold its values. It writes the release before it asks the broker
   for the values and adds the names just before its command runs. A run that cannot write its
-  record runs nothing and exits 1. The directory is mode 0700 and the file mode 0600, and no
-  symbolic link is followed. The record holds no value: the grant, its request, the session, the
+  record runs nothing and exits 1. The directory is mode 0700 and the file mode 0600, no symbolic
+  link is followed, and an `XDG_RUNTIME_DIR` on a path another user could redirect is refused. The record holds no value: the grant, its request, the session, the
   process's pid namespace and start time (field 22 of `/proc/<pid>/stat`), the grant's expiry, and
   each name with the variable it went in, a GitHub name's placeholder also in
   `CIPHER_GIT_PLACEHOLDER`. `agent-secrets revoke` and `agent-secrets grant revoke` mark the grant's
-  releases ended, and a run whose release they mark before its command runs runs nothing. A record
+  releases ended, and a run whose release they mark before its command runs runs nothing, even where
+  another process holds the records' lock. A record
   whose process has gone, or whose pid another process now has, is stale and is removed. A use
   command runs nothing where a release, named on the command line or by the broker, would change
   `XDG_RUNTIME_DIR` or a variable it reads its session from. With `XDG_RUNTIME_DIR` unset, no record

@@ -39,10 +39,10 @@ type waited struct {
 	pollErr                   error
 }
 
-func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
+func askAndWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, session string, wait time.Duration, src func() source, stderr io.Writer) (waited, askEnd) {
 	w := &waitClock{wait: wait}
 	for retried := false; ; retried = true {
-		result, end := askOrWait(ctx, c, signer, names, locations, reason, ttl, w, src, stderr)
+		result, end := askOrWait(ctx, c, signer, names, locations, reason, ttl, session, w, src, stderr)
 		if end != askGoesOn {
 			return waited{}, end
 		}
@@ -74,10 +74,10 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 	}
 }
 
-func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, askEnd) {
+func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, session string, w *waitClock, src func() source, stderr io.Writer) (RequestResult, askEnd) {
 	var waitedOut []string
 	for {
-		asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations)
+		asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, session, locations)
 		if err == nil {
 			return asked, askGoesOn
 		}
