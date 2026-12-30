@@ -1,0 +1,16 @@
+# service-end-takes-enrollments-first: an end takes the enrollments of a pod before the login that enrolled them.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndAndTheRevokeOfItsLoginMeetInOneOrder/a_pod_with_the_end_first
+# must fail: TestAnEndAndTheRevokeOfItsLoginMeetInOneOrder/a_pod_with_the_revoke_first
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -124,6 +124,9 @@
+ 	if err != nil {
+ 		return Inspection{}, err
+ 	}
++	if _, err := tx.Exec(ctx, `select from enrollments where kind = 'pod' and runtime_id = $1 order by id for update`, end.Record); err != nil {
++		return Inspection{}, err
++	}
+ 	logins, account, err := s.lockEndedLogins(ctx, tx, end, at)
+ 	if err != nil {
+ 		return Inspection{}, fmt.Errorf("enroll: find the logins of an ended %s: %w", end.Kind, err)
