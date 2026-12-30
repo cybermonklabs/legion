@@ -55,6 +55,7 @@ import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-clie
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
+import { FollowedTopics } from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -113,6 +114,7 @@ import {
   type EnvoyClient,
   EnvoyUnreachedError,
   expandSubscriptionTopics,
+  formsNoLongerFollowed,
   holderStateOf,
   isBusUnanswered,
   mayActOnRoleRecord,
@@ -2637,7 +2639,7 @@ function installChannelSetup<Host extends object, Mod>(
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
   const { reply, deliveryReply } = dispatchReplies({ identity, options })
-  const userTopics = new Set<string>()
+  const userTopics = new FollowedTopics()
   const vars = newChannelSessionState({
     directSubject,
     connection,
@@ -2781,6 +2783,7 @@ function installChannelSetup<Host extends object, Mod>(
       sessionID: () =>
         vars.shuttingDown || vars.ledgerBound !== identity.id ? undefined : identity.id,
       followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
+      ...(options.hostRecords === undefined ? {} : { askedSubjects: () => userTopics.asked() }),
       showFailureNotice: (addressed, notice) =>
         showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
       failureNoticeFailed: (notice, error) => {
@@ -3445,7 +3448,7 @@ function installRelay(
   }
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
-    dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
+    dropFromTopicsAndRegistry(expandSubscriptionTopics(topics), topics).catch((error: unknown) => {
       sessionStderr(
         isBusUnanswered(error)
           ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
@@ -3487,15 +3490,17 @@ function installRelay(
       return
     }
     const observed = vars.shortRegistryKeys
+    const followed = followedTopics.topics()
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
+      followed,
       ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
       ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
       clientInstanceID: options.clientInstanceID,
     })
     if (observed !== undefined) {
-      for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
+      for (const topic of formsNoLongerFollowed(topics, followed)) observed.delete(topic)
       for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
     await refusalOf(ledger.released(topics, settledShortKeys))
@@ -3628,7 +3633,7 @@ function installRelay(
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
         for (const topic of topics) userTopics.delete(topic)
-        followedTopics.unfollow(topics)
+        followedTopics.unfollow(expandSubscriptionTopics(topics))
         ledger.followedChanged().catch((error: unknown) => {
           sessionStderr(
             `envoy-channel: the topics the listener refused stay in the delivery state until it is written next — ${messageFor(error)}\n`,
@@ -3878,6 +3883,7 @@ function installDeliveryOpening(
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
+    userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
       sessionID,
       state: vars.stateWriter,
@@ -4673,11 +4679,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         followedTopics.follow(topic)
         fresh.push(topic)
       }
+      const isChanged = userTopics.ask(topics) || fresh.length > 0
       if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
       else if (vars.unopened?.sessionID === sessionID) {
         for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= Date.now()
       }
-      if (fresh.length > 0) await ledger.followedChanged()
+      if (isChanged) await ledger.followedChanged()
       const sameSession = (): void => {
         if (identity.id !== sessionID) {
           throw new Error("the session changed before the listener registered the follow")
@@ -4694,14 +4701,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       } catch (error) {
         registrationError = messageFor(error)
       }
-      if (fresh.length > 0 && identity.id === sessionID) await ledger.followedChanged()
+      if (isChanged && identity.id === sessionID) await ledger.followedChanged()
       return registrationError === undefined
         ? { added: fresh, warnings }
         : { added: fresh, warnings, registrationError }
     },
     async unfollow(topics) {
       if (vars.shuttingDown) return { removed: [] }
-      const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
+      const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
       const removed = requested.filter((topic) => userTopics.delete(topic))
       const registryOnly = namedShortRegistryRemovals(
         topics === undefined ? undefined : requested,

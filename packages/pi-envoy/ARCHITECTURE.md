@@ -84,7 +84,7 @@ claude-envoy is the same design for Claude Code.
   That covers a comment too, since a repeat of a person's words is found by id, recipient and attempt, not by their kind.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
-  A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
+  A fork inherits the newest follows, the names that the agent asked for and the unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
   An older plugin's note of an attempt names no session, so it counts as the parent's where a later entry of the older plugin names another session, and otherwise as the fork's own.

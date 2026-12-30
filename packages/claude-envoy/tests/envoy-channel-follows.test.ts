@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
+import { readFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
-import { startChannelSession } from "../src/envoy-channel-server"
+import { hostRecord } from "@legion/envoy-client/host/records"
+import { createEnvoyClient } from "@legion/envoy-client/transport"
+import { createClaudeHostRecords } from "../src/claude-host-records"
+import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import {
   roleStateFile,
@@ -15,6 +19,7 @@ import {
   FakeNotifier,
   noInterest,
   type OptionsOn,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -425,3 +430,155 @@ testOnBothPaths(
     }
   },
 )
+
+const DIRECT = legacyAgentSubject(SESSION)
+const WIDE = `${TEAM}.>`
+
+function followingSession(optionsOn: OptionsOn) {
+  const directory = scratchState()
+  const { client } = listener()
+  const released: string[][] = []
+  let refuses = false
+  const wire = createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch: async (url, init) => {
+      const request =
+        url instanceof Request ? new Request(url, init) : new Request(String(url), init)
+      const body = (await request.json()) as { session_id: string; topics: string[] }
+      released.push(body.topics)
+      if (refuses) return Response.json({ error: "the listener is down" }, { status: 400 })
+      await client.unsubscribe({ sessionID: body.session_id, topics: body.topics })
+      return Response.json({ removed: body.topics })
+    },
+  })
+  const run = async (
+    use: (host: {
+      readonly session: ChannelSession
+      readonly post: (seq: number) => ReturnType<typeof delivered>
+    }) => Promise<unknown>,
+  ): Promise<void> => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier,
+        client: { ...client, unsubscribe: wire.unsubscribe },
+      }),
+    )
+    try {
+      await use({
+        session,
+        post: (seq) =>
+          delivered(nats, notifier, { session: SESSION, topic: TEAM, seq, at: Date.now() }),
+      })
+    } finally {
+      await session.shutdown()
+    }
+  }
+  return {
+    directory,
+    released,
+    run,
+    refuse: (next: boolean) => {
+      refuses = next
+    },
+    withoutNames: async (added: readonly string[], removed: readonly string[]) => {
+      const binding = { sessionId: SESSION, journalId: SESSION }
+      const change = {
+        operation: "change",
+        added: { topics: added },
+        removed: { topics: removed },
+      } as const
+      const records = createClaudeHostRecords({ binding, configDir: directory })
+      const saved = await records.append(binding, [
+        hostRecord(binding, "follow-change", change, Date.now()),
+      ])
+      expect(saved.kind).not.toBe("unavailable")
+      await client.unsubscribe({ sessionID: SESSION, topics: removed })
+    },
+  }
+}
+
+test.each([
+  ["before", [TEAM, WIDE]],
+  ["after", [WIDE, TEAM]],
+] as const)(
+  "a topic asked for by its own name %s its wide form stays when that is removed, also through restarts",
+  async (_, order) => {
+    const { released, refuse, run } = followingSession(sessionOptions)
+    await run(async ({ session }) => {
+      for (const topic of order) await session.follow([topic])
+    })
+    await run(async ({ session }) => {
+      refuse(true)
+      expect(await session.unfollow([WIDE])).toEqual({
+        removed: [WIDE],
+        registrationError: expect.any(String),
+      })
+      refuse(false)
+    })
+    expect(released).toEqual([[WIDE]])
+    await run(async ({ session, post }) => {
+      expect(released).toEqual([[WIDE], [WIDE]])
+      expect(session.topics()).toEqual([DIRECT, TEAM])
+      expect(await post(4)).toEqual({ answer: "done", shown: 1 })
+      expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM] })
+    })
+    expect(released.slice(2)).toEqual([[TEAM]])
+    await run(async ({ session, post }) => {
+      expect(session.topics()).toEqual([DIRECT])
+      expect(await post(5)).toEqual({ answer: "done", shown: 0 })
+    })
+  },
+)
+
+testOnBothPaths(
+  "a wide form that was asked for alone takes its topic with it, also after a restart",
+  async (optionsOn) => {
+    const { released, run } = followingSession(optionsOn)
+    await run(({ session }) => session.follow([WIDE]))
+    await run(async ({ session, post }) => {
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+      expect(released).toEqual([[TEAM, WIDE]])
+      expect(session.topics()).toEqual([DIRECT])
+      expect(await post(4)).toEqual({ answer: "done", shown: 0 })
+    })
+  },
+)
+
+test("without records, a topic's own name holds while the process runs, and no file keeps it", async () => {
+  const { directory, released, run } = followingSession(optionsWithoutRecords)
+  await run(async ({ session, post }) => {
+    await session.follow([TEAM, WIDE])
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE] })
+    expect(await post(4)).toEqual({ answer: "done", shown: 1 })
+    await session.follow([WIDE])
+  })
+  expect(await readFile(replayStateFile(directory, SESSION), "utf8")).not.toContain('"asked"')
+  await run(async ({ session }) => {
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+  })
+  expect(released).toEqual([[WIDE], [TEAM, WIDE]])
+})
+
+test("a topic that a build without names removed is not followed again for its name", async () => {
+  const { run, withoutNames } = followingSession(sessionOptions)
+  await run(({ session }) => session.follow([TEAM, WIDE]))
+  await withoutNames([], [TEAM, WIDE])
+  await run(async ({ session, post }) => {
+    expect(session.topics()).toEqual([DIRECT])
+    expect(await post(4)).toEqual({ answer: "done", shown: 0 })
+  })
+})
+
+test("a topic that a build without names removed and followed again goes with its wide form", async () => {
+  const { run, withoutNames } = followingSession(sessionOptions)
+  await run(({ session }) => session.follow([TEAM, WIDE]))
+  await withoutNames([], [TEAM, WIDE])
+  await withoutNames([TEAM, WIDE], [])
+  await run(async ({ session }) => {
+    expect(session.topics()).toEqual([DIRECT, TEAM, WIDE])
+    expect(await session.unfollow([WIDE])).toEqual({ removed: [TEAM, WIDE] })
+  })
+})

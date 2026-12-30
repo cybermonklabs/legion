@@ -115,6 +115,7 @@ export type LegacyTakeoverInput = {
     | {
         readonly kind: "replace";
         readonly topics: readonly string[];
+        readonly asked?: readonly string[] | undefined;
         readonly unfollowed?: readonly string[];
         readonly unreleasedShortKeys?: readonly string[];
       }
@@ -191,6 +192,9 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
+        ...(input.follows.asked === undefined
+          ? {}
+          : { asked: [...new Set(input.follows.asked)] }),
         ...(input.follows.unfollowed === undefined
           ? {}
           : { unfollowed: [...new Set(input.follows.unfollowed)] }),
