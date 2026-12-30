@@ -353,7 +353,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 	}
 }
 
-func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
+func TestOnlyAJSONRefusalIsHeldToItsEndOrAFlush(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusCreated, http.StatusTemporaryRedirect, http.StatusInternalServerError} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
@@ -385,7 +385,7 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 		answer.WriteHeader(http.StatusForbidden)
 		_, _ = answer.Write([]byte(`{"error":`))
 		if response.Body.Len() != 0 {
-			t.Fatal("a bounded refusal was delivered before it finished")
+			t.Fatal("an unfinished refusal was delivered")
 		}
 		if err := http.NewResponseController(answer).Flush(); err != nil {
 			t.Fatal(err)
@@ -407,7 +407,7 @@ func TestInvocationRefusalCapturePreservesStreamingAndItsBound(t *testing.T) {
 		_, _ = answer.Write([]byte(prefix))
 		chunk := strings.Repeat("x", core.KeyedAnswerKeptForTest)
 		if written, err := answer.Write([]byte(chunk)); err != nil || written != len(chunk) {
-			t.Fatalf("oversized write = %d, %v", written, err)
+			t.Fatalf("a write of %d bytes = %d, %v", len(chunk), written, err)
 		}
 		_, _ = answer.Write([]byte(`"}`))
 		if !api.InvocationRefusalWriterHoldingForTest(answer) || string(api.InvocationRefusalWriterBodyForTest(answer)) != prefix+chunk+`"}` || response.Body.Len() != 0 {
@@ -518,6 +518,14 @@ func TestInvocationRefusalEnriches5xx(t *testing.T) {
 	}
 }
 
+func commitItsStep(t *testing.T, rig *testserver.KeyedRig, r *http.Request) {
+	t.Helper()
+	if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
+		where login = 'alice' and idempotency_key like '%/' || $1`, r.Header.Get(contracts.IdempotencyKeyHeader)); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
@@ -528,10 +536,7 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 			return
 		}
 		if thing == "refused-after-write" {
-			if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
-				where login = 'alice' and idempotency_key like '%/wrote'`); err != nil {
-				t.Error(err)
-			}
+			commitItsStep(t, rig, r)
 		}
 		size, err := strconv.Atoi(r.URL.Query().Get("size"))
 		if err != nil {
@@ -559,11 +564,12 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 	for _, row := range []struct {
 		thing, key string
 		size       int
+		code       string
 		repeat     string
 	}{
-		{"refused", "at-the-limit", core.KeyedAnswerKeptForTest, earlier},
-		{"refused", "over-the-limit", core.KeyedAnswerKeptForTest + 1, earlier},
-		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1,
+		{"refused", "at-the-limit", core.KeyedAnswerKeptForTest, "REFUSED", earlier},
+		{"refused", "over-the-limit", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept, earlier},
+		{"refused-after-write", "wrote", core.KeyedAnswerKeptForTest + 1, contracts.IdempotencyAnswerNotKept,
 			`[{"key":"first","state":"answered","status":201},{"key":"wrote","state":"answered","status":409}]`},
 	} {
 		t.Run(row.key, func(t *testing.T) {
@@ -572,8 +578,8 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 				t.Errorf("a refusal of %d bytes names the steps %s in %d bytes, want %s", row.size, got, refusal.Body.Len(), earlier)
 			}
 			repeat := send(row.thing, row.key, row.size)
-			if got := steps(repeat); got != row.repeat || !apitest.Replayed(repeat) {
-				t.Errorf("its repeat names the steps %s (replayed %t), want %s and true", got, apitest.Replayed(repeat), row.repeat)
+			if got, code := steps(repeat), apitest.ResponseCode(t, repeat); got != row.repeat || code != row.code || !apitest.Replayed(repeat) {
+				t.Errorf("its repeat is %s and names the steps %s (replayed %t), want %s, %s and true", code, got, apitest.Replayed(repeat), row.code, row.repeat)
 			}
 		})
 	}
@@ -584,10 +590,7 @@ func TestARefusalWhoseStepsPassTheSizeAKeyKeepsIsRepeatedWithEveryStep(t *testin
 	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
 	mux := rig.V2Writes(func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("thing") == "refused-after-write" {
-			if _, err := rig.Database.Pool.Exec(r.Context(), `update request_keys set committed_at = now()
-				where login = 'alice' and idempotency_key like '%/over-the-limit'`); err != nil {
-				t.Error(err)
-			}
+			commitItsStep(t, rig, r)
 		}
 		core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 	})

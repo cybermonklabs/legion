@@ -105,7 +105,8 @@ A refused step names every other step of its invocation that was answered with s
 Each has the state that the read gives it.
 The list is never cut.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
-Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+A refusal that is larger than that by itself is not kept, and its repeat with `ANSWER_NOT_KEPT` reads the steps again too: it also names its own step where that step's write committed.
 Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
 The route asks for that point with `beforeOutsideWrite`, before the outside change.
 A stored success removes the point.
