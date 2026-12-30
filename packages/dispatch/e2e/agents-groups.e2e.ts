@@ -558,3 +558,106 @@ test("scrolled to its end in a short window, the Agents page's broadcast compose
     await context.close();
   }
 });
+
+test("LOOK the widths of an agent row @phone @phone-only", async ({ browser }) => {
+  const names = ["Talker", "Planner", "Reviewer", "Architect", "Implementer", "Release coordinator"];
+  const idOf = (index: number) =>
+    `01a0e812-0c07-7000-8000-0000000004${String(index).padStart(2, "0")}`;
+  await setLiveSessions(names.map((name, index) => session(idOf(index), name)));
+  const context = await asUser(browser, "alice");
+  const lines: string[] = [];
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    for (const width of [390, 375, 360, 412, 430]) {
+      await page.setViewportSize({ height: 900, width });
+      for (const [index, name] of names.entries()) {
+        const row = agentRow(page, idOf(index));
+        await row.waitFor();
+        await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        lines.push(
+          await row.evaluate((element, said) => {
+            const outer = element.firstElementChild;
+            const who = outer?.firstElementChild;
+            if (!outer || !who) throw new Error("no row");
+            const round = (value: number) => Math.round(value * 10) / 10;
+            const style = getComputedStyle(outer);
+            const inner =
+              outer.getBoundingClientRect().width -
+              Number.parseFloat(style.paddingLeft) -
+              Number.parseFloat(style.paddingRight);
+            const wide = who.cloneNode(true) as HTMLElement;
+            wide.style.cssText = "position:absolute;flex-wrap:nowrap;width:max-content;max-width:none";
+            outer.append(wide);
+            const needs = wide.getBoundingClientRect().width;
+            wide.remove();
+            const copies = [...who.querySelectorAll('button[aria-label^="Copy session"]')].map(
+              (node) => {
+                const box = node.getBoundingClientRect();
+                return `${node.textContent}=${round(box.width)}x${round(box.height)}`;
+              }
+            );
+            const heading = who.querySelector("h2")?.getBoundingClientRect();
+            return `${innerWidth} ${said}: row=${round(element.getBoundingClientRect().height)} inner=${round(inner)} needs=${round(needs)} spare=${round(inner - needs)} name=${round(heading?.width ?? 0)} ${copies.join(" ")}`;
+          }, name)
+        );
+      }
+    }
+    await page.setViewportSize({ height: 900, width: 390 });
+    lines.push(
+      await page.evaluate(() => {
+        const context2d = document.createElement("canvas").getContext("2d");
+        if (!context2d) throw new Error("no canvas");
+        const family = getComputedStyle(document.body).fontFamily;
+        const widths = [family, '"DejaVu Sans"', '"Liberation Sans"'].map((face) => {
+          context2d.font = `600 14px ${face}`;
+          return `${face} ${context2d.measureText("Reviewer title ID").width.toFixed(2)}`;
+        });
+        return `fonts: ${widths.join(" | ")}`;
+      })
+    );
+    const row = agentRow(page, idOf(1));
+    for (const corners of ["as drawn", "square corners"]) {
+      if (corners === "square corners") {
+        await page.addStyleTag({
+          content:
+            "[data-agent-row] button, [data-agent-row] button::before, [data-agent-row] button::after { border-radius: 0 !important }",
+        });
+      }
+      await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      const read = await row.evaluate((element) =>
+        [...element.querySelectorAll('button[aria-label^="Copy session"]')].map((button) => {
+          const box = button.getBoundingClientRect();
+          const across = Math.max(box.width, 44);
+          const down = Math.max(box.height, 44);
+          const left = box.left + box.width / 2 - across / 2;
+          const top = box.top + box.height / 2 - down / 2;
+          const points: Record<string, [number, number]> = {
+            topLeft: [left + 1, top + 1],
+            top: [left + across / 2, top + 1],
+            topRight: [left + across - 1, top + 1],
+            left: [left + 1, top + down / 2],
+            right: [left + across - 1, top + down / 2],
+            bottomLeft: [left + 1, top + down - 1],
+            bottom: [left + across / 2, top + down - 1],
+            bottomRight: [left + across - 1, top + down - 1],
+          };
+          const hits = Object.entries(points).flatMap(([where, [x, y]]) => {
+            const hit = document.elementFromPoint(x, y);
+            if (hit !== null && button.contains(hit)) return [];
+            const owner = hit?.closest("button, a, input, select, label");
+            return [
+              `${where} -> ${hit?.tagName.toLowerCase()} control=${owner ? (owner.getAttribute("aria-label") ?? owner.textContent) : "none"}`,
+            ];
+          });
+          return `${button.textContent} at ${box.x.toFixed(2)},${box.y.toFixed(2)} ${box.width.toFixed(2)}x${box.height.toFixed(2)}: ${hits.join("; ") || "every point hits"}`;
+        })
+      );
+      lines.push(`${corners}: ${read.join(" || ")}`);
+    }
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+  throw new Error(`the reading\n${lines.map((line) => `LOOK ${line}`).join("\n")}`);
+});
