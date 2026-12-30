@@ -436,7 +436,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") {
+		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
 		if b.feeds(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)

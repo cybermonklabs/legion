@@ -613,6 +613,12 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 			if reads := board.idReadsOf(filled.ID); len(reads) != 1 || reads[0].Issue != issue {
 				t.Errorf("the board recorded the reads %+v of %s by its id %d, want the one read of %s", reads, name, filled.ID, issue)
 			}
+			if byID := read(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d&after=%d", issue, filled.ID, len(first))); len(byID) != 1 || string(byID[0]) != string(raw) {
+				t.Errorf("a read of %s by its id %d with a position past it answered %s, want the event by its id, %s: Dispatch reads ids before a position", name, filled.ID, byID, raw)
+			}
+			if reads := board.idReadsOf(filled.ID); len(reads) != 2 {
+				t.Errorf("the board recorded the reads %+v of %s by its id %d, want the two reads by its id", reads, name, filled.ID)
+			}
 		}
 	}
 	if log := read("/api/v1/events/log?after=0"); len(log) != 0 {
