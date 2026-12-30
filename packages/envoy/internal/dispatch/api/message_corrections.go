@@ -21,32 +21,33 @@ type editMessageInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-func (s *server) lockedMessageForCorrection(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb, past string,
-) (model.Message, time.Time, bool) {
-	message, err := s.LoadMessage(r.Context(), tx, "", r.PathValue("id"))
+func (s *server) beginMessageCorrection(
+	w http.ResponseWriter, r *http.Request, actor model.Actor, verb, past string,
+) (pgx.Tx, model.Message, time.Time, bool) {
+	var message model.Message
+	var now time.Time
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if message, err = s.LoadMessage(ctx, tx, "", r.PathValue("id")); err != nil || message.IssueKey == nil {
+			return err
+		}
+		if _, err = s.LockIssue(ctx, tx, *message.IssueKey); err != nil {
+			return err
+		}
+		message, err = core.ScanMessage(tx.QueryRow(ctx, `
+			select `+core.MessageColumns+`, now() from messages where id = $1
+		`, message.ID), &now)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return model.Message{}, time.Time{}, false
-	}
-	var now time.Time
-	if message.IssueKey != nil {
-		if _, err := s.LockIssue(r.Context(), tx, *message.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return model.Message{}, time.Time{}, false
-		}
-		if message, err = core.ScanMessage(tx.QueryRow(r.Context(), `
-			select `+core.MessageColumns+`, now() from messages where id = $1
-		`, message.ID), &now); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return model.Message{}, time.Time{}, false
-		}
+		return nil, model.Message{}, time.Time{}, false
 	}
 	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
+		_ = tx.Rollback(r.Context())
 		s.WriteHandlerError(w, r, err)
-		return model.Message{}, time.Time{}, false
+		return nil, model.Message{}, time.Time{}, false
 	}
-	return message, now.UTC(), true
+	return tx, message, now.UTC(), true
 }
 
 func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
@@ -89,16 +90,11 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	message, editedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "edit", "edited")
+	tx, message, editedAt, ok := s.beginMessageCorrection(w, r, actor, "edit", "edited")
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	previousBody := message.Body
 	history, err := postBodyHistoryStep(refs.ItemMessage, message.ID, previousBody, actor)
 	if err != nil {
@@ -113,7 +109,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.edited", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageEdited, actor, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -180,16 +176,11 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	message, deletedAt, ok := s.lockedMessageForCorrection(w, r, tx, actor, "delete", "deleted")
+	tx, message, deletedAt, ok := s.beginMessageCorrection(w, r, actor, "delete", "deleted")
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		r.Context(), tx, refs.ItemMessage, message.ID, message.Body, false, message.Author, actor, deletedAt)
 	if err != nil {
@@ -205,7 +196,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	message.Body = ""
 	message.DeletedAt = &deletedAt
 	message.DeletedBy = &actor
-	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, "message.deleted", actor, referenceChanges)
+	correction, logins, err := s.messageCorrectionEvent(r.Context(), tx, &message, model.MessageDeleted, actor, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -264,7 +255,7 @@ func (s *server) messageCorrectionEvent(
 	ctx context.Context,
 	tx pgx.Tx,
 	message *model.Message,
-	eventType string,
+	kind model.EventPayload[model.MessageEventPayload],
 	actor model.Actor,
 	changes model.ReferenceChanges,
 ) (model.Event, *events.Logins, error) {
@@ -284,7 +275,7 @@ func (s *server) messageCorrectionEvent(
 		payload.ReplyBody = ""
 		payload.ReplyBlock = deleteEventReplyBlock(payload.ReplyBlock)
 	}
-	return core.MessageEvent(*message, eventType, actor, payload), events.ThreadLoginsOf(root), nil
+	return core.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
 // (deleteMessage), each made for a run (store.WithRun, which withinGoingRun puts on a request

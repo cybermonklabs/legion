@@ -157,7 +157,7 @@ var consumerRepairsPublish = []string{
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
-var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>"}
+var listenerSubscribe = append([]string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>"}, accountReplies("example-host-a")...)
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
@@ -416,7 +416,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	daemon.Publish.Allow[0] = "edited"
 	daemon.Subscribe.Allow[0] = "edited"
 	require.Equal(t, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", core.DaemonPermissions().Publish.Allow[0])
-	require.Equal(t, "notifications.envoy.exceptions.notifications.role.>", core.DaemonPermissions().Subscribe.Allow[0])
+	require.Equal(t, "notifications.github.repository_cache", core.DaemonPermissions().Subscribe.Allow[0])
 	dispatch := core.DispatchPermissions("example-host-a")
 	dispatch.Publish.Allow[0] = "edited"
 	dispatch.Publish.Deny[0] = "edited"
@@ -453,7 +453,6 @@ func TestDaemonPermissions(t *testing.T) {
 			"notifications.envoy.github_rate.>",
 		}},
 		Subscribe: core.Rules{Allow: []string{
-			"notifications.envoy.exceptions.notifications.role.>",
 			"notifications.github.repository_cache",
 			"_INBOX.>",
 		}},

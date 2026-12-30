@@ -32,6 +32,7 @@ type taskGateResult struct {
 	verification      []string
 	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
+	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
 }
 
@@ -55,7 +56,7 @@ func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.Merge
 	}
 	result.accepted, result.sourceTask, result.snapshot, result.basis = decided.Accepted, decided.Producer.Task, w, decided.Basis
 	result.carried, result.sourceReceipt = decided.Carried, decided.Producer.Report.ID
-	result.joinedProof = decided.JoinedProof
+	result.forwardFrom, result.joinedProof = decided.ForwardFrom, decided.JoinedProof
 	return result
 }
 
@@ -268,7 +269,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -449,8 +450,9 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(held.Issue).Event(
-		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: task}))
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(held.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}
