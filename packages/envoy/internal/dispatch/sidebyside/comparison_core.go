@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
 // ComparisonSide identifies one server in a logical base/head pair.
@@ -84,7 +86,8 @@ var LeftOutHeaders = map[string]string{
 var DerivedHeaders = map[string]string{
 	"Etag": "a digest of the body's bytes: where the bodies differ only by matched ids and times, it is matched as an id. A question " +
 		"map's (qm3.) is sealed under a random nonce: it is authenticated with the side's key and captured associated data, and what it holds compared as a body's members are",
-	"Content-Length": "the size of the body's bytes: where the bodies differ only by matched ids and times, the body's comparison covers it",
+	"Content-Length": "the size of the body's bytes: where the bodies differ only by matched ids and times, the body's comparison covers it. The server " +
+		"states it only for a body that its write buffer holds whole, so there two such bodies can lie on either side of that size",
 }
 
 // tagsPastTheBody are the routes whose ETag digests more than the answer's bytes show, each with why:
@@ -92,7 +95,14 @@ var DerivedHeaders = map[string]string{
 var tagsPastTheBody = map[string]string{
 	"GET /api/v1/issues/{key}/events": "the tag digests the issue's created_at, which a page of its events need not show",
 	"GET /api/v2/issues/{key}/events": "the tag digests the issue's created_at, which a page of its events need not show",
+
+	"GET /api/v1/issues/{key}/comments":   commentListTag,
+	"GET /api/v2/issues/{key}/comments":   commentListTag,
+	"GET /api/v1/artifacts/{id}/comments": commentListTag,
+	"GET /api/v2/artifacts/{id}/comments": commentListTag,
 }
+
+const commentListTag = "the tag digests the owner's created_at and the list's watermarks, which its comments need not show"
 
 type window struct{ start, end time.Time }
 
@@ -391,14 +401,17 @@ func (c *ComparisonContext) withoutSizes(left, right string) (string, string) {
 func segments(text string) []segment {
 	var parts []segment
 	at := 0
-	timeGroup := Generated.SubexpIndex("time")
+	timeGroup, pageGroup := Generated.SubexpIndex("time"), Generated.SubexpIndex("page")
 	for _, found := range Generated.FindAllStringSubmatchIndex(text, -1) {
 		if found[0] > at {
 			parts = append(parts, segment{text: text[at:found[0]]})
 		}
 		kind := "id"
-		if found[2*timeGroup] >= 0 {
+		switch {
+		case found[2*timeGroup] >= 0:
 			kind = "time"
+		case found[2*pageGroup] >= 0:
+			kind = "page"
 		}
 		parts = append(parts, segment{text: text[found[0]:found[1]], kind: kind})
 		at = found[1]
@@ -462,6 +475,10 @@ func (c *ComparisonContext) sameString(left, right string) bool {
 			if !c.sameTime(lt, rt) && (!whole || !c.sameSecond(lt, rt)) {
 				return false
 			}
+		case "page":
+			if !c.samePage(l[k].text, r[k].text) {
+				return false
+			}
 		case "id":
 			if formOf(l[k].text) != formOf(r[k].text) || !c.match(l[k].text, r[k].text) {
 				return false
@@ -469,6 +486,25 @@ func (c *ComparisonContext) sameString(left, right string) bool {
 		}
 	}
 	return true
+}
+
+// PageTokenMatch says how the page token of a continued issue list is compared.
+const PageTokenMatch = "is decoded: the place in the list must be equal, the continuation's id is matched as a generated id and its expiry as a time"
+
+// samePage holds two page tokens to name the same place of the same kept list.
+func (c *ComparisonContext) samePage(left, right string) bool {
+	if left == right {
+		return true
+	}
+	l, lerr := PageToken(left)
+	r, rerr := PageToken(right)
+	return lerr == nil && rerr == nil && l.Place == r.Place && c.match(l.ID.String(), r.ID.String()) && c.sameTime(l.Expires, r.Expires)
+}
+
+// PageToken reads the page token that Generated matched with the key before it.
+func PageToken(text string) (continuation.Token, error) {
+	_, token, _ := strings.Cut(text, "=")
+	return continuation.DecodeToken(token)
 }
 
 // heads compares two answers' statuses and headers.
@@ -498,6 +534,10 @@ func (c *ComparisonContext) heads(at int, left, right answer) []ComparisonDiffer
 		lt, rt := headerText(l, lok), headerText(r, rok)
 		_, out := LeftOutHeaders[name]
 		switch {
+		case name == "Content-Length":
+			if sameBytes && lt != rt {
+				differ("header "+name, lt, rt)
+			}
 		case !lok || !rok:
 			differ("header "+name, lt, rt)
 		case out:
@@ -506,10 +546,6 @@ func (c *ComparisonContext) heads(at int, left, right answer) []ComparisonDiffer
 			}
 		case TimesLeft[name] != "":
 			if !slices.EqualFunc(l, r, func(l, r string) bool { return c.sameTimeLeft(l, r, left.asked, right.asked) }) {
-				differ("header "+name, lt, rt)
-			}
-		case name == "Content-Length":
-			if sameBytes && lt != rt {
 				differ("header "+name, lt, rt)
 			}
 		case name == "Etag":
@@ -540,8 +576,21 @@ func (c *ComparisonContext) answers(at int, left, right answer) []ComparisonDiff
 		return found
 	}
 	c.readFrom(left.asked, right.asked, lv, rv)
-	c.values("body ", "", lv, rv, LeftOutAnswerMembers, differ)
+	leftOut := LeftOutAnswerMembers
+	if members, own := LeftOutRouteMembers[c.route]; own {
+		leftOut = members
+		if l, r := oneState(lv), oneState(rv); l != r {
+			differ("body /live (whether it is /stored)", strconv.FormatBool(l), strconv.FormatBool(r))
+		}
+	}
+	c.values("body ", "", lv, rv, leftOut, differ)
 	return found
+}
+
+// oneState answers whether an answer of encodedState holds one state in both its members.
+func oneState(body any) bool {
+	members, _ := body.(map[string]any)
+	return render(members["live"]) == render(members["stored"])
 }
 
 // sameTag holds two ETags to be the same: equal where the bodies' bytes are, unless the route's tag
@@ -731,6 +780,8 @@ func (c *ComparisonContext) values(prefix, pointer string, left, right any, left
 // where it lies as far before the request on both sides.
 var ComputedTimes = map[string]string{
 	"/telemetry/window/from": "the start of the Legion board's telemetry window, a fixed span before the request",
+	"/since":                 answersFrom,
+	"/from":                  answersFrom,
 	"/validated_at_ms":       agedByHook,
 }
 
@@ -741,9 +792,32 @@ var ComputedColumns = map[string]string{
 }
 
 const (
+	answersFrom   = "the start of the span whose answers to a session are listed, by default a fixed span before the request"
 	agedByHook    = "the test hook POST /github/_test/age counts it back from its request"
 	ComputedMatch = ": it matches where it lies as far before the request on both sides"
 )
+
+// MicrosecondColumns are the columns that hold a time as a whole number of Unix microseconds, each with what
+// it is the time of.
+var MicrosecondColumns = map[string]string{
+	"project_privacy_preparations.revision": privacyRevision,
+	"project_privacy_acks.revision":         privacyRevision,
+}
+
+const privacyRevision = "when the project's privacy was prepared, a part of the row's key"
+
+const MicrosecondsMatch = ", in whole microseconds: it is placed as a time"
+
+func (c *ComparisonContext) sameMicroseconds(left, right any) bool {
+	micros := func(value any) (time.Time, bool) {
+		number, _ := value.(json.Number)
+		n, err := number.Int64()
+		return time.UnixMicro(n), err == nil
+	}
+	l, lok := micros(left)
+	r, rok := micros(right)
+	return lok && rok && c.sameTime(l, r)
+}
 
 func (c *ComparisonContext) sameComputed(left, right any) bool {
 	lt, lok := timeOf(left)
@@ -783,6 +857,18 @@ var LeftOutAnswerMembers = map[string]string{
 	"/total_ms/max":               checkTimes,
 	"/total_ms/over_300ms":        checkTimes,
 }
+
+// LeftOutRouteMembers are the members whose value one route's answers alone leave out, by route and pointer,
+// each with its reason.
+var LeftOutRouteMembers = map[string]map[string]string{
+	"GET /api/v1/artifacts/{id}/_test/yjs-state": encodedState,
+	"GET /api/v2/_test/artifacts/{id}/yjs-state": encodedState,
+}
+
+const encodedWhy = "the Yjs state's bytes, which hold each server's own random client id: whether the live and the stored state are one is compared, and " +
+	"what the document holds as its rows"
+
+var encodedState = map[string]string{"/live": encodedWhy, "/stored": encodedWhy}
 
 // LeftOutEnvelopeMembers are the members of a published envelope whose value the run leaves out, by their
 // JSON pointer in the lane (the envelope's place in it written *), each with its reason; the

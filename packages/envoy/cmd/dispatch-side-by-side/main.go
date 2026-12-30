@@ -168,6 +168,8 @@ var notCoveredByDesign = []notCovered{
 // matchedNotHeldEqual is what the run compares by matching rather than by equality.
 var matchedNotHeldEqual = []notCovered{
 	{What: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits that differs between the sides is matched, with one of the same form, through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"},
+	{What: "the page token of a continued issue list", Why: sidebyside.PageTokenMatch},
+	{What: "the member that the refusal of a delegation-only token names", Why: refusedMemberMatch},
 	{What: "the order of generated ids", Why: "both sides make the ids of one line of the stream so that they sort alike (sidebyside.LineIDs), and not in the order they were made: so what a server puts in the order of its ids is compared as it lies"},
 	{What: "the size of a document's version", Why: "equal, or the sizes of the two sides' texts of a version that say the same, a time in which is written without its fraction's last zeros"},
 	{What: "the place of a block in its document's text", Why: "equal, or each block of the answer lies where it does in one text of the base, moved by the zeros that the times before it in that text lack on the one side, as the size of a version is"},

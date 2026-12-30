@@ -102,7 +102,7 @@ func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) er
 		r.cmp.setRequest(requests[at].Mount, at)
 		r.cmp.here = nil
 		r.cmp.PairTokens(sides[sidebyside.ComparisonBase].answer.comparison(), sides[sidebyside.ComparisonHead].answer.comparison())
-		replies, err := r.cmp.answers(at, sides[sidebyside.ComparisonBase].answer, sides[sidebyside.ComparisonHead].answer)
+		replies, err := r.cmp.answers(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
 		if err != nil {
 			return err
 		}

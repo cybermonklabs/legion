@@ -468,6 +468,9 @@ func (c *ComparisonContext) sameColumn(shape ComparisonTable, column string, l, 
 	if spec, ok := SegmentedColumns[shape.Name+"."+column]; ok {
 		return c.sameSegments(spec, l, r)
 	}
+	if MicrosecondColumns[shape.Name+"."+column] != "" {
+		return c.sameMicroseconds(l, r)
+	}
 	if members, ok := LeftOutColumnMembers[shape.Name+"."+column]; ok {
 		l, r = withKinds(l, members), withKinds(r, members)
 	}

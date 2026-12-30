@@ -9,6 +9,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 )
 
 var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
@@ -425,5 +429,39 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 	want := []ComparisonDifference{{Request: 0, Where: "header Etag", Base: baseTag, Head: otherTag}}
 	if found := run.answers(0, tagged(304, baseTag, ""), tagged(304, otherTag, "")); !slices.Equal(found, want) {
 		t.Errorf("a tag that no body had: %+v, want %+v", found, want)
+	}
+}
+
+// Each side keeps a continued list of its own, so the two page tokens name two lists by random ids and
+// two expiries, and only the place in the list must be equal.
+func TestAPageTokenMatchesByItsPlaceAndItsList(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	mine, theirs, other := uuid.New(), uuid.New(), uuid.New()
+	link := func(id uuid.UUID, place uint32, expires time.Time) answer {
+		got := jsonAnswer(200, `[]`)
+		token := continuation.Token{ID: id, Place: place, Expires: expires}.Encode()
+		got.Header = http.Header{"Link": {`</api/v2/issues?limit=1&page_token=` + token + `>; rel="next"`}}
+		return got
+	}
+	for name, tc := range map[string]struct {
+		later answer
+		want  []string
+	}{
+		"the same list":  {link(theirs, 2, start.Add(continuation.Life+time.Second)), nil},
+		"another place":  {link(theirs, 3, start.Add(continuation.Life+time.Second)), []string{"header Link"}},
+		"another list":   {link(other, 2, start.Add(continuation.Life+time.Second)), []string{"header Link"}},
+		"another expiry": {link(theirs, 2, start.Add(2*continuation.Life)), []string{"header Link"}},
+	} {
+		c := NewComparisonContext()
+		for at := range 2 {
+			span := time.Duration(at) * time.Second
+			c.window(base, at, start.Add(span), start.Add(span+100*time.Millisecond))
+			c.window(head, at, start.Add(span), start.Add(span+100*time.Millisecond))
+		}
+		namedOnly(t, c.answers(0, link(mine, 1, start.Add(continuation.Life)), link(theirs, 1, start.Add(continuation.Life+time.Second))))
+		if got := c.answers(1, link(mine, 2, start.Add(continuation.Life)), tc.later); len(got) != len(tc.want) {
+			t.Errorf("%s: differences %+v, want them at %q", name, got, tc.want)
+		}
 	}
 }

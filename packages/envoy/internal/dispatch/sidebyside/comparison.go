@@ -236,7 +236,7 @@ func ComparisonPointerStep(name string) string { return pointerStep(name) }
 // ComparisonPointer replaces array indices with the report's wildcard notation.
 func ComparisonPointer(pointer string) string { return anyIndex.ReplaceAllString(pointer, "/*$1") }
 
-// ComparisonTextSegment is a literal, generated identity or timestamp within a string.
+// ComparisonTextSegment is a literal, generated identity, page token or timestamp within a string.
 type ComparisonTextSegment struct {
 	Text, Kind string
 }

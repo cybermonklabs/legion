@@ -6,10 +6,12 @@ import (
 	"slices"
 )
 
-// Generated matches the times and the generated ids a text names, in its groups time and id: a UUID,
-// a token <prefix>_<20 or more characters>, or 32 or more hex digits.
+// Generated matches the times, the page tokens and the generated ids a text names, in its groups time,
+// page and id: an id is a UUID, a token <prefix>_<20 or more characters>, or 32 or more hex digits. A
+// page token matches with the key before it, since nothing in the token itself tells it from other text.
 var Generated = regexp.MustCompile(
 	`(?P<time>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?))` +
+		`|(?P<page>\bpage_token=[A-Za-z0-9_-]{39}\b)` +
 		`|(?P<id>[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}` +
 		`|\b[a-z][a-z0-9]{1,15}_[A-Za-z0-9_-]{20,}\b` +
 		`|\b[0-9a-f]{32,}\b)`)

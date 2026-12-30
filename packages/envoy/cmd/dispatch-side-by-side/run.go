@@ -18,10 +18,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -35,6 +37,9 @@ type sideServers struct {
 	pool    *pgxpool.Pool
 	logged  sidebyside.ChangeCursor
 	ids     map[string]string
+	// pages holds, for each continued list the recorder answered a page of, by its id, that page's token
+	// and the one this side answered in its place.
+	pages map[uuid.UUID][2]continuation.Token
 	// serials maps, for each sequence (by the domain tableShape.Serial names), each number a row
 	// carried on the recorder to the number this side gave the row in its place, once a replay wrote
 	// the row or a line named it.
@@ -44,7 +49,7 @@ type sideServers struct {
 }
 
 func newSide(which sidebyside.ComparisonSide) *sideServers {
-	return &sideServers{which: which, ids: map[string]string{}, serials: map[string]map[string]string{}}
+	return &sideServers{which: which, ids: map[string]string{}, pages: map[uuid.UUID][2]continuation.Token{}, serials: map[string]map[string]string{}}
 }
 
 // runner sends each request of a world to both sides at once and compares what each answered, stored and
@@ -217,7 +222,7 @@ func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) er
 		if _, listed := idOrdered[request.Mount]; listed && request.Setup == 0 {
 			replies, err = r.cmp.lists(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
 		} else {
-			replies, err = r.cmp.answers(at, sides[sidebyside.ComparisonBase].answer, sides[sidebyside.ComparisonHead].answer)
+			replies, err = r.cmp.answers(at, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead])
 		}
 		if err != nil {
 			return err

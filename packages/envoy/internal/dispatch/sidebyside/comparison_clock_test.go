@@ -93,8 +93,89 @@ func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *te
 	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week)))))
 	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week-time.Hour)))),
 		"body /telemetry/window/from")
-	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, `{"seeded":"`+base.Add(-week).Format(time.RFC3339Nano)+`"}`),
-		jsonAnswer(200, `{"seeded":"`+head.Add(-week).Format(time.RFC3339Nano)+`"}`)), "body /seeded")
+	starts := func(member string, at time.Time) answer {
+		return jsonAnswer(200, `{"`+member+`":"`+at.Format(time.RFC3339Nano)+`"}`)
+	}
+	namedOnly(t, onePlainRequest().answers(0, starts("seeded", base.Add(-week)), starts("seeded", head.Add(-week))), "body /seeded")
+	for _, member := range []string{"since", "from"} {
+		namedOnly(t, onePlainRequest().answers(0, starts(member, base.Add(-week)), starts(member, head.Add(-week))))
+		namedOnly(t, onePlainRequest().answers(0, starts(member, base.Add(-week)), starts(member, head.Add(-week-time.Hour))), "body /"+member)
+	}
+}
+
+// A preparation's revision is the time it was made at, and names its row. So each side's row is found by that
+// time, and is one row whose other columns are compared.
+func TestARowKeyedByItsMicrosecondIsFoundByItsTimeAndComparedInItsOtherColumns(t *testing.T) {
+	t.Parallel()
+	const table = "project_privacy_preparations"
+	shapes := map[string]ComparisonTable{table: {Name: table, Key: []string{"project_key", "revision"}}}
+	made := func(at time.Time, project, state, by string) ComparisonChange {
+		return ComparisonChange{Table: table, Op: "INSERT", New: row("project_key", project, "revision", json.Number(strconv.FormatInt(at.UnixMicro(), 10)), "state", state, "asked_by", by)}
+	}
+	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
+	left := []ComparisonChange{made(base, "ACME", "preparing", "alice")}
+	for name, tc := range map[string]struct {
+		right []ComparisonChange
+		want  []string
+	}{
+		"the same row":       {[]ComparisonChange{made(head, "ACME", "preparing", "alice")}, nil},
+		"another state":      {[]ComparisonChange{made(head, "ACME", "cancelled", "alice")}, []string{"table " + table + " column state"}},
+		"another person":     {[]ComparisonChange{made(head, "ACME", "preparing", "bob")}, []string{"table " + table + " column asked_by"}},
+		"another project":    {[]ComparisonChange{made(head, "OTHER", "preparing", "alice")}, []string{"table " + table, "table " + table}},
+		"another time":       {[]ComparisonChange{made(head.Add(-time.Hour), "ACME", "preparing", "alice")}, []string{"table " + table, "table " + table}},
+		"one row more":       {[]ComparisonChange{made(head, "ACME", "preparing", "alice"), made(head.Add(time.Millisecond), "ACME", "preparing", "alice")}, []string{"table " + table}},
+		"no row on the head": {nil, []string{"table " + table}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			namedOnly(t, onePlainRequest().rows(0, shapes, left, tc.right), tc.want...)
+		})
+	}
+}
+
+// A document's encoded state holds each server's random client id, so its bytes say nothing of a difference. That
+// the server holds the state it stored does.
+func TestADocumentsEncodedStatesAreHeldToBeOneOrTwoOnBothSides(t *testing.T) {
+	t.Parallel()
+	states := func(live, stored string) answer { return jsonAnswer(200, `{"live":`+live+`,"stored":`+stored+`}`) }
+	const whether = "body /live (whether it is /stored)"
+	for route := range LeftOutRouteMembers {
+		for name, tc := range map[string]struct {
+			right answer
+			want  []string
+		}{
+			"one state":         {states(`"BB=="`, `"BB=="`), nil},
+			"two states":        {states(`"BB=="`, `"CC=="`), []string{whether}},
+			"no stored state":   {states(`"BB=="`, `null`), []string{whether, "body /stored"}},
+			"no stored member":  {jsonAnswer(200, `{"live":"BB=="}`), []string{whether, "body /stored"}},
+			"neither state":     {states(`null`, `null`), []string{"body /live", "body /stored"}},
+			"a member besides":  {jsonAnswer(200, `{"live":"BB==","stored":"BB==","seq":2}`), []string{"body /seq"}},
+		} {
+			run := onePlainRequest()
+			run.route = route
+			t.Log(route, name)
+			namedOnly(t, run.answers(0, states(`"AA=="`, `"AA=="`), tc.right), tc.want...)
+		}
+	}
+	run := onePlainRequest()
+	run.route = "GET /api/v2/asks"
+	namedOnly(t, run.answers(0, states(`"AA=="`, `"AA=="`), states(`"BB=="`, `"BB=="`)), "body /live", "body /stored")
+}
+
+// A server states the length of a body only where its write buffer holds the body whole. Two bodies alike but for an id
+// or a time can lie on either side of that size, and two of the same bytes cannot.
+func TestALengthOneSideDoesNotStateIsADifferenceOnlyWhereTheBodiesAreTheSameBytes(t *testing.T) {
+	t.Parallel()
+	of := func(at, length string) answer {
+		got := jsonAnswer(200, `{"made_at":"`+at+`"}`)
+		if length != "" {
+			got.Header.Set("Content-Length", length)
+		}
+		return got
+	}
+	const base, head = "2026-12-27T10:00:00.5Z", "2026-12-27T10:00:02.51Z"
+	namedOnly(t, onePlainRequest().answers(0, of(base, "2048"), of(head, "")))
+	namedOnly(t, onePlainRequest().answers(0, of(base, "2048"), of(base, "")), "header Content-Length")
 }
 
 // The test hook that ages a row counts its time back from the request, so it can lie before the run on both sides. In these
@@ -234,10 +315,13 @@ func TestATagThatDigestsMoreThanTheBodyShowsPairsOnlyOnTheRoutesThatDigestIt(t *
 		answered.Header.Set("ETag", tag)
 		return answered
 	}
+	for route := range tagsPastTheBody {
+		run := onePlainRequest()
+		run.route = route
+		namedOnly(t, run.answers(0, page(first), page(second)))
+		namedOnly(t, run.answers(0, page(first), page(third)), "header Etag")
+	}
 	run := onePlainRequest()
-	run.route = "GET /api/v2/issues/{key}/events"
-	namedOnly(t, run.answers(0, page(first), page(second)))
-	namedOnly(t, run.answers(0, page(first), page(third)), "header Etag")
 	run.route = "GET /api/v2/asks"
 	namedOnly(t, run.answers(0, page(`"1111e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`),
 		page(`"2222e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`)), "header Etag")

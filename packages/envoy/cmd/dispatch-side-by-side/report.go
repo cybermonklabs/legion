@@ -399,6 +399,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	for member, why := range sidebyside.LeftOutAnswerMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
 	}
+	for route, members := range sidebyside.LeftOutRouteMembers {
+		for member, why := range members {
+			r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer of " + route, Why: why})
+		}
+	}
 	for member, why := range sidebyside.LeftOutEnvelopeMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of a published envelope", Why: why})
 	}
@@ -431,6 +436,11 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	for _, name := range slices.Sorted(maps.Keys(sidebyside.ComputedColumns)) {
 		if table, _, _ := strings.Cut(name, "."); of.table(table) {
 			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.ComputedColumns[name] + sidebyside.ComputedMatch})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sidebyside.MicrosecondColumns)) {
+		if of.table(name) {
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.MicrosecondColumns[name] + sidebyside.MicrosecondsMatch})
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(sidebyside.Ages)) {

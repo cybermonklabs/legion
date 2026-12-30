@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -19,6 +20,9 @@ func (s *sideServers) rewrite(request sidebyside.Request) sidebyside.Request {
 	header := http.Header{}
 	for name, values := range request.Header {
 		for _, value := range values {
+			if own, known := s.ids[value]; known {
+				value = own
+			}
 			header.Add(name, s.rewriteText(value))
 		}
 	}
@@ -109,9 +113,18 @@ func (s *sideServers) rewriteText(text string) string {
 		if mapped, ok := s.ids[found]; ok {
 			return mapped
 		}
+		if page, err := sidebyside.PageToken(found); err == nil {
+			if list, known := s.pages[page.ID]; known {
+				recorded, own := list[0], list[1]
+				own.Place, own.Expires = page.Place, own.Expires.Add(page.Expires.Sub(recorded.Expires))
+				return pageKey + own.Encode()
+			}
+		}
 		return found
 	})
 }
+
+const pageKey = "page_token="
 
 // learn reads, from the recorder's answer to a request and this side's answer to it, each id and each
 // time this side made in place of one the recorder made, where it first appears.
@@ -122,6 +135,9 @@ func (s *sideServers) learn(recorded *sidebyside.Answer, got answer) {
 	for name, values := range recorded.Header {
 		if theirs, ok := got.Header[name]; ok && len(theirs) == len(values) {
 			for k := range values {
+				if sidebyside.IsQuestionMapTag(values[k]) {
+					s.ids[values[k]] = theirs[k]
+				}
 				s.learnText(values[k], theirs[k])
 			}
 		}
@@ -168,6 +184,13 @@ func (s *sideServers) learnText(recorded, got string) {
 	}
 	for k := range mine {
 		if mine[k].Kind == "" || mine[k].Kind != theirs[k].Kind || mine[k].Text == theirs[k].Text {
+			continue
+		}
+		if page, err := sidebyside.PageToken(mine[k].Text); err == nil {
+			own, err := sidebyside.PageToken(theirs[k].Text)
+			if _, known := s.pages[page.ID]; !known && err == nil {
+				s.pages[page.ID], s.ids[page.ID.String()] = [2]continuation.Token{page, own}, own.ID.String()
+			}
 			continue
 		}
 		if _, known := s.ids[mine[k].Text]; !known {
