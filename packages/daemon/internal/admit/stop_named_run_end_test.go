@@ -167,10 +167,10 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerChild, "todo", false)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			rig.admitReadChild(ownerChild)
-			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning ||
-				!holdsSlot(t, rig.pool, ownerChild) {
-				t.Fatalf("premise: %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 2",
-					ownerChild, child.Phase, child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild))
+			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Admitted ||
+				child.Status != "in_progress" || !holdsSlot(t, rig.pool, ownerChild) {
+				t.Fatalf("premise: %s after its person's todo: %s in %s at generation %d, stopped by %q, holding a slot %t; want it admitted in_progress at generation 2",
+					ownerChild, child.Phase, child.Status, child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild))
 			}
 			open := namedStopOpenRuns(t, rig.pool, ownerChild)
 			if len(open) != 1 || open[0].id == seeded || open[0].beganBy != "admission" {

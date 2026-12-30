@@ -622,13 +622,14 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	settleOwedPasses(t, rig.pool, rig.admission)
 	rig.admitReadChild(ownerChild)
 	child := issue(t, rig.pool, ownerChild)
-	childPlanner := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
-		return start.role == claim.RolePlanner && start.claimable
+	childArchitect := slices.IndexFunc(startsOf(t, rig.pool, ownerChild), func(start midPhaseStart) bool {
+		return start.role == claim.RoleArchitect && start.claimable
 	})
-	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning || childPlanner < 0 || !holdsSlot(t, rig.pool, ownerChild) {
-		t.Fatalf("%s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
-			"want it admitted at generation 2 with its planner at work, as any child", ownerChild, child.Phase, child.Generation,
-			child.StoppedBy, holdsSlot(t, rig.pool, ownerChild), startsOf(t, rig.pool, ownerChild))
+	if child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Admitted || child.Status != "in_progress" || childArchitect < 0 ||
+		!holdsSlot(t, rig.pool, ownerChild) {
+		t.Fatalf("%s after its person's todo: %s in %s at generation %d, stopped by %q, holding a slot %t, starts %+v; "+
+			"want it admitted in_progress at generation 2 with its architect at work, as any child", ownerChild, child.Phase, child.Status,
+			child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild), startsOf(t, rig.pool, ownerChild))
 	}
 	stillStopped("after its parent's own todo", ownerGrandchild, ownerSibling)
 }
