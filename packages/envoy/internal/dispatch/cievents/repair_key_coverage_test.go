@@ -1716,3 +1716,51 @@ func TestASentRepairIsNotReadAgainAfterItsLease(t *testing.T) {
 		})
 	}
 }
+
+func TestALegacySentClaimRemainsOwedAfterTheRepairUpgrade(t *testing.T) {
+	t.Parallel()
+	database := openBeforeRepairs(t)
+	rig := newKeyRigWith(t, keySetup{objects: 2, store: database})
+	rig.exec(`delete from ci_receipt_debts where delivery_guid = 'receipt-2'`)
+	rig.exec(`update ci_receipt_debts set claimed_through = raw_seq where delivery_guid = 'receipt-1'`)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate the outstanding claim: %v", err)
+	}
+	before := rig.wireRequests()
+	rig.pass(nil)
+	if requests, open := rig.wireRequests()-before, rig.uncovered("receipt-1"); requests != 0 || open != 1 {
+		t.Fatalf("after the old release drains, sent %d requests and left %d uncovered receipts, want 0 and 1", requests, open)
+	}
+
+	rig.receiveRun("later", 70000, readerSHA, 2)
+	rig.pass(nil)
+	rig.intake()
+	if requests, open := rig.wireRequests()-before, rig.uncovered("later"); requests != 1 || open != 0 {
+		t.Fatalf("after the later receipt, sent %d requests and left it uncovered %d times, want 1 and 0", requests, open)
+	}
+}
+
+func TestAKeyedClaimRetainsTheRollbackBoundaryBeforeSending(t *testing.T) {
+	t.Parallel()
+	rig := newKeyRig(t, 1)
+	before := rig.wireRequests()
+	boundary := rig.boundary()
+	checked := false
+	rig.step.afterClaim = func() {
+		checked = true
+		var claimedThrough int64
+		var versioned bool
+		if err := rig.pool.QueryRow(t.Context(), `select claimed_through, claim_versioned
+			from ci_receipt_debts where delivery_guid = 'receipt-1'`).Scan(&claimedThrough, &versioned); err != nil {
+			t.Fatal(err)
+		}
+		if requests := rig.wireRequests() - before; requests != 0 || claimedThrough != boundary || !versioned {
+			t.Fatalf("before the first send: requests=%d, old claim=%d/%t, want 0 and %d/true", requests, claimedThrough, versioned, boundary)
+		}
+	}
+	rig.drop("70000", true)
+	rig.pass(nil)
+	if requests, open := rig.wireRequests()-before, rig.uncovered("receipt-1"); !checked || requests != 1 || open != 1 {
+		t.Fatalf("sent repair checked=%t, requests=%d, uncovered=%d, want true, 1 and 1", checked, requests, open)
+	}
+}
