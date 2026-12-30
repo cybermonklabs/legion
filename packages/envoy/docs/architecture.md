@@ -3112,7 +3112,8 @@ lane. The handover behind a keep goes on, slice after slice, for as long as each
 crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
 messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
 slice and each copy, since the role can change hands meanwhile. The holder's later events wait behind it,
-so the handovers of one role in a batch end at `keptHandoverBound`, 5 seconds in all. A handover that
+so the handovers of one role in a batch end once at least one of them has run for `keptHandoverBound`,
+5 seconds in all, however many issues share the role. A handover that
 meets a copy the stream is still storing for another sender, or a walk's claim, pauses for
 `keptHandoverPause`, 50 ms, and goes on inside that bound. Its pauses for a claim end after
 `keptClaimPauses`, half a second. The event whose copy
@@ -3647,17 +3648,17 @@ role's kept lane for one hour for the holder that claims it next, as the listene
 are, and the `gone` holder's claim is left where it is for the role claim reaper. An event for a live
 holder is kept there too while an earlier copy waits on that lane, and the outbox then hands both to the
 holder in the lane's order (`ARCHITECTURE.md`). When an outbox
-copy's hour ends with no session taking it, or the role's live holder does not take its delivery
-mode inside that hour, the walk that drops it sends no dead letter: it stores
+copy's hour ends with no session taking it, or inside that hour the role's live holder does not take
+its delivery mode or its forward is too large for the bus, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the
 event id, the role, the attempt the copy was kept for, its dedupe key, its stream sequence, when it
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
-`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
+`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads each end alike, since the notice
 names no reason: it keeps the event again, or ends it at its third keep and says so in a comment. The walk
 stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
-above) and that the publish route kept, at the same two ends. Its source
+above) and that the publish route kept, at the same ends. Its source
 event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event. The walk
 judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time
 read from its header. The listener's keep and its wake scan use the same rule. There are five kinds:
@@ -3695,7 +3696,7 @@ the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at mos
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
 notices from the first. It passes over a notice whose role is no valid role name, that was stored
-on another role's expiry subject, whose event was never routed to that role, or that does not
+on another role's expiry subject, whose event is no longer pending and was never routed to that role, or that does not
 name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
 message there that no read can decode, or another copy than Dispatch's copy of that event under
 the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the

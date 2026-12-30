@@ -418,6 +418,8 @@ The three share one module, which pins their dependency versions, and one image;
   It leaves the lane to the listener while a walk holds a claim there, or where an unexpired copy of a Dispatch message that no outbox kept comes next, such as a takeover's copy, because that copy's receipt and its end are the listener's to write.
   Before it leaves the event to its next try, it waits at most half a second for such a claim, and within the handover's five seconds for a copy that the stream is still storing for another sender.
   Where the lane's newest copy cannot be read, it gives the holder the event itself under the same message ID, so the event is not counted as sent without being given.
+  A copy that fits the lane can be too large to forward, because a forward adds data to it: the holder then gets that copy with its payload left out, under the same message ID, so it holds back no copy behind it.
+  Where a walk ended the copy of an event that still waited, the walk's expiry notice makes the outbox give the event to the holder, although the event is not yet recorded as sent to the role.
   A comment that the outbox itself gives a live holder from the lane waits only for a pending mention that can name that holder, because another session's mention can stay pending for a day.
   While a live holder does not have the event's copy, the event stays pending with no attempt counted, and the owner's later copies for that holder wait behind it.
   A copy counts as given once the drain's cursor has passed it, or once one of the outbox's own handovers gave it to that same holder: a session that claims the role later has not had it.

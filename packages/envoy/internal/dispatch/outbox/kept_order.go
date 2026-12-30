@@ -267,7 +267,16 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 
 func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept contracts.Envelope, since time.Time) error {
 	kept.KeptAt = new(since.UnixMilli())
-	switch err := <-f.forward(deps, sender, kept); {
+	err := <-f.forward(deps, sender, kept)
+	if errors.Is(err, bus.ErrRefused) {
+		deps.countPublishFailure("refused")
+		slog.Error("dispatch outbox: kept copy refused", "event_id", kept.EventID, "role", role, "holder", f.holder, "error", err)
+		if err = <-f.forward(deps, sender, standInEnvelope(kept)); err == nil {
+			slog.Warn("dispatch outbox: the stand-in of a kept copy went out with the payload left out",
+				"event_id", kept.EventID, "role", role, "holder", f.holder)
+		}
+	}
+	switch {
 	case errors.Is(err, bus.ErrDuplicateInProcess):
 		return errKeptCopyInProcess
 	case err != nil:

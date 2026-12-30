@@ -304,12 +304,12 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // keptOrSkipped is how a role route no live holder can take reaches the role's next holder: a
 // keep of the copy on the role's kept lane, which the holder that claims the role next inside the
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
-// of that hour, or inside it when the role's live holder does not take its delivery mode, with an
-// expiry notice to Dispatch rather than a dead letter, so that the outbox
-// keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
-// role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
-// no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back
-// no session's later events.
+// of that hour, or inside it when the role's live holder does not take its delivery mode or its
+// forward is too large for the bus, with an expiry notice to Dispatch rather than a dead letter, so
+// that the outbox keeps it again or records it undelivered (readKeptExpiries), and which a holder that
+// claimed the role while the keep was in flight is handed by the keep itself (handOverKept). The keep
+// carries no holder, so the route is keyed on its role topic as the skip it replaced was, and holds
+// back no session's later events.
 //
 // One role token is not kept for and skips as it did before the kept lane, under skipped: one no
 // claim can ever name (roles.Valid, the pattern POST /v1/roles/set refuses), since a copy kept
@@ -488,7 +488,9 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // passed over and stays the listener's to give, since no event of Dispatch is ordered behind it. An
 // expired copy is passed over too, whoever kept it, as the drain passes it over, and so is one whose
 // actor is the holder. Where the lane's newest copy cannot be read, item itself is forwarded, under
-// the id that its copy's forward would carry.
+// the id that its copy's forward would carry. A copy the bus refuses, as one too large with what a
+// forward adds, goes once more with its payload left out (standInEnvelope), so that it holds back no
+// copy behind it.
 //
 // The copies stay on the lane as they are and no cursor is written for them: the cursor and the drain
 // stay the authority for a holder that claims later, which is why what this outbox's own handovers
@@ -593,15 +595,14 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if pauses == nil {
 		pauses = clock.Real()
 	}
+	defer handed.begin(role)()
 	forClaims := keptClaimPauses
 	for {
 		left := handed.left(role)
 		if left <= 0 {
 			return errKeptCopiesAhead
 		}
-		began := time.Now()
 		reached, err := giveNextKeptCopy(ctx, left, deps, sender, role, item, keptAt, handed.order)
-		handed.spend(role, time.Since(began))
 		if err == nil && !reached {
 			continue
 		}
@@ -616,15 +617,15 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 		if err := pauses.Sleep(ctx, pause); err != nil {
 			return err
 		}
-		handed.spend(role, pause)
 	}
 }
 
 // keptHandovers is one batch's handovers behind its keeps. order is the outbox's own record of what
-// those delivered, which outlives the batch, and spent is how long this batch's handovers of each
-// role took: all of a role's handovers in one batch share keptHandoverBound, and each goes on where
-// the one before stopped. A keep past that bound is left to the event's next try in silence, since
-// the keep that used the time up has already warned.
+// those delivered, which outlives the batch, and spent is how long at least one of this batch's
+// handovers of each role ran: all of a role's handovers in one batch share keptHandoverBound, however
+// many of them run side by side, and each goes on where the one before stopped. A keep past that
+// bound is left to the event's next try in silence, since the keep that used the time up has already
+// warned.
 //
 // Keeps of one role sit on one chain for each owner and are sent in turn, but the handover behind
 // each keep runs on a goroutine of its own (roleForward.keep) and the handovers of different owners
@@ -632,23 +633,45 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 type keptHandovers struct {
 	order *keptOrder
 	mu    sync.Mutex
-	spent map[string]time.Duration
+	spent map[string]*handoverTime
+}
+
+type handoverTime struct {
+	running int
+	since   time.Time
+	ended   time.Duration
 }
 
 func newKeptHandovers() *keptHandovers {
-	return &keptHandovers{order: newKeptOrder(), spent: map[string]time.Duration{}}
+	return &keptHandovers{order: newKeptOrder(), spent: map[string]*handoverTime{}}
+}
+
+func (h *keptHandovers) begin(role string) (end func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	spent := h.spent[role]
+	if spent == nil {
+		spent = &handoverTime{}
+		h.spent[role] = spent
+	}
+	if spent.running == 0 {
+		spent.since = time.Now()
+	}
+	spent.running++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if spent.running--; spent.running == 0 {
+			spent.ended += time.Since(spent.since)
+		}
+	}
 }
 
 func (h *keptHandovers) left(role string) time.Duration {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return keptHandoverBound - h.spent[role]
-}
-
-func (h *keptHandovers) spend(role string, took time.Duration) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.spent[role] += took
+	spent := h.spent[role]
+	return keptHandoverBound - spent.ended - time.Since(spent.since)
 }
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one

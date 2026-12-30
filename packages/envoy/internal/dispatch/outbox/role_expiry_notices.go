@@ -131,9 +131,9 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // which it reads through reader, in that order. It answers the reason the outbox passes the notice
 // over at one of those checks, or "" for a notice that passes them all. The transaction can still
 // pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
-// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and reads the notice again on its next pass.
+// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event is no
+// longer pending and was never routed to that role (routedEventToRole). An error is a failed read of
+// the kept lane, on which the outbox records nothing and reads the notice again on its next pass.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)
 	if err != nil || read.refusal == nil {
@@ -204,6 +204,12 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 			case bus.KeptCopyOutbox:
 				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
+				if err == nil && !routed {
+					// A walk can end the copy of an event that still waits for the role's holder, and an
+					// event is recorded as routed only once it waits no more. Until then the copy that
+					// noticedCopy checked is what names the role.
+					err = tx.QueryRow(ctx, `select exists (select 1 from events where id = $1 and published_at is null)`, eventID).Scan(&routed)
+				}
 				if err != nil {
 					return holderWrite{}, err
 				}
