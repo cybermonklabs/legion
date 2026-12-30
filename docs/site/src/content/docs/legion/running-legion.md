@@ -2537,7 +2537,8 @@ Move nothing while such a pod stands, and recover it in this order:
    Leave a claim queued to give its unpushed work up: the next release reads a pod where no role process runs through its launcher, asks nobody, and deletes it (`deleted_lost` where that read finds work).
 
 3. Run the release again.
-   It asks the pod's roles and deletes the pod, and it exits 0 once no pod is left.
+   It asks the pod's roles and deletes the pod.
+   It exits 1 where the release records a failure, ends before it finishes, or leaves a Sandbox, and 0 once it finishes with no failure and no pod left.
    Only then restart the daemon on the configuration of the cluster the project moves to.
 
 A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
