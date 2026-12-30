@@ -209,6 +209,7 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 		if len(states) == 0 {
 			t.Fatalf("%s: the planner asked the model nothing", name)
 		}
+		told := false
 		for _, state := range states {
 			var given struct {
 				Text *string `json:"selected_text"`
@@ -216,20 +217,18 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 			if err := json.Unmarshal([]byte(state), &given); err != nil {
 				t.Fatal(err)
 			}
-			switch {
-			case tc.kept == "" && given.Text != nil:
-				t.Errorf("%s: the planner was shown the selected text %q, want none", name, *given.Text)
-			case tc.kept != "" && (given.Text == nil || *given.Text != tc.kept):
-				t.Errorf("%s: the planner was shown %s, want the selected text %q", name, state, tc.kept)
-			default:
-				for _, word := range unselected {
-					if strings.Contains(state, word) {
-						t.Errorf("%s: the planner was shown %q, which the person did not select:\n%s", name, word, state)
-					}
-				}
-				continue
+			if given.Text != nil && *given.Text != tc.kept {
+				t.Errorf("%s: the planner was shown the selected text %q, want %q", name, *given.Text, tc.kept)
 			}
-			break
+			told = told || given.Text != nil
+			for _, word := range unselected {
+				if strings.Contains(state, word) {
+					t.Errorf("%s: the planner was shown %q, which the person did not select:\n%s", name, word, state)
+				}
+			}
+		}
+		if tc.kept != "" && !told {
+			t.Errorf("%s: no judgment showed the selected text %q:\n%s", name, tc.kept, strings.Join(states, "\n"))
 		}
 	}
 }

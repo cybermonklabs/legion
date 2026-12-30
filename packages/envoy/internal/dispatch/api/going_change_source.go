@@ -256,13 +256,13 @@ func (w *changeWork) selection(ctx context.Context, page *goingrun.Context) (str
 func selectionHeld(selection string, blocks []string) bool {
 	var shown strings.Builder
 	for _, markdown := range blocks {
-		shownText(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), &shown)
+		writeShownWords(pmdoc.ReadForDisplay(markdown, pmdoc.DisplayLatest), &shown)
 	}
 	want := strings.Join(strings.Fields(selection), " ")
 	return want != "" && strings.Contains(strings.Join(strings.Fields(shown.String()), " "), want)
 }
 
-func shownText(node *pmdoc.Node, into *strings.Builder) {
+func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
 	switch {
 	case node == nil:
 	case node.Type == "text":
@@ -271,7 +271,7 @@ func shownText(node *pmdoc.Node, into *strings.Builder) {
 		into.WriteString("\n")
 	case len(node.Children) != 0:
 		for _, child := range node.Children {
-			shownText(child, into)
+			writeShownWords(child, into)
 		}
 		into.WriteString("\n")
 	}
