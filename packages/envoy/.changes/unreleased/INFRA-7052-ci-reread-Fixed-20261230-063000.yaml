@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the listener reads its CI store again, after a new login to NATS for example, it no longer decodes the records that it already holds unchanged. That read took the listener's CPU for minutes on a large store. A listener whose read took longer than two minutes refused GitHub's CI events until the read was complete. The read still transfers the whole store, and the listener holds the same records after it as before.
+time: 2026-12-30T06:30:00Z
+custom:
+  Issue: INFRA-7052
