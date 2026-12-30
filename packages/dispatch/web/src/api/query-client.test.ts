@@ -1142,7 +1142,7 @@ test("a history read the session did not answer is not asked again, since each a
 });
 
 const commentsRead = ["comments", "CORE-1"];
-const serverDown = { error: new Error("the server is down"), nextPage: false };
+const serverDown = new Error("the server is down");
 
 function failedRead(client: DispatchQueryClient, queryKey: QueryKey) {
   const { result, unmount } = renderHook(() => useFailedRead(queryKey), {
@@ -1158,7 +1158,7 @@ async function failedThenWritten(): Promise<DispatchQueryClient> {
   client.setQueryData(commentsRead, ["kept"]);
   await client
     .fetchQuery({
-      queryFn: () => Promise.reject(serverDown.error),
+      queryFn: () => Promise.reject(serverDown),
       queryKey: commentsRead,
     })
     .catch(() => undefined);
@@ -1174,10 +1174,10 @@ function nextReadStarts(client: DispatchQueryClient): void {
 
 test("a failed read stays failed after a write and when the next read starts", async () => {
   const client = await failedThenWritten();
-  expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  expect(failedRead(client, commentsRead)).toBe(serverDown);
   nextReadStarts(client);
   expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("fetching");
-  expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  expect(failedRead(client, commentsRead)).toBe(serverDown);
 });
 
 test("a failed read stays failed while the next read is paused offline", async () => {
@@ -1186,7 +1186,7 @@ test("a failed read stays failed while the next read is paused offline", async (
   try {
     nextReadStarts(client);
     expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("paused");
-    expect(failedRead(client, commentsRead)).toEqual(serverDown);
+    expect(failedRead(client, commentsRead)).toBe(serverDown);
   } finally {
     onlineManager.setOnline(true);
   }
@@ -1196,7 +1196,7 @@ test("a failed read stays failed through a write during the next read", async ()
   const client = await failedThenWritten();
   nextReadStarts(client);
   client.setQueryData(commentsRead, ["kept", "written", "again"]);
-  expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  expect(failedRead(client, commentsRead)).toBe(serverDown);
 });
 
 test("a failed read stays failed when the next read is cancelled after a write during it", async () => {
@@ -1205,7 +1205,7 @@ test("a failed read stays failed when the next read is cancelled after a write d
   client.setQueryData(commentsRead, ["kept", "written", "again"]);
   await client.cancelQueries({ queryKey: commentsRead });
   expect(client.getQueryState(commentsRead)?.fetchStatus).toBe("idle");
-  expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  expect(failedRead(client, commentsRead)).toBe(serverDown);
 });
 
 test("a read that succeeds ends a failed read, and a read that never failed is not failed after a write", async () => {
@@ -1245,12 +1245,12 @@ test("the next page of a list, loaded or not, leaves the failure of the list's l
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toBe(refresh);
   await list.read("next page");
   expect(list.pages()).toEqual([0, 1]);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toBe(refresh);
   await list.read("next page", new Error("the page failed"));
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toBe(refresh);
   await list.read("whole list");
   expect(list.failed()).toBeUndefined();
 });
@@ -1263,10 +1263,10 @@ test("the failure of a next page ends with that page, and gives way to the failu
   const refresh = new Error("the refresh failed");
   await list.read("whole list");
   await list.read("next page", page);
-  expect(list.failed()).toEqual({ error: page, nextPage: true });
+  expect(list.failed()).toBe(page);
   await list.read("next page");
   expect(list.failed()).toBeUndefined();
   await list.read("next page", page);
   await list.read("whole list", refresh);
-  expect(list.failed()).toEqual({ error: refresh, nextPage: false });
+  expect(list.failed()).toBe(refresh);
 });

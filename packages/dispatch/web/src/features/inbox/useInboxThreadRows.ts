@@ -125,9 +125,9 @@ export function useInboxThreadRows({
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
-  const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
-  const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
-  const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
+  const threadsError = useFailedRead(inboxThreadsQuery().queryKey);
+  const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey);
+  const answersError = useFailedRead(myAnswersQuery().queryKey);
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
   const reads = human && !asksOnly;
