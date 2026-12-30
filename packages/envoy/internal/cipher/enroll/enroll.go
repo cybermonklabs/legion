@@ -1137,8 +1137,8 @@ const renewHoldTimeout = 5 * time.Second
 // statement starts the timer, plus the time before it: the rest of the row-lock SELECT and the
 // round trip of that statement, which this code does not bound. A COMMIT already begun is the one
 // exception, since COMMIT stops the timer. It is a second more than renewHoldTimeout, which leaves
-// a check that meets its context time to commit. Other renewals set no limit; cipherd refuses
-// BROKER_MANAGED_PERSON_PODS on a database older than PostgreSQL 17.
+// a check that meets its context time to commit. Other renewals set no limit; cipherd refuses to
+// start on a database older than PostgreSQL 17.
 const renewRowLifetime = renewHoldTimeout + time.Second
 
 // Renew extends the live lease of the enrollment id. For a managed Pod it makes every write the

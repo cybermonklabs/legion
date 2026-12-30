@@ -256,7 +256,7 @@ func main() {
 	}
 	st, err := openStore(ctx, cfg)
 	fatal(err)
-	fatal(refuseManagedPersonPodsBeforePostgres17(ctx, cfg, st))
+	fatal(refuseDatabaseBeforePostgres17(ctx, st))
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
@@ -854,20 +854,16 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	return st, nil
 }
 
-// refuseManagedPersonPodsBeforePostgres17 refuses BROKER_MANAGED_PERSON_PODS when the broker's
-// database reports a server_version_num below 170000: a managed Pod's renewal bounds how long it
-// holds its enrollment's row with transaction_timeout, which PostgreSQL has from version 17. With
-// no managed settings it reads nothing and refuses nothing.
-func refuseManagedPersonPodsBeforePostgres17(ctx context.Context, cfg config.Config, st *store.Store) error {
-	if len(cfg.ManagedPersonPods) == 0 {
-		return nil
-	}
+// refuseDatabaseBeforePostgres17 refuses a broker database that reports a server_version_num
+// below 170000, whatever the broker's settings: the broker sets transaction_timeout, which
+// PostgreSQL has from version 17.
+func refuseDatabaseBeforePostgres17(ctx context.Context, st *store.Store) error {
 	var version int
 	if err := st.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
-		return fmt.Errorf("BROKER_MANAGED_PERSON_PODS: read the server_version_num of the broker's database: %w", err)
+		return fmt.Errorf("read the server_version_num of the broker's database: %w", err)
 	}
 	if version < 170000 {
-		return fmt.Errorf("BROKER_MANAGED_PERSON_PODS needs PostgreSQL 17 or later, whose transaction_timeout bounds how long a managed Pod's renewal holds its enrollment's row, and the broker's database reports server_version_num %d; upgrade the database or take the setting out", version)
+		return fmt.Errorf("the broker needs PostgreSQL 17 or later, for the transaction_timeout it sets, and its database (BROKER_DATABASE_URL) reports server_version_num %d; upgrade the database", version)
 	}
 	return nil
 }
