@@ -35,14 +35,42 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
 
+// implementerPlan is a plan of one implementer task, as an architect writes it on the task path:
+// each runnable task one role (api/task_plan.go readImportedPlan refuses planOf's positional steps).
+const implementerPlan = ":::plan_task{#change role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n"
+
+// taskWorker is the agent the daemon launched for issue's task of role. A task's claim is keyed by
+// its agent (task_launch.go taskAgentKey), not by its role as tokenOf computes it, so the rig finds
+// the claim among the runtime's launches.
+func (r *ownerStepsRig) taskWorker(issue string, role claim.Role) *stepClaimant {
+	r.t.Helper()
+	var token claim.Token
+	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of the "+string(role)+" task of "+issue, func() bool {
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == role {
+				token = call.Spec.Claim
+				return true
+			}
+		}
+		return false
+	})
+	if c, ok := r.claims[token]; ok {
+		return c
+	}
+	return r.launched(token, issue, role, false)
+}
+
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 	root := r.key
-	r.givePlan("implementer", "reviewer")
+	plan := r.document("plan.md", implementerPlan)
+	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's plan of one implementer task = %d %s, want 200", root, status, body)
+	}
 	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
+	implementer := r.taskWorker(root, claim.RoleImplementer)
 	implementer.take()
 	child, childArchitect := r.childAtWork(root, "A child at work under the root")
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
