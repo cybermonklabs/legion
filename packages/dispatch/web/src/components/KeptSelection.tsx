@@ -18,6 +18,12 @@ interface KeptSelectionProps {
   readonly within: string;
 }
 
+function spend(step: string, ms: number): void {
+  const spent = (Reflect.get(window, "__kept") ?? []) as [string, number][];
+  spent.push([step, ms]);
+  Reflect.set(window, "__kept", spent);
+}
+
 function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement;
 }
@@ -45,7 +51,14 @@ function comesBack({ active, ends, words }: SelectionBefore): boolean {
 }
 
 export class KeptSelection extends Component<KeptSelectionProps, object, SelectionBefore | null> {
-  getSnapshotBeforeUpdate({ within }: Readonly<KeptSelectionProps>): SelectionBefore | null {
+  getSnapshotBeforeUpdate(props: Readonly<KeptSelectionProps>): SelectionBefore | null {
+    const from = performance.now();
+    const before = this.note(props);
+    spend("before", performance.now() - from);
+    return before;
+  }
+
+  note({ within }: Readonly<KeptSelectionProps>): SelectionBefore | null {
     const selection = document.getSelection();
     if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return null;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
@@ -62,6 +75,12 @@ export class KeptSelection extends Component<KeptSelectionProps, object, Selecti
     _state: Readonly<object>,
     before: SelectionBefore | null
   ): void {
+    const from = performance.now();
+    this.putBack(before);
+    spend("after", performance.now() - from);
+  }
+
+  putBack(before: SelectionBefore | null): void {
     const selection = document.getSelection();
     if (before === null || selection === null) return;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = before.ends;
