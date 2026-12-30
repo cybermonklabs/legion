@@ -151,8 +151,6 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 
 const blockRangeAnchorDescription = "A comment may set anchor.block_range to a block ID, an exact range within that block, and the quote at that range. If the live document no longer holds that quote at that range in that block, the server refuses the comment with 409 ANCHOR_ORPHANED. "
 
-var anchorBlockChangedRefusal = apicode.Refusal{Condition: apicode.AnchorBlockChanged, Code: apicode.AnchorOrphaned}
-
 const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
 
 func goingCatalogueDescription() string {
