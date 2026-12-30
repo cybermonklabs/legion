@@ -167,7 +167,7 @@ func TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	role := "previous_owner_" + randomDatabaseSuffix(t)
-	for _, statement := range []string{`create role ` + role + ` nologin nosuperuser nobypassrls`, `grant usage, create on schema public to ` + role, `grant select, insert, update, delete on all tables in schema public to ` + role, `grant usage, select, update on all sequences in schema public to ` + role, `grant execute on function public.priority_members_recompute(text[],text,boolean), public.issue_resolved_recompute(text[],boolean) to ` + role, `grant ` + role + ` to current_user with set true, inherit false`, `alter table issues owner to ` + role, `set local role ` + role} {
+	for _, statement := range []string{`create role ` + role + ` nologin nosuperuser nobypassrls`, `grant usage, create on schema public to ` + role, `grant select, insert, update, delete on all tables in schema public to ` + role, `grant usage, select, update on all sequences in schema public to ` + role, `grant execute on function public.priority_members_recompute(text[],text,boolean), public.issue_resolved_recompute(text[],boolean), public.search_upkeep_emit_issue_text(text[]) to ` + role, `grant ` + role + ` to current_user with set true, inherit false`, `alter table issues owner to ` + role, `set local role ` + role} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
