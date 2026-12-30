@@ -185,9 +185,7 @@ func newCellRig(t testing.TB, s cellState) *cellRig {
 	if !s.direct {
 		identity.roleReceipt = c.receipt
 	}
-	if !s.phase.settled() {
-		identity.notices = []string{"N"}
-	} else {
+	if s.phase.settled() {
 		record.done = map[string]*seqRanges{orderStream: {{first: orderSeq, last: orderSeq}}}
 	}
 	if s.receipt == relayReceiptOpen {
@@ -199,6 +197,9 @@ func newCellRig(t testing.TB, s cellState) *cellRig {
 		published = 0
 	}
 	tokens := []*relayToken{{name: "W", state: published}, {name: "N", notice: true, state: published}}
+	if !s.phase.settled() {
+		identity.notices = []*relayToken{tokens[1]}
+	}
 	if s.seen {
 		tokens[0].state, tokens[0].entry = published|relayTokenAnswered, cellClosedEntry
 	}
@@ -752,7 +753,7 @@ func cellWrong(t *testing.T, event cellEvent, from string, s cellState, want cel
 		return strings.Join(wrong, "; ")
 	}
 	if want.pending != 0 {
-		if pending := slices.Contains(identity.notices, c.fresh.noticeToken()); pending != (want.pending > 0) {
+		if pending := slices.Contains(identity.notices, c.fresh.notice); pending != (want.pending > 0) {
 			wrong = append(wrong, fmt.Sprintf("the notice's pending mark set: %t, want %t", pending, want.pending > 0))
 		}
 	}

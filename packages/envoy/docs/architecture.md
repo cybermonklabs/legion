@@ -2044,7 +2044,7 @@ An outcome of a role message, a role subject or a role mark as `roleframe.Read` 
 So is the refusal of a copy of another session's per-session subject (`another_session_form`), whatever the copy holds, since the relay judges it by its subject alone.
 Such an outcome's `delivery_count` is the relay's own count, which the copy's frame carries as `Envoy-Delivered`: it starts again at 1 after a restart that has the server put messages back, although the server's count goes on.
 A `received`, `done` or `nak` has the count of the copy that was answered, and so has a `refused` that an answer brought.
-A message that the relay withholds itself has the count of the delivery it withheld, and one whose notice is still unanswered at the relay's end has that of its latest copy.
+A message that the relay withholds itself has the count of the delivery it withheld, and one whose notice is still unanswered at the relay's end has that of the oldest delivery whose notice got no answer.
 A `nak` names the message of the copy it answers, from the relay's frame, also where the relay holds no identity for it, as for the replay of a message already completed; a `received` or `done` of such a copy counts nothing and writes nothing.
 What the outcome counter does not count writes no line: a relay's move, the presence backlog, the receipts after a hand-over and the open receipts.
 

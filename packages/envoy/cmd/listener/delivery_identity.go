@@ -123,12 +123,10 @@ type relayIdentity struct {
 	roleReceipt    *relayRoleReceipt
 	nakPending     bool
 	refused        bool
-	notices        []string
-	noticeEvicted  bool
+	notices        []*relayToken
 	entry, entries uint32
 	forgotten      []*relayToken
 	lastCopySent   bool
-	latest         countedDelivery
 }
 
 type seqRanges []seqRange
@@ -514,7 +512,6 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if frame.receipt != nil && identity.roleReceipt == nil {
 		identity.roleReceipt = frame.receipt
 	}
-	identity.latest = frame.whole.copied
 	switch {
 	case identity.nakPending:
 		identity.nakPending, frame.afterNak = false, true
@@ -841,8 +838,8 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 			m.dropAfterReceiptCheckLocked(record, identity)
 			continue
 		}
-		if !identity.phase.settled() && (len(identity.notices) > 0 || identity.noticeEvicted) {
-			m.refusedLocked(identity, identity.latest, refusalTooLarge)
+		if !identity.phase.settled() && len(identity.notices) > 0 {
+			m.refusedLocked(identity, identity.notices[0].copied, refusalTooLarge)
 		}
 		m.dropForgottenLocked(identity)
 	}

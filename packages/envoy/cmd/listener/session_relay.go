@@ -3037,15 +3037,18 @@ func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame) (string, b
 	frame.notice.again = frame.whole.again
 	var wasPending bool
 	if identity := frame.identity; m.heldLocked(frame.relay, identity) && !identity.phase.settled() {
-		token := frame.noticeToken()
-		if wasPending = slices.Contains(identity.notices, token); !wasPending {
-			identity.notices = append(identity.notices, token)
+		if wasPending = slices.Contains(identity.notices, frame.notice); !wasPending {
+			identity.notices = append(identity.notices, frame.notice)
 		}
-		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool {
-			_, live := m.noticeFrames[pending]
-			_, kept := m.forgotten[pending]
-			identity.noticeEvicted = identity.noticeEvicted || !live && !kept
-			return !live && !kept
+		var evicted *relayToken
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending *relayToken) bool {
+			_, live := m.noticeFrames[pending.name]
+			_, kept := m.forgotten[pending.name]
+			if live || kept {
+				return false
+			}
+			evicted = cmp.Or(evicted, pending)
+			return pending != evicted
 		})
 	}
 	return frame.noticeReply, fresh, wasPending
@@ -3060,7 +3063,7 @@ func (m *sessionRelays) noticeUnsent(frame *relayFrame, fresh, wasPending bool) 
 		return
 	}
 	if identity := frame.identity; m.heldLocked(frame.relay, identity) && !wasPending {
-		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token })
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending *relayToken) bool { return pending == frame.notice })
 	}
 	if !fresh {
 		return

@@ -171,7 +171,7 @@ func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecor
 
 func noticeAnsweredLocked(token *relayToken, identity *relayIdentity) {
 	if token.notice && identity != nil {
-		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token.name })
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending *relayToken) bool { return pending == token })
 	}
 }
 

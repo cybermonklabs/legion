@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -282,13 +284,74 @@ func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *test
 		} {
 			r.step(e)
 		}
-		if held := pending(); held > relayForgottenTokensKept+1 {
-			t.Fatalf("after %d restarts the message holds %d pending notices, want at most %d", i+1, held, relayForgottenTokensKept+1)
+		if held := pending(); held > relayForgottenTokensKept+2 {
+			t.Fatalf("after %d restarts the message holds %d pending notices, want at most %d", i+1, held, relayForgottenTokensKept+2)
 		}
 	}
 	r.step(orderEvent{kind: orderRelayEnd})
 	if got := r.counts(); got.refused != 1 || got.refusal != refusalTooLarge {
 		t.Fatalf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
+	}
+}
+
+// A refusal counted at the relay's end names the oldest delivery whose notice has no answer: the
+// first delivery's where a later one's notice got a nak or never went out, or where so many later
+// notices followed that the relay keeps the first one's token no more; the second's where the first
+// one's got a nak.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestARefusalAtTheRelaysEndNamesTheOldestUnansweredDelivery(t *testing.T) {
+	const evicting = relayForgottenTokensKept + 3
+	notice := func(copies int) (events []orderEvent) {
+		for i := range copies {
+			events = append(events, orderEvent{kind: orderFramed, copy: i, delivered: uint64(i + 1)},
+				orderEvent{kind: orderTooLarge, copy: i}, orderEvent{kind: orderPublished, copy: i})
+			if copies > 2 {
+				events = append(events, orderEvent{kind: orderRestartAtFloor, priorDelivered: true})
+			}
+		}
+		return events
+	}
+	nak := func(i int) orderEvent {
+		return orderEvent{kind: orderAnswered, answer: orderAnswer{token: orderToken{frame: i, notice: true}, reply: bus.RelayReplyNak}}
+	}
+	for _, row := range []struct {
+		name   string
+		copies int
+		events []orderEvent
+		want   float64
+	}{
+		{"neither notice is answered", 2, notice(2), 1},
+		{"the later notice gets a nak", 2, append(notice(2), nak(1)), 1},
+		{"the earlier notice gets a nak", 2, append(notice(2), nak(0)), 2},
+		{"the later notice's publish fails", 2, append(notice(1), orderEvent{kind: orderFramed, copy: 1, delivered: 2},
+			orderEvent{kind: orderTooLarge, copy: 1}, orderEvent{kind: orderPublishFailed, copy: 1}), 1},
+		{"the first notice's token is kept no more", evicting, append(notice(evicting), nak(evicting-1)), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refusal-at-the-end", time.Hour)
+			copies := make([]orderCopy, row.copies)
+			for i := range copies {
+				copies[i] = orderCopy{frame: i, notice: true}
+			}
+			r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: copies})
+			defer close(r.abandoned)
+			for _, e := range append(row.events, orderEvent{kind: orderRelayEnd}) {
+				r.step(e)
+			}
+			if got := r.counts(); got.refused != 1 || got.refusal != refusalTooLarge {
+				t.Errorf("the relay's end counted %d refusals (%q), want one too_large", got.refused, got.refusal)
+			}
+			var named []any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" && entry["outcome"] == "refused" {
+					named = append(named, entry["delivery_count"])
+				}
+			}
+			if !slices.Equal(named, []any{row.want}) {
+				t.Errorf("the refused lines name the deliveries %v, want %v alone", named, row.want)
+			}
+		})
 	}
 }
 
