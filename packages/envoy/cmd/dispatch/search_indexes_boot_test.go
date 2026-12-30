@@ -49,6 +49,7 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want the build logged before the process listens:\n%s",
 			searchIndexesBeforeServingLine, built, listening, process.Output.String())
 	}
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(logLine(searchIndexesBackgroundLine)); len(lines) != 0 {
 		t.Fatalf("a boot on a small table logged %q:\n%s\nwant the build before serving alone", searchIndexesBackgroundLine, rawLines(lines))
 	}
@@ -73,6 +74,7 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 		"DISPATCH_TEST_SEARCH_INDEX_RETRY":      (200 * time.Millisecond).String(),
 	}})
 	process.waitHealthy(t)
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(logLine(searchIndexesBackgroundLine)); len(lines) != 1 {
 		t.Fatalf("the boot logged %q %d times:\n%s\nwant once", searchIndexesBackgroundLine, len(lines), rawLines(lines))
 	}
@@ -143,6 +145,7 @@ func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *test
 		"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 	}})
 	process.waitHealthy(t)
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(logLine(searchIndexesWorkerBuildsLine)); len(lines) != 1 {
 		t.Fatalf("the boot logged %q %d times: %q; want once", searchIndexesWorkerBuildsLine, len(lines), rawLines(lines))
 	}

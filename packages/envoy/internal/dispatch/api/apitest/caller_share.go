@@ -109,7 +109,7 @@ func MeasureCharges(handler http.Handler, logged *LogBuffer, charged *ChargeLog,
 
 func (m *ChargeMeasurement) Send(t *testing.T, request *http.Request, key string) time.Duration {
 	t.Helper()
-	dbMS := ServeAndReadDBms(t, m.handler, m.logged, request, m.wantStatus)
+	dbMS := serveAndReadDBms(t, m.handler, m.logged, request, m.wantStatus)
 	all := m.charged.All()
 	made := all[m.seen:]
 	m.seen = len(all)
@@ -158,7 +158,7 @@ func CounterMilliseconds(t *testing.T, registry *metrics.Registry, kind string) 
 	return 0
 }
 
-func ServeAndReadDBms(t *testing.T, handler http.Handler, logged *LogBuffer, request *http.Request, wantStatus int) int64 {
+func serveAndReadDBms(t *testing.T, handler http.Handler, logged *LogBuffer, request *http.Request, wantStatus int) int64 {
 	t.Helper()
 	before := len(AccessLines(t, logged))
 	response := httptest.NewRecorder()

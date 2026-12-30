@@ -78,8 +78,11 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
-	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
-		panic("set this package's default -parallel: " + err.Error())
+	if !flag.Parsed() {
+		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
+			panic("set this package's default -parallel: " + err.Error())
+		}
+		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
@@ -195,6 +198,7 @@ type TestServerOptions struct {
 	LiveSocketAge          func() time.Duration
 	LiveSocketClock        clock.Clock
 	LiveSocketPingClock    clock.Clock
+	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
@@ -396,6 +400,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
+	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock

@@ -1099,7 +1099,7 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
 // embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
 // and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
-// with SQLSTATE 57014, the error of a statement_timeout (searchStatementEnded); the keyword read,
+// with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
 // which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
 // beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
 // only once that read has answered, and the record lists the same steps.

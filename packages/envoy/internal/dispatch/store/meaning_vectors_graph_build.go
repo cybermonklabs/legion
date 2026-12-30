@@ -38,9 +38,12 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // writes a row may be sent on such a connection.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
-func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
-	return ExecLockWait(ctx, conn, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false), pg_advisory_lock_shared($2)`,
-		MaintenanceIndexBuildApplication, MeaningGraphBuildsKey)
+func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,
+		MaintenanceIndexBuildApplication); err != nil {
+		return err
+	}
+	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)
 }
 
 // ErrMeaningVectorIndexBuildHeld is what a graph pass answers, having built nothing, where another

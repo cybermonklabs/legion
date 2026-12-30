@@ -399,7 +399,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	dispatchSecretName := s.hostname + "-dispatch"
+	dispatchSecretName := s.dispatchSecretName()
 	password := database.password.Result
 	if args.DatabasePassword != nil {
 		password = refuseDispatchSeedInSecret(args.DatabasePassword, dispatch, "databasePassword")
@@ -407,42 +407,42 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	databaseURL := password.ApplyT(func(password string) string {
 		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
 	}).(pulumi.StringOutput)
-	results := make(pulumi.StringArray, 0, len(database.signing))
-	for _, key := range database.signing {
-		results = append(results, key.Result)
+	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL}
+	if len(database.signing) > 0 {
+		results := make(pulumi.StringArray, 0, len(database.signing))
+		for _, key := range database.signing {
+			results = append(results, key.Result)
+		}
+		dispatchData["DISPATCH_SIGNING_KEY"] = results.ToStringArrayOutput().ApplyT(func(keys []string) string {
+			return strings.Join(keys, " ")
+		}).(pulumi.StringOutput)
 	}
-	signingKey := results.ToStringArrayOutput().ApplyT(func(keys []string) string {
-		return strings.Join(keys, " ")
-	}).(pulumi.StringOutput)
-	pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
-		Length: pulumi.Int(32),
-	}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection))
-	if err != nil {
-		return dispatchAccountUIDs{}, err
-	}
-	pushVAPIDKey := pushKey.Base64.ApplyT(func(value string) string {
-		return strings.Map(func(r rune) rune {
-			switch r {
-			case '+':
-				return '-'
-			case '/':
-				return '_'
-			case '=':
-				return -1
-			default:
-				return r
-			}
-		}, value)
-	}).(pulumi.StringOutput)
-	dispatchData := pulumi.StringMap{
-		"DATABASE_URL":            databaseURL,
-		"DISPATCH_SIGNING_KEY":    signingKey,
-		"DISPATCH_PUSH_VAPID_KEY": pushVAPIDKey,
+	if s.generatedPushKey {
+		pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
+			Length: pulumi.Int(32),
+		}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection && args.PushKeySecretName == ""))
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		dispatchData["DISPATCH_PUSH_VAPID_KEY"] = pushKey.Base64.ApplyT(func(value string) string {
+			return strings.Map(func(r rune) rune {
+				switch r {
+				case '+':
+					return '-'
+				case '/':
+					return '_'
+				case '=':
+					return -1
+				default:
+					return r
+				}
+			}, value)
+		}).(pulumi.StringOutput)
 	}
 	if s.sharedAgentToken {
 		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
 	}
-	if s.signInOn {
+	if s.signInOn && args.SignInClientSecret != nil {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
 	if s.eventStore {
@@ -453,11 +453,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return dispatchAccountUIDs{}, err
 	}
 	listenerName := s.hostname + "-listener"
-	listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
-		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
-	}, child...)
-	if err != nil {
-		return dispatchAccountUIDs{}, err
+	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret}
+	listenerSecrets := map[string]*corev1.Secret{}
+	if s.listenerSharedToken {
+		listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
+			Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
+		}, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		appSecrets[listenerName], listenerSecrets[listenerName] = listenerSecret, listenerSecret
 	}
 	listenerAccount, err := corev1.NewServiceAccount(ctx, listenerName, &corev1.ServiceAccountArgs{Metadata: metadata(listenerName)}, child...)
 	if err != nil {
@@ -685,7 +690,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if nats.seeded {
 			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
 		}
-		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret})
+		listenerAnnotations := dispatchPodAnnotations(s.disruption.listenerPDBMinAvailable, listenerSecrets)
 		if _, err := deployment(listenerName, s.listenerReplicas, dispatchDefaultMaxSurge, false, s.disruption.listenerPDBMinAvailable, listenerAnnotations, listenerPod, true, append([]pulumi.ResourceOption{frontDoor, listenerGrants}, after...)...); err != nil {
 			return err
 		}
@@ -703,10 +708,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.sharedAgentToken {
 		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
 	}
-	appEnv = append(appEnv,
-		secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
-		secretEnv("DISPATCH_PUSH_VAPID_KEY", dispatchSecretName, "DISPATCH_PUSH_VAPID_KEY"),
-	)
+	appEnv = append(appEnv, secretListEnv("DISPATCH_SIGNING_KEY", s.signingKeys)...)
+	appEnv = append(appEnv, secretEnv("DISPATCH_PUSH_VAPID_KEY", s.pushKey.name, s.pushKey.key))
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
@@ -732,7 +735,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
 	if s.signInOn {
-		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
+		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", s.signInClientSecret.name, s.signInClientSecret.key),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 		if len(s.signInWorkspaceDomains) > 0 {
 			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
@@ -813,7 +816,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
-	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
+	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile))
+	if s.listenerSharedToken {
+		appEnv = append(appEnv, secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
+	}
 	appMounts := corev1.VolumeMountArray{natsMount}
 	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
 	appMounts = append(appMounts, tokenMount)
@@ -986,7 +992,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		env := dispatchRoleEnv(withEventStore(appEnv, entry.hasAPI(), entry.runsWorker()), entry, s.connectionBudgets[entry.name])
 		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
 	}
-	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
 	if s.migrateStep {
