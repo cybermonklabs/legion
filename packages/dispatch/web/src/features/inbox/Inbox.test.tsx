@@ -4020,6 +4020,7 @@ test.each(THREADS_PRESSES)(
       await user.click(screen.getByRole("button", { name }));
       await waitFor(() => expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching"));
       for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      await act(() => Bun.sleep(150));
       expect(screen.getByRole("button", { name: lands })).toHaveFocus();
       await act(async () =>
         threads.reject(new ApiError(403, { code: "TEST_REFUSED", error: "Not yours" }))

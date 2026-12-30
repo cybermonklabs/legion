@@ -421,6 +421,7 @@ test("where a pick in Assignee and the threads both get no answer, one line stan
 
 interface ChoicePress {
   readonly control: (page: Page) => Locator;
+  readonly failed?: string;
   readonly lands: (page: Page) => Locator;
   readonly name: string;
   readonly opens: string;
@@ -486,6 +487,7 @@ async function pressForAnotherChoice(page: Page, press: ChoicePress): Promise<vo
 
 const ALL: ChoicePress = {
   control: sectionPart(/^All$/),
+  failed: INBOX_REFUSED_TEXT,
   lands: sectionPart(/^All$/),
   name: "All, over a remembered assignee",
   opens: "/?section=needs-you",
@@ -494,6 +496,7 @@ const ALL: ChoicePress = {
 
 const ALL_THREADS: ChoicePress = {
   ...ALL,
+  failed: REFUSED_TEXT,
   name: "All, over no remembered assignee",
 };
 
@@ -525,7 +528,7 @@ for (const press of [...CHOICE_PRESSES, ALL, ALL_THREADS]) {
         }
         const failed = page
           .getByRole("alert")
-          .filter({ hasText: press === ALL_THREADS ? REFUSED_TEXT : ASKS_FAILED_TEXT });
+          .filter({ hasText: press.failed ?? ASKS_FAILED_TEXT });
         if (status === undefined) await expect(inboxList(page).getByRole("status")).toHaveCount(0);
         else await expect(failed).toBeVisible();
         await nextFrames(page);
