@@ -290,7 +290,7 @@ func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, e
 	}
 	arguments := []any{asked, written, credential}
 	visible := liveEventVisibleSQL
-	if person, judged := directConversationEventVisibleSQL(caller, &arguments); judged {
+	if person, judged := directConversationEventVisibleSQL(caller, &arguments, nil); judged {
 		visible += ` and ` + person
 	}
 	rows, err := d.server.Deps.Store.Pool.Query(d.ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
