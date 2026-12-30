@@ -195,9 +195,10 @@ func (l *landing) remainingMembers(ctx context.Context) ([]Member, error) {
 }
 
 const (
-	landRetryWait    = 15 * time.Second
-	landRetryWaitMax = 16 * time.Minute
-	mergeCallNotSent = "the merge call did not reach GitHub"
+	landRetryWait       = 15 * time.Second
+	landRetryWaitMax    = 16 * time.Minute
+	mergeCallNotSent    = "the merge call did not reach GitHub"
+	mergeCallNotApplied = "GitHub did not act on the merge call"
 )
 
 func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
@@ -205,13 +206,16 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	wait := time.Duration(0)
 	for _, a := range merges {
 		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" ||
-			!a.directPending() && !a.StackCall && a.Request == "" && a.FailurePlan.Reason != mergeCallNotSent {
+			!a.directPending() && !a.StackCall && a.Request == "" && a.FailurePlan.Reason != mergeCallNotSent && a.FailurePlan.Reason != mergeCallNotApplied {
 			continue
 		}
 		wait = min(max(2*wait, landRetryWait), landRetryWaitMax)
-		ended := a.FailurePostedAt
-		if ended.IsZero() {
-			ended = a.IntendedAt
+		ended := a.IntendedAt
+		switch {
+		case a.FailurePlan.CallEndedAt != nil:
+			ended = *a.FailurePlan.CallEndedAt
+		case !a.FailurePostedAt.IsZero():
+			ended = a.FailurePostedAt
 		}
 		if ended.After(last) {
 			last = ended
@@ -767,7 +771,8 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	} else {
 		var refusal *MergeRefusal
 		var notSent *MergeNotSent
-		if errors.As(err, &refusal) || errors.As(err, &notSent) {
+		var notApplied *MergeNotApplied
+		if errors.As(err, &refusal) || errors.As(err, &notSent) || errors.As(err, &notApplied) {
 			return l.mergeFailed(ctx, unit, id, mainAt, err)
 		}
 	}
@@ -815,9 +820,14 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
+	if endErr := l.store.RecordMergeCallEnd(ctx, id); endErr != nil {
+		l.b.log().Warn("dispatch: merge bot: the end of a failed merge call was not recorded; its wait counts from the failure post",
+			"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", endErr)
+	}
 	var refusal *MergeRefusal
 	var notSent *MergeNotSent
-	if !errors.As(err, &refusal) && !errors.As(err, &notSent) {
+	var notApplied *MergeNotApplied
+	if !errors.As(err, &refusal) && !errors.As(err, &notSent) && !errors.As(err, &notApplied) {
 		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
 	}
 	merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -839,13 +849,19 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	case state == unitStopped:
 		return false, "", nil
 	}
-	if notSent != nil {
+	if notSent != nil || notApplied != nil {
 		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
 			return false, "", markErr
 		}
-		l.b.log().Info("dispatch: merge bot: a merge call did not reach GitHub; the unit is called again after its wait",
-			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", notSent.Reason)
-		return false, "", l.revokeAfter(ctx, id, mergeCallNotSent, nil)
+		reason, detail := mergeCallNotSent, ""
+		if notSent != nil {
+			detail = notSent.Reason
+		} else {
+			reason, detail = mergeCallNotApplied, notApplied.Reason
+		}
+		l.b.log().Info("dispatch: merge bot: "+reason+"; the unit is called again after its wait",
+			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", detail)
+		return false, "", l.revokeAfter(ctx, id, reason, nil)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr

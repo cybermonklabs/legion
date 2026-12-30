@@ -7,7 +7,8 @@ import (
 )
 
 // GroupResult is what one ended run of a staging showed. NoResult marks a run that gave no
-// result, which runs again at the same commit. Cause is read only for a failed run.
+// result, which runs again at the same commit; OutsideCancel marks such a run as stopped outside
+// the bot (PushOutsideCancel). Cause is read only for a failed run.
 // PriorUnknown counts the earlier ends of the same unit, at the same heads, whose cause no run
 // proved; a one-unit group with one such end has already run once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
@@ -28,7 +29,8 @@ type GroupResult struct {
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
 // alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
-// names the works of a new run at the same commit, and RunAgainNamed is GroupResult.RunAgainNamed.
+// names the works of a new run at the same commit, and RunAgainNamed and OutsideCancel are those
+// of GroupResult.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -54,7 +56,7 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		return GroupOutcome{Verdict: StagingNotReady, Left: withLayersAbove(s, r.NotReady, run)}
 	}
 	if r.NoResult {
-		return GroupOutcome{RunAgain: r.RunAgain, RunAgainNamed: r.RunAgainNamed}
+		return GroupOutcome{RunAgain: r.RunAgain, RunAgainNamed: r.RunAgainNamed, OutsideCancel: r.OutsideCancel}
 	}
 	if r.Passed {
 		return GroupOutcome{Verdict: StagingPassed}
@@ -104,11 +106,19 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush, o GroupOutcome) (bool, error) {
 	switch o.Verdict {
 	case "":
-		return b.cancelStaging(ctx, s, push, o.RunAgain, o.RunAgainNamed, PushRunsAgain)
+		reason := PushRunsAgain
+		if o.OutsideCancel {
+			reason = PushOutsideCancel
+		}
+		return b.cancelStaging(ctx, s, push, o.RunAgain, o.RunAgainNamed, reason)
 	case StagingUnknown:
 		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
+}
+
+func (b *Bot) cancelledOutside(ctx context.Context, s Staging, push StagingPush, works []string, named []int) (bool, error) {
+	return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, NoResult: true, OutsideCancel: true, RunAgain: works, RunAgainNamed: named}))
 }
 
 func (b *Bot) priorUnknown(ctx context.Context, s Staging) (int, error) {

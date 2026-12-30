@@ -427,7 +427,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
 		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
+			return b.cancelledOutside(ctx, s, push, []string{"start"}, []int{})
 		}
 		return false, nil
 	}
@@ -438,7 +438,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		return true, nil
 	}
 	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-		return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
+		return b.cancelledOutside(ctx, s, push, []string{"start"}, []int{})
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
@@ -456,7 +456,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		failedJobs = failures.Jobs
 	}
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
-		return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
+		return b.cancelledOutside(ctx, s, push, recovery.Works, nil)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
@@ -492,7 +492,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
-		return b.cancelStaging(ctx, s, push, []string{"workflow"}, []int{}, PushOutsideCancel)
+		return b.cancelledOutside(ctx, s, push, []string{"workflow"}, []int{})
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil

@@ -168,6 +168,16 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
 }
 
+// RecordMergeCallEnd stamps clock_timestamp() as the end of merge id's failed merge call
+// (MergeFailurePlan.CallEndedAt). Only the pass that made the call knows when it returned, so the
+// stamp takes no fence.
+func (s *Store) RecordMergeCallEnd(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges
+		set failure_plan=failure_plan||jsonb_build_object('call_ended_at',clock_timestamp())
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
 func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
 }
@@ -240,7 +250,7 @@ func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.Mer
 			if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
 				return fmt.Errorf("merge %d is already settled", id)
 			}
-			plan := mergebot.MergeFailurePlan{Reason: reason}
+			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt}
 			for _, layer := range written {
 				if !layer.ObservedMerged && layer.Commit == "" {
 					plan.Heads = append(plan.Heads, layer.Head)
