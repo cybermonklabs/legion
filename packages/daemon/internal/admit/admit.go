@@ -2331,6 +2331,7 @@ func (a *operation) settleRetainedTrees(ctx context.Context, tx pgx.Tx, respectH
 }
 
 func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error {
+	ctx = a.OpenFact(ctx)
 	if err := store.LockAdmission(ctx, tx); err != nil {
 		return err
 	}
@@ -2352,13 +2353,13 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 		}
 	}
 	if len(listings) == 0 {
-		return nil
+		return a.SettleFact(ctx, tx)
 	}
 	if err := op.observeRank(ctx, tx, inputs...); err != nil {
 		return err
 	}
 	afterCommitBeforeNextFact(ctx, func() { a.clearRetainedListings(listings) })
-	return nil
+	return a.SettleFact(ctx, tx)
 }
 
 type RetainedAdmissionWork struct {
