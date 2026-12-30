@@ -88,8 +88,7 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 		}
 	}
 	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
-		event := routed(t, issueEvent(project, "comment.created", comment(project+"-1", "an event for the role")), contracts.RoleTopicPrefix+"reviewer", "")
-		items = append(items, formsEnvelope(t, event))
+		items = append(items, formsEnvelope(t, dispatchComment(t, project, "an event for the role", contracts.RoleTopicPrefix+"reviewer", "")))
 	}
 	return append(items, personsMessage(t, previous, "", topics[0]), personsMessage(t, reader, "", topics[0]))
 }
