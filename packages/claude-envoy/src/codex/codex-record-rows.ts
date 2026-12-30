@@ -341,7 +341,10 @@ export function createCodexRecordRows(options: {
       const end = base?.endByteOffset ?? content.complete
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
-      if (next === undefined) return
+      if (next === undefined) {
+        if (content.firstUnread === 0) isCut = true
+        return
+      }
       const [latest = rollout] = successors
       const isRunning = latest.owner === options.thread
       const isRead = await sourceReads.read(`the Codex rollout ${next.rolloutId}`, async () => {
@@ -393,7 +396,7 @@ export function createCodexRecordRows(options: {
     const isOnlyThread = options.thread === binding.sessionId
     const lost = missing.find((row) => {
       const file = rolloutFile(row)
-      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
+      return isRolloutOf(file, options.thread) || (!isCut && (isOnlyThread || present.has(file)))
     })
     if (lost === undefined) return shown
     const path = present.get(rolloutFile(lost))

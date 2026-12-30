@@ -875,6 +875,31 @@ test("a message whose place in the session before cannot be read shows within th
   }
 })
 
+test("once the session before says that it has a message, a later failed read there starts the limit again", async () => {
+  const warnings: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    warn: (text) => warnings.push(text),
+  })
+  try {
+    await moved.saves()
+    moved.rollout?.append(...inputRows(moved.item.content))
+    await moved.leaves()
+    for (const waits of [1, 2]) {
+      const answers = moved.breaks()
+      const seen = moved.refusals()
+      const settled = moved.settle().catch((error: unknown) => error)
+      await until("a refused read", () => moved.refusals() > seen)
+      answers()
+      expect(await settledBeforeDeadline("the message", settled)).toBeInstanceOf(HeldElsewhereError)
+      expect(warnings).toHaveLength(waits)
+    }
+  } finally {
+    await moved.close()
+  }
+})
+
 test("a message that waits for a copy which this plugin still holds for the session before lets later ones pass", async () => {
   const moved = await movedSession()
   try {

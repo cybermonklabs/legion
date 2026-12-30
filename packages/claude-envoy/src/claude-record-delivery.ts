@@ -1262,7 +1262,10 @@ export function createClaudeRecordDelivery(
             if (!(error instanceof UnpreparedDeliveryError)) throw error
           }
           const isOfMovedCopy =
-            !isMoved && outcome?.kind === "passed-over" && outcome.heldElsewhere === true
+            !isMoved &&
+            identity.silent !== true &&
+            outcome?.kind === "passed-over" &&
+            outcome.heldElsewhere === true
           if (outcome === undefined || isOfMovedCopy) {
             if (entry !== undefined) people.add(entry)
             prepared = await prepare()

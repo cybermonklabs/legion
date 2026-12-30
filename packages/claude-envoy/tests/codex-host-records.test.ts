@@ -595,6 +595,44 @@ test("a fork waits for a rollout behind it that cannot be read, goes on without 
   })
 })
 
+test.each(["the source is deleted", "the first row of the source is damaged"] as const)(
+  "a fork whose record names a card behind it takes mail again after the limit where %s",
+  async (loss) => {
+    const { home, state, open } = homes()
+    const isDeleted = loss === "the source is deleted"
+    const root = writeRollout(home, { thread: OTHER, made: 1 })
+    root.append(userRow(cardOf("the build is green")))
+    const source = writeRollout(home, {
+      thread: THREAD,
+      made: 2,
+      base: root.here(),
+      forkedFrom: OTHER,
+    })
+    writeRollout(home, { thread: FORK, made: 3, base: source.here(), forkedFrom: THREAD })
+    const binding = { sessionId: FORK, journalId: FORK }
+    const opens = async (records: CodexHostRecords) =>
+      await takeOverCodexRecords({
+        binding,
+        records,
+        stateDirectory: state,
+        listenerTopics: async () => [],
+      })
+    const before = open(FORK)
+    expect(found(await opens(before)).completions).toHaveLength(1)
+    await before.close()
+
+    if (isDeleted) rmSync(source.path)
+    else writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+    const waits = open(FORK)
+    expect((await opens(waits)).kind).toBe(isDeleted ? "unavailable" : "found")
+    await waits.close()
+    const after = open(FORK, undefined, codexSourceReads(0))
+    expect((await opens(after)).kind).toBe("found")
+    const next = { ...mail(FORK, "a new one"), eventId: "evt-new" }
+    expect((await after.findRow(binding, next)).kind).toBe("absent")
+  },
+)
+
 test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
   const { home, state, open } = homes()
   const records = open(THREAD)
@@ -617,7 +655,10 @@ test("a stray file beside the inboxes keeps no hook's row from being read", asyn
   const records = open(THREAD)
   const words = "the build is green"
   const card = found(await records.prepareCard(mail(THREAD, words), cardOf(words)))
-  const context = inboxContext([{ content: card }])
+  const context = inboxContext([
+    { content: card },
+    { content: "Ship it.", dispatchMessageId: "019c0000-0000-7000-8000-000000000001" },
+  ])
   writeRollout(home, { thread: THREAD, made: 1 }).append(hookContextRow(context))
   const inboxes = dirname(codexInboxDirectory(state, THREAD))
   mkdirSync(inboxes)

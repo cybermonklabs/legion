@@ -311,7 +311,10 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         try {
           return await stepOf(identity, thread, leftAt, help)
         } catch (error) {
-          if (error instanceof HeldElsewhereError || error instanceof StartupDeferral) throw error
+          if (error instanceof HeldElsewhereError || error instanceof StartupDeferral) {
+            if (leftAt !== undefined) isAnswered(identity.sessionId, help)
+            throw error
+          }
           ends.throwIfAborted()
           return { kind: "wait", isWithCodex: false, unread: messageFor(error) }
         }

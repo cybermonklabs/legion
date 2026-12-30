@@ -1044,7 +1044,10 @@ exit "$(cat "$call/exit")"
       end,
       subscribed,
       takesNoMail,
-      recordOutage: () => codexRecordOutage(codexHostRecordsFile(state, session())),
+      recordOutage: (of: string = session()) =>
+        codexRecordOutage(codexHostRecordsFile(state, of)),
+      cannotRead: (left: string): boolean =>
+        stderr?.text().includes(`Codex session ${left} cannot be read`) === true,
       waitsForRecords,
       send,
       nextRun,
