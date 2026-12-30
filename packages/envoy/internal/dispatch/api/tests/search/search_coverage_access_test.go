@@ -86,7 +86,9 @@ func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.
 	f := testserver.AccessFixture{Handler: handler, Database: database, Deps: deps}
 	f.Project(t, "SHOWN")
 	f.Project(t, "HIDDEN")
-	requests := coverageOnRequests(t, f, served, storetest.Request(t, database))
+	requestStore := storetest.Request(t, database)
+	storetest.RequireRoleOf(t, requestStore, "before the coverage reads", store.RequestRole)
+	requests := coverageOnRequests(t, f, served, requestStore)
 	apitest.SeedExec(t, database, "close the report's sources to requests", closeTheCoverageSources)
 
 	for _, stage := range []string{"every project public", "HIDDEN private"} {
