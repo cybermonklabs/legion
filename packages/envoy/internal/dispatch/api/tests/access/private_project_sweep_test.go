@@ -184,6 +184,15 @@ var sweepLeftOut = []struct {
 			"PUT /api/v2/projects/{key}/access/persons/{email}",
 		},
 	},
+	{
+		sweeps: []string{publicSweep},
+		reason: "it serves the account of a privacy store alone, and refuses every other caller before the project check; " +
+			"TestACallerTheProjectAnswersDoNotServeGetsOneAnswerForEveryKey sends it other callers",
+		routes: []string{
+			"PUT /api/v1/projects/{key}/privacy-state/acks/{store}",
+			"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
+		},
+	},
 }
 
 // sweepVisits holds the sweep of t to every composed project write but those that sweepLeftOut
