@@ -58,17 +58,18 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		viewerStatement              = 1
 		snapshotViewerStatements     = 4
 		snapshotViewerRoundTrips     = 2
+		coldLoadStatements           = 2
 	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             17 + timeoutBookkeepingStatements + 3*viewerStatement,
 		"bearer-get-ask":             15 + timeoutBookkeepingStatements + 2*viewerStatement,
 		expertPressColdComments:      6 + 4*viewerStatement,
 		expertPressKeptComments:      9 + 2*viewerStatement + snapshotViewerStatements,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 3*viewerStatement,
+		"cookie-post-answer":         37 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 3*viewerStatement,
-		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements + 3*viewerStatement,
-		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements + 3*viewerStatement,
+		expertPressBlockAnswer:       51 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements + 4*viewerStatement + coldLoadStatements,
 		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
 		meInboxCookieList:            9 + 2*snapshotViewerStatements,
 		meInboxCookieListNoTrees:     9 + 2*snapshotViewerStatements,
@@ -80,11 +81,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             3,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9 + snapshotViewerRoundTrips,
-		"cookie-post-answer":         12,
+		"cookie-post-answer":         13,
 		"cookie-post-comment":        12,
 		expertPressSendName:          10,
-		expertPressBlockAnswer:       17,
-		expertPressBlockAnswerChange: 21,
+		expertPressBlockAnswer:       18,
+		expertPressBlockAnswerChange: 22 + coldLoadStatements,
 		expertPressAskReply:          13,
 		meInboxCookieList:            9 + 2*snapshotViewerRoundTrips,
 		meInboxCookieListNoTrees:     9 + 2*snapshotViewerRoundTrips,

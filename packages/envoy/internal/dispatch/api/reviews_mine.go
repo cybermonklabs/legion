@@ -55,7 +55,11 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		return response, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
+	where := filters.where(&args, historyColumns{
+		project: "ar.project_key", issue: "ar.issue_key",
+		actRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", tokenName: "review.actor->'act'->>'token_name'",
+		at: "coalesce(e.created_at, review.created_at)",
+	})
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),

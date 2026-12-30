@@ -227,7 +227,7 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
-// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// the insert trigger stores as its owner (projects_owner_from_default; createProject). It
 // reads the person's row for share, held until q's transaction ends, so a change of their kind
 // (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
 // that makes them an owner and refuses them, or commits first and is read here. The access
@@ -314,7 +314,13 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 // (api's writeAccessError), and the caller named the person.
 var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
-// SetVisibility makes project key public or private. It appends project.access_changed in tx.
+// SetVisibility makes project key public or private, a person's switch, and records it as one: a
+// row newer than each other one of the project, committed or cancelled, so the pass over the
+// private-projects bucket (privateprojects.Writer) can tell the switch from a database that went
+// back. A revision has to stand for one switch. So no row changes its state, and where the clock is
+// not ahead of the newest row, the next revision is a random step above it: a database that was
+// restored can have given the very next number to another switch before. It appends
+// project.access_changed in tx.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). A switch from public to private records the project as one each
 // session whose stored listener list names it reached, at the transaction's commit, through the
@@ -324,6 +330,21 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
+	access, event, err := writeVisibility(ctx, tx, ev, key, visibility, by)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	state := switchCancelled
+	if visibility == model.ProjectPrivate {
+		state = switchCommitted
+	}
+	if err := addSwitch(ctx, tx, key, state, by); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	return access, event, nil
+}
+
+func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -691,30 +712,68 @@ end
 `
 }
 
-// TieSession records, in a statement of its own, that session acts for the person login, the
-// canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
-// (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
-// already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
-// so it is ordered with a change that takes a project from that person
-// (accessrule.RecordReachedProjects).
-func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
-	var written int
-	if err := q.QueryRow(ctx, `
-		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-		), written as (
-			insert into session_owners (session_id, login)
-			select $1, $2 from locked
-			where not exists (
-				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
-			returning 1
-		)
-		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
+// TieSession records a broker-proved session's canonical login (model.CanonicalLogin). It
+// preserves every past owner for SessionContentClause and appends a tie only when login is not
+// the sole newest owner. The new tie is strictly later than the previous one, even if the
+// database clock did not advance. The person lock orders the tie with project access changes,
+// and the session lock orders proofs of the same session across processes. Both locks wait as
+// every lock of this package does (store.ExecLockWait). A separate statement reads the newest rows
+// after the locks are held, so it sees ties committed while it waited.
+// A committed change announces itself on events.SessionAccessChannel.
+func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := store.ExecLockWait(ctx, tx, `
+			with person_locked as (
+				select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2))
+			)
+			select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked
+		`, session, login, accessrule.SessionOwnerLock); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			with written as (
+				insert into session_owners (session_id, login, first_at)
+				select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+				from (`+newestSessionOwners("$1")+`) newest
+				having not coalesce(bool_and(login = $2), false)
+				returning 1
+			)
+			select `+events.AnnounceSessionAccess+` from written
+		`, session, login)
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
+}
+
+// newestSessionOwners selects the newest session_owners rows, login and first_at, of the session
+// the SQL expression session names: every row of its latest first_at, so two persons tied at one
+// time are both read.
+func newestSessionOwners(session string) string {
+	return `
+	select login, first_at from public.session_owners
+	where session_id = ` + session + ` order by first_at desc fetch first row with ties
+`
+}
+
+// SessionOfAnotherPersonSQL is SessionOfAnotherPerson as an SQL condition over two SQL
+// expressions, session and login, for a statement that judges many sessions at once (the event
+// log's reads of a direct conversation's events). A null session names no session and is false.
+func SessionOfAnotherPersonSQL(session, login string) string {
+	return `exists (select 1 from (` + newestSessionOwners(session) + `) newest where newest.login <> ` + login + `)`
+}
+
+// SessionOfAnotherPerson reports whether any newest tie names a person other than login.
+// An untied session answers false. If different people share the newest timestamp, each
+// is refused until a new proof records one owner. login is canonical (model.CanonicalLogin).
+func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
+	var another bool
+	if err := q.QueryRow(ctx, `select `+SessionOfAnotherPersonSQL("$1", "$2"), session, login).Scan(&another); err != nil {
+		return false, fmt.Errorf("read whose session %q is: %w", session, err)
+	}
+	return another, nil
 }
 
 // NamesPerson reports whether project key's access list names the person email, read in tx: a

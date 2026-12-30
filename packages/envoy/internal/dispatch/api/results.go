@@ -37,6 +37,8 @@ import (
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
+
 const (
 	checkWhenAfterMerge    = "after_merge"
 	checkWhenDefaultBranch = "default_branch"
@@ -77,6 +79,7 @@ type checkResultInput struct {
 	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
+	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
 	Observed        string       `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
 	NegativeControl string       `json:"negative_control"`
@@ -214,8 +217,9 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	ctx := withAdmittedReads(r.Context())
 	if request.input.CarriedFrom != nil {
-		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.prepareResultCarry(ctx, pool, request.check, &request.input); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -224,7 +228,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
+	role, err := readIssueActorRole(ctx, pool, request.issueKey, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -260,6 +264,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	input.Surface = lineending.ToLF(input.Surface)
 	input.Run = lineending.ToLF(input.Run)
 	input.NegativeControl = lineending.ToLF(input.NegativeControl)
+	branch, err := resultRunBranch(input.Run, input.RunBranch)
+	if err != nil {
+		return refused(err)
+	}
+	input.RunBranch = branch
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -278,26 +287,27 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
+	ctx := withAdmittedReads(r.Context())
 	var waitedForIndex bool
-	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
-		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	check, err := withResultIndexRetry(ctx, s, &waitedForIndex, func() (resolvedCheck, error) {
+		return s.resolveCheck(ctx, pool, issueKey, callerProject, input.Check)
 	})
 	if err != nil {
 		return refused(err)
 	}
-	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
+	if err := refuseUncoveredCheck(ctx, pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
 
 	var checkRepo *string
 	if input.CarriedFrom == nil && s.deps.resultsGitHub() != nil {
-		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
+		checkRepo = checkIssueRepository(ctx, pool, check.IssueKey).repo
 	}
 	request := resultRequest{
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
-	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
+	request.check.checkResolution, err = s.resolveResultRequestCommit(ctx, &request, check.checkResolution)
 	if err != nil {
 		return refused(err)
 	}
@@ -403,6 +413,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 				resolved = true
 				return request.check.checkResolution, nil
 			}
+			ctx = withAdmittedReads(ctx)
 			if request.check.pin != 0 {
 				resolution, err := s.refreshResultPin(ctx, request, false)
 				if err != nil {
@@ -451,7 +462,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 }
 
 func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, preview bool) (checkResolution, error) {
-	pool := s.deps.Store.Pool
+	ctx, pool := withAdmittedReads(ctx), s.deps.Store.Pool
 	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
 		var indexed indexedCheck
 		var latest int
@@ -567,6 +578,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
 		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
@@ -583,6 +595,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
+	result.CreatedAt = event.CreatedAt
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -783,6 +796,34 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	return body, reader, nil
 }
 
+// switchedRunBranch reads the explicit leading branch switch of a recorded command.
+// Free-form run prose and commit-only checkouts do not establish a branch.
+func switchedRunBranch(run string) string {
+	fields := switchedRunBranchPrefix.FindStringSubmatch(strings.TrimSpace(run))
+	if fields == nil || !validResultRunBranch(fields[1]) {
+		return ""
+	}
+	return fields[1]
+}
+
+func resultRunBranch(run, reported string) (string, error) {
+	recorded := switchedRunBranch(run)
+	if reported == "" {
+		return recorded, nil
+	}
+	if !validResultRunBranch(reported) {
+		return "", errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
+	}
+	if recorded != "" && reported != recorded {
+		return "", errorf(apicode.ResultInput, "run_branch disagrees with the branch switch in the recorded command")
+	}
+	return reported, nil
+}
+
+func validResultRunBranch(branch string) bool {
+	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
+}
+
 func keepStandingResults(check *displaymodel.CheckBlock) {
 	count := len(check.Results)
 	check.ResultCount = &count
@@ -849,6 +890,11 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	}
 	for _, result := range atBasis {
 		keep[result.ID] = struct{}{}
+	}
+	for _, result := range check.Results {
+		if _, held := keep[result.ID]; held && result.Supersession != nil {
+			keep[result.Supersession.Supersedes] = struct{}{}
+		}
 	}
 	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		_, held := keep[result.ID]
@@ -935,11 +981,13 @@ var verificationDocumentQueryAtCut = `
 	`
 
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	query := verificationDocumentQuery
+	var row pgx.Row
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		query = verificationDocumentQueryAtCut
+		row = q.QueryRow(ctx, verificationDocumentQueryAtCut, issueKey, slug)
+	} else {
+		row = q.QueryRow(ctx, verificationDocumentQuery, issueKey, slug)
 	}
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, query, issueKey, slug))
+	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -1313,7 +1361,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.deps.Attributor.HeadAttributedTo(ctx, s.deps.Store.Pool, checkIssueKey, sha)
+	known, err := s.deps.Attributor.HeadAttributedTo(withAdmittedReads(ctx), s.deps.Store.Pool, checkIssueKey, sha)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return

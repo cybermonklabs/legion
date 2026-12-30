@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePatchAsksId = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPatch, Pattern: "/asks/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -29,7 +29,7 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		Refusals: documentRefusals(

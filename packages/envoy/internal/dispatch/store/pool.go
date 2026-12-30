@@ -327,7 +327,7 @@ const roomsApplicationName = "dispatch-rooms"
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
 // other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// settlements, live writes and the other withRoomTx callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8
 
@@ -696,7 +696,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -719,8 +719,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
+//   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The three leased woken loops bring those loops' names to eighteen:
+// The three leased woken loops bring those loops' names to nineteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -728,8 +729,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
-//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
-//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
+//     that can hold its own lease for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -756,7 +757,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
-// connection here, and a process whose try finds it held ends its pass. Nor is the suggestion
+// connection here, and a process whose try finds it held ends its pass. Nor is the search index
+// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
@@ -796,12 +799,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more, and
-// the push sender's hold and renewal two more.
+// the four sequential boot repairs one more, the three CI intake holds and renewals six more,
+// the push sender's hold and renewal two more, and the search coverage report one more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 139 connections
+// A process running all roles at the default sizes opens at most 140 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -817,7 +820,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 47
+const LeasePoolSize = 48
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1977,7 +1980,7 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
+// with Acquire (a document room writer's, which holdRoom marks with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -2184,7 +2187,7 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 }
 
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
-	tx, err := beginOn(ctx, p.pgxFor(ctx), options, settings)
+	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -2197,8 +2200,8 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		tx = request
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || releaseConn != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2232,6 +2235,57 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 	}
 	return tx, nil
+}
+
+// ErrAcquireWait reports that the pool waited for capacity or made a connection.
+var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
+
+type acquireBoundKey struct{}
+
+// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
+// transaction with ctx. A pool wait releases the connection without beginning.
+func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+}
+
+func beginBounded(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, func(), error) {
+	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
+	if acquireCtx == nil {
+		tx, err := beginOn(ctx, pool, options, settings)
+		return tx, nil, err
+	}
+	return beginWithinAcquireBound(ctx, acquireCtx, pool, settings.begins(options))
+}
+
+func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := conn.Release
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The counter also includes other callers. Refresh when any wait overlaps
+	// this acquisition. Health pings and scheduling delays do not increment it.
+	if pool.Stat().EmptyAcquireCount() != waited {
+		return nil, nil, ErrAcquireWait
+	}
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = nil
+	return tx, conn.Release, nil
 }
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
@@ -2325,6 +2379,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	releaseConn  func()
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -2347,6 +2402,10 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.releaseConn != nil {
+		t.releaseConn()
+		t.releaseConn = nil
 	}
 }
 

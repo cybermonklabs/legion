@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePatchMessagesId = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 		Method:     http.MethodPatch, Pattern: "/messages/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -25,7 +25,7 @@ var routePatchMessagesId = declareRow(func(s *server) routeRow {
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
-		Scope: scopeProject, ProjectOf: projectPathMessage,
+		Scope: scopeProject, ProjectOf: projectPathMessage, HidesRow: missingMessageV2,
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessage,
 		Refusals: []apicode.Refusal{

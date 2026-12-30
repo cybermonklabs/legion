@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -127,7 +128,7 @@ func TestSearchStatusCommentSQLMatchesSharedProjection(t *testing.T) {
 				return viewer.All || project == "TEST"
 			})
 			var got string
-			err := database.Pool.QueryRow(t.Context(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+			err := database.Pool.QueryRow(t.Context(), `select `+refs.StatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
 				body, parentStatusRuleActor, access.VisibilityArgument(viewer)).Scan(&got)
 			if err != nil {
 				t.Fatal(err)
@@ -153,8 +154,8 @@ func TestSearchStatusCommentHasABoundedVerbosePlan(t *testing.T) {
 	}
 	var plan []byte
 	if err := tx.QueryRow(ctx, `explain (verbose, format json)
-		select `+searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", "$1"))+`
-		  from public.comments c where `+searchStatusCommentAuthorSQL("c.author"),
+		select `+searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", "$1"))+`
+		  from public.comments c where `+refs.StatusCommentAuthorSQL("c.author"),
 		access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&plan); err != nil {
 		t.Fatalf("explain the visible text of a generated comment: %v", err)
 	}
@@ -225,7 +226,7 @@ func TestStatusCommentSearchHasAnIndexForGeneratedCandidates(t *testing.T) {
 		var raw []byte
 		if err := tx.QueryRow(ctx, `explain (format json)
 			select c.id, c.body from public.comments c
-			where `+extra+searchStatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
+			where `+extra+refs.StatusCommentAuthorSQL("c.author")).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		found := false

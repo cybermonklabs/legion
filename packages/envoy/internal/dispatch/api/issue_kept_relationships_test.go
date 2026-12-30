@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func keptRelationshipRequest(t *testing.T, rig *privateProjectRig, authorized bool, method, path, key string, body any) *httptest.ResponseRecorder {
@@ -34,7 +36,20 @@ func keptRelationshipRequest(t *testing.T, rig *privateProjectRig, authorized bo
 	return rig.serve(request)
 }
 
-func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []string, unkeyedNoOp bool) {
+func requireNoEligibility(t *testing.T, issue []byte) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(issue, &members); err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{"eligible", "unmet_blockers"} {
+		if value, held := members[member]; held {
+			t.Errorf("a /api/v1 answer holds %s %s, want no such member: %s", member, value, issue)
+		}
+	}
+}
+
+func requireKeptRelationshipIssue(t *testing.T, version string, before, after []byte, want []string, unkeyedNoOp bool) {
 	t.Helper()
 	var original, projected map[string]json.RawMessage
 	if err := json.Unmarshal(before, &original); err != nil {
@@ -56,9 +71,25 @@ func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []str
 	if issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 {
 		t.Errorf("the kept reply lost its inherited priority: %s", after)
 	}
+	var first model.Issue
+	if err := json.Unmarshal(before, &first); err != nil {
+		t.Fatal(err)
+	}
+	if version == "v1" {
+		for _, body := range [][]byte{before, after} {
+			requireNoEligibility(t, body)
+		}
+	} else {
+		if first.Eligible == nil || *first.Eligible || len(first.UnmetBlockers) <= len(want) {
+			t.Fatalf("the first reply names no unmet blocker beside %v, so it has none to hide: %s", want, before)
+		}
+		if !sameBlockerKeys(issue.UnmetBlockers, want) {
+			t.Errorf("the kept reply names the unmet blockers %v, want those that its caller sees, %v", issue.UnmetBlockers, want)
+		}
+	}
 	for field, value := range original {
 		switch field {
-		case "parent", "priority_from", "blocked_by", "needs", "components", "needs_change":
+		case "parent", "priority_from", "blocked_by", "needs", "unmet_blockers", "components", "needs_change":
 			continue
 		case "write_recipients":
 			if unkeyedNoOp {
@@ -254,9 +285,9 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 								t.Errorf("the projection changed the cached status entry %s: got %s, want %s", field, entry[field], value)
 							}
 						}
-						requireKeptRelationshipIssue(t, oldEntry["issue"], entry["issue"], []string{visible}, false)
+						requireKeptRelationshipIssue(t, version, oldEntry["issue"], entry["issue"], []string{visible}, false)
 					}
-					requireKeptRelationshipIssue(t, original, projected, []string{visible}, unkeyedNoOp)
+					requireKeptRelationshipIssue(t, version, original, projected, []string{visible}, unkeyedNoOp)
 					if strings.HasPrefix(call.name, "patch") {
 						change := decodeBody[issuePatchAnswer](t, replayed).NeedsChange
 						if change == nil || len(change.Added) != 0 || len(change.Removed) != 0 {
@@ -356,17 +387,24 @@ func TestKeptStatusChangeRepliesOmitChildrenMadePrivate(t *testing.T) {
 
 func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 	t.Parallel()
-	for _, statusChange := range []bool{false, true} {
-		t.Run(fmt.Sprintf("status_change=%t", statusChange), func(t *testing.T) {
+	for _, form := range []struct {
+		version      string
+		statusChange bool
+	}{{"v1", false}, {"v1", true}, {"v2", false}, {"v2", true}} {
+		version, statusChange := form.version, form.statusChange
+		t.Run(fmt.Sprintf("%s status_change=%t", version, statusChange), func(t *testing.T) {
 			lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
 			rig := newPrivateProjectRig(t, testServerOptions{tracer: lost})
 			parent := rig.issue(t, privateTestProject, "Unverified priority parent", map[string]any{"priority": 1})
 			hidden := rig.issue(t, privateTestProject, "Unverified hidden dependency", nil)
 			visible := rig.issue(t, brokerTestProject, "Unverified visible dependency", nil)
 			issue := rig.issue(t, brokerTestProject, "Committed issue", map[string]any{"parent": parent, "needs": []string{hidden, visible}})
-			method, path, body := http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Committed renamed issue"}
+			method, path, body := http.MethodPatch, "/api/"+version+"/issues/"+issue, map[string]any{"title": "Committed renamed issue"}
 			if statusChange {
-				method, path, body = http.MethodPost, path+"/status-change", map[string]any{"status": "in_progress"}
+				body = map[string]any{"status": "in_progress", "include_children": true}
+				if version == "v1" {
+					method, path = http.MethodPost, path+"/status-change"
+				}
 			}
 			key := uuid.NewString()
 			initial := keptRelationshipRequest(t, rig, false, method, path, key, body)
@@ -397,9 +435,146 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 					t.Errorf("the kept reply disclosed unverified changed entries: %s", replayed.Body)
 				}
 			}
-			requireKeptRelationshipIssue(t, original, projected, []string{}, false)
+			requireKeptRelationshipIssue(t, version, original, projected, []string{}, false)
 			if after := rig.written(t, issue); after != before {
 				t.Errorf("the failed visibility lookup repeated a committed write: before %s, after %s", before, after)
+			}
+		})
+	}
+}
+
+func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			target, hidden := rig.issue.Key, rig.routeTour.issue(t).Key
+			inProject := func(beside, title string) string {
+				return decodeBody[model.Issue](t, wantStatus(t, "create "+title, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": legionProjectOf(beside), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
+			}
+			visible, hiddenOpen, visibleOpen := inProject(target, "A closed blocker"), inProject(hidden, "An open blocker beside the hidden one"), inProject(target, "An open blocker")
+			seedExec(t, rig.database, "close the blockers of the eligible issue", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
+			writeRule7Issue(t, rig, target, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{hidden, visible}})
+			sequence, key := readIssueSequence(t, rig.database, target), uuid.NewString()
+			admit := func(what string) (string, map[string]any) {
+				t.Helper()
+				request := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}},
+					tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress",
+						"blocked_by": []string{hidden, visible, hiddenOpen, visibleOpen}}}, key)
+				answer := wantStatus(t, what, rig.serve(request), http.StatusOK)
+				text := answer.Body.String()
+				return text, decodeBody[map[string]any](t, answer)
+			}
+			recover := func(what string) (string, map[string]any) {
+				t.Helper()
+				seedExec(t, rig.database, "lose the answer of the committed admission", `update request_keys set status = null, headers = null, response = null, leased_at = null
+					where idempotency_key = $1 and committed_at is not null`, key)
+				before := lastEventID(t, rig.database)
+				text, answer := admit(what)
+				if after := lastEventID(t, rig.database); after != before {
+					t.Errorf("%s stored the events %d to %d, want none", what, before+1, after)
+				}
+				return text, answer
+			}
+			names := func(answer map[string]any, field string) []string {
+				var keys []string
+				for _, name := range answer[field].([]any) {
+					keys = append(keys, name.(string))
+				}
+				return slices.Sorted(slices.Values(keys))
+			}
+			requireNames := func(what string, answer map[string]any, field string, want ...string) {
+				t.Helper()
+				if got := names(answer, field); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+					t.Errorf("%s names %v in %s, want %v", what, got, field, want)
+				}
+			}
+			original, granted := admit("grant the admission of an eligible issue")
+			requireNames("the grant", granted, "blocked_by", hidden, visible, hiddenOpen, visibleOpen)
+			if version == "v1" {
+				requireNoEligibility(t, []byte(original))
+			} else {
+				requireNames("the grant", granted, "unmet_blockers", hiddenOpen, visibleOpen)
+			}
+			if text, _ := recover("recover the grant with unchanged access"); text != original {
+				t.Errorf("the recovered grant is %s, want it byte for byte: %s", text, original)
+			}
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(hidden), "bob")
+			text, narrowed := recover("recover the grant once two blockers are hidden")
+			requireNames("the recovered grant", narrowed, "blocked_by", visible, visibleOpen)
+			requireNames("the recovered grant", narrowed, "needs", visible, visibleOpen)
+			if version == "v1" {
+				requireNoEligibility(t, []byte(text))
+			} else {
+				requireNames("the recovered grant", narrowed, "unmet_blockers", visibleOpen)
+			}
+			if strings.Contains(text, legionProjectOf(hidden)+"-") {
+				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", legionProjectOf(hidden), text)
+			}
+			requireVisibleRecipients(t, rig.database, narrowed, legionProjectOf(target))
+			for field, want := range granted {
+				if !slices.Contains([]string{"blocked_by", "needs", "unmet_blockers", "write_recipients"}, field) && !reflect.DeepEqual(narrowed[field], want) {
+					t.Errorf("the recovered grant gives %s as %v, want the decision's %v", field, narrowed[field], want)
+				}
+			}
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(target), "bob")
+			if listed, _ := recover("recover the grant of a private project as the daemon that lists it"); listed != text {
+				t.Errorf("the daemon that lists the private project recovers %s, want %s", listed, text)
+			}
+		})
+	}
+}
+
+func requireVisibleRecipients(t *testing.T, database *store.Store, answer map[string]any, project string) {
+	t.Helper()
+	recipients, _ := answer["write_recipients"].(map[string]any)
+	ids, _ := recipients["event_ids"].([]any)
+	if len(ids) == 0 {
+		t.Fatalf("the answer names no event of its write: %v", answer["write_recipients"])
+	}
+	events := make([]int64, len(ids))
+	for index, id := range ids {
+		events[index] = int64(id.(float64))
+	}
+	var projects []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(distinct coalesce(i.project_key, e.project_key, 'no project') order by coalesce(i.project_key, e.project_key, 'no project'))
+		from events e left join issues i on i.key = e.issue_key where e.id = any($1)`, events).Scan(&projects); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(projects, []string{project}) {
+		t.Errorf("the answer names the events %v of the projects %v, want %s alone", events, projects, project)
+	}
+}
+
+func TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			target, hidden, visible := rig.issue.Key, rig.routeTour.issue(t).Key, rig.routeTour.issue(t).Key
+			seedExec(t, rig.database, "close both blockers", `update issues set status = 'done', closed_at = now() where key = any($1)`, []string{hidden, visible})
+			writeRule7Issue(t, rig, target, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{hidden, visible}})
+			makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(hidden), "bob")
+			sequence, key := readIssueSequence(t, rig.database, target), uuid.NewString()
+			admit := func(what string) string {
+				t.Helper()
+				request := rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/" + version + "/issues/" + target}},
+					tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"}}, key)
+				answer := wantStatus(t, what, rig.serve(request), http.StatusOK)
+				text := answer.Body.String()
+				if read := decodeBody[map[string]any](t, answer); strings.Contains(text, hidden) || !reflect.DeepEqual(read["blocked_by"], []any{visible}) {
+					t.Errorf("%s names the blockers %v, want %s alone: %s", what, read["blocked_by"], visible, text)
+				}
+				return text
+			}
+			granted := admit("grant the admission beside a hidden blocker")
+			seedExec(t, rig.database, "lose the answer of the committed admission", `update request_keys set status = null, headers = null, response = null, leased_at = null
+				where idempotency_key = $1 and committed_at is not null`, key)
+			if recovered := admit("recover the grant"); recovered != granted {
+				t.Errorf("the recovered grant is %s, want it byte for byte: %s", recovered, granted)
 			}
 		})
 	}

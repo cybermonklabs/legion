@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,14 +69,65 @@ const marker = "AUDIT_HARNESS_BODY_MARKER"
 
 const outageStream = "AUDIT_HARNESS_DURING_A_STOP"
 
+const (
+	lackedStream   = "AUDIT_HARNESS_MISSING"
+	absentConsumer = "AUDIT_HARNESS_NO_CONSUMER"
+	messageGet     = "$JS.API.STREAM.MSG.GET."
+)
+
 type identity struct {
 	user   string
 	as     nats.Option
 	stream string
+	lacks  []lack
 }
 
-func writer(user, label string, as nats.Option) identity {
-	return identity{user: user, as: as, stream: "AUDIT_HARNESS_" + label}
+type lack struct {
+	request, stream string
+	body            []byte
+}
+
+func infoOf(streams ...string) (lacks []lack) {
+	for _, stream := range streams {
+		lacks = append(lacks, lack{request: "$JS.API.STREAM.INFO." + stream, stream: stream})
+	}
+	return lacks
+}
+
+func consumerInfo(stream string) lack {
+	return lack{request: "$JS.API.CONSUMER.INFO." + stream + "." + absentConsumer, stream: stream}
+}
+
+func consumerCreate(stream string) lack {
+	return lack{
+		request: "$JS.API.CONSUMER.CREATE." + stream + "." + absentConsumer, stream: stream,
+		body: encoded(map[string]any{"stream_name": stream, "config": map[string]any{"name": absentConsumer, "description": marker, "ack_policy": "explicit"}}),
+	}
+}
+
+func (r *run) lacksOf(user string) []lack {
+	switch user {
+	case r.service(config.NATSDispatch).Name():
+		return append(infoOf(lackedStream, lackedStream), consumerCreate(lackedStream), lack{request: messageGet + lackedStream, stream: lackedStream, body: encoded(map[string]any{"seq": 1})}, consumerInfo(lackedStream))
+	case r.service(config.NATSListener).Name():
+		return infoOf(lackedStream, "missing-store-drill", "missing-store-drill-x", "x-missing-store-drill", "MISSING-STORE-DRILL")
+	case r.service(config.NATSWebhookListener).Name(), audithub.StaticPublic("gke"), audithub.StaticPublic("dispatch"):
+		return infoOf(lackedStream)
+	}
+	return nil
+}
+
+func (r *run) writer(user, label string, as nats.Option) identity {
+	return identity{user: user, as: as, stream: "AUDIT_HARNESS_" + label, lacks: r.lacksOf(user)}
+}
+
+func (i identity) grant(others ...string) natsgrant.Permissions {
+	grant := scratchGrant(append(others, i.stream)...)
+	grant.Publish = append(grant.Publish, consumerInfo(i.stream).request)
+	for _, each := range i.lacks {
+		grant.Publish = append(grant.Publish, each.request)
+	}
+	return grant
 }
 
 func scratchGrant(streams ...string) natsgrant.Permissions {
@@ -111,10 +163,10 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 	settings := audithub.Settings{Services: r.services, Granted: map[string]natsgrant.Permissions{}, Static: []testnats.StaticUser{audithub.Flow(), audithub.ObserverUser()}}
 	for i, kind := range []config.NATSServiceKind{config.NATSWebhookListener, config.NATSDispatch, config.NATSListener} {
 		service := r.service(kind)
-		of := writer(service.Name(), string(kind), func(o *nats.Options) error { return r.hub.AsService(service)(o) })
-		settings.Granted[of.user] = scratchGrant(of.stream, outageStream)
-		static := writer(audithub.StaticPublic(staticUsers[i]), "static-"+staticUsers[i], audithub.AsStatic(staticUsers[i]))
-		grant := scratchGrant(static.stream)
+		of := r.writer(service.Name(), string(kind), func(o *nats.Options) error { return r.hub.AsService(service)(o) })
+		settings.Granted[of.user] = of.grant(outageStream)
+		static := r.writer(audithub.StaticPublic(staticUsers[i]), "static-"+staticUsers[i], audithub.AsStatic(staticUsers[i]))
+		grant := static.grant()
 		settings.Static = append(settings.Static, testnats.StaticUser{NKey: static.user, Publish: grant.Publish, Subscribe: grant.Subscribe})
 		writers = append(writers, of, static)
 	}
@@ -171,7 +223,12 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 			return err
 		}
 	}
-	if err := r.awaitWrites(ctx, readers); err != nil {
+	for i, writer := range writers {
+		if err := r.lacking(ctx, writer, i%audithub.Servers); err != nil {
+			return err
+		}
+	}
+	if err := r.awaitLines(ctx, r.expected(), readers); err != nil {
 		return err
 	}
 	if err := r.oneServerDown(ctx, readers); err != nil {
@@ -300,71 +357,101 @@ func (r *run) await(ctx context.Context, readers []*instance) error {
 	})
 }
 
-type write struct{ user, verb, stream string }
+type request struct{ user, subject string }
 
-func writeOf(event natsserver.JSAPIAudit) (of write, refusal *natsserver.ApiError, err error) {
+func (r request) String() string { return r.subject + " by " + r.user }
+
+func streamRequest(verb, stream string) string {
+	return "$JS.API.STREAM." + strings.ToUpper(verb) + "." + stream
+}
+
+func requestOf(event natsserver.JSAPIAudit) (of request, refusal *natsserver.ApiError, err error) {
 	var answer struct {
 		natsserver.ApiResponse
 		DeliverSubject string `json:"deliver_subject"`
 	}
 	if err := json.Unmarshal([]byte(event.Response), &answer); err != nil {
-		return write{}, nil, fmt.Errorf("read the hub's answer %s: %w", event.ID, err)
-	}
-	request, named := strings.CutPrefix(event.Subject, "$JS.API.STREAM.")
-	verb, stream, _ := strings.Cut(request, ".")
-	if !named && event.Subject == "" && answer.Type == natsserver.JSApiStreamRestoreResponseType {
-		chunks, _ := strings.CutPrefix(answer.DeliverSubject, "$JS.SNAPSHOT.RESTORE.")
-		stream, _, _ = strings.Cut(chunks, ".")
-		verb = "restore"
+		return request{}, nil, fmt.Errorf("read the hub's answer %s: %w", event.ID, err)
 	}
 	if event.Client == nil {
-		return write{}, answer.Error, nil
+		return request{}, answer.Error, nil
 	}
-	return write{event.Client.User, strings.ToLower(verb), stream}, answer.Error, nil
+	of = request{event.Client.User, event.Subject}
+	if of.subject == "" && answer.Type == natsserver.JSApiStreamRestoreResponseType {
+		chunks, _ := strings.CutPrefix(answer.DeliverSubject, "$JS.SNAPSHOT.RESTORE.")
+		stream, _, _ := strings.Cut(chunks, ".")
+		of.subject = streamRequest("restore", stream)
+	}
+	return of, answer.Error, nil
 }
 
-func (r *run) awaitWrites(ctx context.Context, readers []*instance) error {
-	asked := map[write]int{}
+type lines struct {
+	atLeast int
+	of      func(refusal *natsserver.ApiError) bool
+}
+
+func ofAnyAnswer(*natsserver.ApiError) bool { return true }
+
+func ofASuccess(refusal *natsserver.ApiError) bool { return refusal == nil }
+
+func ofNoStream(refusal *natsserver.ApiError) bool {
+	return refusal != nil && refusal.ErrCode == uint16(nats.JSErrCodeStreamNotFound)
+}
+
+func (r *run) expected() map[request]lines {
+	expected := map[request]lines{}
+	expect := func(of request, more int, answers func(*natsserver.ApiError) bool) {
+		expected[of] = lines{expected[of].atLeast + more, answers}
+	}
 	for _, s := range r.steps.steps {
-		if s.Step != "request" || s.Verb == "snapshot" {
-			continue
-		}
-		of := write{s.Identity, s.Verb, s.Stream}
-		switch {
+		switch asked := (request{s.Identity, streamRequest(s.Verb, s.Stream)}); {
+		case s.Step == "missing":
+			if strings.HasPrefix(s.Request, messageGet) {
+				continue
+			}
+			atLeast := 0
+			if s.ErrorCode == int(nats.JSErrCodeStreamNotFound) {
+				atLeast = 1
+			}
+			expect(request{s.Identity, s.Request}, atLeast, ofNoStream)
+		case s.Step != "request" || s.Verb == "snapshot":
 		case s.Verb == "restore" && s.Answer == "success":
-			asked[of] += 2
+			expect(asked, 2, ofAnyAnswer)
 		case s.Verb != "restore" && s.Answer != "none":
-			asked[of]++
+			expect(asked, 1, ofAnyAnswer)
 		}
 	}
+	return expected
+}
+
+func (r *run) awaitLines(ctx context.Context, expected map[request]lines, readers []*instance) error {
 	return r.within(ctx, 1, func(ctx context.Context) error {
 		for {
-			missing, err := r.missing(asked, readers, false)
+			missing, err := r.missing(expected, r.observer.Events(), readers)
 			if err != nil || len(missing) == 0 {
 				return err
 			}
 			if err := sleep(ctx, 20*time.Millisecond); err != nil {
-				return fmt.Errorf("within %s, not every write before the first stop was read: %s: %w", r.limit, strings.Join(missing, "; "), err)
+				return fmt.Errorf("within %s, not every line was written: %s: %w", r.limit, strings.Join(missing, "; "), err)
 			}
 		}
 	})
 }
 
-func (r *run) missing(asked map[write]int, readers []*instance, successOnly bool) (missing []string, err error) {
-	answers := map[write][]string{}
-	for _, event := range r.observer.Events() {
-		of, refusal, err := writeOf(event)
+func (r *run) missing(expected map[request]lines, events []natsserver.JSAPIAudit, readers []*instance) (missing []string, err error) {
+	answers := map[request][]string{}
+	for _, event := range events {
+		of, refusal, err := requestOf(event)
 		if err != nil {
 			return nil, err
 		}
-		if successOnly && refusal != nil {
-			continue
+		if lines, asked := expected[of]; asked && lines.of(refusal) {
+			answers[of] = append(answers[of], event.ID)
 		}
-		answers[of] = append(answers[of], event.ID)
 	}
-	for of, count := range asked {
-		if len(answers[of]) < count {
-			missing = append(missing, fmt.Sprintf("the observer has %d of %d answers to the %s of %s by %s", len(answers[of]), count, of.verb, of.stream, of.user))
+	for of, lines := range expected {
+		if len(answers[of]) < lines.atLeast {
+			missing = append(missing, fmt.Sprintf("the observer has %d of %d answers to %s", len(answers[of]), lines.atLeast, of))
 		}
 	}
 	for _, reader := range readers {
@@ -372,10 +459,10 @@ func (r *run) missing(asked map[write]int, readers []*instance, successOnly bool
 		if err != nil {
 			return nil, err
 		}
-		for of := range asked {
-			for _, id := range answers[of] {
+		for of, ids := range answers {
+			for _, id := range ids {
 				if !strings.Contains(string(read), id) {
-					missing = append(missing, fmt.Sprintf("the reader %s has no line of the answer %s to the %s of %s by %s", reader.name, id, of.verb, of.stream, of.user))
+					missing = append(missing, fmt.Sprintf("the reader %s has no line of the answer %s to %s", reader.name, id, of))
 				}
 			}
 		}
@@ -436,29 +523,61 @@ func (r *run) connect(of identity, server int, options ...nats.Option) (*nats.Co
 const answerWithin = 5 * time.Second
 
 func (r *run) ask(ctx context.Context, conn *nats.Conn, of identity, verb, stream string, body []byte) error {
+	return r.send(ctx, conn, step{Step: "request", Identity: of.user, Verb: verb, Stream: stream}, streamRequest(verb, stream), body)
+}
+
+func (r *run) askLacked(ctx context.Context, conn *nats.Conn, of identity, what lack) error {
+	return r.send(ctx, conn, step{Step: "missing", Identity: of.user, Request: what.request, Stream: what.stream}, what.request, what.body)
+}
+
+func (r *run) lacking(ctx context.Context, of identity, server int) error {
+	if len(of.lacks) == 0 {
+		return nil
+	}
+	conn, err := r.connect(of, server)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	for _, each := range of.lacks {
+		if err := r.askLacked(ctx, conn, of, each); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) send(ctx context.Context, conn *nats.Conn, of step, subject string, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, r.limit)
 	defer cancel()
+	record := func(s step) {
+		if s.Step == "missing" {
+			s.Error = ""
+		}
+		r.steps.write(s)
+	}
 	for {
-		began := step{At: time.Now(), Step: "request", Identity: of.user, Verb: verb, Stream: stream, ClientServer: conn.ConnectedServerName()}
+		began := of
+		began.At, began.ClientServer = time.Now(), conn.ConnectedServerName()
 		once, done := context.WithTimeout(ctx, answerWithin)
-		msg, err := conn.RequestWithContext(once, "$JS.API.STREAM."+strings.ToUpper(verb)+"."+stream, body)
+		msg, err := conn.RequestWithContext(once, subject, body)
 		done()
 		if err == nil {
 			var answer struct {
 				Error *nats.APIError `json:"error"`
 			}
 			if err := json.Unmarshal(msg.Data, &answer); err != nil {
-				return fmt.Errorf("read the answer to the %s of %s: %w", verb, stream, err)
+				return fmt.Errorf("read the answer to %s: %w", subject, err)
 			}
 			began.Answer = "success"
 			if answer.Error != nil {
 				began.Answer, began.ErrorCode, began.Error = "error", int(answer.Error.ErrorCode), answer.Error.Description
 			}
-			r.steps.write(began)
+			record(began)
 			return nil
 		}
 		began.Answer, began.Error = "none", err.Error()
-		r.steps.write(began)
+		record(began)
 		if err := sleep(ctx, 100*time.Millisecond); err != nil {
 			return r.gaveUp(began, err)
 		}
@@ -466,11 +585,15 @@ func (r *run) ask(ctx context.Context, conn *nats.Conn, of identity, verb, strea
 }
 
 func (r *run) gaveUp(last step, err error) error {
-	return fmt.Errorf("the %s of %s as %s did not succeed within %s, and its last try ended with: %s: %w", last.Verb, last.Stream, last.Identity, r.limit, last.Error, err)
+	return fmt.Errorf("the %s of %s as %s did not succeed within %s, and its last try ended with: %s: %w", cmp.Or(last.Verb, last.Request), last.Stream, last.Identity, r.limit, last.Error, err)
 }
 
 func configuration(stream string, replicas, messages int) []byte {
-	body, err := json.Marshal(map[string]any{"name": stream, "description": marker, "storage": "file", "num_replicas": replicas, "max_msgs": messages})
+	return encoded(map[string]any{"name": stream, "description": marker, "storage": "file", "num_replicas": replicas, "max_msgs": messages})
+}
+
+func encoded(of map[string]any) []byte {
+	body, err := json.Marshal(of)
 	if err != nil {
 		panic(err)
 	}
@@ -488,6 +611,12 @@ func (r *run) writes(ctx context.Context, of identity, server int) error {
 	}
 	if err := r.ask(ctx, conn, of, "update", of.stream, configuration(of.stream, audithub.Servers, 20)); err != nil {
 		return err
+	}
+	dispatch := of.user == r.service(config.NATSDispatch).Name()
+	if dispatch {
+		if err := r.askLacked(ctx, conn, of, consumerInfo(of.stream)); err != nil {
+			return err
+		}
 	}
 	var snapshot testnats.StreamSnapshot
 	if err := r.transfer(ctx, conn, of, "snapshot", func(ctx context.Context) (err error) {
@@ -525,6 +654,11 @@ func (r *run) writes(ctx context.Context, of identity, server int) error {
 		return r.hub.AwaitRestored(ctx, r.observer, of.stream, restored)
 	}); err != nil {
 		return err
+	}
+	if dispatch {
+		if err := remove(ctx); err != nil {
+			return err
+		}
 	}
 	return r.ask(ctx, conn, of, "delete", of.stream, nil)
 }
@@ -607,22 +741,11 @@ func (r *run) oneServerDown(ctx context.Context, readers []*instance) error {
 	if err := r.ask(ctx, conn, of, "create", outageStream, configuration(outageStream, 1, 10)); err != nil {
 		return err
 	}
-	created := r.steps.steps[len(r.steps.steps)-1]
-	if created.Answer != "success" {
-		return fmt.Errorf("the create of %s as %s was refused with %d: %s", outageStream, of.user, created.ErrorCode, created.Error)
+	if last := r.steps.steps[len(r.steps.steps)-1]; last.Answer != "success" {
+		return fmt.Errorf("the create of %s as %s was refused with %d: %s", outageStream, of.user, last.ErrorCode, last.Error)
 	}
-	if err := r.within(ctx, 1, func(ctx context.Context) error {
-		asked := map[write]int{{of.user, "create", outageStream}: 1}
-		for {
-			missing, err := r.missing(asked, readers[1:], true)
-			if err != nil || len(missing) == 0 {
-				return err
-			}
-			if err := sleep(ctx, 20*time.Millisecond); err != nil {
-				return fmt.Errorf("within %s, the surviving readers did not read the successful create of %s: %s: %w", r.limit, outageStream, strings.Join(missing, "; "), err)
-			}
-		}
-	}); err != nil {
+	created := map[request]lines{{of.user, streamRequest("create", outageStream)}: {1, ofASuccess}}
+	if err := r.awaitLines(ctx, created, readers[1:]); err != nil {
 		return err
 	}
 	r.steps.write(step{Step: "start", Server: names[server]})

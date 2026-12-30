@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -202,17 +201,9 @@ type statusChangeRead struct {
 }
 
 func readStatusChange(ctx context.Context, q queryer, key string, change statusChange) (statusChangeRead, error) {
+	ctx = withAdmittedReads(ctx)
 	read := statusChangeRead{named: ruleIssue{key: key}}
-	err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if listed := admittedIssueWriteProject(ctx); listed != "" {
-			err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-				return q.QueryRow(ctx, `select status, parent_key from issues where key = $1 and project_key = $2`, key, listed).
-					Scan(&read.named.status, &read.named.parent)
-			})
-		}
-	}
-	if err != nil {
+	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
 		return statusChangeRead{}, err
 	}
 	if change.includeChildren || change.unlinkChildren {

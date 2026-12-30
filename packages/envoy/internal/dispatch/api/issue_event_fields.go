@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -82,7 +81,18 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return newIssueEventPayload(ctx, tx, after, edges, changed)
+	payload, err := newIssueEventPayload(ctx, tx, after, edges, changed)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	wasLabeled, isLabeled := carriesLegion(before.Labels), carriesLegion(after.Labels)
+	switch {
+	case wasLabeled && !isLabeled:
+		payload.LegionLabelChange = "removed"
+	case !wasLabeled && isLabeled:
+		payload.LegionLabelChange = "added"
+	}
+	return payload, nil
 }
 
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
@@ -120,6 +130,14 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, le
 		}
 		visible = len(seen) != 0
 	}
+	appended, err := s.queueOwnerEvent(ledger, event)
+	if err != nil || !visible {
+		return nil, err
+	}
+	return appended, nil
+}
+
+func (s *server) queueOwnerEvent(ledger *docs.Ledger, event model.Event) (*model.Event, error) {
 	appended := new(model.Event)
 	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
@@ -128,10 +146,17 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, le
 		})
 		return err
 	})
-	if err != nil || !visible {
-		return nil, err
-	}
-	return appended, nil
+	return appended, err
+}
+
+func readEligibilityNotices(ctx context.Context, q store.Queryer, blockers []string) ([]model.Event, error) {
+	var notices []model.Event
+	err := store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) error {
+		var err error
+		notices, err = events.IssueEligibilityNotices(ctx, q, blockers, issueEligibilityActor)
+		return err
+	})
+	return notices, err
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
@@ -178,17 +203,27 @@ func admittedIssueWriteProject(ctx context.Context) string {
 }
 
 func admittedIssueStatus(ctx context.Context, q queryer, key string) (string, bool, error) {
-	status, open, err := issueStatus(ctx, key, pooledOwnerRead(q))
-	if !errors.Is(err, pgx.ErrNoRows) || hidesIssue(ctx, key) {
-		return status, open, err
+	return issueStatus(withAdmittedReads(ctx), key, pooledOwnerRead(q))
+}
+
+func (s *server) queueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {
+	keys := make([]string, len(notices))
+	for i, notice := range notices {
+		keys[i] = *notice.IssueKey
 	}
-	listed := admittedIssueWriteProject(ctx)
-	if listed == "" {
-		return status, open, err
+	seen, err := seenIssues(ctx, q, keys)
+	if err != nil {
+		return nil, err
 	}
-	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select status, closed_at is null from issues where key = $1 and project_key = $2`, key, listed).
-			Scan(&status, &open)
-	})
-	return status, open, err
+	var visible []*model.Event
+	for i, notice := range notices {
+		event, err := s.queueOwnerEvent(ledger, notice)
+		if err != nil {
+			return nil, err
+		}
+		if seen[keys[i]] {
+			visible = append(visible, event)
+		}
+	}
+	return visible, nil
 }

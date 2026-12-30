@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -37,15 +37,20 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		return false, zero, fmt.Errorf("read whether the issue exists: %w", err)
+	var storedSession issueRoleHolderSet
+	read := func(q store.Queryer) error {
+		var found bool
+		if storedSession, found, err = readIssueRoleHolderSet(ctx, q, key); err == nil && !found {
+			err = errorf(apicode.IssueNotFound, "no issue %s", key)
+		}
+		return err
 	}
-	if !held {
-		return false, zero, errorf(apicode.IssueNotFound, "no issue %s", key)
+	if listed := admittedIssueWriteProject(ctx); listed != "" && legionProjectOf(key) == listed {
+		err = store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, read)
+	} else {
+		err = read(tx)
 	}
-	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
-	if err != nil || !found {
+	if err != nil {
 		return false, zero, err
 	}
 	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {

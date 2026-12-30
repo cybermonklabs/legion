@@ -47,7 +47,7 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil)
 
 	key := cistore.Key(owner, "widgets", "7", sha)
-	if err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,
+	if _, err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,
 		CheckName: "build", CheckRunID: 4101, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-17T05:04:00Z"}); err != nil {
 		t.Fatalf("record pull request 7's check run: %v", err)
 	}

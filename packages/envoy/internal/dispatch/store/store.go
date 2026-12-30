@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,12 +34,17 @@ type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	searchIndexStepTimeout         time.Duration
+	searchIndexStepLockTimeout     time.Duration
+	searchIndexStepIdleTimeout     time.Duration
+	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	recipientsCatchUp              recipientsCatchUp
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	beforeStep                     func(ctx context.Context, migration pgmigrate.Migration) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
+	searchIndexHooks               searchIndexHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
@@ -46,8 +52,7 @@ type Store struct {
 }
 
 // RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
-// It holds no copy of how keyword search ranks: s changes that while it serves, once a build of the
-// search indexes ends (EndSearchMove).
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
 func (s *Store) RequestStore(pool *Pool) *Store {
 	return &Store{
 		Pool:                    pool,
@@ -192,6 +197,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
+	stampSearchWrites(config.ConnConfig)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -224,6 +231,7 @@ var sessionSettings = map[string]string{
 	"intervalstyle":                 "postgres",
 	"bytea_output":                  "hex",
 	"extra_float_digits":            "3",
+	idleTransactionSetting:          strconv.FormatInt(IdleTransactionTimeout.Milliseconds(), 10),
 }
 
 func applySessionSettings(config *pgx.ConnConfig) {
@@ -630,7 +638,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)

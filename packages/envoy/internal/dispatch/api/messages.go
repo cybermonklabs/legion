@@ -83,7 +83,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -847,33 +847,54 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	return s.readableThreadAs(w, r, r.PathValue("id"), requestSession(r))
+}
+
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if credentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	ctx := r.Context()
 	var rootID string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
+	if err := s.deps.Store.Pool.QueryRow(ctx, messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	root, err := s.loadMessage(ctx, s.deps.Store.Pool, "", rootID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	if !s.callerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	if needsParticipant {
 		if session == "" {
 			writeError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
+		if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	}
+	reads, err := s.hydrateMessageThreads(ctx, s.requestReader(r), []model.Message{root}, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read := reads[0]
+	if needsParticipant {
 		if !read.hasSession(session) {
-			caller, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return messageRead{}, false
-			}
 			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

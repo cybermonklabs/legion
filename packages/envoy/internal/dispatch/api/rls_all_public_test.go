@@ -73,9 +73,13 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
-			baseline := pair.owner.serve(t, writer.request(t, target))
+			caller := writer
+			if drive.provenDaemon {
+				caller = world.outsideGrantPair[1]
+			}
+			baseline := pair.owner.serve(t, caller.request(t, target))
 			pair.owner.awaitWork(t)
-			request := pair.request.serve(t, writer.request(t, target))
+			request := pair.request.serve(t, caller.request(t, target))
 			pair.request.awaitWork(t)
 			if want := max(drive.status, http.StatusOK); baseline.Code != want {
 				t.Fatalf("%s: current-source owner arm answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)

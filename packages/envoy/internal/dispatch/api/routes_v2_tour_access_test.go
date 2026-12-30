@@ -13,8 +13,6 @@ import (
 
 func init() { addTourSteps("access", accessTourSteps) }
 
-const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
-
 func accessTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}

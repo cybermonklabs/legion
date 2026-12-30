@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/messages/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: sightPath, SendsOnLaterPost: true,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +

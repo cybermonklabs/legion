@@ -16,49 +16,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
-	var keys []string
-	switch {
-	case status >= http.StatusOK && status < http.StatusMultipleChoices:
-		var issue struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(body, &issue); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if issue.Key == "" {
-			s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
-			return false
-		}
-		keys = []string{issue.Key}
-	case status == http.StatusConflict:
-		var refusal issueDuplicateError
-		if err := json.Unmarshal(body, &refusal); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if refusal.Code != apicode.PossibleDuplicate.Name() {
-			return true
-		}
-		for _, candidate := range refusal.Candidates {
-			keys = append(keys, candidate.Key)
-		}
-	default:
-		return true
+func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if issue.Key == "" {
+		s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
+		return false
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, keys)
+	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, []string{issue.Key})
 	if err == nil && !readable {
 		err = pgx.ErrNoRows
 	}
@@ -83,6 +63,89 @@ type withheldRefusal struct {
 	Code    string          `json:"code"`
 	Error   string          `json:"error"`
 	Changed json.RawMessage `json:"changed,omitempty"`
+}
+
+func projectKeptIssueAnswer(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
+	kept, err := withoutKeptIssueEligibility(ctx, status, body)
+	if err != nil {
+		return nil, false, err
+	}
+	projected, changed, err := projectKeptIssueKeys(ctx, q, status, kept)
+	return projected, changed || len(kept) != len(body), err
+}
+
+func withoutKeptIssueEligibility(ctx context.Context, status int, body []byte) ([]byte, error) {
+	route, mounted := mountedRoute(ctx)
+	if !mounted || route.Version != apiV1 {
+		return body, nil
+	}
+	root, statusChange, _ := keptIssueAnswerShapes(route.Shape, status)
+	switch {
+	case root:
+		return withoutIssueEligibility(body)
+	case statusChange:
+		kept, err := rewriteTopLevelMember(body, "issue", withoutIssueEligibility)
+		if err != nil {
+			return nil, err
+		}
+		return rewriteTopLevelMember(kept, "changed", withoutChangedIssuesEligibility)
+	}
+	return body, nil
+}
+
+func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(changed, &entries); err != nil {
+		return nil, err
+	}
+	modified := false
+	for index, entry := range entries {
+		kept, err := rewriteTopLevelMember(entry, "issue", withoutIssueEligibility)
+		if err != nil {
+			return nil, err
+		}
+		modified = modified || !bytes.Equal(kept, entry)
+		entries[index] = kept
+	}
+	if !modified {
+		return changed, nil
+	}
+	return json.Marshal(entries)
+}
+
+func rewriteTopLevelMember(object []byte, name string, rewrite func([]byte) ([]byte, error)) ([]byte, error) {
+	start, end, found := topLevelMember(object, name)
+	if !found {
+		return object, nil
+	}
+	value, err := rewrite(object[start:end])
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(value, object[start:end]) {
+		return object, nil
+	}
+	return slices.Concat(object[:start], value, object[end:]), nil
+}
+
+func withoutIssueEligibility(stored []byte) ([]byte, error) {
+	if !bytes.Contains(stored, []byte(`"eligible"`)) && !bytes.Contains(stored, []byte(`"unmet_blockers"`)) {
+		return stored, nil
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
+		return stored, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, err
+	}
+	held := len(members)
+	delete(members, "eligible")
+	delete(members, "unmet_blockers")
+	if len(members) == held {
+		return stored, nil
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
 }
 
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
@@ -202,7 +265,7 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		if start, end, found := topLevelMember(object, "components"); found {
 			member(object[start:end], offset+start, "inherited_from")
 		}
-		for _, field := range []string{"blocked_by", "needs"} {
+		for _, field := range []string{"blocked_by", "needs", "unmet_blockers"} {
 			if err := array(object, offset, field, "", nil); err != nil {
 				return err
 			}
@@ -415,7 +478,7 @@ func (details keptConflictDetails) project(hides func(string) bool) (issues, rea
 	if details.code == "PARENT_STATUS_CONFLICT" {
 		text.WriteString(" A closed issue has no open issue below it.")
 	} else {
-		text.WriteString(" It is accepted or closed only once each child is done or in icebox.")
+		text.WriteString(" It is accepted only once each child is done or in icebox, and closed only once each child is done.")
 	}
 	if visible != nil {
 		issues, err = json.Marshal(visible)

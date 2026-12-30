@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePostAgentsSessionIdMessages = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,

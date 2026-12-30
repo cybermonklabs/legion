@@ -6627,6 +6627,7 @@ describe("envoy OMP extension", () => {
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
+          transcript_sources: { kind: "incomplete", sessions: [] },
         },
       },
       {
@@ -16161,9 +16162,101 @@ describe("envoy OMP extension", () => {
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
+        transcript_sources: { kind: "incomplete", sessions: [] },
       },
     });
   });
+  describe("the sessions that a transcript comes from", () => {
+    const header = (id: string, parentSession?: unknown) => ({
+      ...{ type: "session", id, timestamp: "2026-12-28T00:00:00.000Z", cwd: "/tmp" },
+      ...(parentSession === undefined ? {} : { parentSession }),
+    });
+
+    async function boot(query: string, first: ReturnType<typeof header>) {
+      const told: { readonly session: unknown; readonly sources: unknown }[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname === "/v1/interests/subscribe" &&
+          init?.body != null
+        ) {
+          const body = JSON.parse(init.body.toString());
+          told.push({ session: body.session_id, sources: body.transcript_sources });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = { entries: [] as object[], header: first };
+      const context: SessionContext = {
+        ...sessionContext(),
+        sessionManager: {
+          ...topLevelSession,
+          getEntries: () => host.entries,
+          getHeader: () => host.header,
+          getSessionFile: () => `/none/2026-12-28T00-00-00-000Z_${host.header.id}.jsonl`,
+          getSessionId: () => host.header.id,
+        },
+      };
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      return { context, fixture, host, told };
+    }
+
+    test.each([7, null, {}])(
+      "keep no session from being registered: a parent %p",
+      async (parent) => {
+        const { told } = await boot(`sources-parent-${typeof parent}`, header("ses_odd", parent));
+        expect(told.at(-1)).toEqual({
+          session: "ses_odd",
+          sources: { kind: "incomplete", sessions: [] },
+        });
+      }
+    );
+
+    test.each([
+      ["", "sources-plan"],
+      [", also where the live view's connection is closed", "sources-plan-closed"],
+    ])(
+      "are told again at the first message after the host wrote another session's plan%s",
+      async (_, query) => {
+        const { context, fixture, host, told } = await boot(query, header("ses_planner"));
+        expect(told.at(-1)).toEqual({ session: "ses_planner", sources: { kind: "none" } });
+
+        host.header = header("ses_executor");
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(told.at(-1)).toEqual({ session: "ses_executor", sources: { kind: "none" } });
+
+        if (query === "sources-plan-closed") {
+          const frames = "agentstream.ses_executor.frames";
+          natsState.controls
+            .get("agentstream.ses_executor.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+          await until("the viewer's first frame", () =>
+            natsState.published.some(({ subject }) => subject === frames)
+          );
+          natsState.onPublish = (subject) => {
+            if (subject === frames) throw new Error("the connection is closed");
+          };
+        }
+        host.entries.push({
+          type: "mode_change",
+          mode: "none",
+          data: { approvedPlanFilePath: "local://case-plan.md" },
+        });
+        const before = told.length;
+        await fixture.handlers.get("message_start")?.(
+          { message: { role: "developer", content: "Plan approved.", timestamp: 1 } },
+          context
+        );
+        await until("the registration after the plan", () => told.length > before);
+        expect(told.at(-1)).toEqual({
+          session: "ses_executor",
+          sources: { kind: "sessions", sessions: ["ses_planner"] },
+        });
+      }
+    );
+  });
+
   test("a session whose launch names a machine label registers with it beside its host", async () => {
     process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
     const bodies: Record<string, unknown>[] = [];
@@ -21699,6 +21792,7 @@ describe("envoy OMP extension", () => {
           kind: "context",
           seq: expect.any(Number),
           tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
           v: 1,
         },
       ]);
@@ -21825,6 +21919,7 @@ describe("envoy OMP extension", () => {
             seq: expect.any(Number),
             v: 1,
             interval: 1,
+            transcriptSources: { kind: "incomplete", sessions: [] },
             at: expect.any(Number),
             readAt: expect.any(Number),
           },
@@ -21874,7 +21969,10 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
+      expect({
+        ...replayed.at(-1),
+        transcriptSources: { kind: "incomplete", sessions: [] },
+      }).toEqual(publishedContext().at(-1));
     });
 
     test("sends nothing on a host too old to report one, and replays none", async () => {
@@ -21953,9 +22051,10 @@ describe("envoy OMP extension", () => {
       expect(
         answer.frames.map((frame) => frame.kind).filter((kind) => workKinds.has(kind))
       ).toEqual([]);
+      const transcriptSources = { kind: "incomplete", sessions: [] };
       expect(after).toEqual([
-        { entries: [], kind: "plan", seq: expect.any(Number), v: 1 },
-        { kind: "subagents", seq: expect.any(Number), subagents: [], v: 1 },
+        { entries: [], kind: "plan", seq: expect.any(Number), transcriptSources, v: 1 },
+        { kind: "subagents", seq: expect.any(Number), subagents: [], transcriptSources, v: 1 },
       ]);
     });
 
@@ -22320,6 +22419,70 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
+    const rolledBackMove = async (query: string) => {
+      const own = "/sessions/2026-12-28T21-00-00-000Z_ses_delivery.jsonl";
+      const other = "/sessions/2026-12-28T22-00-00-000Z_ses_target.jsonl";
+      const { context, fixture } = await bootDirectSession(query, { sessionFile: own });
+      await watched();
+      const live = { branch: [edit("Of the target")], file: other, id: "ses_target" };
+      const target = sessionContext("ses_target");
+      Object.assign(target.sessionManager, {
+        getBranch: () => live.branch,
+        getSessionFile: () => live.file,
+        getSessionId: () => live.id,
+      });
+      const resume = async () => {
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        Object.assign(live, { branch: [edit("Of the target")], file: other, id: "ses_target" });
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, target);
+      };
+      await resume();
+      await watched("ses_target");
+      Object.assign(live, { branch: [edit("Of the session left")], file: own, id: "ses_delivery" });
+      const before = work(natsState.published, "ses_target").length;
+      const targetFrames = () => work(natsState.published, "ses_target").slice(before);
+      return { fixture, resume, target, targetFrames };
+    };
+
+    test("a subagent that starts after the host rolled a move back is not listed in the session it moved to, nor when that one is resumed", async () => {
+      const { fixture, resume, targetFrames } = await rolledBackMove("work-rolled-back-rows");
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery/Scout.jsonl",
+      });
+      fixture.pi.events.emit("task:subagent:progress", {
+        progress: { currentTool: "read", id: "Scout", toolCount: 1 },
+      });
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Unnamed", status: "started" });
+      const listed = () =>
+        targetFrames().flatMap((frame) =>
+          frame.kind === "subagents" ? frame.subagents.map(({ id }) => id) : []
+        );
+      expect(listed()).toEqual([]);
+      expect((await replay("ses_target")).after.at(-1)).toMatchObject({ subagents: [] });
+      await resume();
+      await watched("ses_target");
+      expect(listed()).toEqual([]);
+    });
+
+    test("a to-do list written after the host rolled a move back is not shown in the session it moved to", async () => {
+      const { fixture, target, targetFrames } = await rolledBackMove("work-rolled-back-plan");
+      const { context, elapse } = holdingTimers(target);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+      await fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      await elapse();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      control("ses_target").push(JSON.stringify({ type: "watch", v: 1 }));
+      await replay("ses_target");
+      const shown = targetFrames().flatMap((frame) =>
+        frame.kind === "plan" ? frame.entries.map(({ content }) => content) : []
+      );
+      expect(shown.length).toBeGreaterThan(0);
+      expect(new Set(shown)).toEqual(new Set(["Of the target"]));
+    });
+
     test("a to-do list or subagents that cannot be sent stop no handler, and are logged once", async () => {
       const branch: unknown[] = [edit("First")];
       const { context, fixture } = await bootDirectSession("work-publish-fails", { branch });
@@ -22459,6 +22622,21 @@ describe("envoy OMP extension", () => {
       expect(lastOf("subagents", "ses_work_fork")?.subagents).toMatchObject([
         { id: "Scout", state: "completed" },
       ]);
+    });
+
+    test("a subagent that starts while the session forks is listed in the fork", async () => {
+      let host = "ses_delivery";
+      const { context, fixture } = await bootDirectSession("work-fork-under-way", {
+        hostSessionID: () => host,
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Before", status: "started" });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
+      host = "ses_work_forking";
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "During", status: "started" });
+      await fixture.handlers.get("session_switch")?.({ reason: "fork" }, sessionContext(host));
+      const { after } = await watched(host);
+      expect(after.at(-1)).toMatchObject({ subagents: [{ id: "Before" }, { id: "During" }] });
     });
 
     test("an ended subagent leaves when a turn after its end starts", async () => {
@@ -24209,6 +24387,94 @@ describe("envoy OMP extension", () => {
       await publish(childOnly, "late-child-delivery", 13);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a child's wildcard topic takes neither the body copy nor the readiness invalidation its parent names", async () => {
+    const fixture = transcriptFixture();
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    const host = await subagentProcess(
+      "subagent-five-token-kinds",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const repository = "notifications.github.acme.widgets";
+      const tool = async (target: typeof child, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === "envoy_subscribe");
+        if (action === undefined) throw new Error("tool not registered: subscribe");
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (subject: string, label: string, seq: number) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        const delivery = await until(`${label} handed to parent`, () =>
+          host.parent.deliveries.find(({ content }) => content.includes(label))
+        );
+        const { options: _options, ...record } = delivery;
+        await host.parent.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          host.parent.context
+        );
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, [
+        `${repository}.body`,
+        `${repository}.readiness`,
+        `${repository}.repository`,
+      ]);
+      await tool(child, [`${repository}.*`]);
+
+      await publish(`${repository}.repository`, "ordinary-five-token-shared", 1);
+      expect(child.messages.join("\n")).toContain("ordinary-five-token-shared");
+
+      await publish(`${repository}.body`, "body-copy-parent-only", 2);
+      await publish(`${repository}.readiness`, "readiness-parent-only", 3);
+      expect(host.parent.messages.join("\n")).toContain("body-copy-parent-only");
+      expect(host.parent.messages.join("\n")).toContain("readiness-parent-only");
+      expect(child.messages.join("\n")).not.toContain("body-copy-parent-only");
+      expect(child.messages.join("\n")).not.toContain("readiness-parent-only");
+
+      await tool(child, [`${repository}.body`]);
+      await publish(`${repository}.body`, "body-copy-shared", 4);
+      expect(child.messages.join("\n")).toContain("body-copy-shared");
     } finally {
       await child.handlers.get("session_shutdown")?.({}, child.context);
       await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);

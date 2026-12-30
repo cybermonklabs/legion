@@ -42,7 +42,8 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
-		recorded, err = recordedActor(request, proving, human, supplied)
+		request = request.WithContext(withRequestViewer(served.requestContext(request.Context()), proving))
+		recorded, err = served.recordedActor(request, proving, human, supplied)
 		if err != nil {
 			t.Fatalf("resolve the recorded actor: %v", err)
 		}

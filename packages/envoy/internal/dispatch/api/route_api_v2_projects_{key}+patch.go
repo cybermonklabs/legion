@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightProjectSettings,
+		Sight: sightProjectSettings, OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
 			"credential that holds the person scope is written as the person the credential acts for instead, with " +

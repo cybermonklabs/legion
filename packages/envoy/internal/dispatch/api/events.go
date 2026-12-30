@@ -42,16 +42,13 @@ const eventFrom = `
 const eventSelect = eventColumns + eventFrom
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
-const workflowRecordProjectSQL = `(case when e.issue_key is null then
-	(select named.project_key from (select e.payload->>'issue' as key offset 0) asked join issues named on named.key = asked.key)
-	else i.project_key end)`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+	access.IssueProjectClause(`(select coalesce(e.issue_key, e.payload->>'issue'))`, `(select arg from record_visibility)`) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -344,16 +341,111 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
+// eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
+// /api/v2/events) adds to its statement for caller: prefix before the statement and condition
+// after its where. A workflow record follows the project of its issue (workflowRecordVisibleSQL),
+// and an event of a direct conversation the person rule of the conversation's read
+// (directConversationEventVisibleSQL). A caller neither judges adds nothing.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	if caller.Credential == nil && viewerFrom(ctx).All {
-		return "", "", arguments, nil
+	args = arguments
+	if caller.Credential != nil || !viewerFrom(ctx).All {
+		credential, err := access.CredentialArgument(caller)
+		if err != nil {
+			return "", "", nil, err
+		}
+		args = append(args, credential)
+		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
 	}
-	credential, err := access.CredentialArgument(caller)
-	if err != nil {
-		return "", "", nil, err
+	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
+		condition += ` and ` + person
 	}
-	args = append(arguments, credential)
-	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
+	return prefix, condition, args, nil
+}
+
+// directConversationEventSQL is true of an event of a direct conversation: a message event
+// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue.
+// Each names the conversation's session (directConversationSessionSQL); message.created,
+// .answered and .edited carry its words (a body, and a reply the first line of what it answers),
+// and the others what became of a message: its deletion, delivery, acceptance or withdrawal.
+const directConversationEventSQL = `(e.issue_key is null and e.type like 'message.%')`
+
+// directConversationEventsText is what the event log's routes say of the person rule they hold a
+// reader to (directConversationEventVisibleSQL).
+const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
+	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
+	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
+	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
+	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
+	"it. A credential with the person scope, the shared token and a service-account token read every such event."
+
+// directConversationSessionSQL is the session a direct conversation's event names as the one the
+// conversation is with: its root's target, which a reply's event carries as thread_target and every
+// other event as target, `session:<id>`; null for an event that names none.
+const directConversationSessionSQL = `substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$')`
+
+// directConversationReader is the person rule of a direct conversation's read
+// (refuseNamedConversationSession) for a reader of the event log or the live socket's events: a
+// credential that names a person and lacks the person scope - a personal token without it, or a
+// broker-issued token that names a person and holds no person scope - is judged, as login, the
+// canonical login of its person. own is the session the credential proved, a broker-issued
+// token's, "" for any other. A credential with the person scope, a browser's and a person-scoped
+// broker token's among them, reads every direct conversation, and the shared token and a
+// service-account token name no person: none of them is judged.
+func directConversationReader(caller model.Actor) (login, own string, judged bool) {
+	if caller.Owner == nil || caller.Credential.Holds(model.ScopePerson) {
+		return "", "", false
+	}
+	login = model.CanonicalLogin(*caller.Owner)
+	if login == "" {
+		return "", "", false
+	}
+	if credentialProvesSession(caller) {
+		own = caller.ID
+	}
+	return login, own, true
+}
+
+// directConversationEventVisibleSQL is the condition, over events e, that holds a judged reader
+// (directConversationReader) to the person rule: an event of a direct conversation whose session
+// acts for another person (access.SessionOfAnotherPersonSQL) is left out, unless the reader's own
+// session took part in it - the conversation is with that session, the event's writer is that
+// session, or that session took a delivery of the event's message. Every other event, and every
+// conversation with a session no broker token proved, is kept. It appends the condition's
+// arguments to arguments and answers false, adding nothing, for a reader the rule does not judge.
+func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
+	login, own, judged := directConversationReader(caller)
+	if !judged {
+		return "", false
+	}
+	argument := func(value string) string {
+		*arguments = append(*arguments, value)
+		return "$" + strconv.Itoa(len(*arguments)) + "::text"
+	}
+	kept := `not ` + access.SessionOfAnotherPersonSQL(directConversationSessionSQL, argument(login))
+	if own != "" {
+		session := argument(own)
+		kept += ` or ` + directConversationSessionSQL + ` = ` + session +
+			` or (e.actor->>'kind' = 'session' and e.actor->>'id' = ` + session + `)` +
+			` or (e.actor->'act'->>'session' = ` + session + ` and e.actor->'act'->'session_proven' = 'true'::jsonb)` +
+			` or exists (select 1 from message_deliveries d where d.session_id = ` + session +
+			` and d.message_id::text = coalesce(e.payload->>'message_id', e.payload->>'id'))`
+	}
+	// The case keeps the rule's subqueries off every event but a direct conversation's. An event
+	// whose target names no session (a role's or a broadcast's) names no person's session, so the
+	// rule keeps it. coalesce makes an exception it cannot judge (an actor with no kind or act) a
+	// leave-out, false rather than null, which the live socket scans into a bool.
+	return `(case when ` + directConversationEventSQL + ` then coalesce((` + kept + `), false) else true end)`, true
+}
+
+func eventsAfterIDSQL(prefix, condition string) string {
+	return `with picked as materialized (` + prefix + `
+		select e.id from events e
+		where e.id > $1 and e.id <= $2` + condition + `
+		order by e.id limit $3
+	) ` + eventSelect + `
+		where e.id = any(array(select id from picked))
+		order by e.id
+	`
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
@@ -361,18 +453,13 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return s.readEventRows(ctx, who, prefix+eventSelect+`
-		where e.id > $1 and e.id <= $2`+visible+`
-		order by e.id asc limit $3
-	`, arguments...)
+	return s.readEventRows(ctx, who, eventsAfterIDSQL(prefix, visible), arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-		order by e.id asc limit $3
-	`, after, through, limit, afterAt)
+	return s.readEventRows(ctx, who, eventsAfterIDSQL("", `
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
+		after, through, limit, afterAt)
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
@@ -479,11 +566,13 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
-		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
-		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
-				return nil, err
-			}
+		if err := s.projectEventPage(ctx, events, viewer); err != nil {
+			return nil, err
+		}
+	}
+	if route, mounted := mountedRoute(ctx); mounted && route.Version == apiV1 {
+		if err := dropIssueEligibility(events); err != nil {
+			return nil, err
 		}
 	}
 	return events, nil

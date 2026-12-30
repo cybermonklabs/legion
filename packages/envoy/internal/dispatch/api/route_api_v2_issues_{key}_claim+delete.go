@@ -6,9 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routeDeleteIssuesKeyClaim = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
 		Method:     http.MethodDelete, Pattern: "/issues/{key}/claim", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Release the issue's claim: its holder, a caller whose credential holds the person scope, or " +

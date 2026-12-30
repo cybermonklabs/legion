@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -8,10 +10,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -37,6 +44,21 @@ func TestEveryV1ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 func TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
 	loseAProjectBeforeTheSnapshot(t, true, driveProject)
+}
+
+func keptListLinks(t *testing.T, database *store.Store, answer *httptest.ResponseRecorder) []string {
+	t.Helper()
+	links := slices.Clone(answer.Header()["Link"])
+	for index, link := range links {
+		if !strings.Contains(link, "page_token=") {
+			continue
+		}
+		_, token := nextLinkOf(t, answer)
+		list := readStoredContinuation(t, database, token.ID)
+		links[index] = strings.Replace(link, token.Encode(),
+			fmt.Sprintf("place %d of %d in %v: %v", token.Place, list.total, list.projects, list.keptKeys()), 1)
+	}
+	return links
 }
 
 func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
@@ -112,7 +134,7 @@ func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
 				if difference := allPublicDifference(answer, without, drive.volatile); difference != "" {
 					t.Errorf("%s of %s by %s, which lost %s between its gates and its snapshot, does not answer as without it:\n%s", name, target, sender.who, lost, difference)
 				}
-				if got, want := answer.Header()["Link"], without.Header()["Link"]; !slices.Equal(got, want) {
+				if got, want := keptListLinks(t, world.raw, answer), keptListLinks(t, world.raw, without); !slices.Equal(got, want) {
 					t.Errorf("%s of %s by %s, which lost %s between its gates and its snapshot, answers the header Link %q, and %q as without it", name, target, sender.who, lost, got, want)
 				}
 			}
@@ -233,5 +255,86 @@ func TestAnUnchangedSetOfRoleHoldersGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	lost := put()
 	if code, _ := refusalOf(t, lost); !hook.ran.Load() || lost.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
 		t.Errorf("the same set once its project is lost (%t): %d %s, want 404 ISSUE_NOT_FOUND", hook.ran.Load(), lost.Code, lost.Body)
+	}
+}
+
+type beforeTheSnapshot struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (h *beforeTheSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
+		strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && h.armed.CompareAndSwap(true, false) {
+		h.act()
+	}
+	return ctx
+}
+
+func (*beforeTheSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func newListedTour(t *testing.T, database *store.Store, request bool, tracer pgx.QueryTracer) *routeTour {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	mounted := newRLSServer(t, database, request, testServerOptions{tracer: tracer, brokerTokens: stubBrokerTokens(t, broker)})
+	return &routeTour{handler: mounted.handler, database: database, served: mounted.served, brokerTokens: broker}
+}
+
+func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+	hook := &beforeTheSnapshot{}
+	tour := newListedTour(t, database, true, hook)
+	makeProjectPrivateTo(t, database, tour.served.deps.Events, "PRIV", "bob")
+	caller := newBrokerCaller(t)
+	tour.brokerSays("the-listed-daemon", liveDaemonTokenOf(caller.jkt, "PRIV"))
+	daemon := tourCaller{Token: "the-listed-daemon", Broker: caller}
+	const held, other = "session-0123456789abcdef", "session-fedcba9876543210"
+	put := func(issue, shape, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		return peopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+shape, daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": session}}, "actor": daemonSessionOf("PRIV"),
+		})
+	}
+	stored := func() string {
+		t.Helper()
+		var rows string
+		if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+			(select jsonb_agg(jsonb_build_array(h, h.xmin::text) order by h.issue_key, h.role, h.session) from issue_role_session_holders h),
+			(select jsonb_agg(jsonb_build_array(h, h.xmin::text) order by h.issue_key, h.role) from issue_role_holders h),
+			(select count(*) from events))::text`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	hook.act = func() {
+		if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'bob', visibility = 'private' where key = 'PUB'`); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, shape := range []string{"/role-holder-set", "/role-holder-session-set"} {
+		for _, issue := range []string{"PRIV-1", "PUB-1"} {
+			requireTaken(t, "record the holder of "+issue, put(issue, shape, held), http.StatusOK)
+			recorded := stored()
+			requireTaken(t, "record the same holder of "+issue, put(issue, shape, held), http.StatusOK)
+			if repeated := stored(); repeated != recorded {
+				t.Errorf("%s of the holder that %s has stores %s, want %s", shape, issue, repeated, recorded)
+			}
+		}
+		before := stored()
+		for _, session := range []string{held, other} {
+			hook.armed.Store(true)
+			lost := put("PUB-1", shape, session)
+			if code, _ := refusalOf(t, lost); hook.armed.Load() || lost.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || strings.Contains(lost.Body.String(), held) {
+				t.Errorf("%s of %s once its project is lost (%t): %d %s, want 404 ISSUE_NOT_FOUND", shape, session, !hook.armed.Load(), lost.Code, lost.Body)
+			}
+			if after := stored(); after != before {
+				t.Errorf("%s of %s once its project is lost stores %s, want %s", shape, session, after, before)
+			}
+			seedExec(t, database, "make PUB public again", `update projects set visibility = 'public' where key = 'PUB'`)
+		}
 	}
 }

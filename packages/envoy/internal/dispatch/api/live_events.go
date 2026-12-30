@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -177,9 +178,9 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
-		visible, err := d.workflowRecordVisible(event.Event)
+		visible, err := d.eventVisible(event.Event)
 		if err != nil {
-			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the record event", err: err})
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read whether the reader sees the event", err: err})
 			return false
 		}
 		if !visible {
@@ -197,7 +198,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				resolved, resolvedEpoch = true, d.epoch
 			}
 			if seesUnknownReplySource != nil {
-				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
+				changed, err := d.server.projectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
 				if err == nil && changed {
 					event.Encoded, err = encodeLiveEvent(event.Event)
 				}
@@ -219,20 +220,40 @@ func liveEventNeedsProjection(kind string) bool {
 	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
 }
 
+// eventVisible is whether the reader sees event: a workflow record by its issue's project
+// (workflowRecordVisible), and an event of a direct conversation by the person rule
+// (directConversationEventVisible).
+func (d *socketEventDelivery) eventVisible(event model.Event) (bool, error) {
+	visible, err := d.workflowRecordVisible(event)
+	if err != nil || !visible {
+		return visible, err
+	}
+	return d.directConversationEventVisible(event)
+}
+
+// eventReader is the caller the delivery reads for: the socket's, else the request's. all is true
+// for a reader that sees every row, and named is false where the context names no caller at all.
+func (d *socketEventDelivery) eventReader() (caller model.Actor, all, named bool) {
+	if caller, socket := model.SocketReader(d.ctx); socket {
+		return caller, false, true
+	}
+	if viewerFrom(d.ctx).All {
+		return model.Actor{}, true, true
+	}
+	request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !ok {
+		return model.Actor{}, false, false
+	}
+	return request.caller, false, true
+}
+
 func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, error) {
 	if event.Type != model.StepRecordedEventType && event.Type != model.PlanRecordedEventType {
 		return true, nil
 	}
-	caller, socket := model.SocketReader(d.ctx)
-	if !socket {
-		if viewerFrom(d.ctx).All {
-			return true, nil
-		}
-		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
-		if !ok {
-			return false, nil
-		}
-		caller = request.caller
+	caller, all, named := d.eventReader()
+	if all || !named {
+		return all, nil
 	}
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
@@ -240,9 +261,36 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	var visible bool
 	err = d.server.deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
-		from events e left join issues i on i.key = e.issue_key
+		from events e
 		where e.id = $1 and e.created_at = $2
 	`, event.ID, event.CreatedAt, credential).Scan(&visible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errSocketEventLogChanged
+	}
+	return visible, err
+}
+
+// directConversationEventVisible holds an event of a direct conversation to the person rule, as
+// the event log's reads hold it (directConversationEventVisibleSQL), with one read of the event's
+// row. Every other event, and a reader the rule does not judge or a context that names no caller,
+// reads nothing.
+func (d *socketEventDelivery) directConversationEventVisible(event model.Event) (bool, error) {
+	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") {
+		return true, nil
+	}
+	caller, all, named := d.eventReader()
+	if all || !named {
+		return true, nil
+	}
+	arguments := []any{event.ID, event.CreatedAt}
+	condition, judged := directConversationEventVisibleSQL(caller, &arguments)
+	if !judged {
+		return true, nil
+	}
+	var visible bool
+	err := d.server.deps.Store.Pool.QueryRow(d.ctx, `select `+condition+`
+		from events e where e.id = $1 and e.created_at = $2
+	`, arguments...).Scan(&visible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, errSocketEventLogChanged
 	}
@@ -343,7 +391,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
 		}
-		visible, err := d.workflowRecordVisible(event)
+		visible, err := d.eventVisible(event)
 		if err != nil {
 			return err
 		}
@@ -362,7 +410,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			resolved = true
 		}
 		if seesUnknownReplySource != nil {
-			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {
+			if _, err := d.server.projectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
 		}

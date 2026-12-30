@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -91,6 +93,35 @@ var compatibilitySessionAdmits = map[string]compatibilitySessionAdmit{
 	},
 }
 
+func compatibilityProvenSessionCaller(t *testing.T, tour *routeTour, route apiRoute, sent tourRequest) tourCaller {
+	t.Helper()
+	path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
+	var project, session string
+	switch route.Method + " " + path {
+	case "POST /issues/{key}/close":
+		return outageByItsDaemon(t, tour, legionProjectOf(sent.Path["key"]), nil).As
+	case "PUT /results/{id}/supersession":
+		if err := tour.database.Pool.QueryRow(t.Context(), `select i.project_key from check_results r join issues i on i.key = r.issue_key where r.id = $1`, sent.Path["id"]).Scan(&project); err != nil {
+			t.Fatalf("read the supersession review's project: %v", err)
+		}
+		session = "session-" + uuid.NewString()
+	case "DELETE /issues/{key}/subscribers/{session_id}":
+		project, session = legionProjectOf(sent.Path["key"]), sent.Path["session_id"]
+	case "DELETE /artifacts/{id}/subscribers/{session_id}":
+		if err := tour.database.Pool.QueryRow(t.Context(), `select project_key from artifacts where id = $1`, sent.Path["id"]).Scan(&project); err != nil {
+			t.Fatalf("read the subscription's project: %v", err)
+		}
+		session = sent.Path["session_id"]
+	default:
+		return tourBearer("agent-token")
+	}
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Projects, answer.Session = []string{project}, session
+	tour.brokerSays(session, answer)
+	return tourCaller{Token: session, Broker: caller}
+}
+
 func (world *compatibilityWorld) maxEventID(t *testing.T) int64 {
 	t.Helper()
 	var id int64
@@ -111,7 +142,7 @@ func (world *compatibilityWorld) prepareSessionDrive(
 		return compatibilitySessionExpected{check: true, status: drive.status}
 	}
 	path := strings.TrimPrefix(strings.TrimPrefix(drive.route.Pattern, "/api/v1"), "/api/v2")
-	if drive.route.Caller.auth() == "browser" || drive.route.Caller.auth() == "sign-in" || len(drive.route.Caller.scopes()) > 0 || strings.HasPrefix(path, "/me/") {
+	if callerRuleAuth(drive.route.Caller) == "browser" || callerRuleAuth(drive.route.Caller) == "sign-in" || len(callerRuleScopes(drive.route.Caller)) > 0 || strings.HasPrefix(path, "/me/") {
 		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
 	}
 	if _, upload := sent.Body.(tourUpload); upload {

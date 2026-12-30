@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -116,25 +117,102 @@ func TestTransactionViewerFailureRollsBackBeforeReturning(t *testing.T) {
 			return cancelled, prepared, err
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := poolguard.WithTransactionTracking(WithTransactionViewerSource(WithViewer(background, Viewer{Sees: []string{"PUB"}}), row.resolve))
-			if tx, err := request.Begin(ctx); err == nil || tx != nil {
-				if tx != nil {
-					_ = tx.Rollback(background)
+		for begun, begin := range map[string]func(context.Context) (pgx.Tx, error){
+			"": request.Begin,
+			" within a bound": func(ctx context.Context) (pgx.Tx, error) {
+				return request.BeginTxWithAcquireBound(ctx, background, pgx.TxOptions{})
+			},
+		} {
+			t.Run(row.name+begun, func(t *testing.T) {
+				viewed := WithViewer(background, Viewer{Sees: []string{"PUB"}})
+				readProbe(t, viewed, request)
+				ctx := poolguard.WithTransactionTracking(WithTransactionViewerSource(viewed, row.resolve))
+				if tx, err := begin(ctx); err == nil || errors.Is(err, ErrAcquireWait) || tx != nil {
+					if tx != nil {
+						_ = tx.Rollback(background)
+					}
+					t.Fatalf("returned tx=%v err=%v", tx, err)
 				}
-				t.Fatalf("returned tx=%v err=%v", tx, err)
-			}
-			if poolguard.HoldsPooledConnection(ctx) {
-				t.Fatal("failed boundary retained connection mark")
-			}
-			if got := readProbe(t, background, system.Pool); !slices.Equal(got, []int{1, 2, 3}) {
-				t.Fatalf("failed callback committed %v", got)
-			}
-		})
+				if held := request.Stat().AcquiredConns(); held != 0 || poolguard.HoldsPooledConnection(ctx) {
+					t.Fatalf("failed boundary retained %d connections, connection mark %t", held, poolguard.HoldsPooledConnection(ctx))
+				}
+				if got := readProbe(t, background, system.Pool); !slices.Equal(got, []int{1, 2, 3}) {
+					t.Fatalf("failed callback committed %v", got)
+				}
+			})
+		}
 	}
 	ctx := WithViewerSource(background, func(context.Context) (*PreparedViewer, error) { return Prepare(Viewer{Sees: []string{"PUB"}}) })
 	if tx, err := request.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}); !errors.Is(err, ErrNoTransactionViewer) || tx != nil {
 		t.Fatalf("dynamic viewer without boundary tx=%v err=%v", tx, err)
+	}
+}
+
+func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+	system, _ := openRequestProbe(t)
+	request, err := openRequestPool(background, system.Pool, asRequestRole, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewed := WithViewer(background, Viewer{Sees: []string{"PUB"}})
+	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	refuse := func(what string, ctx, bound context.Context, want error) {
+		t.Helper()
+		tx, err := request.BeginTxWithAcquireBound(ctx, bound, options)
+		if tx != nil {
+			_ = tx.Rollback(background)
+		}
+		if !errors.Is(err, want) || tx != nil {
+			t.Errorf("a begin %s answered tx=%v err=%v, want %v", what, tx, err, want)
+		}
+	}
+	request.pool.Reset()
+	refuse("that makes its connection", viewed, background, ErrAcquireWait)
+	for ended, end := range map[string]func(pgx.Tx) error{
+		"a commit":   func(tx pgx.Tx) error { return tx.Commit(background) },
+		"a rollback": func(tx pgx.Tx) error { return tx.Rollback(background) },
+	} {
+		ctx := poolguard.WithTransactionTracking(viewed)
+		tx, err := request.BeginTxWithAcquireBound(ctx, background, options)
+		if err != nil {
+			t.Fatalf("begin before %s: %v", ended, err)
+		}
+		var role string
+		var ids []int
+		if err := tx.QueryRow(ctx, `select current_user::text, array(select id from rls_probe order by id)`).Scan(&role, &ids); err != nil || role != RequestRole || !slices.Equal(ids, []int{1}) {
+			t.Errorf("the first statement before %s ran as %s and read %v, %v; want %s and [1]", ended, role, ids, err, RequestRole)
+		}
+		if held := request.Stat().AcquiredConns(); held != 1 || !poolguard.HoldsPooledConnection(ctx) {
+			t.Errorf("before %s the pool lent %d connections, mark %t; want 1 and true", ended, held, poolguard.HoldsPooledConnection(ctx))
+		}
+		if err := end(tx); err != nil {
+			t.Fatalf("%s: %v", ended, err)
+		}
+		_ = tx.Rollback(background)
+		if held := request.Stat().AcquiredConns(); held != 0 || poolguard.HoldsPooledConnection(ctx) {
+			t.Fatalf("after %s the pool lent %d connections, mark %t; want 0 and false", ended, held, poolguard.HoldsPooledConnection(ctx))
+		}
+	}
+	refuse("with no viewer", background, background, ErrNoViewer)
+
+	holder, err := request.BeginTx(viewed, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(background) }()
+	bound, cancel := context.WithTimeout(background, time.Millisecond)
+	defer cancel()
+	refuse("on a full pool past its bound", viewed, bound, context.DeadlineExceeded)
+	readProbe(t, background, system.Pool)
+	owned, err := request.BeginTxWithAcquireBound(WithSystemWork(background), background, options)
+	if err != nil {
+		t.Fatalf("the server's own begin while the request pool is full: %v", err)
+	}
+	defer func() { _ = owned.Rollback(background) }()
+	if got := readProbe(t, background, owned); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("the server's own transaction read %v, want every row", got)
 	}
 }
 

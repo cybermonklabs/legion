@@ -198,10 +198,6 @@ func (v *lazyViewer) storeViewer() store.Viewer {
 	}
 }
 
-func (v *lazyViewer) forStore() (*store.PreparedViewer, error) {
-	return v.prepareForStore(false)
-}
-
 func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) {
 	viewer, kept := v.viewer, &v.prepared
 	if write {
@@ -284,7 +280,13 @@ func (s *server) storeViewer(ctx context.Context) (*store.PreparedViewer, error)
 	if _, err := s.requestViewer(ctx); err != nil {
 		return nil, err
 	}
-	return lazy.forStore()
+	return lazy.prepareForStore(ctx.Value(admittedReadsKey{}) != nil)
+}
+
+type admittedReadsKey struct{}
+
+func withAdmittedReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, admittedReadsKey{}, true)
 }
 
 func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *store.PreparedViewer, error) {
@@ -324,7 +326,7 @@ func (s *server) transactionViewer(ctx context.Context, tx pgx.Tx, options pgx.T
 		}
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, held: lazy.held, snapshot: true}
-	prepared, err := fresh.forStore()
+	prepared, err := fresh.prepareForStore(false)
 	return withReadViewer(ctx, fresh), prepared, err
 }
 

@@ -118,7 +118,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	})
 
 	retried := lastEventID(t, rig.database)
-	runCheckStatesLoop(t, settler.run, make(chan struct{}))
+	runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) {
+		settler.run(store.WithSystemWork(ctx), wake)
+	}, make(chan struct{}))
 	recovered := testwait.Until(t, "the settler's loop to settle the retry mark and publish k3 at H1 yes", func() ([]checkStatesEvent, bool) {
 		events := eventsOfK3(checkStateEventsAfter(t, rig.database, retried))
 		return events, len(events) == 1 && events[0].state() == "yes"

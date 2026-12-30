@@ -166,7 +166,13 @@ func TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates(t *testing.T) 
 			mounted.awaitWork(t)
 			before := lastEventID(t, database)
 			for range 2 {
-				requireHiddenCreateReplay(t, send(), candidate, title)
+				repeat := send()
+				refusal := requireDuplicateRefusal(t, repeat)
+				if !replayed(repeat) || len(refusal.Candidates) != 0 ||
+					strings.Contains(repeat.Body.String(), candidate) || strings.Contains(repeat.Body.String(), title) {
+					t.Fatalf("with the candidate hidden the kept refusal answers %d (replayed %t) %s, want it replayed with no candidate, key or title",
+						repeat.Code, replayed(repeat), repeat.Body)
+				}
 			}
 			if got := readCreateBoundaryCounts(t, database); got != counts {
 				t.Errorf("duplicate replay repeated the gate or created an issue: before=%+v after=%+v", counts, got)

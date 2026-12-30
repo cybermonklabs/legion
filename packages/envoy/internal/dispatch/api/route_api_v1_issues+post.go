@@ -11,7 +11,7 @@ import (
 )
 
 var routePostV1Issues = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsRankOrders, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues",
 	Caller:     callerRule{Kind: callerIssueCreator},
@@ -62,10 +62,10 @@ var routePostV1Issues = declareRoute(routeDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
 		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler:               (*server).createIssue,
-	Successor:             successorIs(http.MethodPost, "/issues"),
-	WriteClass:            scopeProjectInBody,
-	AuthorizeStoredAnswer: (*server).authorizeStoredIssueCreate,
+	Handler:                (*server).createIssue,
+	Successor:              successorIs(http.MethodPost, "/issues"),
+	WriteClass:             scopeProjectInBody,
+	AuthorizeStoredSuccess: (*server).authorizeStoredIssueCreate,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.Issue{}, Request: createIssueInput{}, Advice: writeAdvice{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: model.Issue{}}},

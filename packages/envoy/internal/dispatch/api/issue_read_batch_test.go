@@ -430,7 +430,6 @@ func issueRowReadPath(key string) string {
 
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		issueRowStatement:           "issueRowStatement",
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
@@ -439,6 +438,7 @@ func issueReadStatementNames(statements []string) []string {
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 	}
+	known[issueRowStatements[issueRowForm{progress: true}]] = "issueRowStatements"
 	names := make([]string, len(statements))
 	for index, statement := range statements {
 		name, held := known[statement]
@@ -515,7 +515,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if want := []string{access.VisibleProjectsSQL, "batch of 3 statements"}; !slices.Equal(trips, want) {
 		t.Errorf("row read round trips = %v; want its grant read and one three-statement batch", issueReadStatementNames(trips))
 	}
-	if want := []string{settings, issueRowStatement, issueExternalLinksStatement}; !slices.Equal(batched, want) {
+	if want := []string{settings, issueRowStatements[issueRowForm{eligibility: true}], issueExternalLinksStatement}; !slices.Equal(batched, want) {
 		t.Errorf("row read batch = %v; want viewer/role installation, issue row and external links only", issueReadStatementNames(batched))
 	}
 	wire := sent.Statements()[beforeStatements:]
@@ -526,7 +526,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 			t.Errorf("row read statement %d failed with %s: %s", index+1, statement.Code, statement.SQL)
 		}
 	}
-	if want := []string{access.VisibleProjectsSQL, settings, issueRowStatement, issueExternalLinksStatement}; !slices.Equal(wireSQL, want) {
+	if want := []string{access.VisibleProjectsSQL, settings, issueRowStatements[issueRowForm{eligibility: true}], issueExternalLinksStatement}; !slices.Equal(wireSQL, want) {
 		t.Errorf("row read wire statements = %v; want grant, viewer/role installation, row and links, with no transaction or other SQL", issueReadStatementNames(wireSQL))
 	}
 	wireTrips := sent.RoundTripsSince(beforeTrips)
@@ -546,7 +546,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 		fixed.PrimaryArtifactID == "" || fixed.LastSeq <= 0 {
 		t.Fatalf("row read fixed issue fields = %+v", fixed)
 	}
-	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
+	issue, _, err := loadIssueForm(context.Background(), rig.deps.Store.Pool, fixture.key, issueRowForm{progress: true, eligibility: true})
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
 	}
@@ -577,7 +577,14 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	detail := decodeBody[map[string]json.RawMessage](t, detailRead)
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if got, held := detail[member]; !held || !bytes.Equal(got, row[member]) {
+		got, held := detail[member]
+		if member == "eligible" || member == "unmet_blockers" {
+			if held {
+				t.Errorf("the v1 detail carries %s: %s", member, got)
+			}
+			continue
+		}
+		if !held || !bytes.Equal(got, row[member]) {
 			t.Errorf("the row read's %s is %s, the detail's is %s (held %t)", member, row[member], got, held)
 		}
 	}

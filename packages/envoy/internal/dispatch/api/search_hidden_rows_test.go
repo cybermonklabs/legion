@@ -1,0 +1,1261 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	hiddenTwinQuery        = "aurora tidewater"
+	hiddenRowsMeaningQuery = "nebulaprobe"
+	hiddenRowsMarker       = "concealed"
+	hiddenRowsRevised      = "revised"
+	hiddenRowsRespelled    = "brackish"
+
+	hiddenRowsReader           = "bob"
+	hiddenRowsScopedReader     = "carol@example.com"
+	hiddenRowsRestrictedReader = "rita@example.com"
+
+	hiddenRowsHostTitle       = "Neutral thread"
+	hiddenRowsIssueTitle      = "Aurora survey ledger"
+	hiddenRowsCommentA        = "Aurora aurora aurora tidewater almanac."
+	hiddenRowsCommentB        = "Tidewater tidewater tidewater aurora compass."
+	hiddenRowsCommentC        = "Aurora note quadrant."
+	hiddenRowsAsk             = "Is the aurora lantern lit?"
+	hiddenRowsMessage         = "The tidewater gauge reads high."
+	hiddenRowsDocumentName    = "Tidewater handbook"
+	hiddenRowsDocumentContent = "# Tidewater handbook\n\nThe tidewater handbook, beacon edition.\n"
+	hiddenRowsDeletedComment  = "Aurora tidewater withdrawn plover."
+	hiddenRowsDeletedMessage  = "Tidewater aurora withdrawn heron."
+	hiddenRowsSideTitle       = "Side notes"
+	hiddenRowsSideAskA        = "Where is the aurora weir kept?"
+	hiddenRowsSideAskB        = "When does the tidewater sluice open?"
+	hiddenRowsRelayTitle      = "Relay host"
+	hiddenRowsRelayComment    = "Aurora tidewater relay kittiwake."
+	hiddenRowsRelayMessage    = "Tidewater aurora relay puffin."
+	hiddenRowsPrivateTitle    = "Private host"
+
+	hiddenRowsCheckTitle = "Aurora tidewater survey"
+	hiddenRowsCheckText  = "Notes on the aurora over the tidewater for the survey."
+
+	hiddenRowsLetInTitle   = "Kestrel winch cable frays at the drum"
+	hiddenRowsLetInSpec    = "The kestrel winch's cable frays where it wraps the drum, so every haul past the third layer snags the fairlead. Rewind the cable under tension and replace the worn drum liner."
+	hiddenRowsRefusedTitle = "Zephyr turbine bearing seizes after a cold start"
+	hiddenRowsRefusedSpec  = "The zephyr turbine's main bearing seizes whenever the nacelle cools below freezing, so every restart after a cold night trips the vibration alarm. Preheat the bearing housing before the first spin of the rotor."
+)
+
+const (
+	hiddenRowsWide   = "wide"
+	hiddenRowsNarrow = "narrow"
+	hiddenRowsNoRead = ""
+)
+
+func hiddenRowsSince(route string) string {
+	if strings.HasPrefix(route, "/api/v2/") {
+		return "&from=2000-01-01T00:00:00Z"
+	}
+	return "&updated_since=2000-01-01T00:00:00Z"
+}
+
+var hiddenRowsVectors = []struct {
+	marker string
+	vector []float32
+}{
+	{hiddenRowsRevised, angledVector(0.90, 18)},
+	{hiddenRowsRespelled, angledVector(0.88, 19)},
+	{hiddenRowsMarker, angledVector(0.95, 2)},
+	{"ledger", angledVector(0.80, 3)},
+	{"almanac", angledVector(0.78, 4)},
+	{"compass", angledVector(0.76, 5)},
+	{"quadrant", angledVector(0.74, 6)},
+	{"lantern", angledVector(0.72, 7)},
+	{"gauge", angledVector(0.70, 8)},
+	{"beacon", angledVector(0.68, 9)},
+	{"plover", angledVector(0.66, 10)},
+	{"heron", angledVector(0.64, 11)},
+	{"osprey", angledVector(0.62, 12)},
+	{"egret", angledVector(0.60, 13)},
+	{"weir", angledVector(0.58, 14)},
+	{"sluice", angledVector(0.56, 15)},
+	{"kittiwake", angledVector(0.54, 16)},
+	{"puffin", angledVector(0.52, 17)},
+}
+
+type hiddenRowsEmbedder struct{}
+
+func (hiddenRowsEmbedder) Embed(_ context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for index, text := range texts {
+		out[index] = defaultVector()
+		if inputType == embed.InputQuery {
+			out[index] = queryVector()
+			continue
+		}
+		lower := strings.ToLower(text)
+		for _, marked := range hiddenRowsVectors {
+			if strings.Contains(lower, marked.marker) {
+				out[index] = marked.vector
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (hiddenRowsEmbedder) Identity() string     { return embed.BedrockModel }
+func (hiddenRowsEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
+
+func hiddenRowsServerOptions(t testing.TB, database *store.Store) testServerOptions {
+	t.Helper()
+	return testServerOptions{
+		store: database, embedder: hiddenRowsEmbedder{}, searchItemsWorkerRuns: true, clock: clocktest.Held(),
+		relatedBound: meaningVerdictBound(t), duplicateBound: nearCopyVerdictBound(t),
+	}
+}
+
+type hiddenRowsKeyedWrite struct {
+	name, method, key string
+	target            func(base hiddenRowsBase) string
+	body              func(base hiddenRowsBase) any
+	status            int
+}
+
+func hiddenRowsLikelyTitle() string { return "New " + duplicateWords[0] }
+func hiddenRowsLikelySpec() string  { return strings.Join(duplicateWords, " ") + "." }
+
+func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
+	fixed := func(target string) func(hiddenRowsBase) string { return func(hiddenRowsBase) string { return target } }
+	body := func(value any) func(hiddenRowsBase) any { return func(hiddenRowsBase) any { return value } }
+	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
+	return []hiddenRowsKeyedWrite{
+		{name: "a refused create's kept 409 POSSIBLE_DUPLICATE", method: http.MethodPost, key: "hidden-rows-refused",
+			target: fixed("/api/v1/issues"), status: http.StatusConflict,
+			body: body(map[string]any{"project": "HOME", "title": hiddenRowsRefusedTitle, "spec": hiddenRowsRefusedSpec})},
+		{name: "a forced create's kept title_matches", method: http.MethodPost, key: "hidden-rows-forced",
+			target: fixed("/api/v1/issues"), status: http.StatusCreated,
+			body: body(map[string]any{"project": "HOME", "title": hiddenRowsRefusedTitle, "spec": hiddenRowsRefusedSpec, "force": true})},
+		{name: "a create's kept likely_duplicate", method: http.MethodPost, key: "hidden-rows-likely",
+			target: fixed("/api/v1/issues"), status: http.StatusCreated,
+			body: body(map[string]any{"project": "LIKE", "title": hiddenRowsLikelyTitle(), "spec": hiddenRowsLikelySpec()})},
+		{name: "POST /api/v1/projects/{key}/related", method: http.MethodPost, key: "hidden-rows-related-v1",
+			target: fixed("/api/v1/projects/HOME/related"), status: http.StatusOK, body: body(check)},
+		{name: "POST /api/v2/projects/{key}/related-searches", method: http.MethodPost, key: "hidden-rows-related-v2",
+			target: fixed("/api/v2/projects/HOME/related-searches?include=other_projects"), status: http.StatusOK, body: body(check)},
+		{name: "an ask create's kept advice", method: http.MethodPost, key: "hidden-rows-ask",
+			target: func(base hiddenRowsBase) string { return "/api/v1/issues/" + base.host + "/asks" }, status: http.StatusCreated,
+			body: body(map[string]any{"question": "Aurora tidewater question for the survey?"})},
+		{name: "a document edit's kept decision-block checks", method: http.MethodPost, key: "hidden-rows-edit",
+			target: func(base hiddenRowsBase) string { return "/api/v1/artifacts/" + base.document + "/edits" }, status: http.StatusOK,
+			body: body(insertAtEnd(":::ask{#survey}\nIs the aurora tidewater survey due?\n:::"))},
+		{name: "an issue create's kept advice", method: http.MethodPost, key: "hidden-rows-create",
+			target: fixed("/api/v1/issues"), status: http.StatusCreated,
+			body: body(map[string]any{"project": "SIDE", "title": "Aurora tidewater side survey", "force": true})},
+	}
+}
+
+func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
+	t.Helper()
+	return storetest.Filled{
+		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
+		Fill: func(_ context.Context, database *store.Store) error {
+			options := hiddenRowsServerOptions(t, database)
+			options.searchItemsWorkerRuns = false
+			handler, deps, served, stop := newStoppableTestServer(t, options)
+			defer stop()
+			writeHiddenRowsBase(t, handler, database, deps, served)
+			return nil
+		},
+	}
+}
+
+func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps Deps, served *server) {
+	t.Helper()
+	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
+	createSearchIssue(t, handler, "HOME", hiddenRowsIssueTitle, "")
+	for _, body := range []string{hiddenRowsCommentA, hiddenRowsCommentB, hiddenRowsCommentC, hiddenRowsDeletedComment} {
+		createThreadComment(t, handler, host, map[string]any{"body": body}, "alice")
+	}
+	ask := createSearchAsk(t, handler, host, hiddenRowsAsk, "Yes", "No")
+	answerSearchAsk(t, handler, ask, map[string]any{"text": "Yes, the lantern is lit."})
+	for _, body := range []string{hiddenRowsMessage, hiddenRowsDeletedMessage} {
+		createIssueMessage(t, handler, host, map[string]any{"body": body}, "alice")
+	}
+	document := createProjectDocument(t, handler, "HOME", hiddenRowsDocumentName, hiddenRowsDocumentContent).ID
+	createSearchIssue(t, handler, "HOME", hiddenRowsRefusedTitle, hiddenRowsRefusedSpec)
+
+	side := createInteractionIssue(t, handler, "SIDE", hiddenRowsSideTitle, "").Key
+	for question, answer := range map[string]string{hiddenRowsSideAskA: "In the north shed.", hiddenRowsSideAskB: "At dawn."} {
+		id := createSearchAsk(t, handler, side, question, "North", "South")
+		answerSearchAsk(t, handler, id, map[string]any{"text": answer})
+	}
+	relay := createInteractionIssue(t, handler, "REVK", hiddenRowsRelayTitle, "").Key
+	createThreadComment(t, handler, relay, map[string]any{"body": hiddenRowsRelayComment}, "alice")
+	createIssueMessage(t, handler, relay, map[string]any{"body": hiddenRowsRelayMessage}, "alice")
+	createInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "")
+	makeProjectPrivate(t, database, deps, "PRIV")
+	newDuplicateVocabulary(t, handler, "LIKE", (duplicateNudgeScore+duplicateRefuseScore)/2)
+
+	seedMember(t, database, deps, hiddenRowsReader, "full", "")
+	seedMember(t, database, deps, hiddenRowsScopedReader, "full", "PRIV")
+	seedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "HOME")
+	seedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "SIDE")
+	awaitBackgroundWrites(t, served)
+	windowOwedOwners(t, deps)
+	processAllPending(t, database, hiddenRowsEmbedder{})
+
+	targets := hiddenRowsBase{host: host, document: document}
+	for _, write := range hiddenRowsKeyedWrites() {
+		response := keyedRequest(t, handler, write.method, write.target(targets), write.body(targets), hiddenRowsReader, write.key)
+		if response.Code != write.status {
+			t.Fatalf("the base's %s: status=%d body=%s, want %d", write.name, response.Code, response.Body.String(), write.status)
+		}
+	}
+	awaitBackgroundWrites(t, served)
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, document)
+	windowOwedOwners(t, deps)
+	processAllPending(t, database, hiddenRowsEmbedder{})
+	drainSearchItems(t, context.Background(), database)
+}
+
+type hiddenRowsBase struct {
+	host, issue, nearCopy, forcedCopy                                   string
+	commentA, commentB, commentC, ask, message, document                string
+	deletedComment, deletedMessage                                      string
+	sideHost, sideAskA, sideAskB, relayHost, relayComment, relayMessage string
+	privateHost, likelyCandidate                                        string
+}
+
+func readHiddenRowsBase(t *testing.T, database *store.Store) hiddenRowsBase {
+	t.Helper()
+	one := func(what, query string, args ...any) string {
+		t.Helper()
+		var ids []string
+		rows, err := database.Pool.Query(t.Context(), query, args...)
+		if err == nil {
+			ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("find %s in the hidden-rows base: %v (found %v, want one)", what, err, ids)
+		}
+		return ids[0]
+	}
+	issue := func(title, author string) string {
+		return one("the issue "+title, `select key from issues where title = $1 and created_by ->> 'id' = $2`, title, author)
+	}
+	comment := func(marker string) string {
+		return one("the comment holding "+marker, `select id::text from comments where strpos(body, $1) > 0`, marker)
+	}
+	message := func(marker string) string {
+		return one("the message holding "+marker, `select id::text from messages where strpos(body, $1) > 0`, marker)
+	}
+	ask := func(marker string) string {
+		return one("the ask holding "+marker, `select id::text from asks where strpos(question, $1) > 0`, marker)
+	}
+	return hiddenRowsBase{
+		host: issue(hiddenRowsHostTitle, "alice"), issue: issue(hiddenRowsIssueTitle, "alice"),
+		nearCopy: issue(hiddenRowsRefusedTitle, "alice"),
+		forcedCopy: one("the forced create's issue", `select key from issues where title = $1 and created_by ->> 'id' = $2`,
+			hiddenRowsRefusedTitle, hiddenRowsReader),
+		commentA: comment("almanac"), commentB: comment("compass"), commentC: comment("quadrant"),
+		ask: ask("lantern"), message: message("gauge"),
+		document:       one("the project document", `select id::text from artifacts where project_key = 'HOME' and issue_key is null and strpos(lower(name), 'handbook') > 0`),
+		deletedComment: comment("plover"), deletedMessage: message("heron"),
+		sideHost: issue(hiddenRowsSideTitle, "alice"), sideAskA: ask("weir"), sideAskB: ask("sluice"),
+		relayHost: issue(hiddenRowsRelayTitle, "alice"), relayComment: comment("kittiwake"), relayMessage: message("puffin"),
+		privateHost:     issue(hiddenRowsPrivateTitle, "alice"),
+		likelyCandidate: one("LIKE's candidate", `select key from issues where project_key = 'LIKE' and title = $1`, "Candidate "+duplicateWords[0]),
+	}
+}
+
+type hiddenRowsAdded struct {
+	issue, issueSpec, document, comment, ask, openAsk, message string
+	tidewaterOnly                                              []string
+}
+
+type hiddenTwinWorld struct {
+	side     string
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+	served   *server
+	base     hiddenRowsBase
+	added    hiddenRowsAdded
+	hidden   map[string]map[string]bool
+	labels   map[string]string
+	cut      asof.Cut
+}
+
+func newHiddenTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
+	t.Helper()
+	database := storetest.OpenFilled(t, hiddenRowsBaseFilled(t))
+	database.TextVersionsReachMargin = asOfReachMargin
+	handler, _, deps, served := newRegisteredTestServer(t, hiddenRowsServerOptions(t, database))
+	w := &hiddenTwinWorld{
+		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
+		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
+		labels: map[string]string{},
+	}
+	b := w.base
+	for item, label := range map[string]string{
+		"issue " + b.host: "HOME's host issue", "issue " + b.issue: "readable issue I1",
+		"issue " + b.nearCopy: "the readable near copy", "issue " + b.forcedCopy: "bob's forced near copy",
+		"comment " + b.commentA: "readable comment A", "comment " + b.commentB: "readable comment b",
+		"comment " + b.commentC: "readable comment C", "ask " + b.ask: "readable ask", "message " + b.message: "readable message",
+		"document " + b.document: "readable document", "comment " + b.deletedComment: "the comment the delete step deletes",
+		"message " + b.deletedMessage: "the message the delete step deletes",
+		"issue " + b.sideHost:         "SIDE's host issue", "ask " + b.sideAskA: "SIDE's answered question A",
+		"ask " + b.sideAskB: "SIDE's answered question B", "issue " + b.relayHost: "REVK's host issue",
+		"comment " + b.relayComment: "REVK's comment", "message " + b.relayMessage: "REVK's message",
+		"issue " + b.privateHost: "PRIV's host issue",
+	} {
+		w.labels[item] = label
+	}
+	w.hide(hiddenRowsReader, "hidden: PRIV's host issue", "issue "+b.privateHost)
+	for _, item := range []string{"issue " + b.relayHost, "comment " + b.relayComment, "message " + b.relayMessage} {
+		w.hidden[hiddenRowsRestrictedReader][item] = true
+	}
+	return w
+}
+
+func (w *hiddenTwinWorld) hide(reader, label string, items ...string) {
+	for _, item := range items {
+		w.hidden[reader][item] = true
+		if reader == hiddenRowsReader {
+			w.hidden[hiddenRowsRestrictedReader][item] = true
+		}
+		if _, named := w.labels[item]; !named || strings.HasPrefix(label, "hidden") {
+			w.labels[item] = label
+		}
+	}
+}
+
+func (w *hiddenTwinWorld) hideFromBoth(label string, items ...string) {
+	w.hide(hiddenRowsReader, label, items...)
+	w.hide(hiddenRowsScopedReader, label, items...)
+}
+
+func (w *hiddenTwinWorld) label(item string) string {
+	if label, named := w.labels[item]; named {
+		return label + " (" + item + ")"
+	}
+	return item
+}
+
+func (w *hiddenTwinWorld) labelled(items []string) string {
+	labels := make([]string, len(items))
+	for index, item := range items {
+		labels[index] = w.label(item)
+	}
+	return "[" + strings.Join(labels, ", ") + "]"
+}
+
+func (w *hiddenTwinWorld) settle(t *testing.T) {
+	t.Helper()
+	awaitBackgroundWrites(t, w.served)
+	windowOwedOwners(t, w.deps)
+	processAllPending(t, w.database, hiddenRowsEmbedder{})
+}
+
+func (w *hiddenTwinWorld) documents() *docs.Service { return w.deps.Docs.(*docs.Service) }
+
+func (w *hiddenTwinWorld) write(t *testing.T, method, target string, body any, login string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	return wantStatus(t, w.side+": "+method+" "+target+" as "+login, dispatchRequest(t, w.handler, method, target, body, login), status)
+}
+
+func (w *hiddenTwinWorld) createIssue(t *testing.T, project, title, spec string) model.Issue {
+	t.Helper()
+	return requireCreatedIssue(t, dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": title, "spec": spec, "force": true}, "alice"))
+}
+
+func (w *hiddenTwinWorld) refKey(t *testing.T, artifactID string) string {
+	t.Helper()
+	var refKey string
+	if err := w.database.Pool.QueryRow(t.Context(), `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatalf("read the ref_key of artifact %s: %v", artifactID, err)
+	}
+	return refKey
+}
+
+func (w *hiddenTwinWorld) meaningCopies(t *testing.T, kind, owner string) int {
+	t.Helper()
+	var copies int
+	if err := w.database.Pool.QueryRow(t.Context(),
+		`select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, kind, owner).Scan(&copies); err != nil {
+		t.Fatalf("count the meaning_vectors rows of %s %s: %v", kind, owner, err)
+	}
+	return copies
+}
+
+func (w *hiddenTwinWorld) deletePosts(t *testing.T, comments, messages []string, copied bool) {
+	t.Helper()
+	posts := []struct {
+		kind, window, route string
+		ids                 []string
+	}{
+		{"comment", "comment_block", "/api/v1/comments/", comments},
+		{"message", "message_block", "/api/v1/messages/", messages},
+	}
+	for _, post := range posts {
+		for _, id := range post.ids {
+			if copied && w.meaningCopies(t, post.window, id) == 0 {
+				t.Errorf("%s: %s held no meaning_vectors copy before its delete, so the delete's check proves nothing", w.side, w.label(post.kind+" "+id))
+			}
+			w.write(t, http.MethodDelete, post.route+id, nil, "alice", http.StatusOK)
+			if copies := w.meaningCopies(t, post.window, id); copies != 0 {
+				t.Errorf("%s: %s left %d live meaning_vectors rows once its delete committed, want none in any partition", w.side, w.label(post.kind+" "+id), copies)
+			}
+		}
+	}
+}
+
+func (w *hiddenTwinWorld) addRowsOfAnotherProject(t *testing.T) {
+	t.Helper()
+	issue := w.createIssue(t, "PRIV", "Concealed aurora tidewater private issue", "Concealed aurora tidewater private spec.")
+	w.added.issue, w.added.issueSpec = "issue "+issue.Key, "document "+issue.PrimaryArtifactID
+	w.added.document = "document " + createProjectDocument(t, w.handler, "PRIV", "Concealed tidewater manual",
+		"# Concealed tidewater manual\n\nConcealed aurora tidewater manual.\n").ID
+	host := w.base.privateHost
+	w.added.comment = "comment " + createThreadComment(t, w.handler, host, map[string]any{"body": "Concealed aurora tidewater private comment."}, "alice").ID
+	ask := createSearchAsk(t, w.handler, host, "Concealed aurora tidewater question?", "Yes", "No")
+	answerSearchAsk(t, w.handler, ask, map[string]any{"text": "Concealed answer, kept in the vault."})
+	w.added.ask = "ask " + ask
+	w.added.openAsk = "ask " + createSearchAsk(t, w.handler, host, "Concealed aurora tidewater open question?", "Yes", "No")
+	w.added.message = "message " + createIssueMessage(t, w.handler, host, map[string]any{"body": "Concealed tidewater aurora private message."}, "alice").ID
+	for index := range 10 {
+		w.added.tidewaterOnly = append(w.added.tidewaterOnly, "comment "+createThreadComment(t, w.handler, host,
+			map[string]any{"body": fmt.Sprintf("Concealed tidewater estuary entry %d.", index+1)}, "alice").ID)
+	}
+	w.hide(hiddenRowsReader, "hidden: a row of PRIV", w.added.issue, w.added.issueSpec, w.added.document, w.added.comment,
+		w.added.ask, w.added.openAsk, w.added.message)
+	w.hide(hiddenRowsReader, "hidden: a comment of PRIV holding tidewater alone", w.added.tidewaterOnly...)
+}
+
+func (w *hiddenTwinWorld) changeRowsOfAnotherProject(t *testing.T) {
+	t.Helper()
+	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
+	w.write(t, http.MethodPatch, "/api/v1/issues/"+id(w.added.issue), map[string]any{"title": "Concealed aurora tidewater private issue revised"}, "alice", http.StatusOK)
+	w.write(t, http.MethodPost, "/api/v1/artifacts/"+id(w.added.document)+"/edits", insertAtEnd("Concealed tidewater tidewater revised paragraph."), "alice", http.StatusOK)
+	settleDocumentNow(t, w.documents(), w.database, id(w.added.document))
+	w.write(t, http.MethodPatch, "/api/v1/comments/"+id(w.added.comment), map[string]any{"body": "Concealed tidewater tidewater aurora revised comment."}, "alice", http.StatusOK)
+	w.write(t, http.MethodPatch, "/api/v1/asks/"+id(w.added.openAsk), map[string]any{"question": "Concealed aurora tidewater open question, revised?"}, "alice", http.StatusOK)
+	w.write(t, http.MethodPatch, "/api/v1/messages/"+id(w.added.message), map[string]any{"body": "Concealed aurora tidewater revised message."}, "alice", http.StatusOK)
+	for index, item := range w.added.tidewaterOnly {
+		w.write(t, http.MethodPatch, "/api/v1/comments/"+id(item), map[string]any{"body": fmt.Sprintf("Concealed tidewater tidewater brackish entry %d.", index+1)}, "alice", http.StatusOK)
+	}
+}
+
+type hiddenTwinAnswer struct {
+	named []string
+	body  string
+	exact string
+	set   []string
+	pair  string
+	path  string
+}
+
+type hiddenRowsRead struct {
+	name, reader string
+	route        string
+	family       hiddenRowsReaderFamily
+	read         func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer
+	beforeSteps  func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer)
+}
+
+type hiddenRowsSearchShape int
+
+const (
+	hiddenRowsKeywords hiddenRowsSearchShape = iota
+	hiddenRowsFused
+	hiddenRowsMeaningList
+)
+
+type hiddenRowsReaderFamily int
+
+const (
+	hiddenRowsOtherReaders hiddenRowsReaderFamily = iota
+	hiddenRowsKeywordReaders
+	hiddenRowsFullReaders
+	hiddenRowsMeaningReaders
+)
+
+func hiddenRowsSearchFamily(shape hiddenRowsSearchShape) hiddenRowsReaderFamily {
+	switch shape {
+	case hiddenRowsKeywords:
+		return hiddenRowsKeywordReaders
+	case hiddenRowsFused:
+		return hiddenRowsFullReaders
+	case hiddenRowsMeaningList:
+		return hiddenRowsMeaningReaders
+	}
+	panic("unknown hidden-rows search shape")
+}
+
+type hiddenRowsRoutes int
+
+const (
+	hiddenRowsEveryRoute hiddenRowsRoutes = iota
+	hiddenRowsResultsRoute
+	hiddenRowsOtherRoutes
+)
+
+func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
+	if routes == hiddenRowsEveryRoute {
+		return reads
+	}
+	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool {
+		return (read.route == "/api/v1/search/results") != (routes == hiddenRowsResultsRoute)
+	})
+}
+
+func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
+	t.Helper()
+	what := w.side + ": GET " + target + " as " + login
+	response := wantStatus(t, what, dispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
+	var results []displaymodel.SearchResult
+	var total, reachable int
+	var capped bool
+	var degraded string
+	if strings.HasPrefix(target, "/api/v2/") {
+		page := decodeBody[searchResultsV2](t, response)
+		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
+	} else {
+		found := decodeBody[displaymodel.SearchResponse](t, response)
+		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
+	}
+	answer := hiddenTwinAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
+	if answer.path != path {
+		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, path)
+	}
+	ranked := make([]string, len(results))
+	for index, result := range results {
+		item := result.Kind + " " + result.ID
+		answer.named = append(answer.named, item)
+		ranked[index] = fmt.Sprintf("%s %.9f", item, result.Rank)
+	}
+	counts := fmt.Sprintf("total=%d total_capped=%t reachable=%d degraded=%q", total, capped, reachable, degraded)
+	if shape != hiddenRowsKeywords && degraded != "" {
+		t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
+	}
+	switch shape {
+	case hiddenRowsMeaningList:
+		if len(results) == 0 {
+			t.Errorf("%s: %s as %s answered no meaning hit, so it compares no meaning list", w.side, target, login)
+		}
+		answer.exact = counts + " hits=" + strings.Join(ranked, ", ")
+	default:
+		answer.exact = counts
+		if total <= len(results) {
+			answer.set = slices.Sorted(slices.Values(answer.named))
+		}
+		if shape == hiddenRowsKeywords {
+			answer.pair = w.pairOrder(answer.named)
+		}
+	}
+	return answer
+}
+
+func (w *hiddenTwinWorld) pairOrder(named []string) string {
+	a, b := slices.Index(named, "comment "+w.base.commentA), slices.Index(named, "comment "+w.base.commentB)
+	switch {
+	case a < 0 || b < 0:
+		return ""
+	case a < b:
+		return "A before b"
+	}
+	return "b before A"
+}
+
+func (w *hiddenTwinWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenTwinAnswer {
+	t.Helper()
+	response := wantStatus(t, w.side+": "+method+" "+target+" as "+login, dispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
+	offered := decodeBody[displaymodel.Suggestions](t, response)
+	var answer hiddenTwinAnswer
+	var related, others []string
+	for _, item := range offered.Related {
+		related = append(related, item.Kind+" "+item.ID)
+	}
+	for _, item := range offered.OtherProjects {
+		others = append(others, item.Kind+" "+item.ID)
+	}
+	answer.named = append(slices.Clone(related), others...)
+	answer.set = slices.Sorted(slices.Values(related))
+	answer.exact = fmt.Sprintf("outcome=%s search=%s search_query=%q missing=%q other_projects=%v",
+		offered.Outcome, offered.Search, offered.SearchQuery, offered.Missing, others)
+	return answer
+}
+
+func (w *hiddenTwinWorld) viewer(t *testing.T, login string) model.Viewer {
+	t.Helper()
+	viewer, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
+	if err != nil {
+		t.Fatalf("%s: resolve what %s may read: %v", w.side, login, err)
+	}
+	return viewer
+}
+
+func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, who model.Actor, drop bool) hiddenTwinAnswer {
+	t.Helper()
+	picked, err := w.served.pickRelatedTerms(t.Context(), w.database.Pool, "HOME", text, title, relatedExclusion{}, who, w.viewer(t, login), drop)
+	if err != nil {
+		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
+	}
+	terms := make([]string, len(picked.Terms))
+	for index, term := range picked.Terms {
+		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
+	}
+	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
+		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
+}
+
+func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
+	t.Helper()
+	gate := w.served.duplicateGate(withHeldViewer(t.Context(), w.viewer(t, login)), model.Actor{Kind: "user", ID: login}, "HOME", title, spec, nil)
+	var answer hiddenTwinAnswer
+	candidates := make([]string, len(gate.Candidates))
+	for index, candidate := range gate.Candidates {
+		answer.named = append(answer.named, "issue "+candidate.Key)
+		candidates[index] = fmt.Sprintf("%s %.9f", candidate.Key, candidate.Score)
+	}
+	var refused []string
+	for _, refusal := range gate.refusals() {
+		refused = append(refused, refusal.Key)
+	}
+	nudged := ""
+	if nudge := gate.nudge(); nudge != nil {
+		nudged = nudge.Key
+	}
+	answer.exact = fmt.Sprintf("not_made=%q refused=%v nudged=%q candidates=%v", gate.NotMade, refused, nudged, candidates)
+	return answer
+}
+
+func (w *hiddenTwinWorld) refusedCreateAnswer(t *testing.T) hiddenTwinAnswer {
+	t.Helper()
+	response := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "HOME", "title": hiddenRowsRefusedTitle, "spec": hiddenRowsRefusedSpec}, hiddenRowsReader)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("%s: the reader's create of a readable near copy answered status=%d body=%s, want 409; a create let in writes an issue on one side", w.side, response.Code, response.Body.String())
+	}
+	refusal := requireDuplicateRefusal(t, response)
+	answer := hiddenTwinAnswer{body: response.Body.String()}
+	var named []string
+	for _, candidate := range refusal.Candidates {
+		answer.named = append(answer.named, "issue "+candidate.Key)
+		named = append(named, candidate.Key)
+	}
+	answer.exact = fmt.Sprintf("code=%s error=%q candidates=%v", refusal.Code, refusal.Error, named)
+	return answer
+}
+
+func (w *hiddenTwinWorld) replayAnswer(t *testing.T, write hiddenRowsKeyedWrite) hiddenTwinAnswer {
+	t.Helper()
+	response := keyedRequest(t, w.handler, write.method, write.target(w.base), write.body(w.base), hiddenRowsReader, write.key)
+	if !replayed(response) || response.Code != write.status {
+		t.Fatalf("%s: the repeat of %s answered status=%d replayed=%t body=%s, want its kept %d replayed",
+			w.side, write.name, response.Code, replayed(response), response.Body.String(), write.status)
+	}
+	return hiddenTwinAnswer{body: response.Body.String(), exact: fmt.Sprintf("status=%d body=%s", response.Code, response.Body.String())}
+}
+
+func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hiddenTwinAnswer {
+	t.Helper()
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	found, err := w.served.goingSearch(searchorigin.ForAnswerRun(asking), project, model.Actor{Kind: "user", ID: login}, model.BrowserActor(login))(w.served.requestContext(t.Context()), hiddenTwinQuery)
+	if err != nil {
+		t.Fatalf("%s: the answerer's search as %s: %v", w.side, login, err)
+	}
+	answer := hiddenTwinAnswer{exact: fmt.Sprintf("incomplete=%t", found.Incomplete)}
+	for _, hit := range found.Hits {
+		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
+	}
+	if len(found.Hits) < searchDefaultLimit {
+		answer.set = slices.Sorted(slices.Values(answer.named))
+	}
+	return answer
+}
+
+func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
+	query := url.QueryEscape(hiddenTwinQuery)
+	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
+	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
+	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
+		route, _, _ := strings.Cut(target, "?")
+		return hiddenRowsRead{name: name, reader: login, route: route, family: hiddenRowsSearchFamily(shape),
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.searchAnswer(t, target, login, shape, path)
+			}}
+	}
+	baseSearch := func(name, target string, shape hiddenRowsSearchShape, path string) hiddenRowsRead {
+		read := search(name, target, shape, hiddenRowsReader, path)
+		read.beforeSteps = func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer) {
+			t.Helper()
+			b := w.base
+			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message}
+			if shape == hiddenRowsMeaningList {
+				want = []string{"issue " + b.issue, "ask " + b.ask, "message " + b.message}
+			}
+			requireHiddenRowsSearchHolds(t, w, target, "before the steps", answer, want)
+		}
+		return read
+	}
+	var reads []hiddenRowsRead
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		since := hiddenRowsSince(route)
+		reads = append(reads,
+			baseSearch(route+", keywords_only", route+"?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsWide),
+			baseSearch(route+", full", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsWide),
+			baseSearch(route+", the meaning list of every project", route+"?q="+meaning+limit, hiddenRowsMeaningList, hiddenRowsWide),
+			baseSearch(route+", keywords_only, of the items updated since 2000", route+"?q="+query+"&keywords_only=true"+since+limit,
+				hiddenRowsKeywords, hiddenRowsNarrow),
+			baseSearch(route+", full, of the items updated since 2000", route+"?q="+query+since+limit, hiddenRowsFused, hiddenRowsNarrow),
+			search(route+", rita's keywords_only search of every project", route+"?q="+query+"&keywords_only=true"+limit,
+				hiddenRowsKeywords, hiddenRowsRestrictedReader, hiddenRowsNarrow),
+			search(route+", rita's full search of every project", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsRestrictedReader, hiddenRowsNarrow),
+		)
+	}
+	results := "/api/v1/search/results?q="
+	reads = append(reads,
+		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
+			hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
+			hiddenRowsReader, hiddenRowsNarrow),
+		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
+		search("keywords_only, two projects", "/api/v2/search-results?q="+query+"&project=HOME&project=SIDE&keywords_only=true"+limit, hiddenRowsKeywords,
+			hiddenRowsReader, hiddenRowsNarrow),
+	)
+	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
+	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
+	related := func(name, method, target string, body any) hiddenRowsRead {
+		return hiddenRowsRead{name: name, reader: hiddenRowsReader,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.relatedAnswer(t, method, target, body, hiddenRowsReader)
+			}}
+	}
+	reads = append(reads,
+		related("the related-item check, POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/HOME/related", check),
+		related("the related-item check, GET /api/v1/projects/{key}/related", http.MethodGet, "/api/v1/projects/HOME/related?"+checkQuery, nil),
+		related("the related-item check, POST /api/v2/projects/{key}/related-searches", http.MethodPost, "/api/v2/projects/HOME/related-searches?include=other_projects", check),
+		hiddenRowsRead{name: "the answerer's search of HOME", reader: hiddenRowsReader,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.answererAnswer(t, hiddenRowsReader, "HOME")
+			}},
+		hiddenRowsRead{name: "the refused create through POST /api/v1/issues", reader: hiddenRowsReader,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.refusedCreateAnswer(t) }},
+	)
+	for _, login := range []string{hiddenRowsReader, hiddenRowsScopedReader} {
+		reads = append(reads, hiddenRowsTermsAndGateReads(login)...)
+	}
+	scoped := hiddenRowsScopedReader
+	reads = append(reads,
+		search("carol's keywords_only search of HOME", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, scoped, hiddenRowsNarrow),
+		search("carol's full search of HOME", results+query+"&project=HOME"+limit, hiddenRowsFused, scoped, hiddenRowsNarrow),
+		search("carol's meaning list of HOME", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, scoped, hiddenRowsNarrow),
+	)
+	for _, write := range hiddenRowsKeyedWrites() {
+		reads = append(reads, hiddenRowsRead{name: "the replay of " + write.name, reader: hiddenRowsReader,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer { return w.replayAnswer(t, write) }})
+	}
+	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return read.family != family })
+}
+
+func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
+	creator := model.Actor{Kind: "user", ID: login}
+	return []hiddenRowsRead{
+		{name: login + "'s related-item check's terms", reader: login,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.termsAnswer(t, login, hiddenRowsCheckTitle, hiddenRowsCheckTitle+"\n"+hiddenRowsCheckText, model.Actor{}, dropUnheldTerms)
+			}},
+		{name: login + "'s near-copy gate's terms", reader: login,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, duplicateGateText(hiddenRowsLetInTitle, hiddenRowsLetInSpec), creator, priceUnheldTerms)
+			}},
+		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.gateAnswer(t, login, hiddenRowsLetInTitle, hiddenRowsLetInSpec)
+			}},
+		{name: login + "'s near-copy gate, the create a readable issue copies", reader: login,
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.gateAnswer(t, login, hiddenRowsRefusedTitle, hiddenRowsRefusedSpec)
+			}},
+	}
+}
+
+func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRowsReaderFamily) []hiddenRowsRead {
+	query := url.QueryEscape(hiddenTwinQuery)
+	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
+	past := func(name, target string, shape hiddenRowsSearchShape) hiddenRowsRead {
+		route, _, _ := strings.Cut(target, "?")
+		return hiddenRowsRead{name: "at the cut, " + name, reader: hiddenRowsReader, route: route, family: hiddenRowsSearchFamily(shape),
+			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
+				return w.searchAnswer(t, withAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
+			}}
+	}
+	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
+	reads := []hiddenRowsRead{
+		past("keywords_only", "/api/v1/search/results?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords),
+		past("full", "/api/v1/search/results?q="+query+limit, hiddenRowsFused),
+		past("the meaning list", "/api/v1/search/results?q="+meaning+limit, hiddenRowsMeaningList),
+		past("the meaning list of one project", "/api/v1/search/results?q="+meaning+"&project=HOME"+limit, hiddenRowsMeaningList),
+	}
+	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool { return read.family != family })
+}
+
+func (w *hiddenTwinWorld) requireNoHiddenItem(t *testing.T, read hiddenRowsRead, answer hiddenTwinAnswer) {
+	t.Helper()
+	hidden := w.hidden[read.reader]
+	for _, item := range answer.named {
+		if hidden[item] {
+			t.Errorf("%s: %s answered %s, which %s may not read", w.side, read.name, w.label(item), read.reader)
+		}
+	}
+	if answer.body == "" {
+		return
+	}
+	for item := range hidden {
+		id := strings.SplitN(item, " ", 2)[1]
+		if namesID(answer.body, id) {
+			t.Errorf("%s: %s names %s, which %s may not read: %s", w.side, read.name, w.label(item), read.reader, answer.body)
+		}
+	}
+}
+
+func namesID(text, id string) bool {
+	word := func(r byte) bool {
+		return r == '-' || r == '_' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z')
+	}
+	for from := 0; ; {
+		at := strings.Index(text[from:], id)
+		if at < 0 {
+			return false
+		}
+		start, end := from+at, from+at+len(id)
+		if (start == 0 || !word(text[start-1])) && (end == len(text) || !word(text[end])) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+type hiddenRowsWalk struct {
+	beforeSteps   bool
+	fixture, twin *hiddenTwinWorld
+	reads         []hiddenRowsRead
+	pastReads     []hiddenRowsRead
+	paths         map[string]int
+}
+
+func onBothSides(t *testing.T, fixture, twin func(t *testing.T)) {
+	t.Helper()
+	var sides sync.WaitGroup
+	sides.Go(func() { t.Run("fixture", fixture) })
+	sides.Go(func() { t.Run("twin", twin) })
+	sides.Wait()
+}
+
+func (walk *hiddenRowsWalk) onBoth(t *testing.T, what string, run func(t *testing.T, w *hiddenTwinWorld)) {
+	t.Helper()
+	if !t.Run(what, func(t *testing.T) {
+		onBothSides(t, func(t *testing.T) { run(t, walk.fixture) }, func(t *testing.T) { run(t, walk.twin) })
+	}) {
+		t.FailNow()
+	}
+}
+
+func (walk *hiddenRowsWalk) read(t *testing.T, phase string, reads []hiddenRowsRead, settled bool) {
+	t.Helper()
+	t.Run(phase, func(t *testing.T) {
+		var answered, wanted []hiddenTwinAnswer
+		onBothSides(t,
+			func(t *testing.T) {
+				for _, read := range reads {
+					answered = append(answered, read.read(t, walk.fixture))
+				}
+			},
+			func(t *testing.T) {
+				for _, read := range reads {
+					wanted = append(wanted, read.read(t, walk.twin))
+				}
+			})
+		for index := range min(len(answered), len(wanted)) {
+			read, got, want := reads[index], answered[index], wanted[index]
+			walk.fixture.requireNoHiddenItem(t, read, got)
+			walk.twin.requireNoHiddenItem(t, read, want)
+			if walk.beforeSteps && read.beforeSteps != nil {
+				read.beforeSteps(t, walk.fixture, got)
+				read.beforeSteps(t, walk.twin, want)
+			}
+			if got.path != hiddenRowsNoRead {
+				walk.paths[got.path]++
+			}
+			if got.exact != want.exact {
+				t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", read.name, got.exact, want.exact)
+			}
+			if got.set != nil && want.set != nil && !slices.Equal(got.set, want.set) {
+				t.Errorf("%s answered the hits %s, where the twin answered %s", read.name,
+					walk.fixture.labelled(got.set), walk.twin.labelled(want.set))
+			}
+			if (got.set == nil) != (want.set == nil) {
+				t.Errorf("%s's page holds every hit on one side and not on the other: fixture %v, twin %v", read.name, got.set != nil, want.set != nil)
+			}
+			if got.pair == want.pair {
+				continue
+			}
+			if settled {
+				t.Errorf("%s orders the reversal pair %s once both sides rewrote search_items, where the twin orders it %s", read.name, got.pair, want.pair)
+			} else {
+				t.Logf("%s orders the reversal pair %s where the twin orders it %s: word statistics count the fixture's hidden rows", read.name, got.pair, want.pair)
+			}
+		}
+	})
+}
+
+type hiddenRowsStep struct {
+	name          string
+	fixture, twin func(w *hiddenTwinWorld, t *testing.T)
+}
+
+func hiddenRowsSteps() []hiddenRowsStep {
+	return []hiddenRowsStep{
+		{name: "add rows of another project", fixture: (*hiddenTwinWorld).addRowsOfAnotherProject},
+		{name: "change their text", fixture: (*hiddenTwinWorld).changeRowsOfAnotherProject},
+		{name: "take REVK away from the reader",
+			fixture: func(w *hiddenTwinWorld, t *testing.T) {
+				makeProjectPrivate(t, w.database, w.deps, "REVK")
+				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "message "+w.base.relayMessage)
+			},
+			twin: func(w *hiddenTwinWorld, t *testing.T) {
+				w.deletePosts(t, []string{w.base.relayComment}, []string{w.base.relayMessage}, true)
+				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "message "+w.base.relayMessage)
+			}},
+		{name: "delete them, and a readable comment and message",
+			fixture: func(w *hiddenTwinWorld, t *testing.T) {
+				w.deleteHiddenRows(t)
+				w.deleteReadablePosts(t)
+			},
+			twin: (*hiddenTwinWorld).deleteReadablePosts},
+	}
+}
+
+func (w *hiddenTwinWorld) deleteHiddenRows(t *testing.T) {
+	t.Helper()
+	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
+	comments := []string{id(w.added.comment)}
+	for _, item := range w.added.tidewaterOnly {
+		comments = append(comments, id(item))
+	}
+	w.deletePosts(t, comments, []string{id(w.added.message)}, true)
+	w.markDocumentDeleted(t, id(w.added.document))
+}
+
+// markDocumentDeleted deletes a document by the mark that an earlier build wrote and every read still
+// honours: DELETE /api/v1/artifacts/{id} refuses a project's document, and an issue's document that
+// ever held text.
+func (w *hiddenTwinWorld) markDocumentDeleted(t *testing.T, id string) {
+	t.Helper()
+	markDeleted(t, w.database, id, 1)
+}
+
+func (w *hiddenTwinWorld) deleteReadablePosts(t *testing.T) {
+	t.Helper()
+	w.deletePosts(t, []string{w.base.deletedComment}, []string{w.base.deletedMessage}, true)
+	w.hideFromBoth("hidden: deleted", "comment "+w.base.deletedComment, "message "+w.base.deletedMessage)
+}
+
+func currentXid(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var xid string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatalf("take a transaction id: %v", err)
+	}
+	return xid
+}
+
+func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string) {
+	t.Helper()
+	began, first := time.Now(), ""
+	testwait.Until(t, w.side+": no transaction older than id "+drained+" running on the server, and no older snapshot in its database",
+		func() (string, bool) {
+			var running bool
+			var holders []string
+			if err := w.database.Pool.QueryRow(t.Context(), `
+				select pg_snapshot_xmin(pg_current_snapshot()) <= $1::xid8,
+				       coalesce((select array_agg(format('pid %s (%s) of %s at %s', pid, coalesce(backend_type, 'type not visible'), coalesce(datname, 'no database'),
+				                                         case when age(backend_xid) > age($1::xid8::xid) then 'xid ' || backend_xid else 'xmin ' || backend_xmin end) order by pid)
+				                   from pg_stat_activity
+				                  where pid <> pg_backend_pid()
+				                    and (age(backend_xid) > age($1::xid8::xid) or datname = current_database() and age(backend_xmin) > age($1::xid8::xid))), '{}')`,
+				drained).Scan(&running, &holders); err != nil {
+				t.Fatalf("%s: read the transactions older than id %s: %v", w.side, drained, err)
+			}
+			reading := fmt.Sprintf("an older transaction running: %t; the backends holding one or an older snapshot: %v", running, holders)
+			done := !running && len(holders) == 0
+			if !done && first == "" {
+				first = reading
+			}
+			return reading, done
+		})
+	if first != "" {
+		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
+	}
+}
+
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool) {
+	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture"), twin: newHiddenTwinWorld(t, "twin"),
+		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
+	walk.read(t, "before the steps", walk.reads, true)
+	walk.beforeSteps = false
+	if !stopped {
+		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
+	}
+	var drained string
+	for index, step := range hiddenRowsSteps() {
+		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
+			write := step.fixture
+			if w == walk.twin {
+				write = step.twin
+			}
+			if write != nil {
+				write(w, t)
+			}
+			w.settle(t)
+		})
+		if stopped {
+			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
+			continue
+		}
+		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
+		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
+			drainSearchItems(t, t.Context(), w.database)
+		})
+		drained = currentXid(t, walk.fixture.database)
+		walk.read(t, step.name+", after the search items worker takes it", walk.reads, false)
+		if index == 0 {
+			walk.onBoth(t, "take the cut", func(t *testing.T, w *hiddenTwinWorld) {
+				awaitBackgroundWrites(t, w.served)
+				safeHorizon(t, w.served)
+				w.cut = databaseCut(t, w.database)
+				fillTextVersionsPast(t, w.database, w.cut)
+			})
+		}
+		if len(walk.pastReads) > 0 {
+			walk.read(t, step.name+", a search at the cut taken after the first step", walk.pastReads, false)
+		}
+	}
+	if family != hiddenRowsOtherReaders {
+		requireBothPaths(t, "the walk's compared searches", walk.paths)
+	}
+	if stopped {
+		return
+	}
+	walk.onBoth(t, "both sides rewrite search_items", func(t *testing.T, w *hiddenTwinWorld) {
+		w.awaitRewriteDropsDeletes(t, drained)
+		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
+			t.Fatalf("%s: rewrite search_items: %v", w.side, err)
+		}
+	})
+	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswers compares keyword answers and counts through
+// private-project writes, project revocation and deletes, before the search items worker takes each
+// step and after, and once both sides have rewritten search_items, on every search route but
+// /api/v1/search/results. TestHiddenRowsMadeReadableAppearInTheReadersAnswers is its readable
+// control.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsOtherRoutes, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute compares the keyword answers
+// and counts of /api/v1/search/results through the same steps, and at a past time.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsResultsRoute, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped compares the keyword answers
+// and counts of every route through the same steps while the search items worker takes none of them.
+func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsEveryRoute, true)
+}
+
+// TestHiddenRowsMadeReadableAppearInTheReadersAnswers makes the hidden rows of the comparisons
+// readable on a copy: every search must then answer each searchable kind of them, so an empty
+// fixture cannot satisfy the visibility checks.
+func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
+	t.Parallel()
+	w := newHiddenTwinWorld(t, "control")
+	w.addRowsOfAnotherProject(t)
+	w.settle(t)
+	drainSearchItems(t, t.Context(), w.database)
+	accessWrite(t, w.database, "make PRIV public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	added := w.added
+	every := append([]string{added.issue, added.issueSpec, added.document, added.comment, added.ask, added.openAsk, added.message}, added.tidewaterOnly...)
+	requireSearchesHold(t, w, "once the rows are readable", every,
+		[]string{added.issue, added.ask, added.openAsk, added.message})
+	answered := w.relatedAnswer(t, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}, hiddenRowsReader)
+	if !slices.Contains(answered.named, added.ask) {
+		t.Errorf("the related-item check offers %s once PRIV is public, want PRIV's answered question %s among them", w.labelled(answered.named), added.ask)
+	}
+	found := w.answererAnswer(t, hiddenRowsReader, "")
+	if !slices.ContainsFunc(found.named, func(item string) bool { return slices.Contains(every, item) }) {
+		t.Errorf("the answerer finds %s once PRIV is public, want a row of PRIV among them", w.labelled(found.named))
+	}
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers compares fused keyword and meaning
+// answers because document and comment visibility depends on their keyword candidates, on every
+// search route but /api/v1/search/results.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute compares the fused
+// answers of /api/v1/search/results through the same steps, and at a past time.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped compares the fused
+// answers of every route through the same steps while the search items worker takes none of them.
+func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers compares items, order and ranks
+// without keyword hits that could conceal a change in the meaning list, on /api/v1/search/results,
+// and at a past time.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
+// meaning lists of every search route but /api/v1/search/results through the same steps.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped compares the
+// meaning lists of every route through the same steps while the search items worker takes none of
+// them.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
+// related offers, answerer hits and replay bytes independent of unreadable rows.
+func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped keeps the same answers
+// independent of unreadable rows through the same steps while the search items worker takes none of
+// them.
+func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, true)
+}
+
+func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched, near []string) {
+	t.Helper()
+	query := url.QueryEscape(hiddenTwinQuery)
+	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
+	limit := fmt.Sprintf("&limit=%d", searchMaxLimit)
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		since := hiddenRowsSince(route)
+		for _, search := range []struct {
+			target string
+			shape  hiddenRowsSearchShape
+			path   string
+			want   []string
+		}{
+			{route + "?q=" + query + "&keywords_only=true" + limit, hiddenRowsKeywords, hiddenRowsWide, matched},
+			{route + "?q=" + query + limit, hiddenRowsFused, hiddenRowsWide, matched},
+			{route + "?q=" + meaning + limit, hiddenRowsMeaningList, hiddenRowsWide, near},
+			{route + "?q=" + query + "&keywords_only=true" + since + limit, hiddenRowsKeywords, hiddenRowsNarrow, matched},
+			{route + "?q=" + query + since + limit, hiddenRowsFused, hiddenRowsNarrow, matched},
+		} {
+			answer := w.searchAnswer(t, search.target, hiddenRowsReader, search.shape, search.path)
+			requireHiddenRowsSearchHolds(t, w, search.target, state, answer, search.want)
+		}
+	}
+}
+
+func requireHiddenRowsSearchHolds(t *testing.T, w *hiddenTwinWorld, target, state string, answer hiddenTwinAnswer, want []string) {
+	t.Helper()
+	for _, item := range want {
+		if !slices.Contains(answer.named, item) {
+			t.Errorf("%s: %s answers %s %s, want %s among them", w.side, target, w.labelled(answer.named), state, w.label(item))
+		}
+	}
+}
+
+func searchReadPath(t *testing.T, database *store.Store, served *server, what string, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	id := searchIDOf(t, what, response)
+	served.detached.Wait()
+	var raw []byte
+	if err := database.Pool.QueryRow(t.Context(), `select steps from search_records where id = $1::uuid`, id).Scan(&raw); err != nil {
+		t.Fatalf("%s: read the steps of its record %s: %v", what, id, err)
+	}
+	var steps []struct{ Name, Path string }
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		t.Fatalf("%s: decode the steps of its record %s: %v", what, raw, err)
+	}
+	path, reads := hiddenRowsNoRead, 0
+	for _, step := range steps {
+		if step.Name == searchStepBM25Read {
+			path, reads = step.Path, reads+1
+		}
+	}
+	if reads > 1 {
+		t.Errorf("%s: its record holds %d bm25_read steps, want one at most: %s", what, reads, raw)
+	}
+	return path
+}
+
+func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
+	t.Helper()
+	if paths[hiddenRowsWide] == 0 || paths[hiddenRowsNarrow] == 0 {
+		t.Errorf("%s read their keywords on the wide path %d times and on the narrow path %d times, want each path at least once",
+			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
+	}
+}

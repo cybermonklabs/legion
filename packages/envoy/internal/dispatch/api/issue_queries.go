@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func issueStatusOrderSQL(column string, placeOutside bool) string {
@@ -540,8 +541,14 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at, ` + cancelledCloseSequence
 }
+
+const cancelledCloseSequence = `case when i.status = 'done' then coalesce((
+	select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
+	from events e where e.issue_key = i.key and e.type = 'issue.closed' and e.seq <= i.last_seq
+	order by e.seq desc limit 1
+), 0) else 0 end`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
 
@@ -613,6 +620,15 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 		}
 	}
 	return priorities, unset, nil
+}
+
+func namesEveryPriorityLevel(priorities []int16) bool {
+	for level := int16(0); level <= 3; level++ {
+		if !slices.Contains(priorities, level) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseAdvancesFilter(values []string) (ids []string, none, some bool, err error) {
@@ -1331,6 +1347,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.time(issue.UpdatedAt)
 	w.out = append(w.out, `,"closed_at":`...)
 	w.moment(issue.ClosedAt)
+	if issue.CancelledCloseSeq > 0 {
+		w.out = append(w.out, `,"cancelled_close_seq":`...)
+		w.out = strconv.AppendInt(w.out, issue.CancelledCloseSeq, 10)
+	}
 	w.out = append(w.out, `,"last_seq":`...)
 	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
 	if issue.RankRevision != nil {
@@ -1383,7 +1403,23 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.CancelledCloseSeq)
+}
+
+// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
+// reader sees: a null in their place is what the reader does not see and what holds the issue
+// (store.UnseenBlockersHold), and is named to nobody.
+func summaryEligibility(unmet []*string) model.IssueEligibility {
+	seen := make([]string, 0, len(unmet))
+	for _, key := range unmet {
+		if key != nil {
+			seen = append(seen, *key)
+		}
+	}
+	eligibility := model.NewIssueEligibility(seen)
+	eligible := len(unmet) == 0
+	eligibility.Eligible = &eligible
+	return eligibility
 }
 
 func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
@@ -1411,29 +1447,17 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.Iss
 	return issue, nil
 }
 
-func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		batch := &pgx.Batch{}
-		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
-		queueLocalSetting(batch, "enable_material", "off")
-		batch.Queue(listQuery, arguments...).Query(scan)
-		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if err := scan(rows); err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
+func (s *server) queryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	batch := &pgx.Batch{}
+	queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+	queueLocalSetting(batch, "enable_material", "off")
+	batch.Queue(listQuery, arguments...).Query(scan)
+	return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
 
 func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
 	issues := []displaymodel.IssueSummary{}
-	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	err := s.queryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		targets := row.targets()
@@ -1459,7 +1483,7 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total := 0
-	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	err := s.queryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		var inPage bool
@@ -1545,6 +1569,12 @@ func singleReadForm(values []string, key, value string) (bool, error) {
 type issueDetail struct {
 	model.Issue
 	Blocks []string `json:"blocks,omitzero"`
+	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
+	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
+	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
+	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
+	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
+	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach
 	model.IssueClaimLiveness
 	Progress             model.IssueProgress             `json:"progress"`
@@ -1574,6 +1604,9 @@ type issueReadParts struct {
 	progress bool
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+
+	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
+	planNeeds bool
 }
 
 type issueArtifactsRead int
@@ -1586,7 +1619,7 @@ const (
 )
 
 var everyIssueReadPart = issueReadParts{
-	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, openAsks: true, children: true,
+	artifacts: issueArtifactsWithVersions, progress: true, blocks: true, planNeeds: true, openAsks: true, children: true,
 	commentCount: true, designGates: true, referencedByCount: true, pullRequest: true, approvalGate: true,
 }
 
@@ -1594,6 +1627,8 @@ type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
+	planNeeds         *[]model.IssuePlanNeed
+	planNeededBy      *[]model.IssuePlanNeed
 	artifacts         []model.Artifact
 	heads             map[string]artifactHead
 	artifactCount     int
@@ -1614,7 +1649,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		return issueDetail{}, err
 	}
 	read := issueDetail{
-		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
+		Issue: parts.issue, Blocks: parts.blocks, PlanNeeds: parts.planNeeds, PlanNeededBy: parts.planNeededBy,
+		Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
@@ -1626,7 +1662,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
-	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
+	read.Artifacts = artifactReadsWithVersionCounts(ctx, parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
@@ -1640,12 +1676,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
+	_, atCut := asof.CutFrom(ctx)
 
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
-	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
-	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+	form := issueRowReadForm(ctx, parts.progress)
+	first.Queue(issueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
+		issue, progress, err := form.scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
@@ -1658,9 +1695,31 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		links = scanned
 		return err
 	})
-	if parts.blocks {
-		first.Queue(issueBlocksStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
+	switch {
+	case parts.blocks && !atCut:
+		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.planNeeds).QueryRow(func(row pgx.Row) error {
+			var needs, neededBy []workflowstore.QualifiedNeedEdge
+			if err := row.Scan(&read.blocks, &needs, &neededBy); err != nil {
+				return err
+			}
+			if parts.planNeeds {
+				outgoing := planNeedsOf(needs)
+				read.planNeeds = &outgoing
+			}
+			incoming := planNeededByOf(neededBy)
+			read.planNeededBy = &incoming
+			return nil
+		})
+	case parts.blocks:
+		first.Queue(issueBlocksStatementAtCut, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.blocks)
+		})
+	case parts.planNeeds && !atCut:
+		first.Queue(workflowstore.QualifiedNeedsOfStatement, []string{key}).Query(func(rows pgx.Rows) error {
+			edges, err := workflowstore.ScanQualifiedNeedEdges(rows)
+			needs := planNeedsOf(edges)
+			read.planNeeds = &needs
+			return err
 		})
 	}
 	if parts.artifacts != issueArtifactsUnread {
@@ -1691,7 +1750,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
 			pullRequest, err := scanIssuePullRequest(row)
@@ -1743,8 +1801,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
+	if err := withoutUnseenPlanNeeds(ctx, s.deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {
+		return issueRead{}, err
+	}
 
-	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts, parts.children && !atCut); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
@@ -1758,7 +1819,10 @@ func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	}
 }
 
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
+// readIssueDetails reads, in one batch, the details of what the first batch listed: the
+// artifacts' versions or heads, the asks' details, and, where childPlanNeeds is set, the stored
+// qualified plan needs of the children.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead, childPlanNeeds bool) error {
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
@@ -1773,6 +1837,10 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
+	applyChildPlanNeeds := func() error { return nil }
+	if childPlanNeeds && len(read.children) > 0 {
+		applyChildPlanNeeds = queueChildPlanNeeds(ctx, s.deps.Store.Pool, batch, read.children)
+	}
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -1780,7 +1848,10 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 		return err
 	}
 	applyArtifacts()
-	return applyAsks()
+	if err := applyAsks(); err != nil {
+		return err
+	}
+	return applyChildPlanNeeds()
 }
 
 type issueOpenAsk struct {
@@ -1849,54 +1920,61 @@ func readIssueRows(ctx context.Context, q store.Queryer, statement string, keys 
 	return rows.Err()
 }
 
-var issueRowStatement = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
-
-var issueRowWithProgressStatement = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+type issueRowForm struct {
+	progress, atCut, visible, eligibility bool
+}
 
 var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
 		` + issueAdvancesTermsAtCut
 
-var (
-	issueRowStatementAtCut             = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
-	issueRowWithProgressStatementAtCut = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
-)
-
-var (
-	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTerms, ``, false)
-	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTerms, issueProgressLateral, false)
-	issueRowVisibleAtCut             = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTermsAtCut, ``, true)
-	issueRowWithProgressVisibleAtCut = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
-)
-
-func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
-	viewer := viewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
-		return issueRowStatementAt(ctx, progress), []any{key}
+var issueRowStatements = func() map[issueRowForm]string {
+	const forms = 1 << 4
+	statements := make(map[issueRowForm]string, forms)
+	for bits := range forms {
+		form := issueRowForm{progress: bits&1 != 0, atCut: bits&2 != 0, visible: bits&4 != 0, eligibility: bits&8 != 0}
+		advances, components, progress := issueAdvancesTerms, issueComponentsTerms, issueProgressLateral
+		if form.atCut {
+			advances, components, progress = issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut
+		}
+		if !form.progress {
+			progress = ""
+		}
+		extra := ""
+		if form.eligibility {
+			extra = `,
+		       ` + store.RequestUnmetBlockersOf("i.key")
+		}
+		if form.visible {
+			statements[form] = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, extra, `i.key = $1`, components, progress, form.atCut)
+			continue
+		}
+		statements[form] = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.atCut)
 	}
+	return statements
+}()
+
+func issueRowFormAt(ctx context.Context, progress bool) issueRowForm {
 	_, atCut := asof.CutFrom(ctx)
-	query := issueRowVisible
-	switch {
-	case atCut && progress:
-		query = issueRowWithProgressVisibleAtCut
-	case atCut:
-		query = issueRowVisibleAtCut
-	case progress:
-		query = issueRowWithProgressVisible
-	}
-	return query, []any{key}
+	return issueRowForm{progress: progress, atCut: atCut, eligibility: contextAPIVersion(ctx) == apiV2}
 }
 
-func issueRowStatementAt(ctx context.Context, progress bool) string {
-	_, atCut := asof.CutFrom(ctx)
-	switch {
-	case atCut && progress:
-		return issueRowWithProgressStatementAtCut
-	case atCut:
-		return issueRowStatementAtCut
-	case progress:
-		return issueRowWithProgressStatement
+func issueRowReadForm(ctx context.Context, progress bool) issueRowForm {
+	form := issueRowFormAt(ctx, progress)
+	form.visible = !access.SeesEveryRow(viewerFrom(ctx))
+	return form
+}
+
+func (form issueRowForm) scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {
+	if !form.eligibility {
+		return scanIssueRow(row)
 	}
-	return issueRowStatement
+	var unmet []*string
+	issue, progress, err := scanIssueRow(row, &unmet)
+	if err != nil {
+		return model.Issue{}, model.IssueProgress{}, err
+	}
+	issue.IssueEligibility = summaryEligibility(unmet)
+	return issue, progress, nil
 }
 
 var issueRowsStatement = issueRowCTEsStart + issueRowSelect(`select unnest($1::text[]) as key`, `,
@@ -1909,17 +1987,17 @@ var issueEventRowsStatement = issueRowCTEsStart + issueRowSelect(`select unnest(
 const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
-func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
-	return issueRowSelectOver(subjects, links, where, advances, components, progress, "", issueRowCTEsEnd, atCut)
+func issueRowSelect(subjects, extra, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectOver(subjects, extra, where, advances, components, progress, "", issueRowCTEsEnd, atCut)
 }
 
-func issueRowSelectWithInheritance(subjects, links, where, components, progress string, atCut bool) string {
+func issueRowSelectWithInheritance(subjects, extra, where, components, progress string, atCut bool) string {
 	chain := issueInheritedValuesTerm("read_inherited", `select i.key from subjects s join issues i on i.key = s.key`) + `, `
 	values := `, ` + refs.IssueRepoTerms + `, ` + issuePriorityValuesTerm("read_inherited", "priority_resolved")
-	return issueRowSelectOver(subjects, links, where, issueAdvancesValuesTerm("read_inherited", false), components, progress, chain, values, atCut)
+	return issueRowSelectOver(subjects, extra, where, issueAdvancesValuesTerm("read_inherited", false), components, progress, chain, values, atCut)
 }
 
-func issueRowSelectOver(subjects, links, where, advances, components, progress, chain, values string, atCut bool) string {
+func issueRowSelectOver(subjects, extra, where, advances, components, progress, chain, values string, atCut bool) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
@@ -1927,7 +2005,7 @@ func issueRowSelectOver(subjects, links, where, advances, components, progress, 
 	return subjects + `),
 		` + chain + advances + `,
 		` + components + values + issueRowColumns(atCut) + progressColumns +
-		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
+		issueRowColumnsAfterProgress + extra + issueRowFrom + progress + issueRowJoins + where + "\n\t"
 }
 
 const issueRowCTEsStart = `
@@ -1973,7 +2051,7 @@ var issueRowLiveColumns = issueRowColumns(false)
 
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'), ` + cancelledCloseSequence
 
 const issueRowFrom = `
 		from issues i
@@ -1996,11 +2074,14 @@ var issueBlocksStatementAtCut = issueBlocksSelect(issueCandidates(asof.IssuesNam
 			where l.issue_key = candidate.candidate_key and l.target_key = $1 and l.kind = 'blocked_by' offset 0
 		) l`)
 
-func issueBlocksStatementAt(ctx context.Context) string {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return issueBlocksStatementAtCut
-	}
-	return issueBlocksStatement
+var issueBlocksAndPlanNeedsStatement = `
+	select (` + issueBlocksSelect(`issue_links where target_key = ($1::text[])[1] and kind = 'blocked_by'`) + `),
+	       case when $2::boolean then ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsOfStatement) + ` else '[]'::jsonb end,
+	       ` + issuePlanNeedEdgesJSON(workflowstore.QualifiedNeedsIntoStatement)
+
+func issuePlanNeedEdgesJSON(statement string) string {
+	return `(select coalesce(jsonb_agg(to_jsonb(edge) order by waiter collate "C", target collate "C", task collate "C", reference collate "C"), '[]'::jsonb)
+		from (` + statement + `) edge)`
 }
 
 func issueBlocksSelect(from string) string {
@@ -2052,7 +2133,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.CancelledCloseSeq)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
@@ -2092,13 +2173,11 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 }
 
 func (s *server) loadIssueWithProgress(ctx context.Context, q store.Queryer, key string) (model.Issue, model.IssueProgress, error) {
-	var row pgx.Row
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		row = q.QueryRow(ctx, issueRowWithProgressStatementAtCut, key)
-	} else {
-		row = q.QueryRow(ctx, issueRowWithProgressStatement, key)
-	}
-	issue, progress, err := scanIssueRow(row)
+	return loadIssueForm(ctx, q, key, issueRowFormAt(ctx, true))
+}
+
+func loadIssueForm(ctx context.Context, q store.Queryer, key string, form issueRowForm) (model.Issue, model.IssueProgress, error) {
+	issue, progress, err := form.scan(q.QueryRow(ctx, issueRowStatements[form], key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

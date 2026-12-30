@@ -66,6 +66,9 @@ func (s *server) retractCheckResultAs(
 		s.writeHandlerError(w, r, err)
 		return model.CheckResultRetraction{}, false
 	}
+	if !s.requireCallerReads(w, r, missingResultV1(resultID), projectPathResult) {
+		return model.CheckResultRetraction{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -190,12 +193,16 @@ func readRetractedResult(ctx context.Context, tx pgx.Tx, id string) (retractedRe
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return retractedResult{}, errorf(apicode.ResultNotFound, "result not found")
+		return retractedResult{}, missingResultV1(id)
 	}
 	if err != nil {
 		return retractedResult{}, fmt.Errorf("read result %s: %w", id, err)
 	}
 	return result, nil
+}
+
+func missingResultV1(string) error {
+	return errorf(apicode.ResultNotFound, "result not found")
 }
 
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to

@@ -365,6 +365,7 @@ func TestAFullBlockerListKeepsAHiddenBlockerWithoutASign(t *testing.T) {
 			var twin []string
 			for _, private := range []bool{true, false} {
 				database, mounted := newBlockerWriteServer(t, 2, private, true)
+				seedExec(t, database, "end the hidden blocker, so that both twins may start alike", `update issues set status = 'done', closed_at = now() where key = 'PRIV-10'`)
 				var hidden, transcript []string
 				if private {
 					hidden = []string{"PRIV-10"}

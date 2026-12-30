@@ -31,9 +31,9 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	refusal := registerRefusalOf(t, withDefaults(Policy{
 		Caller: callerRule{Kind: callerSignedIn}, Sight: sightOpenOnly, OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
-		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
+		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true, HidesRow: missingRowV1,
 	}))
-	for _, field := range []string{"Caller", "Sight", "OwnerRules", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
+	for _, field := range []string{"Caller", "Sight", "OwnerRules", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}
@@ -122,7 +122,7 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 // without it runs its handler at the cut.
 func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	t.Parallel()
-	if socket := liveSocketRoute(); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
+	if socket := socketRoute(liveSocketPattern); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
 		t.Fatalf("the live socket passes the gate %s %s refusing a cut %v, want GET /ws/live refusing it", socket.Method, socket.Pattern, socket.RefusesCut)
 	}
 	rig := newBrokerTokenRigOn(t, testServerOptions{})

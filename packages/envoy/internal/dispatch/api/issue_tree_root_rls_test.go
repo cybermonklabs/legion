@@ -102,7 +102,7 @@ func TestIssueTreeContentSnapshotsRequireReadableRoots(t *testing.T) {
 		{name: "cursor", query: url.Values{"branch": {root}, "cursor": {*readerCursor}}, want: padding[50]},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			seedExec(t, rig.database, "restore the reader's public root before the gate", `update projects set visibility='public' where key=$1`, privateTestProject)
+			giveProjectBackToTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 			visible, census := read(snapshotReader, root, test.query)
 			requireTaken(t, "authorized reader's tree", visible, http.StatusOK)
 			requireTreeSnapshotViewerReads(t, census, 1)
@@ -244,7 +244,7 @@ func TestIssueTreeCursorStillRefusesChangedSnapshotViewer(t *testing.T) {
 		{name: "child issues", query: url.Values{"kind": {"issue"}, "branch": {child}, "cursor": {*childCursor}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			seedExec(t, rig.database, "restore the unrelated project before the gate", `update projects set visibility='public' where key=$1`, privateTestProject)
+			giveProjectBackToTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 			hook.act = func() { takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject) }
 			hook.ran.Store(false)
 			hook.armed.Store(true)

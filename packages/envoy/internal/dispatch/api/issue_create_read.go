@@ -16,20 +16,20 @@ import (
 )
 
 type issueCreate struct {
-	waits                        issueWaitsInput
-	advances                     []string
-	assignee                     *string
-	title                        string
-	parentKey                    string
-	externalRepo, externalNumber string
-	existing                     string
-	labels                       []string
-	priority                     *int
-	components                   *componentsInput
-	componentsProvided           bool
-	repo                         *string
-	dueDate                      *string
-	refusedTarget                error
+	waits              issueWaitsInput
+	advances           []string
+	assignee           *string
+	title              string
+	parentKey          string
+	external           issueCreationExternal
+	existing           string
+	labels             []string
+	priority           *int
+	components         *componentsInput
+	componentsProvided bool
+	repo               *string
+	dueDate            *string
+	refusedTarget      error
 }
 
 func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input createIssueInput, outage bool) (issueCreate, error) {
@@ -58,7 +58,7 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		if input.Project == "" {
 			return issueCreate{}, errorf(apicode.InvalidIssue, "project is required when external is set")
 		}
-		if create.externalRepo, create.externalNumber, err = externalRef(input.External); err != nil {
+		if create.external, err = parseIssueCreationExternal(input.External); err != nil {
 			return issueCreate{}, err
 		}
 	}
@@ -91,7 +91,8 @@ func (s *server) readIssueCreate(r *http.Request, caller issueWriter, input crea
 		}
 	}
 	if input.External != "" {
-		existing, err := externalIssueForImport(ctx, s.deps.Store.Pool, input.External, input.Project, create.externalRepo, create.externalNumber)
+		repository, number, _ := strings.Cut(create.external.reference, "#")
+		existing, err := externalIssueForImport(ctx, s.deps.Store.Pool, input.External, input.Project, repository, number)
 		if err == nil {
 			create.existing = existing
 			return create, nil

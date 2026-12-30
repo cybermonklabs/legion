@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePutAsksIdState = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPut, Pattern: "/asks/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
@@ -54,7 +54,7 @@ var routePutAsksIdState = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,

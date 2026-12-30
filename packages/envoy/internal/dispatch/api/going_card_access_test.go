@@ -81,6 +81,16 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if err := decoder.Decode(&answer); err != nil {
 						t.Fatal(err)
 					}
+					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
+						ending := answer.Node.Frames[last]
+						ended := ending.Name == contracts.GoingEventEnd
+						if _, held := ending.Data["text_tree"]; held != ended {
+							t.Errorf("%s with trees ends with the frame %+v, which holds text_tree %t, want %t", target, ending, held, ended)
+						}
+						if ended {
+							delete(ending.Data, "text_tree")
+						}
+					}
 					if !reflect.DeepEqual(answer.Node.Frames, node.Frames) {
 						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, answer.Node.Frames, node.Frames)
 					}
@@ -115,6 +125,13 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 	if body := read(private); strings.Contains(body, key) || strings.Contains(body, "vault answer marker") || !strings.Contains(body, "ANSWER_WITHDRAWN") {
 		t.Fatalf("card replay did not withdraw its newly private citation and answer: %s", body)
+	}
+	withTrees := newDispatchRequest(t, http.MethodGet, "/api/v2/going-requests/"+private+"/stream", nil, "bob")
+	withTrees.Header.Set("Dispatch-Trees", "1")
+	replayed := httptest.NewRecorder()
+	f.handler.ServeHTTP(replayed, withTrees)
+	if body := wantStatus(t, "read the revoked card with trees", replayed, http.StatusOK).Body.String(); body != withdrawnGoingStream(3) {
+		t.Errorf("with trees, the revoked card's stream gives\n%q\nwant its withdrawal alone, with no tree and no text\n%q", body, withdrawnGoingStream(3))
 	}
 	if body := read(public); !strings.Contains(body, publicKey) || !strings.Contains(body, "public answer marker") {
 		t.Fatalf("unrelated public card was also withdrawn: %s", body)

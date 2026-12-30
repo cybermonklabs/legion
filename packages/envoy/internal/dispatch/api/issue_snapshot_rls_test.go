@@ -108,13 +108,23 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if held := viewerFrom(listedCtx); !slices.Contains(held.Sees, privateTestProject) {
 		t.Fatal("fixture did not install the admitted write-only hold")
 	}
-	rows, err := served.deps.Store.Pool.Query(listedCtx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ordinary, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || !slices.Equal(ordinary, []string{visible}) {
-		t.Fatalf("ordinary listed read = %v, %v", ordinary, err)
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"an ordinary read beside the hold", listedCtx, []string{visible}},
+		{"a decision read of the admitted write", withAdmittedReads(listedCtx), []string{visible, revoked}},
+		{"a decision read with no write admitted", withAdmittedReads(withRequestViewer(served.requestContext(t.Context()), caller)), []string{visible}},
+	} {
+		rows, err := served.deps.Store.Pool.Query(read.ctx, `select key from issues where key=any($1) order by key`, []string{visible, revoked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if slices.Sort(read.want); err != nil || !slices.Equal(got, read.want) {
+			t.Fatalf("%s = %v (%v), want %v", read.name, got, err, read.want)
+		}
 	}
 	writeTx, err := served.deps.Store.Pool.Begin(listedCtx)
 	if err != nil {
@@ -126,7 +136,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if err := writeTx.Rollback(listedCtx); err != nil {
 		t.Fatal(err)
 	}
-	readTx, err := served.deps.Store.Pool.BeginTx(listedCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	readTx, err := served.deps.Store.Pool.BeginTx(withAdmittedReads(listedCtx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}

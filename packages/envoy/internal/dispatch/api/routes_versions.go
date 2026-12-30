@@ -232,6 +232,7 @@ type routeRow struct {
 	Scope                   writeScope
 	WritesContent           bool
 	ProjectOf               projectPath
+	HidesRow                func(id string) error
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
@@ -244,35 +245,40 @@ type routeRow struct {
 	Judge               *JudgeAdmission
 	PublisherReads      bool
 	DeploysScope        bool
+	TargetsPathIssue    bool
+	SendsOnLaterPost    bool
+	OutsideTeam         OutsideTeam
 
 	CLI        []cliBinding
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit             routeBodyLimit
-	RefusesClosedOwner    bool
-	NoRequestKey          bool
-	NoSession             bool
-	AuthorizeRequestKey   func(http.ResponseWriter, *http.Request) bool
-	AuthorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
-	ProjectScopedCallers  bool
-	OwnProjectOnly        bool
-	Replay                keyedReplay
-	Reread                keyedReread
-	Resumes               bool
-	RefuseKey             func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor              func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret     bool
-	CacheControl          string
-	DocumentOwner         documentOwnerKind
-	StatusChangeForm      bool
-	AnswersLatency        bool
-	RefusesCut            bool
-	AbsentFields          []asof.AbsentField
-	Freshness             Freshness
-	Deadline              Deadline
-	DecisionBlockExempt   string
-	GoingExempt           string
+	BodyLimit              routeBodyLimit
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	RequiresRequestKey     bool
+	NoWriteRecipients      bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	OwnProjectOnly         bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	CacheControl           string
+	DocumentOwner          documentOwnerKind
+	StatusChangeForm       bool
+	AnswersLatency         bool
+	RefusesCut             bool
+	AbsentFields           []asof.AbsentField
+	Freshness              Freshness
+	Deadline               Deadline
+	DecisionBlockExempt    string
+	GoingExempt            string
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -333,12 +339,13 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
+		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -346,7 +353,6 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
-	row.ProjectOf = projectPathOf(row.Pattern)
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
@@ -354,9 +360,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		row.Replay = declaration.Replay(s)
 	}
 	row.RefuseKey = declaration.RefuseKey
-	if authorize := declaration.AuthorizeStoredAnswer; authorize != nil {
-		row.AuthorizeStoredAnswer = func(w http.ResponseWriter, r *http.Request, status int, stored []byte) bool {
-			return authorize(s, w, r, status, stored)
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			return authorize(s, w, r, stored)
 		}
 	}
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
@@ -387,9 +393,7 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 }
 
 func mountRow(row routeRow) []apiRoute {
-	if row.ProjectOf == projectPathNone {
-		row.ProjectOf = projectPathOf(row.Pattern)
-	}
+	row.ProjectOf = projectPathOf(row.ProjectOf, row.Pattern)
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == OnlyV2 {
 		versions = []apiVersion{apiV2}

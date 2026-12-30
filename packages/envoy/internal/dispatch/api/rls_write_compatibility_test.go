@@ -182,12 +182,17 @@ func (world *compatibilityWorld) restrictedCaller(t *testing.T, projects []strin
 	if !sessions {
 		return world.callers["restricted-member"]
 	}
+	return tourBearer(world.mintListedToken(t, compatibilityRestricted, projects))
+}
+
+func (world *compatibilityWorld) mintListedToken(t *testing.T, owner string, projects []string) string {
+	t.Helper()
 	plaintext, hash := newAgentToken()
-	seedExec(t, world.tour.database, "mint the restricted session's project-listed credential", `
+	seedExec(t, world.tour.database, "mint "+owner+"'s project-listed credential", `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects, last_used_at)
-		values ($1, 'compatibility restricted session', $2, $3, '{}'::text[], $4, now() + interval '1 hour')`,
-		compatibilityRestricted, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects)
-	return tourBearer(plaintext)
+		values ($1, 'compatibility session', $2, $3, '{}'::text[], $4, now() + interval '1 hour')`,
+		owner, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects)
+	return plaintext
 }
 
 func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route apiRoute, sent tourRequest, projects []string, private, sessions bool) {
@@ -285,8 +290,16 @@ func requireCompatibleAnswer(t *testing.T, route apiRoute, baseline, request *ht
 			request.Code, cutBody(request.Body.String()), baseline.Code, cutBody(baseline.Body.String()))
 	}
 	if got, want := compatibilityAnswer(t, route, request), compatibilityAnswer(t, route, baseline); got != want {
-		t.Fatalf("the request pool answers %d\n%s\nand the owner pool\n%s", request.Code, cutBody(got), cutBody(want))
+		t.Fatalf("the request pool answers %d\n%s\nand the owner pool\n%s", request.Code, fromTheDifference(got, want), fromTheDifference(want, got))
 	}
+}
+
+func fromTheDifference(body, other string) string {
+	at := 0
+	for at < min(len(body), len(other)) && body[at] == other[at] {
+		at++
+	}
+	return cutBody(body[max(0, at-200):])
 }
 
 func compatibilityFamily(pattern string) string {
@@ -854,6 +867,19 @@ func compatibilityPartitions(t *testing.T, families map[string][]compatibilityDr
 func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	t.Parallel()
 	compatibilityPartitions(t, compatibilityDrives(t))
+	listed, err := parser.ParseFile(token.NewFileSet(), "rls_listed_writes_test.go", nil, 0)
+	if err != nil {
+		t.Fatalf("read the listed writes' entry functions: %v", err)
+	}
+	parts := 0
+	for _, declaration := range listed.Decls {
+		if entry, ok := declaration.(*ast.FuncDecl); ok && strings.HasPrefix(entry.Name.Name, listedWritePrefix) {
+			parts++
+		}
+	}
+	if parts != listedWriteParts {
+		t.Errorf("the listed writes have %d entry functions for %d parts", parts, listedWriteParts)
+	}
 }
 
 func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRequest) *httptest.ResponseRecorder {
@@ -967,6 +993,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									if sent.As.Login != "" || sent.As.Token == "" {
 										sent.As = world.callers["shared-agent"]
 									}
+									if caller == "as-the-drive" && (original.Login != "" || original.Token == "") {
+										sent.As = compatibilityProvenSessionCaller(t, world.tour, route, sent)
+									}
 									sent = compatibilitySessionRequest(t, world.tour, route, sent, sent.As)
 									sessionExpected = world.prepareSessionDrive(t, drive, &sent, original, caller)
 								}
@@ -996,7 +1025,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 							}
 							if caller == "restricted-member" && (drive.route.Sight == sightProjectSettings ||
 								(drive.route.Sight == sightOpenOnly || drive.route.Sight == sightUntilPrivate) &&
-									(!sessions || len(drive.route.Caller.scopes()) == 0)) {
+									(!sessions || len(callerRuleScopes(drive.route.Caller)) == 0)) {
 								if answers[0].Code != http.StatusForbidden || gateRefusalOf(answers[0]).Code != apicode.RestrictedMember.Name() {
 									t.Fatalf("the restricted drive answers %d %s, want 403 RESTRICTED_MEMBER", answers[0].Code, answers[0].Body)
 								}

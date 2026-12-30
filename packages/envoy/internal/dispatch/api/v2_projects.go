@@ -241,6 +241,9 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(r.Context(), events...)
+	if repoNamed {
+		s.recordProjectRepository(r.Context(), repo)
+	}
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -248,6 +251,10 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(patched) == 0 {
 		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "project not found"))
+		return
+	}
+	if err := s.countListedProjectAsks(r.Context(), key, &patched[0].OpenAsks); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, patched[0])

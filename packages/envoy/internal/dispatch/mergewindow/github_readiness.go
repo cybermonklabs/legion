@@ -12,9 +12,14 @@ type GitHubReadiness struct {
 	Base                string                 `json:"base"`
 	Review              string                 `json:"review"`
 	Conflict            string                 `json:"conflict"`
+	RepositoryID        int64                  `json:"repository_id,omitempty"`
+	PullID              int64                  `json:"pull_id,omitempty"`
 	MergeabilityPending bool                   `json:"mergeability_pending,omitempty"`
 	NonCandidate        bool                   `json:"non_candidate,omitempty"`
 	Rules               *GitHubReadinessRules  `json:"rules"`
+	HeadApprovals       int                    `json:"head_approvals,omitempty"`
+	AllApprovalsCurrent bool                   `json:"all_approvals_current,omitempty"`
+	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
 	MergeCommit         string                 `json:"merge_commit,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`

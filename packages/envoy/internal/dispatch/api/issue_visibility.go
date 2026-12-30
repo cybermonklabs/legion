@@ -20,7 +20,7 @@ type issueKeyProjection struct {
 
 func (p *issueKeyProjection) issue(issue *model.Issue) {
 	p.fields = append(p.fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
-	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs)
+	p.lists = append(p.lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
 func (p issueKeyProjection) apply(ctx context.Context, q store.Queryer, committed bool) error {

@@ -119,7 +119,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 	embed := func() {
 		w.settle(t)
-		windowOwedOwners(t, w.served.deps)
+		windowOwedOwners(t, w.deps)
 		for index, item := range items {
 			embedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), angledVector(0.9-0.01*float64(index), index+2))
 		}

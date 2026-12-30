@@ -117,6 +117,8 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		issueRLSSameAnswer(t, previous, current, http.MethodGet, path, "", asUser(dispatchTestLogin), nil)
 	}
 
+	issueRLSRunningServersRole(t, builds.database, previous, current, project, root)
+
 	previous.call(t, http.MethodPatch, "/api/v1/issues/"+otherIssue, jsonBody(t, map[string]any{"blocked_by": []string{root}}), http.StatusOK)
 	migrateSQL(t, builds.database, `update issues set rank = case key when $1 then 'z' when $2 then 'm' else 'a' end where key = any($3)`, root, child.Key, []string{root, child.Key, otherIssue})
 	migrateSQL(t, builds.database, `update projects set visibility = 'private' where key = any($1)`, []string{project, other})
@@ -261,6 +263,49 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 		t.Fatalf("closed request INSERT = %v, want row-security 42501", err)
 	}
 	t.Log("current dispatch_app confinement: non-owner/NOBYPASSRLS; unfiltered hidden SELECT/UPDATE/DELETE denied, closed viewer sees none and INSERT refused")
+}
+
+// The policy is the one thing that changes here, and it binds the request role alone: a server that
+// answered requests as the table's owner would answer as before.
+func issueRLSRunningServersRole(t *testing.T, database *store.Store, previous, current *dispatchProcess, project, key string) {
+	t.Helper()
+	path := "/api/v1/issues/" + key
+	listed := func(server *dispatchProcess) bool {
+		t.Helper()
+		answer := server.send(t, http.MethodGet, "/api/v1/issues?project="+project, "", asUser(dispatchTestLogin))
+		if answer.status != http.StatusOK {
+			t.Fatalf("list the issues of %s: %s", project, answer)
+		}
+		return strings.Contains(string(answer.body), `"`+key+`"`)
+	}
+	title := func() string {
+		t.Helper()
+		return migrateRead[string](t, database, `select title from issues where key = $1`, key)
+	}
+	expect := func(server *dispatchProcess, name, sent string, read, write int, wantTitle string) {
+		t.Helper()
+		if answer := server.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)); answer.status != read {
+			t.Fatalf("the %s server reads the issue: %s, want %d", name, answer, read)
+		}
+		if got := listed(server); got != (read == http.StatusOK) {
+			t.Fatalf("the %s server lists the issue: %t, want %t", name, got, read == http.StatusOK)
+		}
+		if answer := server.send(t, http.MethodPatch, path, jsonBody(t, map[string]any{"title": sent}), asUser(dispatchTestLogin)); answer.status != write {
+			t.Fatalf("the %s server writes the issue: %s, want %d", name, answer, write)
+		}
+		if got := title(); got != wantTitle {
+			t.Fatalf("after the %s server's write the issue is titled %q, want %q", name, got, wantTitle)
+		}
+	}
+	using := migrateRead[string](t, database, `select pg_get_expr(polqual, polrelid) from pg_policy where polname = 'issue_viewer' and polrelid = 'public.issues'::regclass`)
+	check := migrateRead[string](t, database, `select pg_get_expr(polwithcheck, polrelid) from pg_policy where polname = 'issue_viewer' and polrelid = 'public.issues'::regclass`)
+	before := title()
+	migrateSQL(t, database, `alter policy issue_viewer on public.issues using (false) with check (false)`)
+	expect(current, "current", "The current server must not write this", http.StatusNotFound, http.StatusNotFound, before)
+	expect(previous, "earlier", "The earlier server writes past the policy", http.StatusOK, http.StatusOK, "The earlier server writes past the policy")
+	migrateSQL(t, database, `alter policy issue_viewer on public.issues using (`+using+`) with check (`+check+`)`)
+	expect(current, "current", before, http.StatusOK, http.StatusOK, before)
+	t.Log("the running current server reads, lists and writes the issue only as the policy of dispatch_app admits it; the earlier one answers as the owner")
 }
 
 func issueRLSSameAnswer(t *testing.T, previous, current *dispatchProcess, method, path, body string, headers http.Header, volatile []string) {

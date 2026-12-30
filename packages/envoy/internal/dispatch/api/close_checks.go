@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -62,11 +63,16 @@ type closeCheckInputs struct {
 	artifact, version    string
 	update               string
 	results, retractions []string
+	supersessions        []string
+	approvedVersion      int
+	approvalRequired     bool
 }
 
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
-		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
+		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
+		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
+		slices.Equal(a.supersessions, b.supersessions)
 }
 
 type closeBasisEdit struct {
@@ -150,14 +156,14 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
 }
 
-func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
+func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string, includeUnmerged bool) (closeCheckBasis, error) {
 	var basis closeCheckBasis
 	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
 			return err
 		}
-		if !hasMergedCloseHead(heads) {
+		if !includeUnmerged && !hasMergedCloseHead(heads) {
 			return nil
 		}
 		repo, err := refs.IssueRepository(ctx, q, key)
@@ -171,7 +177,7 @@ func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string)
 }
 
 func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
-	basis := closeCheckBasis{merged: true}
+	basis := closeCheckBasis{merged: hasMergedCloseHead(heads)}
 	if repo != nil {
 		basis.repo = *repo
 	}
@@ -194,38 +200,58 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 }
 
 func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string) (closeCheckInputs, error) {
-	basis, err := s.readCloseCheckBasis(ctx, q, key)
+	inputs, _, err := s.closeCheckInputsFor(ctx, q, key, false)
+	return inputs, err
+}
+
+func (s *server) closeCheckInputsFor(ctx context.Context, q queryer, key string, verified bool) (closeCheckInputs, model.Artifact, error) {
+	basis, err := s.readCloseCheckBasis(ctx, q, key, verified)
 	inputs := closeCheckInputs{basis: basis}
-	if err != nil || !basis.merged {
-		return inputs, err
+	if err != nil || (!verified && !basis.merged) {
+		return inputs, model.Artifact{}, err
 	}
 	artifact, held, err := s.verificationDocument(ctx, q, key, "")
 	if err != nil || !held {
-		return inputs, err
+		return inputs, model.Artifact{}, err
 	}
 	inputs.artifact = artifact.ID
+	if verified {
+		inputs.approvedVersion, inputs.approvalRequired, err = readVerificationApproval(ctx, q, artifact.ID)
+		if err != nil || (inputs.approvalRequired && inputs.approvedVersion == 0) {
+			return inputs, artifact, err
+		}
+	}
 	err = q.QueryRow(ctx, `
-		select coalesce((select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
-		       coalesce((select version::text || ':' || xmin::text from doc_updates
-		                 where artifact_id = $1 order by version desc limit 1), ''),
+		select case when $2 then coalesce(
+		         (select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), '') else '' end,
+		       case when $2 then coalesce((select version::text || ':' || xmin::text from doc_updates
+		                 where artifact_id = $1 order by version desc limit 1), '') else '' end,
 		       coalesce(array_agg(result.id::text order by result.id), '{}'),
 		       coalesce(array_agg(retraction.result_id::text order by result.id)
-		         filter (where retraction.result_id is not null), '{}')
+		         filter (where retraction.result_id is not null), '{}'),
+		       coalesce(array_agg(supersession.later_result_id::text order by result.id)
+		         filter (where supersession.later_result_id is not null), '{}')
 		  from check_results result
 		  left join check_result_retractions retraction on retraction.result_id = result.id
+		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
-	`, artifact.ID).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
-	return inputs, err
+	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
+	return inputs, artifact, err
 }
 
 type closeCheckRead struct {
 	inputs       closeCheckInputs
 	edit         *closeBasisEdit
 	basisRefused bool
-	deploys      map[string]currentDeploysAnswer
-	commits      map[[3]string]comparedBranchCommit
-	defaults     map[string]defaultBranchAnswer
+	comparisons  closeCheckComparisons
 	refusal      error
+}
+
+type closeCheckComparisons struct {
+	deploys    map[string]currentDeploysAnswer
+	commits    map[[3]string]comparedBranchCommit
+	defaults   map[string]defaultBranchAnswer
+	containing map[[2]string][]workflowstore.ContainingMerge
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
@@ -236,6 +262,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if _, open, err := admittedIssueStatus(ctx, pool, key); err != nil || !open {
 		return nil, err
 	}
+	ctx = withAdmittedReads(ctx)
 	inputs, err := s.readCloseCheckInputs(ctx, pool, key)
 	if err != nil {
 		return nil, err
@@ -276,13 +303,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		read.refusal = err
 		return read, nil
 	}
-	if reader != nil {
-		read.deploys = reader.deploys
-		read.commits = reader.commits
-		if !reader.readOnly {
-			read.defaults = reader.defaults
-		}
-	}
+	read.comparisons = closeCheckComparisonsOf(reader)
 	read.refusal = closeChecksRefusal(key, results)
 	return read, nil
 }
@@ -305,22 +326,51 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
 	}
+	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
+		return false, err
+	}
+	return recheck, read.refusal
+}
+
+func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
+	if reader == nil {
+		return closeCheckComparisons{}
+	}
+	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits, containing: reader.containingMerges}
+	if !reader.readOnly {
+		read.defaults = reader.defaults
+	}
+	return read
+}
+
+func (s *server) confirmCloseCheckComparisons(ctx context.Context, q queryer, read closeCheckComparisons) error {
+	for key, before := range read.containing {
+		now, err := childContainingMerges(ctx, q, key[0], key[1])
+		if err != nil {
+			return err
+		}
+		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
+			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
+		}) {
+			return errStaleCloseChecks
+		}
+	}
 	for repo, before := range read.deploys {
 		if before.err != nil {
 			continue
 		}
 		current, err := delivery.CurrentDeploys(ctx, q, repo)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !slices.EqualFunc(before.deploys, current, func(a, b displaymodel.Deploy) bool { return a.ID == b.ID }) {
-			return false, errStaleCloseChecks
+			return errStaleCloseChecks
 		}
 	}
 	for repo, before := range read.defaults {
 		branch, access := s.branches.CachedDefaultBranch(repo)
 		if before.branch != branch || before.read != access {
-			return false, errStaleCloseChecks
+			return errStaleCloseChecks
 		}
 	}
 	if len(read.commits) != 0 {
@@ -328,14 +378,14 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 		for key, before := range read.commits {
 			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
 			if err != nil {
-				return false, err
+				return err
 			}
 			if !current {
-				return false, errStaleCloseChecks
+				return errStaleCloseChecks
 			}
 		}
 	}
-	return recheck, read.refusal
+	return nil
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

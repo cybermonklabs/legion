@@ -15,22 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
-	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
-	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
-	"In every project whose proven_sessions setting is on, listed or not, a write that takes work away from Legion " +
-	"needs a person or the issue's proven project controller, whatever the rule above allows: a move to triage, " +
-	"icebox, backlog or done of an issue Legion runs (the issue or a same-project ancestor carries the legion " +
-	"label), and a change of its parent, including each open child that unlink_children would take off. Three " +
-	"exceptions hold there: only the rule above judges the project's daemon's status writes, so outside a listed " +
-	"project the daemon still makes them all, the controller's and the operator's moves to backlog and icebox " +
-	"among them; in a project the rule above does not list, a proven architect above a child in Todo or in flight " +
-	"can move it to backlog; and a proven architect above an " +
-	"issue can move it under another issue of the Legion tree its role covers. A refusal is 403 " +
-	"STATUS_WRITE_NOT_PERMITTED. " +
-	"An event for an actual transition by a proven project status controller carries status_role: controller. "
+const childStatusRightsText = "In projects the parent-status rule lists, a status change on a Legion child needs " +
+	"a person, its proven project controller, or its proven managing architect for a permitted move. " +
+	"The managing architect can move an unstarted and unpaused child from triage to todo. " +
+	"In listed projects and projects with proven sessions enabled, the managing architect can park an active child in backlog. " +
+	"The same session can return that child to todo if the child can run and the parent is unchanged. " +
+	"Only a person or the project's controller can resume a child they stopped or a child without a verified parent park. " +
+	"The daemon keeps lifecycle writes for children already in Todo or in flight. " +
+	"A move of a Legion root to backlog in a listed project also needs a person or its proven controller. " +
+	"With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, " +
+	"needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. " +
+	"The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park or stop the child. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
 	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
@@ -74,6 +70,9 @@ func legionLabelRefusal(key string) error {
 
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
+	repeatParkNoop                        bool
+	managingResume                        bool
+	parkRole                              string
 }
 
 const childStatusHolderEligibleSQL = `(not $6::boolean or h.daemon_proven)`
@@ -84,26 +83,27 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, holder.unproven_issue, coalesce(holder.architect_on, '{}')
+select root.depth is not null, holder.unproven_issue, coalesce(holder.architect_on, '{}'), coalesce(holder.proven_parent, false)
 from root
 cross join lateral (
 	select (array_agg(c.key order by c.depth) filter (where not ` + childStatusHolderEligibleSQL + `))[1] as unproven_issue,
-		array_agg(c.key) filter (where ` + childStatusHolderEligibleSQL + `) as architect_on
+		array_agg(c.key) filter (where ` + childStatusHolderEligibleSQL + `) as architect_on,
+		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
 ) holder`
 
 type childStatusScope struct {
-	managed, architect     bool
-	unprovenArchitectIssue *string
-	architectOn            []string
+	managed, architect, provenParent bool
+	unprovenArchitectIssue           *string
+	architectOn                      []string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string, provenSessions bool) (childStatusScope, error) {
 	var scope childStatusScope
 	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
 		return q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole, provenSessions).
-			Scan(&scope.managed, &scope.unprovenArchitectIssue, &scope.architectOn)
+			Scan(&scope.managed, &scope.unprovenArchitectIssue, &scope.architectOn, &scope.provenParent)
 	}); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
@@ -111,11 +111,59 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 	return scope, nil
 }
 
+func provesManagingCloseSession(writer issueWriter, project string) bool {
+	return writer.actor.Proven && credentialProvesSession(writer.actor) && writer.credential != nil &&
+		writer.credential.Session == writer.actor.ID && (writer.callerProject == "" || writer.callerProject == project)
+}
+
+// closeGuardProvenSessions is the proven-sessions gate the close guard reads the scope with. The
+// guard reads provenParent alone, which the scope computes from h.daemon_proven at depth 1 and not
+// from that gate, so the value cannot change the guard's answer; the gate selects architect_on,
+// which this guard never reads.
+const closeGuardProvenSessions = false
+
+func authorizeManagingParentClose(ctx context.Context, q queryer, writer issueWriter, key, project string, parent *string) error {
+	refuse := func() error {
+		return errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session", key)
+	}
+	if parent == nil || !provesManagingCloseSession(writer, project) {
+		return refuse()
+	}
+	scope, err := readChildStatusScope(ctx, q, key, parent, nil, writer.actor.ID, closeGuardProvenSessions)
+	if err != nil {
+		return err
+	}
+	if !scope.provenParent {
+		return refuse()
+	}
+	return nil
+}
+
+func authorizeRootDisplayStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, session, status string) error {
+	if writer.actor.Proven && credentialProvesSession(writer.actor) && session == writer.actor.ID && !writer.provesProjectDaemon(step.project) {
+		holder, err := readIssueActorRole(ctx, q, step.key, writer.actor)
+		if err != nil {
+			return err
+		}
+		if holder.role == specWriterArchitectRole && holder.daemonProven {
+			return nil
+		}
+	}
+	return statusWriteRefusal(fmt.Sprintf("%s stays %s: only the issue architect's proven session can move it to %s.", step.key, step.statusBefore, status))
+}
+
 func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, provenSessions bool, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if step.fold {
+		return authorizeChildFold(ctx, q, writer, step)
+	}
 	changesStatus, changesParent := step.changesStatus(), step.changesParent()
-	listed := changesStatus && s.deps.ParentStatusRule.holds(step.project)
+	rootDisplay := changesStatus && (*step.statusAfter == "testing" || *step.statusAfter == "needs_review") &&
+		(step.parentBefore == nil || changesParent && step.parentAfter == nil)
+	listedProject := s.deps.ParentStatusRule.holds(step.project)
+	listed := changesStatus && listedProject
 	proven := provenSessions && (changesStatus || changesParent)
-	if !listed && !proven {
+	repeatsBacklog := step.statusAfter != nil && *step.statusAfter == "backlog" && step.statusBefore == "backlog"
+	if !listed && !proven && !rootDisplay && !(repeatsBacklog && (listedProject || provenSessions)) {
 		return statusAuthorization{}, nil
 	}
 	var authorization statusAuthorization
@@ -130,7 +178,7 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	var before, after childStatusScope
 	var session string
 	var err error
-	if proven || step.parentBefore != nil || parent != nil || status == "backlog" {
+	if proven || rootDisplay || step.parentBefore != nil || parent != nil || status == "backlog" {
 		if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
 			session = writer.credential.Session
 		}
@@ -146,26 +194,62 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 			}
 		}
 	}
-	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
+	if rootDisplay && (step.parentBefore == nil && before.managed || parent == nil && after.managed) {
+		if err := authorizeRootDisplayStatus(ctx, q, writer, step, session, status); err != nil {
+			return authorization, err
+		}
+	}
+	childBefore := step.parentBefore != nil && before.managed
+	child := childBefore || (parent != nil && after.managed)
 	managed := before.managed || after.managed
 	working := step.statusBefore == "todo" || slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
-	managingPark := status == "backlog" && child && working && before.architect && after.architect
-	listedProtected := listed && (child || (status == "backlog" && managed))
-	statusProtected := listedProtected || (proven && changesStatus && managed && defersOrCloses(status) && !managingPark)
+	// The managing architect's park reaches an active child, as the right above says: a child in
+	// todo is admitted to nothing yet, and the daemon, a person or the project's controller moves
+	// it. The status read here is the row this write locked, so it is the child's status now; the
+	// child's start history is another question and answers it wrongly, because a child that ran
+	// and went back to todo has started and is waiting again.
+	active := slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
+	daemon := writer.provesProjectDaemon(step.project)
+	managingPark := status == "backlog" && child && active && before.architect && after.architect && writer.actor.Proven && !daemon
+	changesParkedStatus := changesStatus && slices.Contains(model.IssueStatusesParked, step.statusBefore)
+	resume := childBefore && changesParkedStatus && status == "todo"
+	todoFromTriageOrActive := status == "todo" && (step.statusBefore == model.IssueStatusTriage || active)
+	managingArchitect := (before.architect || after.architect) && writer.actor.Proven && !daemon
+	managingStart := provenSessions && managingArchitect &&
+		(todoFromTriageOrActive || changesParkedStatus && (status == "todo" || slices.Contains(model.IssueStatusesInFlight, status)))
+	ownParkResume := resume && !changesParent && before.architect && after.architect && writer.actor.Proven
+	checkRecordedStart := provenSessions && managingArchitect && changesStatus &&
+		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
+	repeatPark := repeatsBacklog && childBefore
+	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
+	statusProtected := listedProtected || resume || repeatPark ||
+		(proven && changesStatus && managed && defersOrCloses(status) && !managingPark)
 	parentProtected := proven && changesParent && before.managed
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	reopenGate := listed && reopensClosedChild
-	if !statusProtected && !parentProtected {
-		if listed && attribute && !reopensClosedChild {
+	managedTodo := child && changesStatus && status == "todo"
+	managedTriage := childBefore && changesStatus && status == model.IssueStatusTriage
+	if (managedTodo || managedTriage) && writer.actor.Kind != "user" && writer.credential.IsPerson() {
+		authorization.parkRole = personParkRole
+	}
+	if !statusProtected && !parentProtected && !managingPark && !managingStart && !checkRecordedStart {
+		if attribute && (listed && !reopensClosedChild || provenSessions && managedTodo && !listedProject) {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
 		return authorization, err
 	}
-	authorization.marked = statusProtected
+	authorization.marked = statusProtected || managingPark
 	if personOrStatusRepair(writer) {
+		if writer.credential.IsPerson() && childBefore && slices.Contains(model.IssueStatusesParked, status) && (changesStatus || repeatPark) {
+			authorization.parkRole = personParkRole
+		}
 		return authorization, nil
 	}
-	if writer.provesProjectDaemon(step.project) {
+	if daemon {
+		if repeatPark && listedProject {
+			authorization.marked = false
+			authorization.repeatParkNoop = true
+		}
 		lifecycle := reopensClosedChild ||
 			(child && working && !slices.Contains(model.IssueStatusesParked, status) && status != model.IssueStatusTriage)
 		switch {
@@ -184,10 +268,44 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	}
 	if authorization.controller {
 		authorization.controllerGranted = true
+		if repeatPark {
+			authorization.parkRole = controllerStatusRole
+		}
 		return authorization, nil
 	}
-	if statusProtected && !reopenGate {
+	switch {
+	case repeatPark:
+		authorization.marked = false
+		authorization.repeatParkNoop = true
+	case managingPark:
+		authorization.parkRole = managingParentParkRole
+	case ownParkResume:
+		if err := requireClearChildStop(ctx, q, step, session); err != nil {
+			return statusAuthorization{}, err
+		}
+		if step.statusBefore == "backlog" {
+			reason, err := childTriageHold(ctx, q, step.key, step.project)
+			if err != nil {
+				return statusAuthorization{}, err
+			}
+			if reason == "" {
+				return authorization, refuseAgentStatus(ctx, q, step, status, before, after, session)
+			}
+		}
+		if err := requireManagingParentPark(ctx, q, step, session, after.architectOn); err != nil {
+			return statusAuthorization{}, err
+		}
+		authorization.managingResume = true
+		if !attribute {
+			return authorization, requireRunnableChild(ctx, q, step.key)
+		}
+	case (statusProtected || managingStart) && !reopenGate:
 		if err := refuseAgentStatus(ctx, q, step, status, before, after, session); err != nil {
+			return statusAuthorization{}, err
+		}
+	}
+	if checkRecordedStart && !ownParkResume && !reopenGate {
+		if err := requireClearChildStop(ctx, q, step, session); err != nil {
 			return statusAuthorization{}, err
 		}
 	}
@@ -195,6 +313,17 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 		return statusAuthorization{}, parentWriteRefusal(ctx, q, step)
 	}
 	return authorization, nil
+}
+
+func requireClearChildStop(ctx context.Context, q queryer, step issueWriteStep, session string) error {
+	reason, err := legion.UnclearedChildStop(ctx, q, step.key, session, append([]string{model.IssueStatusTriage}, model.IssueStatusesParked...))
+	if err != nil {
+		return fmt.Errorf("read the child's stop history for %s: %w", step.key, err)
+	}
+	if reason != "" {
+		return childResumeRefusal(step, reason)
+	}
+	return nil
 }
 
 func defersOrCloses(status string) bool {
@@ -239,6 +368,7 @@ func refuseAgentStatus(ctx context.Context, q queryer, step issueWriteStep, stat
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}
 	switch {
+	case step.statusBefore == "backlog":
 	case slices.Contains(model.IssueStatusesParked, step.statusBefore):
 		return statusWriteRefusal(fmt.Sprintf("%s stays %s: the child is paused; only a person or the project's controller can resume it.", step.key, step.statusBefore))
 	case step.statusBefore != model.IssueStatusTriage:
@@ -247,7 +377,7 @@ func refuseAgentStatus(ctx context.Context, q queryer, step issueWriteStep, stat
 	if reason, err := childTriageHold(ctx, q, step.key, step.project); err != nil {
 		return err
 	} else if reason != "" {
-		return statusWriteRefusal(fmt.Sprintf("%s stays triage: the child %s; only a person or the project's controller can move it to todo.", step.key, reason))
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: the child %s; only a person or the project's controller can move it to todo.", step.key, step.statusBefore, reason))
 	}
 	return nil
 }
@@ -261,7 +391,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 	case started:
 		return "has already started", nil
 	case paused:
-		return "was paused", nil
+		return "was stopped or paused", nil
 	default:
 		return "", nil
 	}

@@ -204,7 +204,7 @@ func legionLiveViewRows(t *testing.T) {
 
 	seedLegionProjects(t, rig.handler, "LIVE", "OTHER", "BARE")
 	for _, project := range []string{"LIVE", "OTHER", "BARE"} {
-		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 	}
 	for number, title := range map[int]string{
 		1: "The issue the page shows", 2: "Another issue of its project",
@@ -421,7 +421,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 
 	from = notesAt()
-	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.internal:13370")
+	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.invalid:13370")
 	stored = time.Now()
 	passQuietWindow(from, legion.StateChannel, "BARE")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
@@ -480,7 +480,7 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
-	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
+	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.invalid:13370")
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.refusal(t, legionIssueSub, "NOT_FOUND")
@@ -499,7 +499,7 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
-	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
+	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.invalid:13370")
 	key := seedLegionIssue(t, rig.database, "LIVE", 5, "An issue the daemon has not recorded", "a", nil, "")
 	read := &wireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
 	seedLegionRead(t, rig.database, "LIVE", read.At, "")
@@ -807,6 +807,47 @@ func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
 	passLegionDue(t, rig)
 	world.requireBlocker(t, "the answer after the grant is gone", page.snapshot(t, legionIssueSub).Body, false)
 	world.requireBlocker(t, "the answer kept for a page opened later", world.open(t, person, world.held).snapshot(t, legionIssueSub).Body, false)
+}
+
+func TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+	seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+	reader := model.BrowserActor(person)
+	looked, err := rig.hub.server.viewerOf(t.Context(), reader)
+	if err != nil {
+		t.Fatalf("look up what %s sees: %v", person, err)
+	}
+	reader.Viewer = &looked
+	board := func(t *testing.T, granted bool) {
+		t.Helper()
+		spec := deliveryLiveSpec{kind: legionBoardView, project: "SEEN", reader: &reader, visible: looked.Sees}
+		ctx := rig.hub.server.requestContext(socketReaderContext(t.Context(), reader))
+		var read deliveryViewRead
+		body, err := rig.hub.readLegionBoardView(ctx, spec, time.Now(), &read)
+		if err != nil {
+			t.Fatalf("read the board, the grant standing %t: %v", granted, err)
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the board: %v", err)
+		}
+		if named := strings.Contains(string(encoded), world.blocker); named != granted {
+			t.Errorf("the board names %s of HIDE: %t, the grant standing %t: %s", world.blocker, named, granted, encoded)
+		}
+		if sees := slices.Contains(read.viewer.Sees, "HIDE"); sees != granted {
+			t.Errorf("the board was read for a reader who sees HIDE: %t, the grant standing %t", sees, granted)
+		}
+	}
+	board(t, true)
+	accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	board(t, false)
 }
 
 func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {

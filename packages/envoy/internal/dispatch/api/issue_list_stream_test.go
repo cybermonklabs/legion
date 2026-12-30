@@ -617,7 +617,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 	usual := usualPlanSettings(t, database)
 	var settings []string
 	cut := asof.WithCut(asRequest(served), asof.CutAt(time.Now()))
-	if err := served.queryListing(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
+	if err := served.queryListingAtCut(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
 		settings, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	}); err != nil {
@@ -728,8 +728,10 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				tracer:   trace,
 				identity: headerIdentity(sentDB),
 			})
-			for _, filter := range scaleListingFilters(corpus) {
+			longerThanOneRun := scaleListingFilters(corpus)
+			for _, filter := range append(slices.Clone(longerThanOneRun), "open=true") {
 				t.Run(filter, func(t *testing.T) {
+					long := slices.Contains(longerThanOneRun, filter)
 					var streamReader string
 					captureIssueStreamReader(served, &streamReader)
 
@@ -759,8 +761,8 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							fetches++
 						}
 					}
-					if declares != 1 || fetches < 2 {
-						t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches", declares, fetches)
+					if declares != 1 || long && fetches < 2 {
+						t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches of a list longer than one", declares, fetches)
 					}
 
 					conn, err := rawDB.Pool.Acquire(t.Context())
@@ -783,6 +785,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					streamSettings := []string{"select " + streamReader, "select " + issueStreamPlanSettings}
 
 					var streamBuffers float64
+					read := map[string]float64{}
 					var listing *speedStatement
 					runs, runKeys, blocks, blockKeys, inStreamTransaction := 0, 0, 0, 0, false
 					for _, st := range tracedStmts {
@@ -805,6 +808,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 						}
 						plan := explain(st.sql, st.arguments, settings)
 						streamBuffers += buffers(plan)
+						read[text] += buffers(plan)
 						if st.sql == declared {
 							listing = &st
 						}
@@ -830,8 +834,8 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					if listing == nil {
 						t.Fatalf("no DECLARE listing statement found in trace")
 					}
-					if runs < 2 || blocks < runs || runKeys != blockKeys {
-						t.Fatalf("the trace holds the values of %d keys in %d runs and the rows of %d in %d blocks, want the same keys in at least 2 runs and as many blocks", runKeys, runs, blockKeys, blocks)
+					if runs < 1 || long && runs < 2 || blocks < runs || runKeys != blockKeys {
+						t.Fatalf("the trace holds the values of %d keys in %d runs and the rows of %d in %d blocks, want the same keys in as many blocks as runs or more, and a long list in at least 2 runs", runKeys, runs, blockKeys, blocks)
 					}
 					base := mainListing(t, *listing)
 					if listing.sql == priorityListings.keys {
@@ -842,6 +846,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					t.Logf("Scale(%d) %s: stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, filter, streamBuffers, baseBuffers, ratio)
 					if ratio > 1.2 {
 						t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
+						for text, count := range read {
+							t.Logf("%.0f buffers of the stream are read by %.300s", count, text)
+						}
 					}
 
 					if n == 7558 && listing.sql != priorityListings.keys {
@@ -1176,15 +1183,16 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		}
 	}
 
-	if setIssueStreamBlockSize(rigs[0].served, rigs[0].n+1) && setIssueStreamBlockSize(rigs[1].served, rigs[1].n+1) {
-		target := "/api/v1/issues?project=" + rigs[1].corpus.LargestProject
-		smallLive, smallStep := measure(t, rigs[0].ts.URL, target, scaleCorpusReader, "identity")
-		largeLive, largeStep := measure(t, rigs[1].ts.URL, target, scaleCorpusReader, "identity")
-		t.Logf("one-block control heap delta: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
-			scales[0], smallLive, scales[1], largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
-		if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
-			t.Fatalf("control: the heap delta of one block that holds every issue (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
-		}
+	for _, rig := range rigs {
+		setIssueStreamBlockSize(rig.served, rig.n+1)
+	}
+	target := "/api/v1/issues?project=" + rigs[1].corpus.LargestProject
+	smallLive, smallStep := measure(t, rigs[0].ts.URL, target, scaleCorpusReader, "identity")
+	largeLive, largeStep := measure(t, rigs[1].ts.URL, target, scaleCorpusReader, "identity")
+	t.Logf("one-block control heap delta: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
+		scales[0], smallLive, scales[1], largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
+	if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
+		t.Fatalf("control: the heap delta of one block that holds every issue (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
 	}
 }
 
@@ -2286,9 +2294,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: rawDB, identity: headerIdentity(rawDB), tracer: trace,
 	})
-	if !setIssueStreamBlocks(served, 2, 2) {
-		t.Fatal("the server has no cursor stream or block-size seam")
-	}
+	setIssueStreamBlocks(served, 2, 2)
 	keys := seedSmallStreamIssues(t, rawDB, "FINAL", 3)
 	reason := unshownText(t.Name() + " cold final reason")
 	if _, err := rawDB.Pool.Exec(t.Context(),
@@ -2473,9 +2479,7 @@ func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			trace := &issueStreamCommitTrace{}
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
-			if !setIssueStreamBlocks(served, 2, 2) {
-				t.Fatal("the server has no cursor stream or block-size seam")
-			}
+			setIssueStreamBlocks(served, 2, 2)
 			seedSmallStreamIssues(t, database, "END", 3)
 			setIssueStreamBound(served, 2*time.Second)
 			setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
@@ -3270,6 +3274,22 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	attachStreamCorpusComponents(t, database)
 	fillStreamedIssueFields(t, database)
 
+	var cancelledKey string
+	var cancelledSeq int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		update events e set payload = e.payload || jsonb_build_object('close', jsonb_build_object(
+			'disposition', $2::text, 'request_id', '00000000-0000-4000-8000-000000000001',
+			'actor', e.actor, 'reason', 'Work cancelled'))
+		where e.id = (
+			select closed.id from issues i join events closed on closed.issue_key = i.key
+			where i.project_key = $1 and i.status = 'done' and i.closed_at is not null
+			  and closed.type = 'issue.closed' and closed.seq <= i.last_seq
+			order by i.number, closed.seq desc limit 1
+		)
+		returning e.issue_key, e.seq`, corpus.PublicProject, model.IssueCloseCancelled).Scan(&cancelledKey, &cancelledSeq); err != nil || cancelledSeq <= 0 {
+		t.Fatalf("seed the cancelled close of %s: sequence %d, error %v", cancelledKey, cancelledSeq, err)
+	}
+
 	if _, err := database.Pool.Exec(t.Context(), `
 		update issues set route = case when listed.place % 23 = 12 then case listed.place % 2 when 0 then 'role:sre' else 'role:unheld' end end
 		from (
@@ -3404,6 +3424,17 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 						if gotCT, wantCT := streamed.Header().Get("Content-Type"), want.Header().Get("Content-Type"); gotCT != wantCT {
 							t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 						}
+						if tc.name == "project" {
+							var issues []displaymodel.IssueSummary
+							if err := json.Unmarshal(a, &issues); err != nil {
+								t.Fatalf("decode GET %s (trees=%v) in %s (%s): %v", tc.target, trees, sizes.name, coding, err)
+							}
+							issue, found := listedRow(issues, cancelledKey)
+							if !found || issue.CancelledCloseSeq != cancelledSeq {
+								t.Errorf("GET %s (trees=%v) in %s (%s): cancelled issue %s present=%t, close sequence=%d, want %d",
+									tc.target, trees, sizes.name, coding, cancelledKey, found, issue.CancelledCloseSeq, cancelledSeq)
+							}
+						}
 						if b := want.Body.Bytes(); !bytes.Equal(a, b) {
 							at := 0
 							for at < len(a) && at < len(b) && a[at] == b[at] {
@@ -3428,7 +3459,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 func mainWholeAnswer(t *testing.T, served *server, keys speedStatement, request *http.Request, login, routeStatus string) *httptest.ResponseRecorder {
 	t.Helper()
 	main := mainListing(t, keys)
-	issues, err := served.scanIssueSummaries(asServer(store.WithSystemWork(t.Context())), main.sql, main.arguments)
+	issues, _, err := scanMainListing(asServer(store.WithSystemWork(t.Context())), served, main.sql, main.arguments, false)
 	if err != nil {
 		t.Fatalf("read main's listing: %v", err)
 	}
@@ -3449,7 +3480,7 @@ func mainPriorityAnswer(t *testing.T, served *server, priority string, request *
 		var total, place int64
 		var more, inPage bool
 		var row issueSummaryRow
-		if err := read.Scan(row.targets(&total, &more, &inPage, &place)...); err != nil {
+		if err := read.Scan(frozenSummaryTargets(&row, &total, &more, &inPage, &place)...); err != nil {
 			return placedIssue{}, err
 		}
 		issue, err := row.resolveWith(nil)
@@ -3460,8 +3491,13 @@ func mainPriorityAnswer(t *testing.T, served *server, priority string, request *
 	}
 	slices.SortFunc(placed, func(a, b placedIssue) int { return cmp.Compare(a.place, b.place) })
 	issues := make([]displaymodel.IssueSummary, len(placed))
+	summaries := make([]*displaymodel.IssueSummary, len(placed))
 	for index, listed := range placed {
 		issues[index] = listed.issue
+		summaries[index] = &issues[index]
+	}
+	if err := fillHistoricalSummaryFields(asRequestOf(served, login), served.deps.Store, summaries); err != nil {
+		t.Fatalf("read the added fields of main's list of %s: %v", priority, err)
 	}
 	return finishMainsAnswer(t, served, issues, request, login, "")
 }

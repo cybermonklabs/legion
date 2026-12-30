@@ -247,8 +247,7 @@ type issuePriorityStanding struct {
 // issuePriorityStanding: the walk the issue reads resolve a priority by, so a check reads what the
 // issue page shows. It reads the chain whole, with no filter of what a writer can see, as J2 says
 // the walks that decide whether a write makes work P0 do (refs.IssuePriorityTerms says why): a
-// writer who cannot see a P0 issue's project still needs p0 to move or file work under it. The
-// text is built once, at start, for the reason issueRowStatement gives.
+// writer who cannot see a P0 issue's project still needs p0 to move or file work under it.
 var issuePriorityStandingQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssuePriorityTerms + `
 	select i.priority, i.parent_key, ` + refs.IssuePriorityColumns + `,

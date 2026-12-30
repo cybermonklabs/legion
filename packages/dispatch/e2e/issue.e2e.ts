@@ -26,7 +26,7 @@ import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
-import { expect, type Locator, test } from "./test";
+import { type Browser, expect, type Locator, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -733,21 +733,50 @@ test("a later-started document read keeps the pending question that an earlier r
 test("an externally answered anchored question stays out after an overlapping issue read", async ({
   browser,
 }) => {
+  await expectExternalAnswerStaysOut(browser, "spec");
+});
+
+test("an externally answered unanchored question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser);
+});
+
+// SLOW(>=2s): real Spec and issue reads overlap a write by another viewer.
+test("an externally answered plan question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser, "plan");
+});
+
+async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "spec" | "plan") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "The release is ready for review.",
     title: "Release",
   });
-  const anchored = await createAsk(
+  const plan =
+    anchorDocument === "plan"
+      ? (await createIssueArtifact(issue.key, { content: "The rollout is ready.", name: "plan.md" }))
+          .artifact
+      : undefined;
+  const question = await createAsk(
     issue.key,
     {
-      anchor: { artifact: "spec", quote: "ready for review" },
+      anchor:
+        anchorDocument === undefined
+          ? undefined
+          : { artifact: plan?.slug ?? "spec", quote: plan ? "rollout is ready" : "ready for review" },
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },
     session
   );
+  if (plan !== undefined) {
+    expect(plan.role).toBe("plan");
+    expect(question.anchor?.artifact_id).toBe(plan.id);
+  }
   const driver = await createAsk(
     issue.key,
     { options: [{ label: "Publish" }, { label: "Wait" }], question: "Who publishes the notes?" },
@@ -769,13 +798,13 @@ test("an externally answered anchored question stays out after an overlapping is
   const readSpec = Promise.withResolvers<void>();
   const wholeSnapshot = Promise.withResolvers<unknown>();
   const releaseWhole = Promise.withResolvers<void>();
-  const staleCard = needsYouCards(page).getByTestId(`ask-${anchored.id}`);
+  const staleCard = needsYouCards(page).getByTestId(`ask-${question.id}`);
   const pendingCard = needsYouCards(page).getByTestId(`ask-${driver.id}`);
   const answeredCard = page.locator(
-    `[data-margin-item="${anchored.id}"][data-margin-section="decided"]`
+    `[data-margin-item="${question.id}"][data-margin-section="decided"]`
   );
-  const openRow = expect.objectContaining({ id: anchored.id, state: "open" });
-  const answeredRow = expect.objectContaining({ id: anchored.id, state: "answered" });
+  const openRow = expect.objectContaining({ id: question.id, state: "open" });
+  const answeredRow = expect.objectContaining({ id: question.id, state: "answered" });
   try {
     await page.goto(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(staleCard).toBeVisible());
@@ -811,8 +840,8 @@ test("an externally answered anchored question stays out after an overlapping is
     expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
 
     const answer = await answerAsk(
-      anchored.id,
-      { expected_edited_at: anchored.edited_at, selected: ["Ship"] },
+      question.id,
+      { expected_edited_at: question.edited_at, selected: ["Ship"] },
       { login: "bob" }
     );
     expect(answer.state).toBe("answered");
@@ -822,8 +851,17 @@ test("an externally answered anchored question stays out after an overlapping is
     );
     readSpec.resolve();
     const fresh = await freshResponse;
-    expect(await fresh.json()).toEqual(expect.arrayContaining([answeredRow]));
-    await expect(answeredCard).toContainText("Ship");
+    expect(fresh.status()).toBe(200);
+    const freshRows: { id: string; state: string }[] = await fresh.json();
+    expect(freshRows).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
+    );
+    if (anchorDocument === "spec") {
+      expect(freshRows).toEqual(expect.arrayContaining([answeredRow]));
+      await expect(answeredCard).toContainText("Ship");
+    } else {
+      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
+    }
     await expect(staleCard).toHaveCount(0);
 
     const staleResponse = page.waitForResponse(
@@ -835,13 +873,14 @@ test("an externally answered anchored question stays out after an overlapping is
     expect(await stale.json()).toEqual(staleRows);
     await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
     await expect(staleCard).toHaveCount(0, { timeout: 2000 });
-    await expect(answeredCard).toContainText("Ship");
+    if (anchorDocument === "spec") await expect(answeredCard).toContainText("Ship");
+    if (plan !== undefined) expect(new URL(page.url()).pathname).toBe(`/issues/${issue.key}/spec`);
   } finally {
     readSpec.resolve();
     releaseWhole.resolve();
     await alice.close();
   }
-});
+}
 
 test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
   browser,
@@ -1166,6 +1205,42 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const valueTop = await top(routeRow.locator("dd"));
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "One line.", title: "Tap the picker" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const picker = listTrigger(page, "Version");
+    await expect(picker).toBeVisible();
+    const box = await picker.boundingBox();
+    if (box === null) throw new Error("the version picker is not drawn");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y - 6);
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+
+    const over = page.getByRole("tab", { name: "Decisions" });
+    const tab = await over.boundingBox();
+    if (tab === null) throw new Error("the Decisions tab is not drawn");
+    const left = Math.max(tab.x, box.x);
+    const right = Math.min(tab.x + tab.width, box.x + box.width);
+    expect(right, "the Decisions tab stands over the picker").toBeGreaterThan(left);
+    expect(tab.y + tab.height).toBeLessThanOrEqual(box.y);
+    await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
+    await expect(over).toHaveAttribute("aria-selected", "true");
   } finally {
     await context.close();
   }

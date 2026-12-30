@@ -150,7 +150,6 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 	}
 	keys := seedRelatedTitles(t, database, "RARE", append(titles, "Dashboard ledger for zymurgy batches"))
 	common, target := keys[:len(titles)], keys[len(titles)]
-	refreshTermStats(t, database, "RARE")
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "RARE", "title": "Zymurgy ledger totals are wrong on the dashboard", "force": true,
@@ -186,7 +185,6 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 	keys := seedRelatedTitles(t, database, "COORD", titles)
 	repeater, holder := keys[0], keys[1]
-	refreshTermStats(t, database, "COORD")
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -211,18 +209,53 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 }
 
+func TestRelatedCheckOrdersItemsOfEqualCoordinationByDateThenID(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
+	createSuggestionProject(t, handler, "TIED")
+	keys := seedRelatedTitles(t, database, "TIED", []string{
+		strings.Repeat("Zymurgy ledger ", 4), "Zymurgy notes for the autumn ledger", "Zymurgy notes for the winter ledger",
+	})
+	older, first, second := keys[0], keys[1], keys[2]
+	seedExec(t, database, "date TIED's issues", `
+		update issues set updated_at = timestamptz '2026-12-01 12:00:00Z' - case when key = $1 then interval '1 day' else interval '0' end
+		 where project_key = 'TIED'`, older)
+	for _, stage := range []struct {
+		name     string
+		embedder embed.Embedder
+		search   string
+	}{
+		{"keywords only", nil, "keywords_only"},
+		{"meaning and keywords", &fakeEmbedder{}, "meaning_and_keywords"},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			deps := deps
+			deps.Embedder = stage.embedder
+			suggestions := awaitRelatedCheck(t, directServer(deps),
+				relatedInput{project: "TIED", text: "Zymurgy ledger", viewer: fixedRelatedViewer(everyProjectViewer)})
+			if suggestions.Search != stage.search {
+				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
+			}
+			if got, want := relatedOwnerKeys(suggestions.Related), []string{first, second, older}; !slices.Equal(got, want) {
+				t.Fatalf("related = %v, want %v: each holds both words, %s and %s changed at one time, and %s a day before them", got, want, first, second, older)
+			}
+		})
+	}
+}
+
 func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	return handler, database, directServer(deps)
 }
 
-func meaningVerdictBound(t *testing.T) time.Duration {
+func meaningVerdictBound(t testing.TB) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }
 
-func sharedWaitBound(t *testing.T) time.Duration {
+func sharedWaitBound(t testing.TB) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -250,7 +283,11 @@ type heldQueryEmbedder struct {
 }
 
 func (e *heldQueryEmbedder) Embed(ctx context.Context, _ []string, _ embed.InputType) ([][]float32, error) {
-	e.called <- ctx
+	select {
+	case e.called <- ctx:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -284,9 +321,9 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 // no word of the text at all and only means the same. It is listed because the check scores its
 // two legs by the rank each gave a row (relatedFusedSQL), under which the meaning leg's first
 // row stands level with the keyword leg's first row. Scored by search's weighted sum
-// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's
-// relatedCoordinationRank, a sum of BM25 idf worth about two for one matched lexeme, against a
-// cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
+// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's coordination
+// (relatedKeywordCoordination), a sum of BM25 idf worth about two for one matched lexeme, against
+// a cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
 // several times over and takes a place in the page ahead of it.
 //
 // The keyword-only run first is what says the page really is crowded: every item it lists is one
@@ -315,7 +352,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	crowd := seedRelatedTitles(t, database, "CROWD", titles)
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
 	key := createSearchIssue(t, handler, "CROWD", title, spec)
-	refreshTermStats(t, database, "CROWD")
 	processAllPending(t, database, embedder)
 
 	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -401,7 +437,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
 	srv := directServer(deps)
-	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
+	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, queryEmbeddingCalls)}
 	srv.deps.Embedder = embedder
 	clk := clocktest.New(fakeClockEpoch)
 	srv.deps.Clock = clk
@@ -460,7 +496,12 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
+	go func() {
+		if viewer, err := input.viewer(ctx); err == nil {
+			ctx = withHeldViewer(ctx, viewer)
+		}
+		answered <- srv.relatedCheck(ctx, input)
+	}()
 	return answered
 }
 
@@ -487,11 +528,10 @@ func relatedVectorCrowd(count int) ([]string, [][]float32) {
 // arc from the query, so the index's graph links each to its neighbours along it and a wide
 // enough walk reaches them all; vectors that are all equally far from each other leave some
 // unreachable in a graph this small. The check's server here runs with sequential scans and sorts
-// made costly, as a corpus large enough for the planner to choose the index does on its own (a
-// handful of test rows is otherwise read whole and sorted exactly,
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan); the pool copies the shared pool's
-// configuration, so it runs without JIT, which the disabled plans' inflated costs would otherwise
-// spend seconds compiling (store's sessionSettings).
+// made costly, as a corpus large enough for the planner to choose the index does on its own:
+// a handful of test rows is otherwise read whole and sorted exactly. The pool copies the shared
+// pool's configuration, so it runs without JIT, which the disabled plans' inflated costs would
+// otherwise spend seconds compiling (store's sessionSettings).
 func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t *testing.T) {
 	t.Parallel()
 	const text = "Find what this is about"
@@ -528,12 +568,11 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 // check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "STUCK")
 	createSearchIssue(t, handler, "STUCK", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "STUCK", "Zymurgy ledger totals drift", "")
-	awaitTermStatsRefresh(t, served, "STUCK")
-	refreshTermStats(t, database, "STUCK")
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -544,8 +583,8 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	answered := checkOnTheSide(srv, t.Context(), relatedInput{
 		project: "STUCK", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer),
@@ -578,12 +617,11 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 // time, so the records route must not count it as skipped for time.
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "GONE")
 	createSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
-	awaitTermStatsRefresh(t, served, "GONE")
-	refreshTermStats(t, database, "GONE")
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -591,8 +629,8 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	request, endRequest := context.WithCancel(context.Background())
 	defer endRequest()
@@ -640,7 +678,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
+		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, clk.Now(),
 			func(ctx context.Context) (model.Viewer, error) {
 				close(entered)
 				<-ctx.Done()
@@ -679,13 +717,12 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 // and record cancelled, which the records route does not count as skipped for time.
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "DBTO")
 	createSearchIssue(t, handler, "DBTO", "Quarterly zymurgy ledger drifts", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBTO", "Quarterly planning", &spec)
-	awaitTermStatsRefresh(t, served, "DBTO")
-	refreshTermStats(t, database, "DBTO")
+	drainSearchItems(t, context.Background(), database)
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -696,8 +733,8 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 	blocks := []docs.AddedAskBlock{
 		{ID: "rounding", Question: "Should zymurgy ledger totals round down?"},
@@ -706,9 +743,10 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
-		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
-			return srv.viewerOf(ctx, model.BrowserActor("alice"))
-		})
+		answered <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), artifact, blocks,
+			model.Actor{Kind: "user", ID: "alice"}, clk.Now(), func(ctx context.Context) (model.Viewer, error) {
+				return srv.viewerOf(ctx, model.BrowserActor("alice"))
+			})
 	}()
 	waitForDatabaseLocks(t, lockTx, 1)
 	moveToRelatedAllowance(t, clk, srv.suggestionTimeout)
@@ -758,7 +796,6 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	createSuggestionProject(t, handler, "MIGR")
 	keys := seedRelatedTitles(t, database, "MIGR", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	refreshTermStats(t, database, "MIGR")
 	srv := directServer(deps)
 	srv.suggestionTimeout = 500 * time.Millisecond
 	clk := clocktest.New(fakeClockEpoch)
@@ -850,7 +887,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	createSuggestionProject(t, handler, "SHUT")
 	keys := seedRelatedTitles(t, database, "SHUT", []string{"Quarterly zymurgy ledger drifts", "Zymurgy ledger totals drift"})
 	source := keys[1]
-	refreshTermStats(t, database, "SHUT")
 	srv.suggestionTimeout = 500 * time.Millisecond
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -1107,16 +1143,8 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
-	var results []displaymodel.SearchResult
-	for _, name := range []string{"twice", "closed"} {
-		var issueKey string
-		if err := fixture.database.Pool.QueryRow(context.Background(),
-			`select issue_key from asks where id = $1`, fixture.asks[name]).Scan(&issueKey); err != nil {
-			t.Fatalf("read the %s ask's issue: %v", name, err)
-		}
-		results = append(results, displaymodel.SearchResult{
-			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
-		})
+	results := []displaymodel.SearchResult{
+		{Kind: "ask", ID: fixture.asks["twice"]}, {Kind: "ask", ID: fixture.asks["closed"]},
 	}
 	lockTx, err := fixture.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -1126,14 +1154,9 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	ctx := testwait.Context(t)
-	suggestions := displaymodel.Suggestions{}
-	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
-	states := make(map[string]string, 2)
-	for _, item := range suggestions.Related {
-		if item.Ask != nil {
-			states[item.ID] = item.Ask.State
-		}
+	states, err := relatedAskStates(testwait.Context(t), fixture.database.Pool, results)
+	if err != nil {
+		t.Fatalf("read the asks' states: %v", err)
 	}
 	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
 		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
@@ -1256,10 +1279,9 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	const title = "Astrolabe drift spoils the mooring calibration"
 	const spec = "The astrolabe drifts during the quadrant sweep and the mooring calibration is spoiled."
 	const text = "Astrolabe drift during mooring"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
+	handler, _, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
 	createSuggestionProject(t, handler, "OWNROW")
 	key := createSearchIssue(t, handler, "OWNROW", title, spec)
-	refreshTermStats(t, database, "OWNROW")
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		relatedInput{project: "OWNROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -1303,13 +1325,9 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 // tests above (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument, the two open-ask tests and
 // TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments) stay as they are and prove the other
 // half, that a real corpus really does hand the loop these orders; neither replaces the other.
-// The rows need a server because fillRelatedItems
-// reads its ask states from the pool first, and an id that no ask row carries leaves Ask nil,
-// which is all these cases need.
+// The rows carry no ask state, which these cases do not read.
 func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
-	_, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
 	for _, test := range []struct {
 		name    string
 		arrived []string
@@ -1350,7 +1368,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions displaymodel.Suggestions
-			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
+			fillRelatedItems(relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

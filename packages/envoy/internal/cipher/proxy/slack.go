@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
 const (
@@ -293,8 +295,9 @@ func readSlackBody(r *http.Request) ([]byte, string) {
 //  2. on slackAPIHost, a GET or a POST of /api/ and one of slackReads, exactly as sent, whose
 //     arguments, in the query and in a JSON or form body, are each one its method documents;
 //  3. on slackAPIHost, a post (readSlackPost with channelsOnlyPostKeys) whose channel is a
-//     channel's id (notAChannel). post is that channel, whose conversation the caller asks Slack
-//     about (slackChannelLookup), and "" for every other call.
+//     channel's id (notAChannel). post is that channel, and "" for every other call. The caller
+//     checks its conversation (slackChannelLookup) where the post carries the grant's
+//     placeholder.
 //
 // Where the body was read, read is true and body is the bytes read, which the caller serves
 // upstream in place of r's own, so the call Slack receives is the call this read.
@@ -333,7 +336,7 @@ func slackChannelsOnly(r *http.Request, host string) (body []byte, read bool, po
 		if slices.Contains(names, name) {
 			return ""
 		}
-		return strconv.Quote(name) + " is no argument " + method + " documents, and " + slackAllowed
+		return strconv.Quote(answer.Clip(name)) + " is no argument " + method + " documents, and " + slackAllowed
 	}
 	for name := range query {
 		if why := undocumented(name); why != "" {
@@ -464,10 +467,10 @@ func (c *slackChannelCache) keep(token, channel string, now time.Time) {
 // (askRepositoryOwner), whether channel, the channel of a post slackChannelsOnly passed, is a
 // channel, and answers why the post may not go, or "" when it may. Slack says only is_im and
 // is_mpim, and not an id's prefix, tell a direct message or a group direct message from a
-// channel, and a group direct message may have a C id, so a post goes only where Slack's answer
-// says neither; an answer it cannot read refuses the post too. An answer that named a channel is
-// kept (slackChannelCache). The lookup is bounded by slackLookupTimeout, and nothing it answers
-// holds the token.
+// channel, and a group direct message may have a C id, so every post that carries the grant's
+// placeholder goes only where Slack's answer says neither; an answer it cannot read refuses the post
+// too. An answer that named a channel is kept (slackChannelCache). The lookup is bounded by
+// slackLookupTimeout, and nothing it answers holds the token.
 func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string) string {
 	if s.slackChannels.known(token, channel, s.clock.Now()) {
 		return ""

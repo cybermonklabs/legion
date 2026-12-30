@@ -7,9 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePutCommentsIdState = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerReadsIssueEligibility, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPut, Pattern: "/comments/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
@@ -43,7 +43,7 @@ var routePutCommentsIdState = declareRow(func(s *server) routeRow {
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		Refusals: documentContentRefusals(

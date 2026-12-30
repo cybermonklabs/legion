@@ -9,14 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type compatibilityPremortemFixture struct {
-	rig       premortemRig
-	project   string
-	documents []string
-	refKeys   []string
-	state     string
-}
-
 func (fixture *compatibilityPremortemFixture) requireUnchanged(t *testing.T, tour *routeTour) {
 	t.Helper()
 	var state string

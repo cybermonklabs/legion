@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -165,6 +166,7 @@ const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 type issueActorRole struct {
 	role, project, unprovenRole string
 	unproven                    bool
+	daemonProven                bool
 }
 
 func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor model.Actor) (issueActorRole, error) {
@@ -175,12 +177,12 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	var held issueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible)
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible, &held.daemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueActorRole{}, nil
 	}
@@ -196,7 +198,7 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	return held, nil
 }
 
-func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
+func readIssueRoleHolders(ctx context.Context, q store.Queryer, issueKey string) (issueRoleHolders, bool, error) {
 	set, found, err := readIssueRoleHolderSet(ctx, q, issueKey)
 	if err != nil {
 		return issueRoleHolders{}, false, err
@@ -225,7 +227,7 @@ const issueRoleHolderSetStatement = `
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
 
-func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, bool, error) {
+func readIssueRoleHolderSet(ctx context.Context, q store.Queryer, issueKey string) (issueRoleHolderSet, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return issueRoleHolderSet{}, false, err
@@ -398,7 +400,7 @@ func putIssueRoleHoldersFrom[A any](
 			if !writer.actor.Proven {
 				var project string
 				var provenSessions bool
-				if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+				if err := s.deps.Store.Pool.QueryRow(withAdmittedReads(r.Context()), `
 					select i.project_key, p.proven_sessions
 					from issues i join projects p on p.key = i.project_key where i.key = $1
 				`, key).Scan(&project, &provenSessions); err != nil {
@@ -535,7 +537,7 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	getRoleHolders(s, w, r, readIssueRoleHolderSet)
 }
 
-func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
+func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q store.Queryer, key string) (A, bool, error)) {
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {

@@ -10,16 +10,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const RecipientPreference = `return=representation; include="dispatch-recipients"`
@@ -89,7 +93,7 @@ func (capture *writeEventCapture) markPartial() {
 }
 
 func reportsWriteRecipients(route apiRoute) bool {
-	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.storesNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
 }
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
@@ -104,6 +108,8 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 	}
 }
 
+var _ routing.JSONWriter = (*writeRecipientWriter)(nil)
+
 type writeRecipientWriter struct {
 	http.ResponseWriter
 	server  *server
@@ -113,7 +119,7 @@ type writeRecipientWriter struct {
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
 	if status == http.StatusNoContent {
-		w.writeJSON(status, nil)
+		w.WriteJSON(status, nil)
 		return
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -135,7 +141,7 @@ func wantsWriteRecipients(r *http.Request) bool {
 	return false
 }
 
-func (w *writeRecipientWriter) writeJSON(status int, body any) {
+func (w *writeRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
 		WriteJSON(w.ResponseWriter, status, body)
 		return
@@ -215,19 +221,71 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
-func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+const (
+	writeRecipientsWait = time.Second
+	writeSubjectsAtOnce = 8
+)
+
+func startedOnce(ctx context.Context, limit time.Duration) (start func() context.Context, end func()) {
+	cancel := context.CancelFunc(func() {})
+	start = sync.OnceValue(func() context.Context {
+		var limited context.Context
+		limited, cancel = context.WithTimeout(ctx, limit)
+		return limited
+	})
+	return start, func() { cancel() }
+}
+
+func (s *server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string][]listenerwire.InterestRow {
+	var subjects []string
+	for _, event := range selected {
+		for _, subject := range event.Subjects {
+			if !slices.Contains(subjects, subject) {
+				subjects = append(subjects, subject)
+			}
+		}
+	}
+	if s.deps.Envoy == nil || len(subjects) == 0 {
+		return nil
+	}
+	limited := envoy()
+	var mu sync.Mutex
+	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
+	var group errgroup.Group
+	group.SetLimit(writeSubjectsAtOnce)
+	for _, subject := range subjects {
+		group.Go(func() error {
+			interests, err := s.deps.Envoy.ListInterests(limited, subject)
+			if err == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				answered[subject] = interests
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return answered
+}
+
+func (s *server) seenWriteEvents(ctx context.Context, ids []int64) (seen []int64, err error) {
 	viewer := viewerFrom(ctx)
 	if access.SeesEveryRow(viewer) {
 		return ids, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select e.id
-		from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
-		where e.issue_key is null and e.artifact_id is null or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
-		order by written.position`, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	err = s.readIssueWritePreflight(ctx, func(q queryer) error {
+		rows, err := q.Query(ctx, `select e.id
+			from unnest($1::bigint[]) with ordinality written(id, position) join events e on e.id = written.id
+			where e.issue_key is null and e.artifact_id is null and (e.project_key is null or `+access.ProjectClause("e.project_key", "$2")+`)
+				or `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+			order by written.position`, ids, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		seen, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
+	return seen, err
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
@@ -248,7 +306,10 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return answer
 	}
 	ctx = store.WithSystemWork(ctx)
-	selected, err := s.deps.ResolveWriteDestinations(ctx, seen)
+	envoy, end := startedOnce(ctx, writeRecipientsWait)
+	defer end()
+	selected, err := s.deps.ResolveWriteDestinations(ctx, envoy, seen)
+	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := restrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited && !hidden
 	added := map[string]int{}
@@ -283,12 +344,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
-			if s.deps.Envoy == nil {
-				answer.Known = false
-				continue
-			}
-			interests, err := s.deps.Envoy.ListInterests(ctx, subject)
-			if err != nil {
+			interests, answered := subscribed[subject]
+			if !answered {
 				answer.Known = false
 				continue
 			}

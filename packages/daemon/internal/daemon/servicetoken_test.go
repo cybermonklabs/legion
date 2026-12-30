@@ -222,10 +222,13 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the hub lists the workflow connection as %+v, want one connection named %q authorized as %s", listed, name, tokenUser)
 	}
 
-	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
+	for _, consumer := range []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer} {
 		if _, err := stream.Consumer(t.Context(), consumer); err != nil {
 			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", consumer, err, tokenPermissionRefusals(logs, hub))
 		}
+	}
+	if _, err := stream.Consumer(t.Context(), githubGrantConsumer); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("the auth service workflow created the retired GitHub durable or failed to read it: %v", err)
 	}
 
 	exception := make(chan []byte, 1)
@@ -355,16 +358,24 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 		})
 	}
 	testwait.Eventually(r.t, "the daemon to connect to the hub", func() bool { return len(connections()) > 0 })
-	event := r.issueUpdated(r.key(issue), "backlog", 2)
-	r.store(event)
+	key := r.key(issue)
+	r.board.show(key, "backlog")
+	event := r.storeNext(key, func(seq int64) busEvent { return r.issueUpdated(key, "backlog", seq) })
 	r.applied(event)
+	recorded := r.recorded(key)
+	if recorded.StoppedBy != key || recorded.StopSeq != event.Seq || recorded.Status != "backlog" ||
+		recorded.DispatchStatus != "backlog" || recorded.LastDispatchSeq != event.Seq {
+		r.t.Fatalf("after dispatch-%d, %s is stopped by %q at %d, status %q, Dispatch status %q, cursor %d; want it stopped by itself at %d, backlog in both, cursor %d",
+			event.ID, key, recorded.StoppedBy, recorded.StopSeq, recorded.Status, recorded.DispatchStatus, recorded.LastDispatchSeq, event.Seq, event.Seq)
+	}
 
 	rows, err := natsgrant.DaemonConsumers(r.cfg.Project)
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	retired := "legion-go-" + r.cfg.Project + "-github"
 	for _, row := range rows {
-		if !row.Intake {
+		if !row.Intake || row.Name == retired {
 			continue
 		}
 		testwait.Eventually(r.t, "the scoped daemon to pull from "+row.Name, func() bool {
@@ -395,6 +406,13 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 		t.Run("broker scope "+scope, func(t *testing.T) {
 			t.Parallel()
 			r, hub := newScopedBusRig(t, scope)
+			for issue := 1; issue <= 2; issue++ {
+				key := r.key(issue)
+				r.gatedRoot(key, "spec-"+key, 1)
+				r.board.sequence(key, "A1", 1)
+				r.board.feed(key, 1)
+				r.store(r.issueUpdated(key, "in_progress", 1))
+			}
 			r.boot()
 			if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {
 				t.Errorf("the boot logs %d lines that say it connects to NATS with the scoped intake, want 1", len(lines))

@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -615,16 +614,13 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {
-	if !viewerHidesRows(ctx) {
-		return
-	}
-	sees := projectSeen(ctx)
 	for i := range comments {
-		comment := &comments[i]
-		if contracts.IsDispatchStatusCommentActor(comment.Author.Kind, comment.Author.ID) {
-			comment.Body, _ = contracts.RedactDispatchStatusComment(comment.Body, sees)
-		}
+		comments[i].Body = shownCommentBody(ctx, comments[i].Author, comments[i].Body)
 	}
+}
+
+func shownCommentBody(ctx context.Context, author model.Actor, body string) string {
+	return refs.ShownCommentBody(viewerFrom(ctx), author, body)
 }
 
 func (s *server) hydrateCommentDeliveriesAndReplies(

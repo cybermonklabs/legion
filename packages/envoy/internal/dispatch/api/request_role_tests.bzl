@@ -14,6 +14,7 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_ancestor_events_test": ["TestIssueAndClaimWriteEventsKeepTheWholeHiddenAncestorChain"],
     "api_issue_stored_inheritance_test": ["TestIssueWriterVisibilityDoesNotChangeStoredInheritance"],
     "api_issue_owner_effects_test": [
+        "TestAnIssueWriteOfARequestKeepsItsListTimes",
         "TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers",
         "TestIssueOwnerOperationsPreserveHiddenChecksAndEffects",
         "TestIssueRankMovesKeepHiddenGlobalNeighboursAndTiedRows",
@@ -48,6 +49,22 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_v2_snapshot_loss_own_test": ["TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot"],
     "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
+    "api_issue_recovered_admission_test": [
+        "TestARecoveredAdmissionNamesTheBlockersItsReaderSees",
+        "TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered",
+    ],
+    "api_issue_admitted_reads_test": [
+        "TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject",
+        "TestAResultInAPrivateProjectIsHeldToItsIssue",
+        "TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit",
+        "TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks",
+        "TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks",
+    ],
+    "api_issue_plan_admitted_reads_test": [
+        "TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork",
+        "TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput",
+        "TestThePlanHolderOfAPrivateProjectSelectsItsPlan",
+    ],
     "api_issue_kept_projection_test": [
         "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
         "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
@@ -87,6 +104,24 @@ _ISSUE_SURFACE_GROUPS = {
     "api_issue_kept_going_refusals_test": [
         "TestKeptGoingReviewRefusalDoesNotTellAHiddenIssueFromAMissingOne",
         "TestKeptGoingReviewRefusalsHideEachIssueMadePrivate",
+    ],
+    "api_issue_every_blocker_test": [
+        "TestAnIssueMayStartByEveryBlockerForEveryReader",
+        "TestAnOutsidersIssueWriteRecordsEveryBlocker",
+    ],
+    "api_issue_unmet_blockers_test": [
+        "TestACheckedAdmissionCountsTheBlockersItsDaemonDoesNotSee",
+        "TestAnIssueEventCountsAHiddenBlockerOnARouteThatStatesNoOwnerRule",
+        "TestAReadAtACutTakesNoPresentStateOfAHiddenBlocker",
+        "TestEveryReadCountsTheBlockersItsReaderDoesNotSee",
+        "TestOnlyAReaderWhoMissesABlockerAsksForItsFact",
+    ],
+    "api_issue_every_holder_test": ["TestAnOutsidersImportFindsEveryHolder"],
+    "api_issue_every_order_test": ["TestAnOutsidersIssueWriteMovesEveryRankOrder"],
+    "api_issue_every_stop_test": [
+        "TestAHiddenOpenBlockerHoldsAResumedChild",
+        "TestAnOutsidersCloseWakesEveryWaitingIssue",
+        "TestAnOutsidersStopReachesEveryIssueBelow",
     ],
     "api_issue_create_replay_test": [
         "TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates",
@@ -138,9 +173,12 @@ _ISSUE_SURFACE = [
 ]
 
 _ISSUE_SNAPSHOT = [
+    "TestAContinuedListIsSavedUnderTheGrantsOfItsOwnSnapshot",
+    "TestAContinuedListsTransactionWritesAsTheRequestRole",
     "TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot",
     "TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
     "TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot",
+    "TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot",
     "TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot",
     "TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
     "TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot",
@@ -169,6 +207,18 @@ _REQUEST_COMPATIBILITY = {
         "TestTheServersOwnWorkRunsAsSystemWork",
         "TestTheSwitchToPrivateIsNotYetAvailable",
     ],
+    "api_request_listed_writes_1_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart1"],
+    "api_request_listed_writes_2_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart2"],
+    "api_request_listed_writes_3_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart3"],
+    "api_request_listed_writes_4_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart4"],
+    "api_request_listed_writes_5_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart5"],
+    "api_request_listed_writes_6_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart6"],
+    "api_request_listed_writes_7_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart7"],
+    "api_request_listed_writes_8_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart8"],
+    "api_request_listed_writes_9_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart9"],
+    "api_request_listed_writes_10_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart10"],
+    "api_request_listed_writes_11_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart11"],
+    "api_request_listed_writes_12_test": ["TestAListedCredentialWritesAPrivateProjectAsOnTheOwnersPoolPart12"],
     "api_request_public_reads_test": ["TestAllPublicDeploymentUnchanged"],
     "api_request_public_sockets_test": ["TestSocketsSendWhatMainSendsWithNoPrivateProject"],
     "api_request_route_viewer_test": ["TestEveryRouteResolvesItsViewer"],
@@ -330,6 +380,9 @@ _REQUEST_COMPATIBILITY_TESTS = [
 
 REQUEST_ROLE_TESTS = _ISSUE_SURFACE + _ISSUE_SNAPSHOT + _REQUEST_COMPATIBILITY_TESTS
 
+# The write comparison reads its own source for the entry function of each part.
+_REQUEST_WRITE_PREFIXES = ("TestEveryWriteRouteAnswers", "TestEverySessionActorWriteRouteAnswers")
+
 def request_role_tests(tags):
     """Declares each focused part, which runs api_test's own binary.
 
@@ -351,6 +404,7 @@ def request_role_tests(tags):
                 anchored(tests),
             ],
             check = "//packages/envoy/scripts:database_skips_check",
+            data = ["rls_listed_writes_test.go", "rls_write_compatibility_test.go"] if tests[0].startswith(_REQUEST_WRITE_PREFIXES) or name == "api_request_compatibility_test" else None,
             deadline = 60,
             services = ["postgres"],
             shared = True,

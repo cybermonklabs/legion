@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `eligible` of an issue counts each of its blockers for every reader, and `unmet_blockers` names only
+  the ones that the reader may see: on the issue lists, the read of an issue, its workflow, its events
+  and the answer of a write, a repeated write included. A write by a person who cannot see an issue
+  beneath, before or behind the written one still stores the rank order of each project it moves, stops
+  each running issue beneath, wakes each issue that waited, and refuses a close over an open child.
+  A write names in `write_recipients` no event of a project that its caller cannot see. An import of a
+  GitHub reference that a hidden issue holds is refused as one of another project, also where that issue
+  took the reference during the import.
+time: 2026-12-29T07:50:00Z
+custom:
+  Issue: INFRA-10018

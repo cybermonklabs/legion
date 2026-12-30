@@ -213,15 +213,15 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			var read []string
 			parentPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			if tc.renamed {
-				parentPull["head"].(map[string]any)["repo"] = map[string]any{"full_name": parentRepo}
+				parentPull["head"].(map[string]any)["repo"] = repositoryJSON(parentRepo, testRepositoryID(parentRepo))
 			}
 			if tc.parentRenamed {
-				parentPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": "upstream/renamed"}
+				parentPull["base"].(map[string]any)["repo"] = repositoryJSON("upstream/renamed", testRepositoryID(parentRepo))
 				parentPull["html_url"] = "https://github.com/upstream/renamed/pull/22417"
 			}
 			forkPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			forkPull["html_url"] = "https://github.com/" + forkRepo + "/pull/22417"
-			forkPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
+			forkPull["id"], forkPull["base"].(map[string]any)["repo"] = testPullRequestID(forkRepo, 22417), repositoryJSON(forkRepo, testRepositoryID(forkRepo))
 			for repo, pull := range map[string]map[string]any{parentRepo: parentPull, forkRepo: forkPull} {
 				fake.handle("GET /repos/"+repo+"/pulls/22417", func(w http.ResponseWriter, _ *http.Request) {
 					mu.Lock()

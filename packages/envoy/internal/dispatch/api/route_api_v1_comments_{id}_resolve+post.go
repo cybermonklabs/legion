@@ -21,5 +21,6 @@ var routePostV1CommentsIdResolve = declareRoute(routeDecl{
 	Delegation:      delegationResolve,
 	DelegationState: "resolved",
 	ID:              &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:        missingRowV1,
 	Shape:           routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })

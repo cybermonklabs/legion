@@ -7,7 +7,7 @@ import (
 )
 
 var routeDeleteV1IssuesKeyClaim = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
+	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/issues/{key}/claim",
 	Caller:      callerRule{Kind: callerSignedIn},

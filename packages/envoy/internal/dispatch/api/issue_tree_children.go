@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func treeProjectScope(r *http.Request) string {
@@ -39,8 +40,8 @@ var treeIssueChildrenStatement = issueChildrenSelect(
 var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + visibleTreeIssue("i")
 var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + visibleTreeIssue("c") + ` group by c.parent_key`
 
-func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, query issueTreeQuery) {
-	answer, err := s.issueChildBranch(r, who, key, query)
+func (s *server) writeIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked issueTreeQuery) {
+	answer, err := s.issueChildBranch(r, who, key, asked)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -101,6 +102,15 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		ids = append(ids, child.Key)
 		blockers = append(blockers, child.Needs...)
 	}
+	// A child waits on the targets of its selected plan's stored qualified needs as on its
+	// blocked_by targets, and the reader sees each target as it sees a blocker.
+	planNeeds, err := workflowstore.QualifiedNeedsOf(ctx, tx, ids)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, fmt.Errorf("read the plan needs of an issue's children: %w", err)
+	}
+	for _, edge := range planNeeds {
+		blockers = append(blockers, edge.Target)
+	}
 	allowed := make(map[string]bool)
 	if len(blockers) > 0 {
 		rows, err = tx.Query(ctx, treeIssueVisibleBlockers, blockers, reader, project)
@@ -145,6 +155,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(b model.IssueBlocker) bool { return !allowed[b.Key] })
+		child.PlanNeeds = treeChildPlanNeeds(child.Key, planNeeds, allowed)
 		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
 		if node.ChildCount > 0 {
 			node.ChildrenCursor = (treeCursor{Issue: key, Branch: child.Key, Kind: asked.kind, Reader: asked.reader}).encode()
@@ -169,4 +180,16 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		result.Nodes = result.Nodes[:len(result.Nodes)-1]
 	}
+}
+
+// treeChildPlanNeeds is the stored qualified plan needs of waiter's selected plan whose target
+// the reader may see (allowed), in QualifiedNeedsOf's order, nil where none remains.
+func treeChildPlanNeeds(waiter string, edges []workflowstore.QualifiedNeedEdge, allowed map[string]bool) []model.IssuePlanNeed {
+	var needs []model.IssuePlanNeed
+	for _, edge := range edges {
+		if edge.Waiter == waiter && allowed[edge.Target] {
+			needs = append(needs, model.IssuePlanNeed{Issue: edge.Target, Task: edge.Task, Reference: edge.Reference})
+		}
+	}
+	return needs
 }
