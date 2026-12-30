@@ -5516,7 +5516,7 @@ Without the URL, the broker keeps the record and sends nothing.
    `pg_dump` holds a lock on each table that it reads.
    Beside a running backup the migration stops after five seconds with `canceling statement due to lock timeout`, and the broker does not start.
 2. Update the broker.
-   Its migration `0077_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
+   Its migration `0078_numbered_oauth_uses` copies the stored tokens, grants and token facts into the record.
    Until it ends, a request that issues or ends a token or a grant waits, also at a broker of the release before.
    Such a request can time out.
    A check of a token needs none of the migration's locks, but it shares the broker's connections with the requests that wait, so it can wait too.

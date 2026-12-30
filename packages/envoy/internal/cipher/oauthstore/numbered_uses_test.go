@@ -416,7 +416,7 @@ func TestBrokerRestoreReplaysOriginalNumbersAndBothStreamsWithInterleavedAllocat
 	}
 }
 
-const numberedUsesMigration = "../store/migrations/0077_numbered_oauth_uses.up.sql"
+const numberedUsesMigration = "../store/migrations/0078_numbered_oauth_uses.up.sql"
 
 func applyNumberedUses(t testing.TB, pool *pgxpool.Pool) error {
 	t.Helper()

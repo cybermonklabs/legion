@@ -13,7 +13,7 @@ import (
 // grant's extra column hold. Only Claims.WriteExtra writes them and only ReadClaims reads them.
 // The SQL that reads a stored claim by its path (oauthstore.KeyHoldsReadToken, the store's
 // endSignInTokensSQL, the triggers of migration 0048 that keep a token's account and
-// creation time unchanged, and keep_oauth_token_facts of migration 0077) spells the same keys, so
+// creation time unchanged, and keep_oauth_token_facts of migration 0078) spells the same keys, so
 // none of them changes. keep_oauth_token_facts keeps what each token was issued for, so a new
 // claim that says who used a token, or for which person, service or projects, needs a new version of it.
 const (

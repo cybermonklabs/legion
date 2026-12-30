@@ -33,7 +33,7 @@ func seedStoredUses(b *testing.B, pool *pgxpool.Pool, stored int) {
 	}
 }
 
-// BenchmarkNumberedUsesMigration times migration 0077 on a broker database that holds as many live
+// BenchmarkNumberedUsesMigration times migration 0078 on a broker database that holds as many live
 // tokens as its name says, and as many kept facts of ended ones. Run it with -benchtime 1x: each
 // iteration makes a database.
 func BenchmarkNumberedUsesMigration(b *testing.B) {
@@ -53,7 +53,7 @@ func BenchmarkNumberedUsesMigration(b *testing.B) {
 }
 
 // BenchmarkIssuingATokenOverTheRecord times what issuing one token costs the database after migration
-// 0077, where Dispatch has never said that its row rules are on. "unrecorded" issues with the record's
+// 0078, where Dispatch has never said that its row rules are on. "unrecorded" issues with the record's
 // insert trigger off, "new-use" gives each token a session of its own, and "renewal" issues again for
 // one session. Run it with -benchtime 200x.
 func BenchmarkIssuingATokenOverTheRecord(b *testing.B) {
