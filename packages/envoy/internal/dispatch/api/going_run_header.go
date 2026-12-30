@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,7 +18,7 @@ func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) 
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, present, _ := requestKeyHeader(r); present && !authorize(w, r) {
+		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
 			return
 		}
 		handler(w, r)
@@ -31,7 +32,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
+		actor, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -41,7 +42,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			key, present, err := requestKeyHeader(r)
+			key, present, err := core.RequestKeyHeader(r)
 			if !present || err != nil {
 				writeGoingRequestNotFound(w, r)
 				return
@@ -68,7 +69,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			return
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !live || !goingRunIsTheCallers(author, actor) {
