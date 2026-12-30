@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -236,4 +237,127 @@ func TestAPassGoesOnWithTheNextLogin(t *testing.T) {
 	require.Equal(t, want, keeper.renewed, "the pass began anew or left a session out")
 	require.Equal(t, []bool{true}, only.held())
 	require.Empty(t, only.logs.Lines("level=WARN"))
+}
+
+func TestAListThatANewLoginCutsIsFinishedInTheSamePass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		cuts bool
+	}{{"a login that then stands", false}, {"a login that is followed during the wait", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startHub(t)
+			hub.createLists(t)
+			written := hub.follow(t, "ses_a", nil)
+			hub.places(t, "1")
+			network := testnats.StartProxy(t, hub.cluster.URLs()[0])
+			only := replicaOn(hub.connect(t, network.URL()), "a")
+			onItsWay := network.Withhold(native.SessionListPrefix+"ses_a", "")
+			left := func(context.Context, string) (lists.Attendance, error) {
+				return lists.Attendance{Last: written.Add(time.Millisecond)}, nil
+			}
+			only.start(t, "Keep", func(ctx context.Context) {
+				Keep(ctx, only.settings, "renewal", renewal(only.clock, only.keeper(), left))
+			})
+			testwait.Receive(t, "the last writing of the list to be on its way to the log", onItsWay.Held())
+			last := hub.logLast(t)
+			signsIn := func() {
+				only.signIn(hub.connect(t, hub.cluster.URL()))
+				only.clock.Advance(2 * time.Second)
+				only.rests(t, 5*time.Second)
+				require.Equal(t, last, hub.logLast(t), "the writer on the first login has 5 seconds")
+			}
+			signsIn()
+			waits := 5 * time.Second
+			if row.cuts {
+				signsIn()
+				only.clock.Advance(time.Second)
+				only.rests(t, 8*time.Second)
+				waits -= time.Second
+			}
+			only.clock.Advance(waits)
+			testwait.Next(t, "the pass to end", &only.ran, func(string) bool { return true })
+			require.Equal(t, last+1, hub.logLast(t))
+			_, copied, err := hub.store.ReadListCopy(testnats.Context(t), "ses_a")
+			require.NoError(t, err)
+			require.Nil(t, copied.Writing)
+			require.Equal(t, last+1, copied.Newest.Seq)
+			require.Empty(t, only.logs.Lines("level=WARN"))
+		})
+	}
+}
+
+type openLists struct {
+	mu    sync.Mutex
+	looks map[string]int
+}
+
+func (k *openLists) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.looks[session]++
+	if k.looks[session] == 1 {
+		return false, lists.ErrBeingWritten
+	}
+	return true, nil
+}
+
+func (k *openLists) all() map[string]int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return maps.Clone(k.looks)
+}
+
+func TestAPassWaitsOnceForAllListsThatAreBeingWritten(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	once, twice := map[string]int{}, map[string]int{}
+	for n := range uint64(2*atOnce + 1) {
+		session := fmt.Sprintf("ses_%02d", n)
+		hub.copyList(t, session, n+1, nil)
+		once[session], twice[session] = 1, 2
+	}
+	only := hub.replica(t, "a")
+	held := only.take(t, "renewal")
+	keeper := &openLists{looks: map[string]int{}}
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, keeper, here)(ctx, hub.store, held) })
+	only.rests(t, 5*time.Second)
+	require.Equal(t, once, keeper.all(), "the pass began to wait before it had looked at each list")
+	only.clock.Advance(5 * time.Second)
+	testwait.Next(t, "the pass to end", &only.ran, func(string) bool { return true })
+	require.Equal(t, twice, keeper.all())
+	require.Empty(t, only.logs.Lines("level=WARN"))
+}
+
+type answers map[string]error
+
+func (a answers) Renew(_ context.Context, _ *stores.Store, session string, _ lists.Attendance) (bool, error) {
+	return false, a[session]
+}
+
+func TestAPassThatEndsDuringItsWaitTellsItsFailures(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.copyList(t, "ses_open", 1, nil)
+	hub.copyList(t, "ses_unread", 2, nil)
+	only := hub.replica(t, "a")
+	held := only.take(t, "renewal")
+	keeper := answers{"ses_open": lists.ErrBeingWritten, "ses_unread": errors.New("the log cannot be read")}
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	only.start(t, "the renewal", func(context.Context) {
+		defer close(ended)
+		_ = renewal(only.clock, keeper, here)(ctx, hub.store, held)
+	})
+	defer cancel()
+	only.rests(t, 5*time.Second)
+	cancel()
+	testwait.Receive(t, "the renewal to end", ended)
+	warnings := only.logs.Lines("level=WARN")
+	require.Equal(t, 1, strings.Count(warnings, "\n"), warnings)
+	require.Contains(t, warnings, "failed=1")
+	require.Contains(t, warnings, "the log cannot be read")
 }

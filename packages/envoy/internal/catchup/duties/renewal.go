@@ -3,6 +3,7 @@ package duties
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,8 @@ type attendance func(ctx context.Context, session string) (lists.Attendance, err
 // a session left, and its last renewal would be missing. A session whose presence cannot be read counts as present.
 // The renewal goes on where the hub's build is refused, since the lists would end after 72 hours without it. A pass
 // goes in the order of the log, so that the server loads each block of the log once. It asks once for all sessions that
-// have replaced others, since most have not.
+// have replaced others, since most have not. Where lists are being written, it waits once for all of them and looks at
+// them again, since a new login cuts the pass in its own writings.
 func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
 	return renewal(c, k, seen)
 }
@@ -77,22 +79,38 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 
 func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions, replacing []string) []string {
 	var failures failures
-	reached := make([]bool, len(sessions))
-	each(ctx, len(sessions), func(i int) {
-		_, replaced := slices.BinarySearch(replacing, sessions[i])
-		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced)
-		if reached[i] = ctx.Err() == nil; reached[i] {
-			failures.add(err)
+	renew := func(sessions []string) (left, open []string) {
+		reached, errs := make([]bool, len(sessions)), make([]error, len(sessions))
+		each(ctx, len(sessions), func(i int) {
+			_, replaced := slices.BinarySearch(replacing, sessions[i])
+			errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
+			reached[i] = ctx.Err() == nil
+		})
+		for i, session := range sessions {
+			switch {
+			case !reached[i]:
+				left = append(left, session)
+			case errors.Is(errs[i], lists.ErrBeingWritten):
+				open = append(open, session)
+			default:
+				failures.add(errs[i])
+			}
 		}
-	})
+		return left, open
+	}
+	left, open := renew(sessions)
+	if len(open) > 0 {
+		if c.Sleep(ctx, lists.WriterHas) != nil {
+			left = append(open, left...)
+		} else {
+			left, open = renew(open)
+			for range open {
+				failures.add(lists.ErrBeingWritten)
+			}
+		}
+	}
 	if failed, first := failures.all(); failed > 0 {
 		held.settings.Logger.Warn("catch-up could not renew some lists and tries again in the next pass", "lists", len(sessions), "failed", failed, "error", first)
-	}
-	var left []string
-	for i, session := range sessions {
-		if !reached[i] {
-			left = append(left, session)
-		}
 	}
 	return left
 }

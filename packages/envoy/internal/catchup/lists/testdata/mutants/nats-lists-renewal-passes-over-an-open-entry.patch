@@ -1,0 +1,14 @@
+# nats-lists-renewal-passes-over-an-open-entry: a renewal that was cut stays unfinished, since the copy is as young as the entry that is being written, and the last writing after the session has left never comes.
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -60,7 +60,7 @@
+ 		}
+ 	}
+ 	due, written := mailrules.RenewList(facts), at.Value.StoredAt
+-	if due || held.Writing != nil {
++	if due {
+ 		state, err := k.Settle(ctx, store, session, Ask{})
+ 		if err != nil {
+ 			return false, err

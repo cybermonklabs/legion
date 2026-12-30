@@ -11,10 +11,12 @@ import (
 )
 
 const (
+	// WriterHas is how long the one that began a writing has to finish it, before others do.
+	WriterHas = 5 * time.Second
+
 	settleRounds  = 8
 	askRounds     = 2
 	passedOverFor = time.Hour
-	writerHas     = 5 * time.Second
 )
 
 // Settle reads a session until its copy, the log and fan-out's row agree, and puts right what differs. Each failure
@@ -68,7 +70,7 @@ func (k *Keeper) decide(ctx context.Context, c *call, r *reading) (bool, error) 
 	}
 	r.Base, r.BaseWrite, r.BaseLost = d.Base, d.BaseWrite, d.BaseLost
 	if r.counts && r.Copy.Writing != nil && (d.Status == "take_over" || d.Status == "repair") {
-		return false, &TryAgain{Why: "the list is being written"}
+		return false, ErrBeingWritten
 	}
 	switch d.Status {
 	case "take", "no_list":
@@ -241,7 +243,7 @@ func (k *Keeper) take(ctx context.Context, c *call, r *reading, d mailrules.Reco
 		return true, nil
 	}
 	if r.Copy.Writing != nil && r.counts {
-		return false, &TryAgain{Why: "the list is being written"}
+		return false, ErrBeingWritten
 	}
 	next, counted := r.Copy, r.counts
 	next.WholeWanted = storedMark(r.Copy, r.Log.Name, d.WholeWanted)
@@ -348,11 +350,11 @@ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
 	if w.TakenUp != nil {
 		since = max(since, *w.TakenUp)
 	}
-	if c.now-since < writerHas.Milliseconds() {
+	if c.now-since < WriterHas.Milliseconds() {
 		if Why(w.Why) == Renewal && !c.ask.AllSlices {
 			return true, nil
 		}
-		return false, &TryAgain{Why: "the list is being written"}
+		return false, ErrBeingWritten
 	}
 	return false, k.finish(ctx, c, r, true)
 }

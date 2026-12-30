@@ -182,7 +182,7 @@ func TestTheWholeListIsAskedForAfterBothStoresLostIt(t *testing.T) {
 	require.Equal(t, since, gaps[0].Since)
 	require.False(t, gaps[0].OpenStart)
 
-	r.clock.Advance(writerHas)
+	r.clock.Advance(WriterHas)
 	got, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 	require.NoError(t, err)
 	require.Nil(t, got.Mark)

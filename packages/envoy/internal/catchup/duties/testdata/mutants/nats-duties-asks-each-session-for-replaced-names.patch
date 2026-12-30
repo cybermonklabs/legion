@@ -3,12 +3,12 @@
 # must fail: TestAPassReadsTheReplacedNamesOfThoseThatHaveSome
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -80,7 +80,7 @@
- 	reached := make([]bool, len(sessions))
- 	each(ctx, len(sessions), func(i int) {
- 		_, replaced := slices.BinarySearch(replacing, sessions[i])
--		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced)
-+		err := renewOne(ctx, c, k, seen, store, sessions[i], replaced || len(sessions) > 0)
- 		if reached[i] = ctx.Err() == nil; reached[i] {
- 			failures.add(err)
- 		}
+@@ -82,7 +82,7 @@
+ 	renew := func(sessions []string) (left, open []string) {
+ 		reached, errs := make([]bool, len(sessions)), make([]error, len(sessions))
+ 		each(ctx, len(sessions), func(i int) {
+-			_, replaced := slices.BinarySearch(replacing, sessions[i])
++			replaced := true
+ 			errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
+ 			reached[i] = ctx.Err() == nil
+ 		})

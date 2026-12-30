@@ -36,7 +36,7 @@ func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next 
 		return State{}, err
 	}
 	if r.Copy.Writing != nil {
-		return State{}, &TryAgain{Why: "the list is being written"}
+		return State{}, ErrBeingWritten
 	}
 	if err := k.tell(ctx, c, r, nil, nil, false); err != nil {
 		return State{}, err
@@ -220,7 +220,7 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 		k.settings.Found(NumberWentBack, r.Session)
 		return send, &TryAgain{Why: "the log has not grown back to a number that somebody knows"}
 	case !send.Send:
-		return send, &TryAgain{Why: "the list is being written"}
+		return send, ErrBeingWritten
 	}
 	return send, nil
 }

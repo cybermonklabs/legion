@@ -23,6 +23,10 @@ type Attendance struct {
 // Renew writes the session's list once more if it is due, and its record with it. It reports whether it has written the
 // list. An end is not renewed, and neither is a handover.
 //
+// An entry that is being written is finished whatever its age, once its writer has had WriterHas. Until then the answer is
+// ErrBeingWritten. The copy is as young as that entry, so by its age nobody would look at the list for 6 hours, and never
+// again once the session has left.
+//
 // The names of the sessions that it replaced are written again once they are 6 hours old and older than the list, also
 // where the list is not due: one that changes often is never due, and would outlive them.
 //
@@ -56,7 +60,7 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		}
 	}
 	due, written := mailrules.RenewList(facts), at.Value.StoredAt
-	if due {
+	if due || held.Writing != nil {
 		state, err := k.Settle(ctx, store, session, Ask{})
 		if err != nil {
 			return false, err
@@ -64,10 +68,15 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		if state.Newest == nil || state.Newest.Kind != "list" {
 			return false, nil
 		}
-		if _, err := k.Write(ctx, store, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
-			return false, &TryAgain{Why: "the list was not renewed", Err: err}
+		if state.Copy.Writing != nil {
+			return false, ErrBeingWritten
 		}
-		k.settings.Done(Renewed)
+		if due {
+			if _, err := k.Write(ctx, store, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+				return false, &TryAgain{Why: "the list was not renewed", Err: err}
+			}
+			k.settings.Done(Renewed)
+		}
 		written = k.settings.Clock.Now()
 	}
 	if !seen.Replaced {

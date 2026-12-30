@@ -81,6 +81,10 @@ func (e *TryAgain) Error() string {
 
 func (e *TryAgain) Unwrap() error { return e.Err }
 
+// ErrBeingWritten says that a writing of the list began less than WriterHas ago. After that time whoever meets it
+// finishes it.
+var ErrBeingWritten = &TryAgain{Why: "the list is being written"}
+
 // ErrChanged says that another writer was first. The caller settles again.
 var ErrChanged = errors.New("lists: the copy has changed since it was read")
 

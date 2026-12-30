@@ -3,8 +3,8 @@
 # must fail: TestTheReplacedNamesLiveAsLongAsTheList
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -70,7 +70,7 @@
- 		k.settings.Done(Renewed)
+@@ -79,7 +79,7 @@
+ 		}
  		written = k.settings.Clock.Now()
  	}
 -	if !seen.Replaced {

@@ -69,7 +69,7 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		names, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
 		require.NoError(t, err)
 		require.Equal(t, kept.Value, names.Value)
-		r.clock.Advance(writerHas)
+		r.clock.Advance(WriterHas)
 		again, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 		require.NoError(t, err)
 		require.Greater(t, again.Newest.Number, got.Newest.Number)
@@ -97,6 +97,34 @@ func TestARenewalKeepsTheNameOfTheList(t *testing.T) {
 		require.Greater(t, names.Value.Seq, kept.Value.Seq)
 		require.Equal(t, kept.Value.Data, names.Value.Data)
 	})
+}
+
+func TestARenewalFinishesAnEntryThatIsBeingWritten(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for session, seen := range map[string]Attendance{"ses_here": {Present: true}, "ses_gone": {Last: r.clock.Now().Add(-time.Hour)}} {
+		t.Run(session, func(t *testing.T) {
+			before := r.stores(session, "one")
+			cut := r.losing(native.SessionListPrefix+session, 0)
+			_, err := cut.Write(r.short(), cut.store, before, Next{List: before.NewestList, Kind: "list", Why: Renewal})
+			requireAgain(t, err)
+			_, copied := r.copyOf(session)
+			require.NotNil(t, copied.Writing)
+
+			_, err = r.Renew(r.ctx(), r.store, session, seen)
+			requireAgain(t, err)
+			require.Len(t, r.entries(session), 1, "its writer has 5 seconds")
+			r.clock.Advance(WriterHas)
+			_, err = r.Renew(r.ctx(), r.store, session, seen)
+			require.NoError(t, err)
+			entries := r.entries(session)
+			require.Len(t, entries, 2)
+			require.Equal(t, copied.Writing.Write, entries[1].Write)
+			_, copied = r.copyOf(session)
+			require.Nil(t, copied.Writing)
+			require.Equal(t, entries[1].seq, copied.Newest.Seq)
+		})
+	}
 }
 
 func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
