@@ -339,8 +339,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		union all select * from agent_entries`
 			}
 		}
-		needing = `select u.type from unread_threads u union all select 'thread' from unread_agents`
-		asksWaiting, threadsUnread = `0`, `((select count(*) from unread_threads) + (select count(*) from unread_agents))`
+		needing = `select u.type from unread_threads u`
+		asksWaiting, threadsUnread = `0`, `(select count(*) from unread_threads)`
 	}
 	if !st.counting {
 		ctes += `,
