@@ -641,6 +641,10 @@ jobs:
             /.github/scripts/release-bump.sh
             /.github/scripts/release-plan.sh
             /.github/scripts/release-version-args.jq
+            /.github/scripts/release-pack-decision.sh
+            /.github/scripts/release-pack-prebuild-pi-envoy.sh
+            /.github/scripts/release-pack-prebuild-pi-legion.sh
+            /.github/scripts/repo-paths.sh
       - &worker_source_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -669,6 +673,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_ROOT: ${{ github.workspace }}/.release-source
         run: |
           resolved() {
             local family=$1 prefix=$2 package=$3 raw plan

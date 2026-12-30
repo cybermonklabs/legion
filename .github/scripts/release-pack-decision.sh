@@ -46,6 +46,10 @@ work=$(TMPDIR=/tmp mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+# When this script runs from a sparse checkout that holds only scripts, the
+# source tree is elsewhere.  RELEASE_SOURCE_ROOT overrides the tree that is
+# copied and packed; $root still locates helper scripts.
+source_root=${RELEASE_SOURCE_ROOT:-$root}
 
 stamp() {
   local target=$1; shift
@@ -122,7 +126,7 @@ if [[ "$package_dir" = /* ]]; then
   iso_pkg="$isolated"
 else
   # Repository-relative path (CI): copy the repo, excluding heavy dirs.
-  tar -cf - --hard-dereference --exclude='.git' --exclude='node_modules' -C "$root" . \
+  tar -cf - --hard-dereference --exclude='.git' --exclude='node_modules' -C "$source_root" . \
     | tar -xf - -C "$isolated"
   # Install dependencies from the lockfile so workspace symlinks point
   # inside the isolated tree.  --frozen-lockfile prevents resolution
