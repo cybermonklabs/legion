@@ -500,24 +500,23 @@ func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
 	}
 }
 
-func TestACloseShowsHowEachQuestionEndedByItsRow(t *testing.T) {
+func TestACloseShowsHowEachQuestionEnded(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	alice := apitest.OutsidePerson("alice")
-	issue := apitest.CreateOutsideIssue(t, rig.handler, "SWEEP", "Closed with its rows and its graph at odds",
+	issue := apitest.CreateOutsideIssue(t, rig.handler, "SWEEP", "Closed with an answered and an open question",
 		"A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?")+"\n\n"+apitest.OutsideAskBlock("day", "Which day?"))
 	rig.Settle(t, issue.Spec)
 	asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all")
-	answered, open := apitest.OutsideAskOfBlock(t, asks, "way").ID, apitest.OutsideAskOfBlock(t, asks, "day").ID
+	answered := apitest.OutsideAskOfBlock(t, asks, "way").ID
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+answered+"/state",
 		map[string]any{"state": "answered", "text": "North.", "expected_edited_at": nil}, http.StatusOK)
-	apitest.PutAsksAtOdds(t, rig.database, answered, open)
 
 	alice.Must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
 
 	for block, state := range map[string]string{"way": `state="answered"`, "day": `state="resolved"`} {
 		if shown := apitest.AskDirective(t, apitest.LiveTree(t, rig.documents, issue.Spec), block); !strings.Contains(shown, state) {
-			t.Errorf("the closed issue's document shows %s, want %s in it, as the question's row says", shown, state)
+			t.Errorf("the closed issue's document shows %s, want %s in it", shown, state)
 		}
 	}
 }

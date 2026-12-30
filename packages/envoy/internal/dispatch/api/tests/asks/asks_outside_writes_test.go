@@ -183,8 +183,11 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: upload("The quick fox.\n"),
 		},
 		{
-			name: "an edit that rewords the question's block", spec: withBlock, ask: block, status: http.StatusOK, events: []string{"artifact.version", "ask.edited of the ask"},
-			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}),
+			// The ask's node holds an answer that its row does not. The settlement shows the node, so
+			// it repairs the block in a second version.
+			name: "an edit that rewords the question's block", spec: withBlock, ask: block, status: http.StatusOK,
+			events: []string{"artifact.version", "artifact.version", "ask.edited of the ask", "block.repaired"},
+			write:  send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}),
 		},
 		{
 			name: "an edit that takes out the question's block", spec: withBlock, ask: block, status: http.StatusBadRequest, code: "INVALID_ASK_BLOCK",
