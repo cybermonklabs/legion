@@ -235,7 +235,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	ctx := t.Context()
 	rig := newReleaseDeliveryRig(t)
 	rig.runner.taskStore = rig.st
-	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"}
+	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"}
 	board := releaseBootDispatch{
 		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
 		work:              map[string]dispatch.WorkflowSnapshot{},
@@ -280,21 +280,35 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 				slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", TeamRun: team, Attempt: attempt, LaunchReady: true, ReadinessRevision: 1}
 				native := dispatch.WorkflowAttempt{ID: attempt, TaskKey: slot.Key, TeamIssue: key, TeamRun: team, PlanID: "plan",
 					Definition: task, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "architect"}}}
-				if i == 3 {
+				attempts := []dispatch.WorkflowAttempt{native}
+				switch i {
+				case 3:
 					// The plan now assigns the ready slot to an implementer.
 					task.Agent = "implementer"
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
+					attempts = []dispatch.WorkflowAttempt{native}
+				case 4:
+					// The slot reopened after a later attempt ran on a fresh worker. Dispatch links the attempt it
+					// opens to one of the slot's earlier attempts, and that link decides the task's worker.
+					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
+					native.Current, native.Launches[0].Retired = false, true
+					later := dispatch.WorkflowAttempt{ID: "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b", TaskKey: slot.Key, TeamIssue: key,
+						TeamRun: team, PlanID: "plan", Definition: task, Previous: attempt,
+						Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "task-0f1e2d3c4b5a69788796a5b4", Retired: true}}}
+					attempts = []dispatch.WorkflowAttempt{native, later}
 				}
 				board.work[key] = dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{task}},
-					Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{native}}
+					Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: attempts}
 			}
 		}
 		if starts := startRequestsOf(t, rig.pool, key); len(starts) != 0 {
 			t.Fatalf("before boot, %s has starts %+v", key, starts)
 		}
 	}
-	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false}
+	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false}
+	// Only Dispatch can tell the worker of keys[4]'s ready task, so its line says the start is not known.
+	unknown := keys[4]
 
 	checkForecast := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
@@ -306,6 +320,9 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			want, expected := wantedStarts[line.Issue]
 			if !expected || seen[line.Issue] || line.Ended != api.ReleasedClaimStopped || line.BootStarts != want {
 				t.Errorf("forecast for %s is %+v, want a stopped architect with BootStarts=%t", line.Issue, line, want)
+			}
+			if told := strings.Contains(line.Detail, "is not known"); told != (line.Issue == unknown) {
+				t.Errorf("forecast for %s says %q, want it to say the start is not known: %t", line.Issue, line.Detail, line.Issue == unknown)
 			}
 			seen[line.Issue] = true
 		}
@@ -337,7 +354,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			t.Fatalf("apply boot %s: %v", id, err)
 		}
 	}
-	for _, key := range []string{keys[0], keys[2], keys[3]} {
+	for _, key := range []string{keys[0], keys[2], keys[3], keys[4]} {
 		if starts := startRequestsOf(t, rig.pool, key); len(starts) != 0 {
 			t.Errorf("boot queued %+v for %s, whose owner token belongs to task custody", starts, key)
 		}
@@ -716,5 +733,105 @@ func TestProjectReleaseBootDistinguishesIssueAbsenceFromABare404(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The release's forecast and the boot decide a released root architect's restart by one rule: the release says the
+// next boot starts the architect exactly where the boot queues its restart.
+func TestProjectReleaseForecastsTheBootsRestartOfEachReleasedRootArchitect(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newReleaseDeliveryRig(t)
+	board := releaseBootDispatch{
+		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
+	}
+	rig.runner.dispatch = &board
+	rows := []struct {
+		name, key                       string
+		noSession, stopHolds, rootStops bool
+		bootStarts                      bool
+	}{
+		{name: "an architect that kept its session", key: "LEGION-208", bootStarts: true},
+		{name: "an architect with no session", key: "LEGION-209", noSession: true},
+		{name: "an architect a stop holds", key: "LEGION-210", stopHolds: true},
+		{name: "the architect of a stopped root", key: "LEGION-211", rootStops: true},
+	}
+	of := map[string]int{}
+	var stop []store.ProjectReleaseClaim
+	for i, row := range rows {
+		of[row.key] = i
+		root := record.Issue{Key: row.key, Tree: row.key, Project: "LEGION", Title: "Implementing root",
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := seedIssueAt(ctx, tx, rig.records, root, root.Phase); err != nil {
+				return err
+			}
+			if row.rootStops {
+				if _, err := rig.records.MarkStoppedBy(ctx, tx, []string{row.key}, row.key, "session:operator"); err != nil {
+					return err
+				}
+			}
+			return rig.records.PutSlot(ctx, tx, record.Slot{Issue: row.key, Index: i, AdmittedAt: rig.clock.Now()})
+		}); err != nil {
+			t.Fatalf("seed %s (%s): %v", row.key, row.name, err)
+		}
+		openTree(t, rig.pool, root.Project, row.key)
+		board.shown[row.key] = dispatch.Issue{Key: row.key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
+		owner := stoppedByRelease(t, claim.RoleArchitect)
+		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, row.key, claim.RoleArchitect), row.key, row.key
+		if row.noSession {
+			owner.Session, owner.SessionFile = "", ""
+		}
+		if row.stopHolds {
+			// A person's stop wrote no start row after it.
+			owner.LastStartRow, owner.StoppedStartRow = 3, 7
+		}
+		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
+			t.Fatalf("store %s as the release left it: %v", owner.Token, err)
+		}
+		rig.supervise(t, owner)
+		stop = append(stop, store.ProjectReleaseClaim{Token: owner.Token, Tree: owner.Tree, Issue: owner.Issue,
+			Role: owner.Role, Session: owner.Session, State: supervise.StateWorking})
+	}
+	forecasts := func(t *testing.T, lines []api.ReleasedClaim) {
+		t.Helper()
+		if len(lines) != len(rows) {
+			t.Fatalf("the release returned claims %+v, want one for each of the %d root architects", lines, len(rows))
+		}
+		for _, line := range lines {
+			at, listed := of[line.Issue]
+			if !listed || line.Ended != api.ReleasedClaimStopped || line.BootStarts != rows[at].bootStarts {
+				t.Errorf("the line of %s is %+v, want it stopped by the release and BootStarts=%t", line.Issue, line, listed && rows[at].bootStarts)
+			}
+		}
+	}
+	t.Run("dry run", func(t *testing.T) {
+		r := testReleaser(ctx, &projectRelease{}, stoppedRecord{&releaseRecord{claims: rig.sup.deps.Store.(*outboxClaimStore), stop: stop}},
+			rig.sup, &releasePods{})
+		r.bootLeaves = rig.runner.bootLeaves
+		view, started, err := r.Start(ctx, time.Second, true)
+		if err != nil || started || !view.DryRun {
+			t.Fatalf("the dry run answered %+v, started %t, %v", view, started, err)
+		}
+		forecasts(t, view.Result.Claims)
+	})
+	t.Run("completed release", func(t *testing.T) {
+		released := &releaseRecord{claims: rig.sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1), stop: stop}
+		forecasts(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
+	})
+
+	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	for i, id := range []string{"release-gate-boot-1", "release-gate-boot-2"} {
+		if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", id, intake.DaemonBooted{Boot: int64(i + 1)}, engine); err != nil {
+			t.Fatalf("apply boot %s: %v", id, err)
+		}
+	}
+	for _, row := range rows {
+		starts := startRequestsOf(t, rig.pool, row.key)
+		if len(starts) > 1 || (len(starts) == 1) != row.bootStarts {
+			t.Errorf("boot queued %+v for %s (%s), want a restart: %t", starts, row.key, row.name, row.bootStarts)
+		}
 	}
 }
