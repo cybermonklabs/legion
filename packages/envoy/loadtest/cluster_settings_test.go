@@ -24,7 +24,7 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":   "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
+	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, and the copy runs it in print (DISPATCH_MERGE_BOT_MODES)",
 	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
 	"DISPATCH_BROKER_CA_FILE":             "production's secrets broker, which no copy may reach",
 	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
@@ -51,21 +51,28 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_API_V1_END":                   "production's stack sets no apiV1End, so production renders none",
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":  "production's stack has no parentStatusRuleProjects, so production renders none",
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS": "production's stack has no issueCreateOutageProjects, so production renders none",
-	"DISPATCH_SESSION_MOVE_CONSUMERS":       "production's stack sets no sessionMoveConsumers, so production renders none",
-	"DISPATCH_CONNECTION_BUDGET":            "production's stack sets no connectionBudget, so production renders none",
-	"DISPATCH_CONNECTION_PROCESSES":         "production's stack sets no connectionBudget, so production renders none",
-	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":   "production's stack sets no meaningGraphBuildMemory, so production renders none" + setAtRunTime,
-	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":     "production's stack sets no meaningGraphBuildCpus, so production renders none" + setAtRunTime,
-	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":  "production's stack sets no meaningGraphBuildWorkers, so production renders none" + setAtRunTime,
-	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
-	"DISPATCH_AZURE_CHAT_API_VERSION":       retiredAnswererSetting,
-	"DISPATCH_AZURE_CHAT_DEPLOYMENT":        retiredAnswererSetting,
-	"DISPATCH_AZURE_CHAT_ENDPOINT":          retiredAnswererSetting,
-	"DISPATCH_AZURE_CHAT_SCOPE":             retiredAnswererSetting,
-	"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": retiredAnswererSetting,
-	"DISPATCH_CHAT_ENDPOINT":                retiredAnswererSetting,
-	"DISPATCH_CHAT_MODEL":                   retiredAnswererSetting,
-	"DISPATCH_CHAT_TOKEN_FILE":              retiredAnswererSetting,
+	"DISPATCH_SESSION_MOVE_CONSUMERS":       "a stated difference: it names the one service account that production admits to consume and assign session moves (" + agentInfraNow + "dispatch/Pulumi.prod.yaml:34), which calls no copy, and the replay sends none of its requests",
+	"DISPATCH_CONNECTION_BUDGET":            whyNoBudget,
+	"DISPATCH_CONNECTION_PROCESSES":         whyNoBudget,
+	"DISPATCH_MEANING_SLOTS":                "production's stack sets no meaningSlots, so production renders none and the server's default applies, in production and in the copy alike",
+	"DISPATCH_MEANING_PREWARM_SCOPE":        "production's stack sets no meaningPrewarmScope, so production renders none" + setAtRunTime + setAgainByPrewarm,
+	"DISPATCH_MEANING_PREWARM_SESSIONS":     "production's stack sets no meaningPrewarmSessions, so production renders none" + setAtRunTime + setAgainByPrewarm,
+	"DISPATCH_MEANING_VECTOR_ARMS": "production's stack sets no meaningVectorArms, so production renders none; campaign.go's productionSettings does not set it either, so the server's default, off, applies in the copy " +
+		"but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, tenfold, prepare and shape, " +
+		"and the campaign from a shape's table dispatch_env; dispatch_env_set), never in the manifests it renders",
+	"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION": "production's stack sets no requireOutsideTaskArchitectSession, so production renders none and the server's default applies, in production and in the copy alike",
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":             "production's stack sets no meaningGraphBuildMemory, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":               "production's stack sets no meaningGraphBuildCpus, so production renders none" + setAtRunTime,
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":            "production's stack sets no meaningGraphBuildWorkers, so production renders none" + setAtRunTime,
+	"DISPATCH_ANSWERER":                               retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_API_VERSION":                 retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_DEPLOYMENT":                  retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_ENDPOINT":                    retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_SCOPE":                       retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE":           retiredAnswererSetting,
+	"DISPATCH_CHAT_ENDPOINT":                          retiredAnswererSetting,
+	"DISPATCH_CHAT_MODEL":                             retiredAnswererSetting,
+	"DISPATCH_CHAT_TOKEN_FILE":                        retiredAnswererSetting,
 }
 
 const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
@@ -74,21 +81,29 @@ const setAtRunTime = ", and no manifest of the copy renders it: each shape run a
 	"where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, " +
 	"cluster.sh's --production-env and production_env_place); the base's control sets none"
 
+const setAgainByPrewarm = "; a --prewarm step may set it again for its restart (cluster.sh dispatch_env_set)"
+
+const whyNoBudget = "a stated difference: production sets a budget of 648 connections for 8 processes on its api,rooms entry and 725 for 5 on its worker entry (" + agentInfraNow + "dispatch/roles.go:14-16,47-64), " +
+	"which the server checks once at its start against its own demand and logs (cmd/dispatch/connection_budget.go); it sizes no pool, so the load is the same without it, and the copy's servers are not the processes that production's budget counts"
+
 func init() {
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
-		copySettingExceptions[name] = "production's stack has no eventStore, so production renders none, and the copy has no ClickHouse event store either"
+		copySettingExceptions[name] = whyNoEventStore
 	}
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_READ_USER_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE"} {
-		copyUnrenderedSettings[name] = unrendered{"", "production sets no ClickHouse event store, so the copy has none either"}
+		copyUnrenderedSettings[name] = unrendered{"", whyNoEventStore}
 	}
 }
+
+const whyNoEventStore = "a stated difference: production's workers copy its events to a ClickHouse store (" + agentInfraNow + "dispatch/Pulumi.prod.yaml:369, clickhouseEventStore), and the copy has none; " +
+	"no read of that store falls on PostgreSQL, and the one statement its workers send PostgreSQL for it (cmd/dispatch/startup_event_store.go's currentProjectVisibilitiesStatement) is left out of the load"
 
 var copyCommandBarSettings = []struct{ name, value, why string }{
 	{"DISPATCH_COMMAND_BAR_MODEL_KIND", "anthropic", "the one kind the server takes for the group, Anthropic Messages, which the stand-in serves"},
 	{"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "https://stub-chat.__NAMESPACE__.svc:8444/command-bar", "the stand-in's Service, under the base by which it tells the card's calls from Rewrite and Define's (stubChatBase)"},
-	{"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT", "grok-4.7", "the deployment production answers with, which every call names and the pacer keys the deployment by"},
+	{"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT", "claude-opus-5-5", "production's, the same as Rewrite and Define's: every call names it, and the pacer keys the deployment by it, so both groups share one limiter as in production"},
 	{"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE", "/var/run/secrets/stub-chat/token", "the stand-in's: the run's throwaway token, mounted from the run's Secret, which the stand-in takes as the x-api-key"},
-	{"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", "1000000", "the quota of the deployment production answers with, which its answerer took as its ceiling, so the pacer is no kinder than production's"},
+	{"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE", "200000", "production's ceiling on the group's share, so the pacer is no kinder than production's"},
 	{"SSL_CERT_DIR", "/var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store", "the stand-ins' certificates, each its own root: stub-chat's, mounted from ConfigMap stub-chat-cert, the sign-in's, from ConfigMap stub-identity-cert, and the file store's, from ConfigMap stub-file-store-cert"},
 }
 
@@ -127,10 +142,10 @@ func envValues(body string) map[string]string {
 }
 
 // TestTheCopysModelGroupsCallTheStandIn: the copy's Dispatch and its migrate Job set each of
-// copyCommandBarSettings to its value; each model group's endpoint is the stand-in's Service at
-// the port it serves, and its calls reach the stand-in's route for that group, so no call of the
-// card's lands on Rewrite and Define's route, which refuses it, and no call of theirs on the card's,
-// which answers it with the card's sentence.
+// copyCommandBarSettings to its value; each model endpoint they set is the stand-in's Service at
+// the port it serves, so no run calls a real model, and its calls reach the stand-in's route for
+// that group, so no call of the card's lands on Rewrite and Define's route, which refuses it, and
+// no call of theirs on the card's, which answers it with the card's sentence.
 func TestTheCopysModelGroupsCallTheStandIn(t *testing.T) {
 	t.Parallel()
 	for _, manifest := range []string{"dispatch.yaml", "dispatch-migrate.yaml"} {
@@ -140,7 +155,13 @@ func TestTheCopysModelGroupsCallTheStandIn(t *testing.T) {
 				t.Errorf("%s sets %s to %q, want %q: %s", manifest, setting.name, values[setting.name], setting.value, setting.why)
 			}
 		}
-		for setting, route := range map[string]string{"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": stubChatRoute, "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": stubGatewayRoute} {
+		routes := map[string]string{"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": stubChatRoute, "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": stubGatewayRoute}
+		for name := range envNames(manifestText(t, manifest)) {
+			if _, ok := routes[name]; !ok && strings.HasSuffix(name, "_MODEL_ENDPOINT") {
+				t.Errorf("%s sets %s, a model group's endpoint that no route of the stand-in is named for", manifest, name)
+			}
+		}
+		for setting, route := range routes {
 			endpoint, err := url.Parse(values[setting])
 			if err != nil || endpoint.Host != "stub-chat.__NAMESPACE__.svc:8444" || endpoint.Path+stubGatewayRoute != route {
 				t.Errorf("%s sets %s to %q (%v), whose calls do not reach the stand-in's %s at stub-chat.__NAMESPACE__.svc:8444", manifest, setting, values[setting], err, route)
@@ -216,7 +237,7 @@ var copyRunShapes = []struct{ name, change string }{
 	{copyUpShape, "."},
 	{"--database cloudsql", `.database = "cloudsql" | .cloudsql = {host: "10.20.0.5", port: "5432", login_secret: "dispatch-db-login", instance: "dispatch-copy"}`},
 	{"--github-fake", `.github_fake = {latency: "sample", image: $image, client_id: "Iv1.0123456789abcdef", cancel_client_id: "Iv1.fedcba9876543210", repos: "cybermonklabs/legion,theorem-labs/agent-infra",
-		merge_window: {repos: "cybermonklabs/legion,theorem-labs/agent-infra", bot_modes: "cybermonklabs/legion=off", bot_group_sizes: "cybermonklabs/legion=8"},
+		merge_window: {repos: "cybermonklabs/legion,theorem-labs/agent-infra", bot_modes: "cybermonklabs/legion=print", bot_group_sizes: "cybermonklabs/legion=8"},
 		merge_group_cancels: "cybermonklabs/legion/ci.yaml"}
 		| .secrets.github_app_pem_b64 = $pem | .secrets.cancel_app_pem_b64 = $pem | .secrets.github_webhook_secret = $hex
 		| .stub_merge_window = {answer_time: "fallback", latency: "1s", why: "a test"}`},
@@ -349,6 +370,7 @@ var copyConditionalSettings = map[string]copyConditional{
 	"ENVOY_MERGE_WINDOW_APP_ID":              {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_VERIFY":                        {[]string{"--github-fake"}, whenFake},
 	"ENVOY_CI_LANE":                          {[]string{"--github-fake"}, whenFake},
+	"ENVOY_GITHUB_BODIES":                    {[]string{"--github-fake"}, whenFake},
 }
 
 func copyClassifiedValue(value string) string {
@@ -398,7 +420,9 @@ func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ 
 // TestTheCopysDispatchSetsEachSettingProductionRenders: each setting production's Dispatch can be
 // rendered with (infra/gcp's app container, read from its code) is one some run shape of the copy's
 // dispatch.yaml and its migrate Job renders (copyRenders, as cluster.sh renders them), at the value
-// copyProductionSettings classifies, or one copySettingExceptions names with its reason, so a
+// copyProductionSettings classifies, one the run's layout gives by a line of dispatch.yaml that is
+// left out where it gives none (copyLayoutSettings; cluster.test.sh holds a split's lines and that
+// the migrate Job takes none), or one copySettingExceptions names with its reason, so a
 // setting production adds fails here by name; a setting a run sets only under a condition is in
 // copyConditionalSettings, which names no other; and an exception names only a setting production
 // renders and no run of the copy sets.
@@ -418,9 +442,16 @@ func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
 			t.Errorf("in run shape %s, dispatch-migrate.yaml names the settings %v, dispatch.yaml %v", shape.name, slices.Sorted(maps.Keys(migrate)), slices.Sorted(maps.Keys(copied)))
 		}
 	}
+	template := manifestText(t, "dispatch.yaml")
 	want := map[string]struct{ copy, why string }{}
 	for _, name := range slices.Sorted(maps.Keys(production)) {
 		_, excepted := copySettingExceptions[name]
+		if _, ok := copyLayoutSettings[name]; ok {
+			if line := fmt.Sprintf(`- {name: %s, value: "__%s__"}`, name, name); excepted || !strings.Contains(template, line) {
+				t.Errorf("copyLayoutSettings names %s, which the layout of a run sets by dispatch.yaml's line %s: that line is there %v, copySettingExceptions names it too %v", name, line, strings.Contains(template, line), excepted)
+			}
+			continue
+		}
 		row, classified := copyProductionSettings[name]
 		set := len(copyShapesOf(t, "dispatch.yaml", name)) > 0
 		switch {
@@ -442,13 +473,18 @@ func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
 			t.Errorf("copyProductionSettings names %s, which production's Dispatch does not render or no run of the copy sets", name)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(copyLayoutSettings)) {
+		if !production[name] {
+			t.Errorf("copyLayoutSettings names %s, which production's Dispatch does not render", name)
+		}
+	}
 	conditional := checkCopyRenders(t, []string{"dispatch.yaml", "dispatch-migrate.yaml"}, want)
 	for _, name := range slices.Sorted(maps.Keys(copySettingExceptions)) {
 		if !production[name] {
 			t.Errorf("copySettingExceptions names %s, which production's Dispatch does not render", name)
 		}
 	}
-	t.Logf("production renders %d settings: the copy sets %d, %d of them under a condition; %d excepted", len(production), len(want), len(conditional), len(copySettingExceptions))
+	t.Logf("production renders %d settings: the copy sets %d, %d of them under a condition, and %d by a run's layout; %d excepted", len(production), len(want), len(conditional), len(copyLayoutSettings), len(copySettingExceptions))
 }
 
 // TestEachConditionalSettingIsOneARunSetsUnderItsCondition: copyConditionalSettings names only
@@ -553,6 +589,8 @@ const agentInfraCommit = "d20bd5f8"
 
 const agentInfra = "theorem-labs/agent-infra@" + agentInfraCommit + " "
 
+const agentInfraNow = "theorem-labs/agent-infra@3cffb692 "
+
 const agentInfraPodView = "theorem-labs/agent-infra@f7fc0ce9 "
 
 const podViewSource = agentInfraPodView + "dispatch/Pulumi.prod.yaml:308 (podView), dispatch/stacktransforms.go:49-51, dispatch/podview.go:14-61, dispatch/podview_test.go:13-19"
@@ -581,10 +619,10 @@ var copyProductionSettings = map[string]otherRendered{
 		"the run's throwaway client, which loadgen stub-identity signs the run's people in for"},
 	"DISPATCH_SIGNIN_DOMAIN": {"production's Workspace domain (value at source)", infraGCP + "942 (signInDomain)", "example.com",
 		"the domain loadgen stub-identity signs the run's people in for"},
-	"DISPATCH_OIDC_ISSUER": {"unset: production sets no oidcAudience", agentInfra + "dispatch/main.go; " + infraGCP + "1023-1036", "http://oidc-issuer.__NAMESPACE__.svc:8080",
+	"DISPATCH_OIDC_ISSUER": {"the issuer of one production cluster, by name (value at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:31 (oidcIssuer); " + infraGCP + "1023-1036", "http://oidc-issuer.__NAMESPACE__.svc:8080",
 		"the copy's issuer signs the replay service caller's projected token, which Dispatch verifies through its normal bearer path rather than an identity-header bypass"},
-	"DISPATCH_OIDC_AUDIENCE": {"unset: production sets no oidcAudience", agentInfra + "dispatch/main.go; " + infraGCP + "1035-1036", "envoy-listener-loadtest",
-		"the audience of the copy's replay service token, minted for system:serviceaccount:__NAMESPACE__:loadgen-replay; the copy verifies this caller kind even though production's stack renders no service-token verifier"},
+	"DISPATCH_OIDC_AUDIENCE": {"dispatch-session-move", agentInfraNow + "dispatch/Pulumi.prod.yaml:32 (oidcAudience); " + infraGCP + "1035-1036", "envoy-listener-loadtest",
+		"the audience of the copy's replay service token, minted for system:serviceaccount:__NAMESPACE__:loadgen-replay; production's audience is that of the session watch and of the reader of membership answers, which call no copy"},
 	"DISPATCH_LEGION_STATE_TOKEN_DIR": {"/var/run/secrets/legion-state-tokens", infraGCP + "349,1138 (legionStateTokens)", "/var/run/secrets/legion-state",
 		"the run's throwaway bearer of each project the Legion sample names, a file of Secret stub-legion-tokens (copyStandInSettings); with no sample the directory holds none and no binding names it"},
 	"DISPATCH_LEGION_STATE_TOKEN_URLS": {"each project's key bound to its Legion daemon's state URL (value at source)", infraGCP + "1139 (legionStateTokens)",
@@ -601,10 +639,10 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_LISTEN_HOST":    {"0.0.0.0", infraGCP + "974", "0.0.0.0", whyProductions},
 	"NATS_URLS":               {"production's hub in the cluster (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:152; " + infraGCP + "975", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
-	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",
-		"off", whyProductions},
 	"DISPATCH_MIGRATE_STEP": {"on where the stack's migrateStep input is set", infraGCP + "994-996", "on",
 		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
+	"ENVOY_MACHINE_ID": {"production's host name, the machine id of its NATS grant (value at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:133 (ownReplyInbox); " + infraGCP + "794-796", "dispatch-local",
+		"set as in production, so that the outbox sends its events in fast batches: with none it sends one at a time (cmd/dispatch/startup_message_bus.go's outboxReplies); the copy's NATS runs without auth and admits any id"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
 	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://dispatch-listener.__NAMESPACE__.svc:9020", "the copy's own dispatch-listener, a second listener that serves Dispatch alone, as production's does"},
@@ -622,7 +660,8 @@ var copyProductionSettings = map[string]otherRendered{
 		"http://stub-merge-window.__NAMESPACE__.svc:8780", "loadgen stub-merge-window, which answers each question clean: production's worker fetches the repositories' commits from GitHub, which the copy cannot reach"},
 	"DISPATCH_MERGE_WINDOW_REPOS": {"cybermonklabs/legion,theorem-labs/agent-infra", agentInfra + "dispatch/Pulumi.prod.yaml:201-203; " + infraGCP + "898-900",
 		"cybermonklabs/legion,theorem-labs/agent-infra", "production's repositories that the fake serves (standins.sh MERGE_WINDOW_REPOS_PRODUCTION), here both"},
-	"DISPATCH_MERGE_BOT_MODES":       {"cybermonklabs/legion=off", agentInfra + "dispatch/Pulumi.prod.yaml:218-219; " + infraGCP + "904-906", "cybermonklabs/legion=off", whyProductions},
+	"DISPATCH_MERGE_BOT_MODES": {"cybermonklabs/legion=stage", agentInfraNow + "dispatch/Pulumi.prod.yaml:172-173; " + infraGCP + "904-906", "cybermonklabs/legion=print",
+		"a stated difference: stage builds commits and pushes them through production's secrets broker, which no copy may reach (DISPATCH_BROKER_URL); print makes the bot's reads and records of each judgement and leaves out the staging step's"},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES": {"cybermonklabs/legion=8", agentInfra + "dispatch/Pulumi.prod.yaml:220-221; " + infraGCP + "907-909", "cybermonklabs/legion=8", whyProductions},
 	"DISPATCH_EMBEDDER":              {"azure", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1068-1071", "azure", "production's form, against the stub embedder"},
 	"DISPATCH_AZURE_EMBED_ENDPOINT": {"production's Azure AI Foundry endpoint (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:437; " + infraGCP + "1072",
@@ -633,7 +672,25 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_PPROF_PORT":                    {"6060", agentInfra + "dispatch/Pulumi.prod.yaml:381; " + infraGCP + "1119-1122", "6060", whyProductions},
 }
 
+var copyLayoutSettings = map[string]otherRendered{
+	"DISPATCH_ROLES": {"api,rooms on the Deployment of the web servers and worker on that of the workers", agentInfraNow + "dispatch/roles.go:18-45 (serverRoles); " + infraGCP + "278",
+		"api,rooms on dispatch and worker on dispatch-worker under up's --layout split, and none under --layout all", "production's split, which each measured run takes (cloudsql-shapes.md's fleet); --layout all runs every role in each server"},
+	"DISPATCH_POOL_SIZE_SHARED":        layoutPool,
+	"DISPATCH_POOL_SIZE_ROOMS":         layoutPool,
+	"DISPATCH_POOL_SIZE_ROOM_APPENDS":  layoutPool,
+	"DISPATCH_POOL_SIZE_COMPACTION":    layoutPool,
+	"DISPATCH_POOL_SIZE_EVENT_HORIZON": layoutPool,
+	"DISPATCH_POOL_SIZE_OUTBOX":        layoutPool,
+	"DISPATCH_POOL_SIZE_TEXT_TREES":    layoutPool,
+	"DISPATCH_POOL_SIZE_LEASES":        layoutPool,
+}
+
+var layoutPool = otherRendered{"none: its role entries give no poolSizes, so each pool has the server's default size for the entry's roles", agentInfraNow + "dispatch/roles.go:23-45 (serverRoles); packages/envoy/infra/gcp/dispatch_roles.go's dispatchPoolTable",
+	"what up's --api-pools and --worker-pools give (cluster.sh POOL_SETTINGS), and none without them", "the measured runs' fleet gives none, so their pools have production's sizes"}
+
 var copyOtherRenderedSettings = map[string]otherRendered{
+	"DISPATCH_VERSION_PASS": {"off", agentInfraNow + "dispatch/Pulumi.prod.yaml:378, dispatch/stacktransforms.go:36-37 (versionPass)", "",
+		"no manifest of the copy renders it: each campaign run, the base's control too, sets it at run time to the value that campaign start -version-pass names, which the run's record holds"},
 	"DISPATCH_FILE_STORE_BUCKET": {"an external Google Cloud Storage bucket (URI at source)", agentInfra + "dispatch/Pulumi.prod.yaml:493, dispatch/main.go:853-856,2030-2032,2301-2323",
 		"gs://dispatch-copy-files", "the bucket of loadgen stub-file-store, which the copy's own Cloud Storage client reaches (copyStandInSettings): each upload's bytes go to it, and each version whose row holds no bytes, given generated bytes of its recorded size by loadgen file-store-rewrite, is read from it, every call after the stated fallback, since production's record of the bucket holds no answer time"},
 	"DISPATCH_LARGE_FILE_STORAGE": {"a sentence naming production's store for a file over 25 MiB (value at source)", agentInfra + "dispatch/Pulumi.prod.yaml:495-503, dispatch/main.go:857-861,2033-2035,2325-2354",
@@ -651,13 +708,28 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
 	"DISPATCH_RUM_ENV": {"prod", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:2131-2135,2614-2636",
 		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
-	"DISPATCH_POD_VIEW_PROJECT":     {"production's agent-infra Google Cloud project (value at source)", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_LOCATIONS":   {"the three cluster/namespace pairs production's session pods run in (value at source)", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_EVICTIONS":   {"logging_googleapis_com:user_session_pod_evictions,logging_googleapis_com:user_session_pod_api_evictions,logging_googleapis_com:user_agent_pod_evictions", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_OOM_KILLS":   {"logging_googleapis_com:user_node_container_oom_kills", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_DISK_VOLUME": {"work", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_SPEND_TABLE": {"production's BigQuery view of model spend (value at source)", podViewSource, "", whyPodView},
-	"DISPATCH_POD_VIEW_CALLS_TABLE": {"production's BigQuery table of the model gateway's calls (value at source)", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_PROJECT":          {"production's agent-infra Google Cloud project (value at source)", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_LOCATIONS":        {"the three cluster/namespace pairs production's session pods run in (value at source)", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_EVICTIONS":        {"logging_googleapis_com:user_session_pod_evictions,logging_googleapis_com:user_session_pod_api_evictions,logging_googleapis_com:user_agent_pod_evictions", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_OOM_KILLS":        {"logging_googleapis_com:user_node_container_oom_kills", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_DISK_VOLUME":      {"work", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_GUEST_DISK_USED":  {"the log-based metric of a session pod's used disk (name at source)", agentInfraNow + "dispatch/podview.go:21,61", "", whyPodView},
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": {"the log-based metric of a session pod's disk size (name at source)", agentInfraNow + "dispatch/podview.go:22,62", "", whyPodView},
+	"DISPATCH_POD_VIEW_SPEND_TABLE":      {"production's BigQuery view of model spend (value at source)", podViewSource, "", whyPodView},
+	"DISPATCH_POD_VIEW_CALLS_TABLE":      {"production's BigQuery table of the model gateway's calls (value at source)", podViewSource, "", whyPodView},
+	"DISPATCH_COMMAND_BAR_MODEL_KIND": {"anthropic", commandBarSource + "360",
+		"anthropic", whyCommandBar},
+	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": {"the in-cluster model gateway's HTTP endpoint (URL at source)", commandBarSource + "361",
+		"https://stub-chat.__NAMESPACE__.svc:8444/command-bar", whyCommandBar},
+	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT": {"claude-opus-5-5", commandBarSource + "362", "claude-opus-5-5", whyCommandBar},
+	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {"the model gateway's mounted API-key file (path at source)", commandBarSource + "363",
+		"/var/run/secrets/stub-chat/token", whyCommandBar},
+	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": {"200000", commandBarSource + "364", "200000", whyCommandBar},
+	"DISPATCH_DECISION_MODEL":                      {"jev-latest", decisionModelSource + "339", "", whyDecisionModel},
+	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"the model's own HTTP endpoint (URL at source)", decisionModelSource + "345", "", whyDecisionModel},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"the model's mounted key file (path at source)", decisionModelSource + "339, dispatch/decisionmodel.go:20", "", whyDecisionModel},
+	"DISPATCH_ACCESS_ACCOUNTS":                     {"one service account (identity at source)", agentInfraNow + "dispatch/Pulumi.prod.yaml:38, dispatch/accessaccounts.go:57", "", whyAdmitsNoCaller},
+	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"service accounts (identities at source)", agentInfraNow + "dispatch/privateprojects.go:50", "", whyAdmitsNoCaller},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND": {"anthropic", agentInfra + "dispatch/Pulumi.prod.yaml:543, dispatch/main.go:2066-2068,2440-2500",
 		"anthropic", "production's: Anthropic Messages, which the model gateway and the stand-in serve"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": {"the in-cluster model gateway's HTTP endpoint (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:544, dispatch/main.go:2066-2068,2440-2500",
@@ -670,99 +742,106 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 		"200000", "production's ceiling on the group's share, so the pacer is no kinder than production's"},
 }
 
+const (
+	commandBarSource    = agentInfraNow + "dispatch/writingmodels.go:75,102,168-169, dispatch/Pulumi.prod.yaml:"
+	decisionModelSource = agentInfraNow + "dispatch/decisionmodel.go:36-38, dispatch/Pulumi.prod.yaml:"
+	whyAdmitsNoCaller   = "a stated difference: it names production's service accounts that one route admits, none of which calls the copy, and the replay sends none of their requests"
+	whyDecisionModel    = "a stated difference: the command bar asks this outside model beside its own group, and no stand-in answers for it, so a card on the copy makes that call less; the call reads nothing from the database"
+)
+
 type unrendered struct{ copy, why string }
 
 const (
-	whyDefault    = "production sets none, so the server's default applies, in production and in the copy alike"
-	whyTest       = "a test process's setting, which production sets none of"
-	whyLocal      = "a local harness's setting, which no deployment sets"
-	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
-	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
-	whyUnread     = "production sets none: infra/gcp's render has no input for it, agentInfra's program names it nowhere, and main's server, which production runs, does not read it"
-	whyPrewarm    = whyUnread + "; no manifest of the copy renders it: each shape run at the head's build sets it at run time, on every Dispatch Deployment before it serves where the build lists it, to the value production's deployment of the head's build sets for the shape (campaign.go's productionSettings, cluster.sh's --production-env and production_env_place), a --prewarm step may set it again for its restart (cluster.sh dispatch_env_set), and a run that sets none takes the server's default"
+	whyDefault      = "production sets none, so the server's default applies, in production and in the copy alike"
+	whyTest         = "a test process's setting, which production sets none of"
+	whyLocal        = "a local harness's setting, which no deployment sets"
+	whyCommandBar   = "the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
+	whyNewer        = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
+	whyNamedNowhere = "production sets none: infra/gcp's render has no input for it, and " + agentInfraNow + "dispatch names it nowhere, so the server's default applies, in production and in the copy alike"
 )
 
 var copyUnrenderedSettings = map[string]unrendered{
-	"DISPATCH_ACCESS_ACCOUNTS":                     {"", whyNewer},
-	"DISPATCH_ADMINS":                              {"", whyNewer},
-	"DISPATCH_APP_NAME":                            {"", whyDefault},
-	"DISPATCH_APP_SLUG":                            {"", whyDefault},
-	"DISPATCH_AZURE_EMBED_KEY":                     {"secretKeyRef dispatch-credentials/STUB_EMBED_KEY", "the stub embedder's throwaway key, from each replay-mix's start (# @stubembed): production's azure embedder takes a key file from Secret Manager (DISPATCH_AZURE_EMBED_KEY_FILE, copySettingExceptions), which the copy has no volume for"},
-	"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE":     {"", "production sets no ClickHouse event store, so the copy has none either"},
-	"DISPATCH_CLOSE_PULL_REQUESTS":                 {"", whyDefault},
-	"DISPATCH_COMMAND_BAR_MODEL_KIND":              {"anthropic", whyCommandBar},
-	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":          {"https://stub-chat.__NAMESPACE__.svc:8444/command-bar", whyCommandBar},
-	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":        {"grok-4.7", whyCommandBar},
-	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":          {"/var/run/secrets/stub-chat/token", whyCommandBar},
-	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": {"1000000", whyCommandBar},
-	"DISPATCH_DECISION_MODEL":                      {"", whyNewer},
-	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"", whyNewer},
-	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", whyNewer},
-	"DISPATCH_DEPLOY_RECORDER_ROWS":                {"", whyNewer + "; unset, deploy-only credentials have no allowed repository/program row (api.ParseDeployRecorderRows, DeployRecorderRows.allows); the copy's deploy writes use their existing person/session credentials"},
-	"DISPATCH_DEV_EMBEDDER":                        {"", whyLocal},
-	"DISPATCH_DEV_SIGNIN":                          {"", whyLocal},
-	"DISPATCH_DEV_SIGNIN_SHARED_KEY":               {"", whyLocal},
-	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, GET /api/v2/projects/{key}/exclusion-roster refuses every caller before it reads any project (cmd/dispatch/settings_auth.go:56-57, internal/dispatch/api/route_api_v2_projects_{key}_exclusion-roster+get.go:54-60), in production and in the copy alike"},
-	"DISPATCH_FINAL_METRICS_LOG":                   {"1", "the load test's series, which each Dispatch pod writes to its log at shutdown and replay-mix reads into judge-input.json"},
-	"DISPATCH_GITHUB_API_BASE":                     {"http://github-fake.__NAMESPACE__.svc:9022", "the GitHub fake under --github-fake (# @githubfake), in place of GitHub, which the copy may not call; production sets none and calls GitHub's API"},
-	"DISPATCH_GITHUB_READ_BROKER_PROFILE":          {"", whyNewer + "; the server refuses it beside the GitHub App key, which the copy sets as production does (DISPATCH_APP_PEM_B64)"},
-	"DISPATCH_GITHUB_READ_BROKER_SERVICE":          {"", whyNewer},
-	"DISPATCH_GITHUB_READ_REPOSITORY":              {"", whyNewer},
-	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},
-	"DISPATCH_IDENTITY_HEADER_TRUSTED":             {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
-	"DISPATCH_INSECURE_COOKIE":                     {"", whyDefault},
-	"DISPATCH_LISTEN_FD":                           {"", whyDefault},
-	"DISPATCH_MAX_DOC_CONNECTIONS":                 {"", whyDefault},
-	"DISPATCH_MAX_LIVE_ROOMS":                      {"", whyDefault},
-	"DISPATCH_MEANING_FILL_DUTY":                   {"", whyDefault},
-	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":   {"", whyDefault},
-	"DISPATCH_MEANING_PREWARM_SCOPE":               {"", whyPrewarm},
-	"DISPATCH_MEANING_PREWARM_SESSIONS":            {"", whyPrewarm},
-	"DISPATCH_MEANING_VECTOR_ARMS":                 {"", whyUnread + "; campaign.go's productionSettings does not set it, so the server's default, off, applies in the copy but where a run that measures the arms sets it on every Dispatch Deployment before it serves, with --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on (cluster.sh up, tenfold, prepare and shape, and the campaign from a shape's table dispatch_env; dispatch_env_set), never in the manifests it renders"},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"", whyDefault},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"", whyDefault},
-	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             {"grok-4.7=1000000", "the quota production's stack gives the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:480, azureChatTokensPerMinute), which the copy's card names (copyCommandBarSettings), so the pacer is no kinder than production's"},
-	"DISPATCH_NATS_DISABLED":                       {"", whyDefault},
-	"DISPATCH_NEW_ISSUE_LABEL":                     {"", whyDefault},
-	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
-	"DISPATCH_PORT":                                {"", whyDefault},
-	"DISPATCH_PRIVACY_STORES":                      {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
-	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},
-	"DISPATCH_PUSH_ENDPOINT_ORIGINS":               {"", whyNewer},
-	"DISPATCH_PUSH_VAPID_KEY_FILE":                 {"", whyNewer},
-	"DISPATCH_REDELIVERY_HOOK":                     {"", "production sets none: agent-infra's program renders it only for an App other than production's (" + agentInfra + "dispatch/Pulumi.prod.yaml:388, dispatch/main.go:2042-2046, dispatch/oldappsweep.go:59,158-165)"},
-	"DISPATCH_REVIEWER_RULES":                      {"", whyDefault},
-	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":    {"", "production sets none, and an anthropic group refuses one"},
-	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":          {"", "production sets none, and an anthropic group refuses one"},
-	"DISPATCH_SEARCH_ADDED_ISSUES":                 {"", whyNewer},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                  {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
-	"DISPATCH_SIGNIN_GROUP":                        {"", whyDefault},
-	"DISPATCH_SPEC_ROOTS":                          {"", whyDefault},
-	"DISPATCH_TEXT_TREE_FILL":                      {"", whyDefault},
-	"DISPATCH_WEB_DIST":                            {"", whyDefault},
-	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":                {"", whyDefault},
-	"ENVOY_SESSION_GONE_HORIZON":                   {"", whyDefault},
-	"ENVOY_SESSION_LIVE_WINDOW":                    {"", whyDefault},
-	"NATS_NKEY_SEED":                               {"", whyDefault},
-	"NATS_SERVICE_GOOGLE_AUDIENCE":                 {"", whyDefault},
-	"XDG_CONFIG_HOME":                              {"", whyDefault},
+	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE": {"", whyNewer},
+	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":     {"", whyNewer},
+	"DISPATCH_ISSUE_STREAM_BOUND":               {"", whyNewer},
+	"ENVOY_STREAMS_OPERATOR_MADE":               {"", "production's stack sets no streamsOperatorMade (" + agentInfraNow + "dispatch/stacktransforms.go:48), so production renders none and the server's default applies, in production and in the copy alike"},
+	"DISPATCH_MERGE_WRITER":                     {"", whyNewer + "; this build does not read its value"},
+
+	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},
+	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
+	"DISPATCH_NATIVE_REMOVAL_STEP":                  {"", "production's infra/gcp render gives it no more, and the server takes any value and reads none of it (cmd/dispatch/settings_storage.go)"},
+
+	"DISPATCH_ADMINS":                            {"", whyNewer},
+	"DISPATCH_APP_NAME":                          {"", whyDefault},
+	"DISPATCH_APP_SLUG":                          {"", whyDefault},
+	"DISPATCH_AZURE_EMBED_KEY":                   {"secretKeyRef dispatch-credentials/STUB_EMBED_KEY", "the stub embedder's throwaway key, from each replay-mix's start (# @stubembed): production's azure embedder takes a key file from Secret Manager (DISPATCH_AZURE_EMBED_KEY_FILE, copySettingExceptions), which the copy has no volume for"},
+	"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE":   {"", whyNoEventStore},
+	"DISPATCH_CLOSE_PULL_REQUESTS":               {"", whyDefault},
+	"DISPATCH_DEPLOY_RECORDER_ROWS":              {"", whyNewer + "; unset, deploy-only credentials have no allowed repository/program row (api.ParseDeployRecorderRows, DeployRecorderRows.allows); the copy's deploy writes use their existing person/session credentials"},
+	"DISPATCH_DEV_EMBEDDER":                      {"", whyLocal},
+	"DISPATCH_DEV_SIGNIN":                        {"", whyLocal},
+	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"", whyLocal},
+	"DISPATCH_FINAL_METRICS_LOG":                 {"1", "the load test's series, which each Dispatch pod writes to its log at shutdown and replay-mix reads into judge-input.json"},
+	"DISPATCH_GITHUB_API_BASE":                   {"http://github-fake.__NAMESPACE__.svc:9022", "the GitHub fake under --github-fake (# @githubfake), in place of GitHub, which the copy may not call; production sets none and calls GitHub's API"},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE":        {"", whyNewer + "; the server refuses it beside the GitHub App key, which the copy sets as production does (DISPATCH_APP_PEM_B64)"},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE":        {"", whyNewer},
+	"DISPATCH_GITHUB_READ_REPOSITORY":            {"", whyNewer},
+	"DISPATCH_GITHUB_WEB_ORIGIN":                 {"", whyDefault},
+	"DISPATCH_IDENTITY_HEADER_TRUSTED":           {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
+	"DISPATCH_INSECURE_COOKIE":                   {"", whyDefault},
+	"DISPATCH_LISTEN_FD":                         {"", whyDefault},
+	"DISPATCH_MAX_DOC_CONNECTIONS":               {"", whyDefault},
+	"DISPATCH_MAX_LIVE_ROOMS":                    {"", whyDefault},
+	"DISPATCH_MEANING_FILL_DUTY":                 {"", whyDefault},
+	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"", whyDefault},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"", whyDefault},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"", whyDefault},
+	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":           {"", whyDefault + ": each deployment is paced at the largest share a group gives it"},
+	"DISPATCH_NATS_DISABLED":                     {"", whyDefault},
+	"DISPATCH_NEW_ISSUE_LABEL":                   {"", whyDefault},
+	"DISPATCH_NEW_ISSUE_SESSION":                 {"", whyDefault},
+	"DISPATCH_PORT":                              {"", whyDefault},
+	"DISPATCH_PRIVACY_STORES":                    {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
+	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"", whyDefault},
+	"DISPATCH_PUSH_ENDPOINT_ORIGINS":             {"", whyNewer},
+	"DISPATCH_PUSH_VAPID_KEY_FILE":               {"", whyNewer},
+	"DISPATCH_REDELIVERY_HOOK":                   {"", "production sets none: agent-infra's program renders it only for an App other than production's (" + agentInfra + "dispatch/Pulumi.prod.yaml:388, dispatch/main.go:2042-2046, dispatch/oldappsweep.go:59,158-165)"},
+	"DISPATCH_REVIEWER_RULES":                    {"", whyDefault},
+	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":  {"", "production sets none, and an anthropic group refuses one"},
+	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":        {"", "production sets none, and an anthropic group refuses one"},
+	"DISPATCH_SEARCH_ADDED_ISSUES":               {"", whyNewer},
+	"DISPATCH_SEARCH_HEDGE_AFTER":                {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
+	"DISPATCH_SIGNIN_GROUP":                      {"", whyDefault},
+	"DISPATCH_SPEC_ROOTS":                        {"", whyDefault},
+	"DISPATCH_TEXT_TREE_FILL":                    {"", whyDefault},
+	"DISPATCH_WEB_DIST":                          {"", whyDefault},
+	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":              {"", whyDefault},
+	"ENVOY_SESSION_GONE_HORIZON":                 {"", whyDefault},
+	"ENVOY_SESSION_LIVE_WINDOW":                  {"", whyDefault},
+	"NATS_NKEY_SEED":                             {"", whyDefault},
+	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"", whyDefault},
+	"XDG_CONFIG_HOME":                            {"", whyDefault},
 
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START":       {"", whyTest},
 	"DISPATCH_TEST_BLOCK_INDEX_WAKE":                   {"", whyTest},
+	"DISPATCH_TEST_DB_SAMPLE_INTERVAL":                 {"", whyTest},
+	"DISPATCH_TEST_DB_SIZE_INTERVAL":                   {"", whyTest},
+	"DISPATCH_TEST_DB_SIZE_RETRY":                      {"", whyTest},
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER":                 {"", whyTest},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE":           {"", whyTest},
+	"DISPATCH_TEST_LEASE_INTERVAL":                     {"", whyTest},
+	"DISPATCH_TEST_STORE_DELIVERY_LIMIT":               {"", whyTest},
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD":          {"", whyTest},
+	"DISPATCH_TEST_VERSION_PASS_INTERVAL":              {"", whyTest},
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY":                  {"", whyTest},
 	"DISPATCH_TEST_BROKER_IAM_URL":                     {"", whyTest},
 	"DISPATCH_TEST_CI_BACKFILL_SPACING":                {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":              {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":              {"", whyTest},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":         {"", whyTest},
-	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":              {"", whyTest},
-	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":             {"", whyTest},
-	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":              {"", whyTest},
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":         {"", whyTest},
 	"DISPATCH_TEST_CREDENTIAL_CHECK":                   {"", whyTest},
 	"DISPATCH_TEST_CREATE_STAGED":                      {"", whyTest},
-	"DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE":             {"", whyTest},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR":                   {"", whyTest},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"", whyTest},
 	"DISPATCH_TEST_DEFINE_BOUND":                       {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_COMMIT":                    {"", whyTest},
@@ -771,11 +850,9 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":               {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS":           {"", whyTest},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"", whyTest},
-	"DISPATCH_TEST_EMBEDDER_FILE":                      {"", whyTest},
 	"DISPATCH_TEST_EMBEDDER_OFF":                       {"", whyTest},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"", whyTest},
 	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD":         {"", whyTest},
-	"DISPATCH_TEST_GOING_FROZEN_SEARCH":                {"", whyTest},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":               {"", whyTest},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":              {"", whyTest},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":                {"", whyTest},

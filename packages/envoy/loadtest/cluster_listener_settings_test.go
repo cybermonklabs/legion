@@ -415,10 +415,6 @@ type listenerHandRead struct {
 }
 
 var listenerReadsByHand = map[string]listenerHandRead{
-	"ConnectsAsStaticUser internal/bus/credential.go": {[]string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"},
-		"its lookup reads the two seed variables and the service token's two variables, natscred's constants"},
-	"FromEnvironment natscred/environment.go": {[]string{"NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE", "NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED"},
-		"its lookup reads the service token's two variables and the two seed variables, its own constants"},
 	"LoadFrom internal/config/config.go": {[]string{"ENVOY_MACHINE_ID", "ENVOY_CONSUMER_NAMES", "NATS_URLS", "PORT", "ENVOY_LISTEN_HOST", "ENVOY_NATS_REPLICAS",
 		"ENVOY_STREAM_MAX_BYTES", "ENVOY_NOTIFICATIONS_RETENTION", "ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL", "ENVOY_SESSION_MAX_AGE", "ENVOY_LISTENER_ROLE",
 		"ENVOY_ALLOWED_HOSTS", "ENVOY_PROFILE_PORT", "ENVOY_RELAY_LOG", "ENVOY_EDGE_PROJECTS"},
@@ -536,13 +532,12 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_OIDC_ACCOUNTS":                   {"", whyNoIdentity},
 	"ENVOY_DISPATCH_PRINCIPAL":              {"", whyNoIdentity},
 	"PORT":                                  {"9020", "the port of the copy's Service and its readiness probe; production sets none and listens on the default"},
-	"ENVOY_ABSENCE_CENSUS":                  {"", whyDefault},
 	"ENVOY_ALLOWED_HOSTS":                   {"", whyDefault},
 	"ENVOY_API_ALLOW_UNAUTHENTICATED":       {"", whyDefault},
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
 	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
-	"ENVOY_GITHUB_BODIES":                   {"", whyDefault},
+	"ENVOY_GITHUB_BODIES":                   {"on", whyLive},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_REPOSITORY_RENAMES":       {"", whyDefault},
 	"ENVOY_HOST_BRIDGE":                     {"", whyDefault},

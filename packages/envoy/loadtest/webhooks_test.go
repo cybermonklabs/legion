@@ -139,13 +139,14 @@ func TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes(t *testing.T) {
 type routeSpy struct {
 	mu        sync.Mutex
 	published []string
+	last      contracts.Envelope
 	recorded  int
 	lane      []string
 }
 
 func (s *routeSpy) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
 	s.mu.Lock()
-	s.published = append(s.published, item.Topic)
+	s.published, s.last = append(s.published, item.Topic), item
 	s.mu.Unlock()
 	published(item.Topic, false, false)
 	return nil
@@ -230,8 +231,9 @@ func testHead(repo string, number int) prHead {
 func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	t.Parallel()
 	const secret = "the copy's webhook secret"
-	srv, spy := listenerRoute(t, secret)
+	srv, spy := listenerRoute(t, secret, webhook.WithBodies(true))
 	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
+	carriesBody := []string{"pull_request", "pull_request_review", "push"}
 	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
 		want, ok := webhookActions[event]
 		if !ok {
@@ -251,6 +253,16 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 			t.Errorf("the route published nothing of the sender's %s (recorded %d, lane %v)", event, recorded, lane)
 		case want.effect == "lane" && len(lane) == 0:
 			t.Errorf("the route stored nothing of the sender's %s on the CI lane (published %v, recorded %d)", event, published, recorded)
+		}
+		if want.effect == "published" {
+			spy.mu.Lock()
+			item := spy.last
+			spy.mu.Unlock()
+			whole, _ := json.Marshal(item)
+			if got := item.GithubBody != ""; got != slices.Contains(carriesBody, event) {
+				t.Errorf("the route's envelope of the sender's %s carries a GitHub body: %t, want one of %v alone, as production's ENVOY_GITHUB_BODIES=on", event, got, carriesBody)
+			}
+			t.Logf("%s: an envelope of %d bytes, %d of them its GitHub body", event, len(whole), len(item.GithubBody))
 		}
 		if event == "merge_group" && len(published) > 0 && !strings.HasSuffix(published[0], ".merge_group") {
 			t.Errorf("the route published the sender's merge group on %s, not the repository's merge_group topic", published[0])

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,9 +13,11 @@ import (
 )
 
 var envExpansions = map[string][]string{
-	"nats.env":                   {"natsTokenCredential", "natsSeedEnv"},
-	"brokerEnv":                  {"dispatchBroker.pod"},
-	"dispatchEventStoreEnv(...)": {"dispatchEventStoreEnv"},
+	"nats.env":                           {"natsTokenCredential", "natsSeedEnv"},
+	"brokerEnv":                          {"dispatchBroker.pod"},
+	"withEventStore":                     {"dispatchEventStoreEnv"},
+	"s.connectionBudgets[...].appendEnv": {"dispatchConnectionBudget.appendEnv"},
+	"dispatchRoleEnv":                    {"dispatchRoleEnv", "dispatchConnectionBudget.appendEnv"},
 }
 
 type infraCode struct {
@@ -88,12 +91,74 @@ func (c *infraCode) constant(dir, name string) string {
 	return ""
 }
 
+func (c *infraCode) spec(dir, name string) (ast.Spec, *ast.File) {
+	for _, file := range c.pkg(dir) {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					if spec.Name.Name == name {
+						return spec, file
+					}
+				case *ast.ValueSpec:
+					if len(spec.Names) == 1 && spec.Names[0].Name == name && len(spec.Values) == 1 {
+						return spec, file
+					}
+				}
+			}
+		}
+	}
+	c.t.Fatalf("no declaration of %s in %s", name, dir)
+	return nil, nil
+}
+
+func (c *infraCode) rows(dir, variable string) (*ast.CompositeLit, *ast.File) {
+	spec, file := c.spec(dir, variable)
+	if value, ok := spec.(*ast.ValueSpec); ok {
+		if rows, ok := value.Values[0].(*ast.CompositeLit); ok {
+			return rows, file
+		}
+	}
+	c.t.Fatalf("%s in %s holds no literal list of rows", variable, dir)
+	return nil, nil
+}
+
+func (c *infraCode) poolSettings(dir string, into map[string]bool) {
+	spec, _ := c.spec(dir, "dispatchPoolRow")
+	column, at := -1, 0
+	for _, field := range spec.(*ast.TypeSpec).Type.(*ast.StructType).Fields.List {
+		for _, name := range field.Names {
+			if name.Name == "setting" {
+				column = at
+			}
+			at++
+		}
+	}
+	if column < 0 {
+		c.t.Fatalf("dispatchPoolRow in %s has no field setting, the name production's render gives a pool's size", dir)
+	}
+	table, file := c.rows(dir, "dispatchPoolTable")
+	for _, row := range table.Elts {
+		if name := c.str(row.(*ast.CompositeLit).Elts[column], file, dir); name != "" {
+			into[name] = true
+		}
+	}
+}
+
 func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[string]bool) {
 	switch e := expr.(type) {
 	case *ast.UnaryExpr:
 		c.names(e.X, file, dir, into)
 	case *ast.CallExpr:
 		if fn, ok := e.Fun.(*ast.Ident); ok && (fn.Name == "valueEnv" || fn.Name == "secretEnv") {
+			if exprName(e.Args[0]) == "row.setting" {
+				c.poolSettings(dir, into)
+				return
+			}
 			into[c.str(e.Args[0], file, dir)] = true
 			return
 		}
@@ -169,10 +234,19 @@ func exprName(expr ast.Expr) string {
 		return exprName(e.X) + "." + e.Sel.Name
 	case *ast.StarExpr:
 		return exprName(e.X)
+	case *ast.IndexExpr:
+		return exprName(e.X) + "[...]"
 	case *ast.CallExpr:
 		return exprName(e.Fun) + "(...)"
 	}
 	return "an expression"
+}
+
+func takesAppEnv(call *ast.CallExpr) bool {
+	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
+		inner, ok := arg.(*ast.CallExpr)
+		return exprName(arg) == "appEnv" || ok && takesAppEnv(inner)
+	})
 }
 
 func productionDispatchSettings(t *testing.T) map[string]bool {
@@ -182,6 +256,11 @@ func productionDispatchSettings(t *testing.T) map[string]bool {
 	found := false
 	for _, file := range c.pkg(dir) {
 		ast.Inspect(file, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && takesAppEnv(call) {
+				if made := exprName(call.Fun); made != "append" && made != "len" {
+					c.expand(made, call.Pos(), dir, settings)
+				}
+			}
 			assign, ok := n.(*ast.AssignStmt)
 			if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
 				return true
@@ -230,11 +309,15 @@ func serverSettings(t *testing.T) map[string]bool {
 				if !ok || exprName(kv.Key) != "Settings" {
 					continue
 				}
-				rows, ok := kv.Value.(*ast.CompositeLit)
+				rows, file := kv.Value, file
+				if name, ok := rows.(*ast.Ident); ok {
+					rows, file = c.rows(dir, name.Name)
+				}
+				list, ok := rows.(*ast.CompositeLit)
 				if !ok {
 					t.Fatalf("the settings group at %s holds no literal list of rows", c.fset.Position(kv.Pos()))
 				}
-				for _, row := range rows.Elts {
+				for _, row := range list.Elts {
 					name, withFile := "", false
 					for _, element := range row.(*ast.CompositeLit).Elts {
 						kv := element.(*ast.KeyValueExpr)
