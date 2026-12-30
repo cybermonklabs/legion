@@ -107,7 +107,7 @@ func WriteProblem(w io.Writer, machine bool, problem Problem) error {
 	if problem.Code == "" {
 		problem.Code = "FAILED"
 	}
-	if problem.Type == "" {
+	if problem.Type == "" && !machine {
 		problem.Type = "urn:legion:cli:problem:" + url.PathEscape(problem.Code)
 	}
 	if problem.Title == "" {

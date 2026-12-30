@@ -152,7 +152,7 @@ func (p *Program) groupArgs(cmd *cobra.Command, args []string) error {
 			problem.Problem.Problems = append(problem.Problem.Problems, custom.Problem.Problems...)
 		}
 	}
-	if names := suggestions(cmd, args[0]); len(names) != 0 {
+	if names := suggestions(cmd, args[0]); len(names) != 0 && false {
 		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(names, "\n  ")
 	}
 	return problem

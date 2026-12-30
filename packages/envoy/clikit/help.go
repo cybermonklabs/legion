@@ -232,7 +232,7 @@ func (p *Program) printCatalogue(out io.Writer, path []string) error {
 	if err := value.Canonicalize(); err != nil {
 		return err
 	}
-	digest := sha256.Sum256(value)
+	digest := sha256.Sum256(append(value, fmt.Sprint(p.Build)...))
 	return json.NewEncoder(out).Encode(struct {
 		catalogueContract
 		ContractDigest string `json:"contract_digest"`

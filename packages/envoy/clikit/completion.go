@@ -17,7 +17,7 @@ func CompleteRead(settings *Settings, client *http.Client, request func(context.
 	boundedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return func(cmd *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		settings.endParsing()
-		ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 		defer cancel()
 		answers := make(chan []string, 1)
 		go func() {
@@ -39,7 +39,6 @@ func readCandidates(ctx context.Context, client *http.Client, request func(conte
 	}
 	req = req.Clone(ctx)
 	query := req.URL.Query()
-	query.Set("limit", "20")
 	req.URL.RawQuery = query.Encode()
 	response, err := client.Do(req)
 	if err != nil {
