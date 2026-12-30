@@ -349,6 +349,7 @@ var copyWrittenAfter = map[string][]string{
 	"comment_block_state":           {"asks", "comments", "messages"},
 	"message_block_state":           {"asks", "comments", "messages"},
 	"delivery_rank_issue_revisions": {"issue_links", "issues"},
+	"issue_role_holder_revisions":   {"issue_role_holders", "issue_role_session_holders"},
 	"issue_role_session_holders":    {"issue_role_holders"},
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
@@ -1406,6 +1407,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "case when " + col + " is not null then " + copyOwedToken + " end", true
 	case table == "artifact_reviews" && c.Name == "content_sha256":
 		return copyReviewPinSQL, true
+	case table == "issue_role_holder_revisions" && c.Name == "xid":
+		return "pg_current_xact_id()", true
 	case c.UDT == "xid8" && table != "check_state_pull_scope_owed":
 		return "", false
 	case table == "events" && c.Name == "id":
