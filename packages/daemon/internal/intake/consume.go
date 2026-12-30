@@ -1321,7 +1321,7 @@ func (c *Consumers) wantsDelivery(subject string) bool {
 
 func intakeSubject(project, subject string) string {
 	plain, found := strings.CutPrefix(subject, "private."+project+".")
-	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy {
+	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy && plain == "" {
 		return subject
 	}
 	return plain
