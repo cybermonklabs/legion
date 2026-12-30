@@ -4,9 +4,11 @@
 package quintrun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -66,6 +68,12 @@ func Environment(base []string, home string) []string {
 // returns its combined output. Quint runs in the model's directory and is given the model's base
 // name, wherever the checkout is.
 func Run(ctx context.Context, binary string, env []string, root string, opts Options, dir string) ([]byte, error) {
+	return RunTo(ctx, nil, binary, env, root, opts, dir)
+}
+
+// RunTo is Run that also writes Quint's output to w while Quint runs, so a process that is killed
+// before it exits leaves what it printed. A nil w writes it nowhere else.
+func RunTo(ctx context.Context, w io.Writer, binary string, env []string, root string, opts Options, dir string) ([]byte, error) {
 	if err := opts.Check(); err != nil {
 		return nil, err
 	}
@@ -73,7 +81,14 @@ func Run(ctx context.Context, binary string, env []string, root string, opts Opt
 	cmd := exec.CommandContext(ctx, binary, Args(filepath.Base(file), dir, opts)...)
 	cmd.Dir = filepath.Dir(file)
 	cmd.Env = append(slices.Clip(env), "PWD="+cmd.Dir)
-	out, err := cmd.CombinedOutput()
+	var buffer bytes.Buffer
+	var sink io.Writer = &buffer
+	if w != nil {
+		sink = io.MultiWriter(&buffer, w)
+	}
+	cmd.Stdout, cmd.Stderr = sink, sink
+	err := cmd.Run()
+	out := buffer.Bytes()
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
 		return out, ErrDownload
 	}
