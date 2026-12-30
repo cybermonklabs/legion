@@ -26,7 +26,7 @@ type nodeSnapshot struct {
 	state, text, underKind, underID, place, revision string
 	author                                           model.Actor
 	fields                                           map[string]string
-	serves                                           []string
+	serves, informedBy                               []string
 }
 
 var nodeSnapshotSQL = `
@@ -50,6 +50,10 @@ var nodeSnapshotSQL = `
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleServes + `'
 	                   and t.to_kind = '` + graphstore.KindRequirement + `'
 	                 order by t.to_id, t.seq desc) s where s.asserted), '{}'::text[]),
+	       coalesce((select array_agg(i.source order by i.source) from (
+	                 select distinct on (t.to_kind, t.to_id) t.to_kind || '/' || t.to_id as source, t.asserted from graph_tuples t
+	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleInformedBy + `'
+	                 order by t.to_kind, t.to_id, t.seq desc) i where i.asserted), '{}'::text[]),
 	       coalesce(` + graphstore.NodeRevisionSQL("key.kind", "key.id") + `, '')
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 	join graph_nodes node on node.kind = key.kind and node.id = key.id
@@ -83,7 +87,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 		var node nodeSnapshot
 		var author, fields []byte
 		if err := rows.Scan(&key.kind, &key.id, &node.state, &author, &node.text, &node.underKind, &node.underID, &node.place,
-			&fields, &node.serves, &node.revision); err != nil {
+			&fields, &node.serves, &node.informedBy, &node.revision); err != nil {
 			return nil, fmt.Errorf("read a requirement or check a write changed: %w", err)
 		}
 		if err := json.Unmarshal(author, &node.author); err != nil {
@@ -209,7 +213,7 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 		return model.NodeActAccepted
 	case was == nil:
 		return model.NodeActProposed
-	case was.state == now.state && was.revision == now.revision:
+	case was.state == now.state && (was.revision == now.revision || now.state == graphstore.StateGone || sameContent(*was, now)):
 		return ""
 	case now.state == graphstore.StateGone && was.state != graphstore.StateGone:
 		if graphstore.SameWriter(now.author, writer) {
@@ -228,6 +232,11 @@ func nodeAct(was *nodeSnapshot, now nodeSnapshot, writer model.Actor) string {
 		return model.NodeActProposed
 	}
 	return model.NodeActEdited
+}
+
+func sameContent(was, now nodeSnapshot) bool {
+	return was.text == now.text && was.underKind == now.underKind && was.underID == now.underID && was.place == now.place &&
+		maps.Equal(was.fields, now.fields) && slices.Equal(was.serves, now.serves) && slices.Equal(was.informedBy, now.informedBy)
 }
 
 func underReference(issue, kind, id string) string {
