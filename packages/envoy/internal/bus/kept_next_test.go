@@ -866,7 +866,9 @@ func TestASearchLostWithItsConnectionKeepsItsTurnForTheTimeOfARequest(t *testing
 	if err := testwait.Receive(t, "the first search to end with its connection", first); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the search whose connection was lost ended with %v, want bus.ErrRequestLostWithConnection", err)
 	}
-	testwait.Eventually(t, "the client to be connected again", searches.client.Connected)
+	if _, err := searches.client.StreamLeader(ctx); err != nil {
+		t.Fatalf("a request that takes no turn, on the next connection: %v", err)
+	}
 
 	searches.requireAnotherToWait(t, ctx)
 

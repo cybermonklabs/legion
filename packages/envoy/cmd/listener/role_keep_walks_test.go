@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -395,7 +396,7 @@ func TestAClaimNearItsCopiesTakesItsTurnBetweenTwoSearchesOfAWalk(t *testing.T) 
 	}()
 	testwait.Until(t, "the claim to read its lane's newest copy", func() (int, bool) {
 		sent := relay.Sent()
-		return sent, sent == 2
+		return sent, sent >= 2
 	})
 	testwait.Quiet(t, "the claim's answer", claimed, 250*time.Millisecond,
 		"the claim's search waits for the walk's, which no state shows, and synctest does not reach a NATS connection outside its bubble")
@@ -453,7 +454,11 @@ func TestClaimsSearchForThemselvesWhereNoWalkCanBegin(t *testing.T) {
 
 	startSweepThatOnlyClaimsWake(t, walking)
 
-	clk.AwaitArmedAt(t, "the pause after a pass that could not begin its walk", clk.Now().Add(keptWalkRestartPause))
+	pause := clk.Now().Add(keptWalkRestartPause)
+	testwait.UntilBeforeAnswer(t, "the pause after a pass that could not begin its walk", "a claim's search for itself", far.lane.forwards, func() ([]time.Time, bool) {
+		armed := clk.Armed()
+		return armed, slices.ContainsFunc(armed, pause.Equal)
+	})
 	for _, role := range far.roles {
 		if walking.roleKeepDrains.walks.view(keptLane{role: role}, 0).alone {
 			t.Errorf("after one pass that could not begin its walk, the claim of %s searches for itself, want it to wait for a second pass", role)
@@ -953,15 +958,22 @@ func TestAClaimOnAListenerWithoutTheLeaseHasTheKeptMessagesWalkedForIt(t *testin
 			registerAsTheClientDoes(t, listener.Port, consumerRegistration(holder, "epoch-1"))
 			postAsTheClientDoes(t, listener.Port, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+role+`"}`, "the claim of "+role)
 
-			begun := 0
-			testwait.Until(t, "a second search from the claim's cursor: its own, which ends after 200 messages, and then the walk's", func() (int, bool) {
-				for _, start := range keptSearchStarts(wire.count(client).nexts) {
-					if start == ended+1 {
-						begun++
-					}
+			for begun := 0; begun < 2; {
+				request := testwait.Receive(t, fmt.Sprintf("search %d of 2 from the claim's cursor: its own, which ends after 200 messages, and then the walk's", begun+1), wire.messages)
+				if request.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
+					continue
 				}
-				return begun, begun >= 2
-			})
+				var read struct {
+					Seq  uint64 `json:"seq"`
+					Next string `json:"next_by_subj"`
+				}
+				if err := json.Unmarshal(request.Data, &read); err != nil {
+					t.Fatalf("decode a stored-message read %q: %v", request.Data, err)
+				}
+				if read.Seq == ended+1 && bus.SubjectContains(bus.KeptTopicPrefix+">", read.Next) {
+					begun++
+				}
+			}
 			if row.active {
 				requireStandbyBeforeBind(t, listener)
 			}
