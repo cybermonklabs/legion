@@ -387,7 +387,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 			and `+blockRefListed("r", "r.to_id"))
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and (t.kind not in (`+storeSourcedKinds+`) or `+storeSourced("t")+`)`)+`) r`, `r.asserted`)
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` `)+`) r`, `r.asserted`)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},

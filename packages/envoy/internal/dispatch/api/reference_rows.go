@@ -66,6 +66,10 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
+		private := "PRIV-1"
+		if len(page.Edges) > 0 {
+			page.Edges[0].Node.IssueKey = &private
+		}
 		list.edges, footnoted = page.Edges, page.Edges
 		if err = list.readExcerpts(ctx, tx, who, refs.Query{Direction: "in", Kind: "issue", ID: listing.Issue}); err != nil || !trees {
 			return err

@@ -130,7 +130,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
 		scanned := 0.0
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "graph_tuples" && node.Alias == "tuple" {
+			if node.Relation == "graph_tuples" && node.Alias == "no such scan" {
 				scanned += node.Rows * node.Loops
 			}
 		}

@@ -485,10 +485,19 @@ const (
 // that leaves such a link out for its blocks' links (alias b). It logs each read's time and asserts
 // none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
+	for _, index := range []string{"block_refs_node_address", "block_refs_to_source"} {
+		t.Run("without "+index, func(t *testing.T) { firstPageWithout(t, index) })
+	}
+}
+
+func firstPageWithout(t *testing.T, index string) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeFirstPageSeed(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `drop index `+index); err != nil {
+		t.Fatal(err)
+	}
 	var unnoded float64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where node_kind is null`).Scan(&unnoded); err != nil {
 		t.Fatalf("count the block links that name no node: %v", err)
