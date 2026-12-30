@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -312,7 +313,7 @@ func checkInitializerEntryBetweenIndexReads(t *testing.T, seeded bool) {
 		configuredState[1].Index.Bucket != configured["us-central1"] {
 		t.Fatalf("alternate configured pair did not give readable indexes before the race: %+v, %v", configuredState, err)
 	}
-	ports := newMaintenanceReceiptPorts(&backend, f.ports.jobs)
+	ports := &initializerAlertPorts{maintenanceReceiptPorts: newMaintenanceReceiptPorts(&backend, f.ports.jobs)}
 	scheduler := codegraphsched.NewTestOnly(f.db, ports, f.clock)
 	armed.Store(true)
 	err = scheduler.Tick(ctx)
@@ -343,19 +344,22 @@ func checkInitializerEntryBetweenIndexReads(t *testing.T, seeded bool) {
 	}
 	state, reason := requireOpen(err)
 	if !seeded {
-		if state != "failing" || reason != "sequence-history-lost" {
-			t.Fatalf("unissued West entry must halt the chain: state=%q reason=%q error=%v", state, reason, err)
+		if state != "failing" || reason != "sequence-history-lost" || !slices.Equal(ports.alerts, []string{"sequence-history-lost"}) {
+			t.Fatalf("unissued West entry must halt and alert once: state=%q reason=%q alerts=%v error=%v", state, reason, ports.alerts, err)
 		}
 		armed.Store(false)
-		restarted := codegraphsched.NewTestOnly(f.db, newMaintenanceReceiptPorts(&backend, f.ports.jobs), f.clock)
+		restartedPorts := &initializerAlertPorts{maintenanceReceiptPorts: newMaintenanceReceiptPorts(&backend, f.ports.jobs)}
+		restarted := codegraphsched.NewTestOnly(f.db, restartedPorts, f.clock)
 		state, reason = requireOpen(restarted.Tick(ctx))
-		if state != "failing" || reason != "sequence-history-lost" {
-			t.Fatalf("restoring the index cleared the halt after restart: state=%q reason=%q", state, reason)
+		if state != "failing" || reason != "sequence-history-lost" || len(restartedPorts.alerts) != 0 {
+			t.Fatalf("after restart, the restored index must keep the halt without another alert: state=%q reason=%q alerts=%v",
+				state, reason, restartedPorts.alerts)
 		}
 		return
 	}
-	if !strings.Contains(err.Error(), "initializer index changed after receipt verification") || state != "ready" || reason != "" {
-		t.Fatalf("authenticated seed must block settlement without halting the chain: state=%q reason=%q error=%v", state, reason, err)
+	if !strings.Contains(err.Error(), "initializer index changed after receipt verification") || state != "ready" || reason != "" || len(ports.alerts) != 0 {
+		t.Fatalf("authenticated seed must block settlement without a halt or alert: state=%q reason=%q alerts=%v error=%v",
+			state, reason, ports.alerts, err)
 	}
 
 	armed.Store(false)
@@ -369,4 +373,14 @@ func checkInitializerEntryBetweenIndexReads(t *testing.T, seeded bool) {
 		t.Fatalf("restoration did not settle the original initializer from its unchanged pod receipt: %+v result=%+v", a, a.result)
 	}
 	requireInitializerZeroWatermarks(t, f, sealed)
+}
+
+type initializerAlertPorts struct {
+	*maintenanceReceiptPorts
+	alerts []string
+}
+
+func (p *initializerAlertPorts) ObserveFailure(chain codegraphsched.Chain, reason string) {
+	p.alerts = append(p.alerts, reason)
+	p.maintenanceReceiptPorts.ObserveFailure(chain, reason)
 }
