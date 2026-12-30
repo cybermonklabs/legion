@@ -15,6 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+const (
+	// ProjectControllerChangedEvent is the type of the event of a change of which session controls a project.
+	ProjectControllerChangedEvent = "project.controller_changed"
+	// AgentMarkEvent is the type of the event of a person's own mark on an agent.
+	AgentMarkEvent = "user_agent_state.updated"
+)
+
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
 		var all bool

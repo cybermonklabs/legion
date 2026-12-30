@@ -102,7 +102,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		return nil, err
 	}
 	if read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren {
-		project, _, err := IssueProject(ctx, q, key)
+		project, _, _, err := IssueProject(ctx, q, key)
 		if err != nil {
 			return nil, err
 		}

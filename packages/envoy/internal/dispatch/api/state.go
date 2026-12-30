@@ -243,7 +243,7 @@ type userAgentStateInput struct {
 
 func userAgentStateEvent(actor model.Actor, sessionID string) model.Event {
 	return model.Event{
-		Type:    "user_agent_state.updated",
+		Type:    core.AgentMarkEvent,
 		Actor:   actor,
 		Payload: model.UserAgentStateEventPayload{Login: actor.ID, SessionID: sessionID},
 	}

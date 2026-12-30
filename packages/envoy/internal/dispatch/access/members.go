@@ -107,9 +107,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // owner lock of each project they see as a full member (lockProjectsSeenAsFull), then the row of the row
 // security switch (SetVisibility says why after them), then their people row. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
-// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
-// project they no longer see once restricted stays, on every session tied to them, a project it
-// reached (recordReachedProjects), and where they lost one, the revocation of their machine
+// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Where
+// they lose a project, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
@@ -165,9 +164,6 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
 	}
 	if len(seen) > 0 {
-		if err := recordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
-			return model.Member{}, err
-		}
 		var lost bool
 		if err := tx.QueryRow(ctx, `
 			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+

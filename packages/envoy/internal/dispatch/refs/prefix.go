@@ -143,7 +143,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
 	visible := ItemKind(kind).andOwned("item") + args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
-		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
+		return access.StoredProjectClause(`item.project_key`, bound)
 	})
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), `+body+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`

@@ -12,12 +12,13 @@ var askStateTypes = []string{
 
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
-func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
+func askEvents(ids string) string {
+	return ownEvents("dispatch_ask_state_event_keys", ids, askStateList)
+}
 
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
-		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
-		cross join lateral (` + askEvents("u.id") + `) ev
+		from (` + askEvents(ids) + `) ev
 		where ev.created_at <= ` + cut + `) e`
 }
 
@@ -81,29 +82,19 @@ func blockAskCandidates(documents, issue string) string {
 
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
-		where e.type in ` + askStateList + `
-		  and e.payload ? 'approval'
-		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
-		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
+		where e.id = any(array(select found.id from public.dispatch_approval_document_event_keys(` + ids + `) found))`
 }
 
 var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
 
 func AsksWordingUnknownSQL(ids, cut string) string {
-	return `select a.id
-	from unnest(` + ids + `) as a(id)
-	left join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.id desc limit 1
-	) s on true
-	left join lateral (
-		select ev.type, ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at > ` + cut + `
-		order by ev.id limit 1
-	) n on true
+	return `with ` + stateAroundTheCut(askEvents(ids), cut) + `
+	select a.id
+	from (select raw.id, (case when pg_input_is_valid(raw.id, 'uuid') then raw.id::uuid end) as ask_uuid from unnest(` + ids + `) as raw(id) offset 0) a
+	left join s on s.item = a.id
+	left join n on n.item = a.id
 	left join public.asks r on n.type is null and s.payload is not null
-		and r.id = (case when pg_input_is_valid(a.id, 'uuid') then a.id::uuid end)
+		and r.id = a.ask_uuid
 	where case
 		when s.payload is null then false
 		when n.type is null then r.id is not null and ` + askWordingDiffers(askWordingAt, askWordingOfTheRow) + `
@@ -154,7 +145,38 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
+const commentsOfAsk = `array(select c.id::text from public.comments c where c.ask_id = a.id)`
+
+func askEventsThrough(ids, cut string) string {
+	return askEvents(ids) + ` and e.created_at <= ` + cut
+}
+
+func askStateOf(string) string {
+	return `jsonb_build_array(max(ev.id), max(ev.id) filter (where ev.type = 'ask.handed_back'))`
+}
+
 func asksShadow(cut string) string {
+	return asksShadowOf(`(
+				select ev.id from (`+askEvents(itemID("a.id"))+`) ev
+				where ev.type = 'ask.handed_back' and ev.created_at <= `+cut+`
+				order by ev.id desc limit 1
+			)`, `cross join lateral (
+		select ev.payload from (`+askEvents(itemID("a.id"))+`) ev
+		where ev.created_at <= `+cut+`
+		order by ev.id desc limit 1
+	) s`)
+}
+
+func listedAsksShadow(cut string) string {
+	return asksShadowOf(`(select known.handed_back as id where known.handed_back is not null)`,
+		`cross join lateral (
+		select (held.state->>0)::bigint as newest, (held.state->>1)::bigint as handed_back
+		from (select `+listedAsks.stateOf("a.id", cut)+` as state offset 0) held offset 0
+	) known
+	cross join lateral (select e.payload from public.events e where e.id = known.newest limit 1) s`)
+}
+
+func asksShadowOf(handedBack, stateOfEach string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
 	state := `coalesce(s.payload->>'state', 'open')`
@@ -179,15 +201,10 @@ func asksShadow(cut string) string {
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
-			from (
-				select ev.id from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-				order by ev.id desc limit 1
-			) h
+			from ` + handedBack + ` h
 			cross join lateral (
-				select ce.payload from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", "") + `) ce
-				where c.ask_id = a.id and ce.id < h.id
+				select ce.payload from (` + commentCreations(commentsOfAsk, "") + `) ce
+				where ce.id < h.id
 				order by ce.id desc limit 1
 			) r
 		) end as handed_back_reply_id,
@@ -199,11 +216,7 @@ func asksShadow(cut string) string {
 		null::text as node_address,
 		a.project_key
 	from public.asks a
-	cross join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.id desc limit 1
-	) s`
+	` + stateOfEach
 }
 
 func askFollowersShadow(cut string) string {
@@ -211,44 +224,74 @@ func askFollowersShadow(cut string) string {
 		null::text as node_kind, null::text as node_address,
 		current_keys.project_key
 	from public.asks a
-	cross join lateral (
-		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
-		from (
-			select w.session_id, w.follows, w.id, w.created_at,
-				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
-			from (
-				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
-				from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
-					and ev.payload->'author'->>'kind' = 'session'
-				union all
-				select e.payload->'author'->>'id', true, e.id, e.created_at
-				from public.comments c
-				cross join lateral (` + commentCreatedEvent("c", cut) + `) e
-				where c.ask_id = a.id and e.payload->'author'->>'kind' = 'session'
-				union all
-				select ev.payload->>'session_id', ev.type = 'ask.follower_added', ev.id, ev.created_at
-				from (` + ownEvents("ask_id", "a.id", askFollowerList, false) + `) ev
-				where ev.created_at <= ` + cut + `
-			) w
-			where coalesce(w.session_id, '') <> ''
-		) v
-		group by v.session_id
-	) f
+	cross join lateral (` + followsAt(itemID("a.id"), `c.ask_id = a.id`, cut) + `) f
 	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id
 	where f.since is not null`
+}
+
+// AskFollowersAt is the select of the id of an ask, a session that follows it at the cut and the start of its follow, for
+// the asks that the uuid array ids names. It answers as the ask_followers shadow does, in one call of each function for
+// all of the asks.
+func AskFollowersAt(ids, cut string) string {
+	return `select f.ask_id, f.session_id, f.since from (` + followsAt(ids+`::text[]`, `c.ask_id = any(`+ids+`)`, cut) + `) f
+		where f.since is not null`
+}
+
+// AskFollowEntries is the select of every entry that made a session follow one of the asks that the uuid array ids names,
+// or, an ask.follower_removed, that ended its follow: the ask, the session, the entry's event, type and time, and by, the
+// actor that wrote it. It holds the ask itself, its handing back, the first event of each comment on it, and each change
+// of its followers.
+func AskFollowEntries(ids string) string {
+	return followEntries(ids+`::text[]`, `c.ask_id = any(`+ids+`)`, Through)
+}
+
+func followsAt(ids, commentOfThem, cut string) string {
+	return `
+		select v.ask_id, v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
+		from (
+			select w.ask_id, w.session_id, w.type <> 'ask.follower_removed' as follows, w.id, w.created_at,
+				coalesce(max(w.id) filter (where w.type = 'ask.follower_removed') over (partition by w.ask_id, w.session_id), 0) as left_at
+			from (` + followEntries(ids, commentOfThem, cut) + `) w
+		) v
+		group by v.ask_id, v.session_id
+	`
+}
+
+func followEntries(ids, commentOfThem, cut string) string {
+	return `select w.ask_id, w.session_id, w.id, w.type, w.created_at, w.by
+			from (
+				select ev.payload->>'id' as ask_id,
+					case when ev.type = 'ask.opened' then ev.payload->'author'->>'id' else ev.actor->>'id' end as session_id,
+					ev.id, ev.type, ev.created_at,
+					case when ev.type = 'ask.opened' then ev.payload->'author' else ev.actor end as by
+				from (` + askEvents(ids) + `) ev
+				where ev.created_at <= ` + cut + `
+					and (ev.type = 'ask.opened' and ev.payload->'author'->>'kind' = 'session'
+						or ev.type = 'ask.handed_back' and ev.actor->>'kind' = 'session')
+				union all
+				select c.ask_id::text, e.payload->'author'->>'id', e.id, 'comment.created', e.created_at, e.payload->'author'
+				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + ` offset 0) c
+				join (` + commentCreations(`array(select c.id::text from public.comments c where `+commentOfThem+`)`, cut) + `) e on e.payload->>'id' = c.id
+				where e.payload->'author'->>'kind' = 'session'
+				union all
+				select ev.payload->>'ask_id', ev.payload->>'session_id', ev.id, ev.type, ev.created_at, ev.actor
+				from (` + ownEvents("dispatch_ask_follower_event_keys", ids, askFollowerList) + `) ev
+				where ev.created_at <= ` + cut + `
+			) w
+			where coalesce(w.session_id, '') <> ''`
 }
 
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
-func commentCreatedEvent(comment, cut string) string {
+func commentCreations(ids, cut string) string {
 	bound := ""
 	if cut != "" {
 		bound = `
 					where ce.created_at <= ` + cut
 	}
-	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
-					order by ce.id limit 1`
+	return `select distinct on (ce.payload->>'id') ce.id, ce.created_at, ce.payload
+					from (` + ownEvents(commentStates.keys, ids, commentCreatedList) + `) ce` + bound + `
+					order by ce.payload->>'id', ce.id`
 }

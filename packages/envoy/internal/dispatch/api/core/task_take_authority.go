@@ -40,7 +40,7 @@ func TaskSourceScope(ctx context.Context, q store.Queryer, writer IssueWriter, i
 	var project string
 	var private bool
 	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) (err error) {
-		project, private, err = IssueProject(ctx, q, issue)
+		project, private, _, err = IssueProject(ctx, q, issue)
 		return err
 	}); err != nil {
 		return err

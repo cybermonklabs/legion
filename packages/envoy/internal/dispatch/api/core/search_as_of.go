@@ -101,7 +101,7 @@ func searchAsOfBoundedPosts(seen int) string {
          left join public.issues owned_issue on owned_issue.key = owned_post.issue_key
          left join public.artifacts owned_file on owned_file.id = ` + artifact + `
           where owned_post.id = ` + matched + `
-            and ` + searchOneProject.ofOwnedReadable("coalesce(owned_issue.project_key, owned_file.project_key)", "owned_file.session_id") + `
+            and ` + searchOneProject.ofOwnedReadable("coalesce(owned_issue.project_key, owned_file.project_key)", "owned_file.parties") + `
           offset 0) end)`
 	}
 	standing := func(kind, deleted string) string {
@@ -224,11 +224,11 @@ const (
 
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
-   where c.kind = 'comment' and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where c.kind = 'comment' and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.parties") +
 		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2) and ` +
-		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
+		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentParties) +
 		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt(askrows.Judged(askrows.ID, askrows.EditedAt), "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ` + searchOneProject.ofReadable("i.project_key") +
@@ -269,8 +269,8 @@ var searchAsOfAskDocumentProject = `(
            select p.key from artifacts a join projects p on p.key = a.project_key
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from ` + askrows.Judged(askrows.ID, askrows.BlockArtifactID) + ` b where b.id = k.id)))`
 
-var searchAsOfAskDocumentSession = `(
-           select a.session_id from artifacts a
+var searchAsOfAskDocumentParties = `(
+           select a.parties from artifacts a
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from ` + askrows.Judged(askrows.ID, askrows.BlockArtifactID) + ` b where b.id = k.id)))`
 
 func searchAsOfDocumentLegs(cut string) string {
@@ -398,13 +398,15 @@ func searchAsOfReadable(project string) string {
 	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
 
-func searchAsOfOwnedReadable(owned, project, session string) string {
+func searchAsOfOwnedReadable(owned, project, parties string) string {
 	return searchPlanNeutral(`(case when ` + owned + ` then ` + searchAsOfReadable(project) +
-		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
+		` else ` + access.OwnedRowClause("null::text", parties, searchViewer) + ` end)`)
 }
 
-const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
+func searchAsOfAskDocumentNow(column string) string {
+	return `(select owned_document.` + column + ` from public.artifacts owned_document
                    where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
+}
 
 const searchAsOfProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
 

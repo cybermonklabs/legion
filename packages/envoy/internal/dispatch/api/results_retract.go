@@ -242,10 +242,10 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q core.Queryer, calle
 	return nil
 }
 
-func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, path core.PathValues) (project string, private, found bool, err error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'

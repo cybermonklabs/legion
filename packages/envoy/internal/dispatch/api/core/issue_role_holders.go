@@ -19,6 +19,24 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
+// RoleHoldersChangedEvent is the type of the event of a change of who holds the roles of an issue.
+const RoleHoldersChangedEvent = "issue.role_holders_changed"
+
+// IssueRoleHolderRecord is the one session that an answer in the first form, and the event, give for a role.
+type IssueRoleHolderRecord struct {
+	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session    string    `json:"session"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// SeenRoleHolders are the holders whose session sees passes.
+func SeenRoleHolders(holders []IssueRoleHolderRecord, sees func(session string) bool) []IssueRoleHolderRecord {
+	if !slices.ContainsFunc(holders, func(holder IssueRoleHolderRecord) bool { return !sees(holder.Session) }) {
+		return holders
+	}
+	return slices.DeleteFunc(slices.Clone(holders), func(holder IssueRoleHolderRecord) bool { return !sees(holder.Session) })
+}
+
 type IssueRoleHolderSetEntry struct {
 	Role      string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session   string `json:"session" required:"true"`

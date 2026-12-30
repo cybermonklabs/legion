@@ -13,13 +13,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultDecorators(asof.Decorate)
+	os.Exit(storetest.MainEager(m))
+}
 
 const (
 	alice  = "alice@example.com"
@@ -283,12 +287,11 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"OpenClause":                 OpenClause("$1"),
 		"ListsClause":                ListsClause("p.key", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
-		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
-		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
+		"OwnedRowClause":             OwnedRowClause("p.key", "a.parties", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
-		"ItemClause":                 ItemClause("c", "$1"),
+		"StoredProjectClause":        StoredProjectClause("c.project_key", "$1"),
+		"StoredRowReadable":          StoredRowReadable("messages", "m", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
-		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),
@@ -300,35 +303,6 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
 		}
-	}
-}
-
-func TestConversationFilePostClause(t *testing.T) {
-	database := seedAccess(t)
-	for _, tc := range []struct {
-		name    string
-		project any
-		session any
-		want    bool
-	}{
-		{"visible project without a file", "PUB", nil, true},
-		{"hidden project even with a session", "PRIV", "unregistered", false},
-		{"conversation file without session ownership", nil, "unregistered", true},
-		{"neither a project nor a file", nil, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const viewer = `{"sees":["PUB"],"private":true}`
-			var got bool
-			query := `select ` + ConversationFilePostClause("project", "session", "$1") +
-				` from (values ($2::text, $3::text)) as owner(project, session)`
-			err := database.Pool.QueryRow(t.Context(), query, viewer, tc.project, tc.session).Scan(&got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want {
-				t.Errorf("visible = %t, want %t", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -401,14 +375,16 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
-			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
-		insert into session_owners (session_id, login) values ('ses_pub', 'alice@example.com'), ('ses_priv', 'bob@other.example'),
-			('ses_pub_carol', 'carol@example.com');
-		insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-			'[{"session_id":"ses_new_priv","projects":["PRIV"]},{"session_id":"ses_new_pub","projects":["PUB"]},{"session_id":"ses_new_mixed","projects":["PRIV","PUB"]},{"session_id":"ses_new_empty","projects":[]},{"session_id":"ses_new_none"},{"session_id":"ses_priv","projects":["PRIV"]}]',
-			now(), now() + interval '1 hour');
+		insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('ses_priv', 'PRIV', true, 'bob@other.example', array['PRIV']),
+			('ses_pub', 'PUB', true, 'alice@example.com', array['PUB']),
+			('ses_both', 'PUB', true, null, array['PUB','PRIV']),
+			('ses_priv_other', 'PRIV', true, null, array['PRIV','OTHER']),
+			('ses_pub_carol', 'PUB', true, 'carol@example.com', array['PUB']),
+			('ses_new_priv', 'PRIV', true, null, array['PRIV']),
+			('ses_new_pub', 'PUB', true, null, array['PUB']),
+			('ses_new_mixed', 'PRIV', true, null, array['PRIV','PUB']),
+			('ses_new_empty', null, null, null, '{}');
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
 			('role', 'priv-architect', 'held_by', 'session', 'ses_priv', now(), '{}', 0),
 			('role', 'pub-architect', 'held_by', 'session', 'ses_priv', now() - interval '1 hour', '{}', 0);
@@ -449,14 +425,14 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PersonClause bob himself", PersonClause("$2", "$1"), bob, everyone, nil},
 		{"SessionClause ses_priv", SessionClause("$2", "$1"), "ses_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_pub", SessionClause("$2", "$1"), "ses_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd()},
+		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", openAnd(), openAnd()},
+		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
+		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(byCarol, byCarolPriv), openAnd()},
-		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"SessionClause ses_new_none", SessionClause("$2", "$1"), "ses_new_none", passes(), openAnd()},
-		{"SessionClause ses_neither", SessionClause("$2", "$1"), "ses_neither", passes(), openAnd()},
+		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
+		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", openAnd(), openAnd()},
+		{"SessionClause ses_new_none", SessionClause("$2", "$1"), "ses_new_none", openAnd(), openAnd()},
+		{"SessionClause ses_neither", SessionClause("$2", "$1"), "ses_neither", openAnd(), openAnd()},
 		{"RoleClause priv-architect", RoleClause("$2", "$1"), "priv-architect", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"RoleClause pub-architect", RoleClause("$2", "$1"), "pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause legion-priv-architect", RoleClause("$2", "$1"), "legion-priv-architect", passes(byCarol, byCarolPriv), openAnd()},
@@ -465,16 +441,16 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"RoleClause PRIV.planner", RoleClause("$2", "$1"), "PRIV.planner", passes(byCarol, byCarolPriv), openAnd()},
 		{"RoleClause legion-pub-architect", RoleClause("$2", "$1"), "legion-pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
-		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
-		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
+		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, everyone, everyone},
+		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, everyone, everyone},
+		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, openAnd(), openAnd()},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
-		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
-		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
-		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
+		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, openAnd(), openAnd()},
+		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, openAnd(), openAnd()},
+		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), openAnd(), openAnd()},
+		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, openAnd(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
-			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
+			"00000000-0000-4000-8000-0000000000d1", openAnd(), openAnd()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

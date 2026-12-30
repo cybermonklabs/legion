@@ -129,7 +129,7 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
+	project, _, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
 	if err == nil && project == "" {
 		return true
 	}

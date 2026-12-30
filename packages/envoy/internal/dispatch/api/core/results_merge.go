@@ -203,7 +203,7 @@ func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 }
 
 func childContainingMerges(ctx context.Context, q Queryer, issue, repository string) ([]workflowstore.ContainingMerge, error) {
-	project, _, err := IssueProject(ctx, q, issue)
+	project, _, _, err := IssueProject(ctx, q, issue)
 	if err != nil || project == "" {
 		return nil, err
 	}

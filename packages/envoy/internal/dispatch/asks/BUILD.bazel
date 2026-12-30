@@ -11,6 +11,7 @@ go_library(
         "endings.go",
         "event.go",
         "facts.go",
+        "follow_entries.go",
         "followers.go",
         "handto.go",
         "hang.go",

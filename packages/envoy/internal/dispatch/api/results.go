@@ -349,7 +349,7 @@ func refuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkI
 	var private bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		var err error
-		project, private, err = core.IssueProject(ctx, q, checkIssue)
+		project, private, _, err = core.IssueProject(ctx, q, checkIssue)
 		return err
 	})
 	if err != nil {
