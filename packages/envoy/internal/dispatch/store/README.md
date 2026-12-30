@@ -102,7 +102,8 @@ Its dial for that cancel has no bound of its own, so that a machine that connect
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
-A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
+A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's inferred SHARE UPDATE EXCLUSIVE lock covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
+If the first statement is `LOCK TABLE … IN ACCESS SHARE MODE NOWAIT`, the runner executes it before taking the inferred locks and infers those locks from the remaining statements.
 The first lock does not cover a table that only dynamic SQL names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 A routine autovacuum skips a table on which the first lock is held, and an `ANALYZE` waits for that lock.
 A stronger lock that the migration then takes goes ahead of a request that its first lock holds up.

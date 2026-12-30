@@ -1486,7 +1486,8 @@ func TestALeadingAccessShareNowaitFencesBeforeFirstLocks(t *testing.T) {
 	}
 	defer holder.Rollback(ctx)
 	if _, err := holder.Exec(ctx, `set local lock_timeout = '500ms';
-		lock table source_tuples in access exclusive mode`); err != nil {
+		lock table source_tuples in access exclusive mode;
+		lock table projection in share update exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 

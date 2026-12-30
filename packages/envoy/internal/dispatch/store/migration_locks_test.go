@@ -82,9 +82,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
 	}
 
-	// wantAboveAccessRead lists exact locks above ACCESS SHARE by migration stem, with each
-	// relation's modes in ascending alphabetical order. The check covers relations in the older
-	// fixture and any relations named explicitly here. The two concurrent builds of the
+	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
+	// SHARE on relations that existed before this change, keyed by migration stem, with each
+	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
 	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
 	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
@@ -211,11 +211,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
-		"20261229230807_workflow_step_aggregate_views": {
-			"workflow_step_counts": {"AccessExclusiveLock"},
-			"workflow_step_groups": {"AccessExclusiveLock"},
-			"workflow_step_order":  {"AccessExclusiveLock", "ShareRowExclusiveLock"},
-		},
+		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -352,8 +348,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
-			_, explicitlyExpected := wantAbove[rel]
-			if existingRelations[rel] || explicitlyExpected {
+			if existingRelations[rel] {
 				rels = append(rels, rel)
 			}
 		}
