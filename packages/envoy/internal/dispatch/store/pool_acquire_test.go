@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,13 +83,20 @@ func namesOfOpenedPools() []string {
 // in a failed acquire is observed too, and so is the wait behind a held connection. A pool another
 // package opens from Pool.Config (the server process registry's) observes nothing. The list of
 // pools is poolTable's, which must hold each pool's field of Pool, so a pool added there without a
-// row here fails by name. The store is a database of its own opened through Open, which storetest.Open's
-// clone is opened through too: storetest imports this package, so its tests cannot use it.
+// row here fails by name. The store is a database of its own opened through Open, as the server's is.
+// openEmptyTestStore puts a pool opened from Pool.Config in the shared pool's place, which observes nothing.
 //
 //nolint:paralleltest // the acquire that waits behind its 200 ms hold of the health pool's connection must begin in the hold's first 100 ms, time the load of tests running beside it could use up.
 func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 	ctx := context.Background()
-	database := openEmptyTestStore(t)
+	adminURL := adminDatabaseURL(t)
+	database, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	if err != nil {
+		t.Fatalf("open a database of the test's own: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the test's pools to come back, so the pools close", database.Pool.Close)
+	})
 	registry := metrics.New()
 	database.Pool.ObserveAcquires(registry)
 	held := func(t *testing.T, pool *pgxpool.Pool, err error) func() {
@@ -223,6 +231,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hold the health pool's one connection: %v", err)
 		}
+		defer holder.Release()
 		before := poolSeriesOf(t, registry)[poolTable[healthPool].Name]
 		bounded, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		_, err = health.Acquire(bounded)
