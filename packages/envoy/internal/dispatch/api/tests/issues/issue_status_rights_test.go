@@ -27,11 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func setChildStatusAsPerson(t *testing.T, rig *testserver.LegionStatusRig, key, status string) {
-	t.Helper()
-	apitest.RequireTaken(t, "person sets status to "+status, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
-}
-
 type childStatusRoute struct {
 	name, method, version, suffix string
 	cascade, marked               bool
@@ -274,7 +269,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	} {
 		t.Run(row.prior+" to "+row.current, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, row.prior)
-			setChildStatusAsPerson(t, rig, child, row.current)
+			testserver.SetChildStatusAsPerson(t, rig, child, row.current)
 			before := childStatusSnapshotOf(t, rig, root, child)
 			requireChildStatusRefusal(t, patch.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", row.reason)
 			requireChildStatusUnchanged(t, rig, before, root, child)
@@ -290,7 +285,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)
 		}
 		child := rig.Issue(t, nil, root, "backlog")
-		setChildStatusAsPerson(t, rig, child, "triage")
+		testserver.SetChildStatusAsPerson(t, rig, child, "triage")
 		apitest.RequireTaken(t, "the managing architect sets a never-run child a person moved back to triage to todo",
 			patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 		(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)

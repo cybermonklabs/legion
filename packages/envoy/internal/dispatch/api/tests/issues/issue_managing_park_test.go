@@ -15,9 +15,9 @@ import (
 
 func TestManagingParentParkAndResume(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -59,9 +59,9 @@ func requireManagingParkHistory(t *testing.T, rig *testserver.LegionStatusRig, p
 
 func TestManagingParentResumeRefusals(t *testing.T) {
 	t.Parallel()
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			controller := rig.ProvenSession(t, apitest.ChildStatusController)
 			const successor = "ses-r35-successor"
@@ -87,7 +87,7 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 							caller := architect
 							switch scenario.name {
 							case "person stop":
-								setChildStatusAsPerson(t, rig, child, "backlog")
+								testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 							case "controller stop":
 								apitest.RequireTaken(t, "the controller stops the child", patch.Write(t, rig, controller, child, "backlog", false), http.StatusOK)
 							case "unknown prior actor":
@@ -115,12 +115,12 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 									rig.PublishRoles(t, parent, testserver.ArchitectOf(successor))
 									caller = rig.ProvenSession(t, successor)
 								case "later person stop while parked":
-									setChildStatusAsPerson(t, rig, child, "backlog")
+									testserver.SetChildStatusAsPerson(t, rig, child, "backlog")
 								case "later controller stop while parked":
 									apitest.RequireTaken(t, "the controller stops the parked child while editing its title", controller.Send(t, http.MethodPatch,
 										"/api/"+version+"/issues/"+child, map[string]any{"status": "backlog", "title": "Stopped by the controller"}), http.StatusOK)
 								case "later move to icebox while parked":
-									setChildStatusAsPerson(t, rig, child, "icebox")
+									testserver.SetChildStatusAsPerson(t, rig, child, "icebox")
 								}
 							}
 							before := childStatusSnapshotOf(t, rig, child)
@@ -137,9 +137,9 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
 	t.Parallel()
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -173,7 +173,7 @@ func TestR35PersonOrControllerStopFencesAnIntermediateStatus(t *testing.T) {
 
 func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
 	t.Parallel()
-	rig := testserver.ProvenSessionsRigOn(t, unlistedProject.serving)
+	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
 	stored := testserver.RuleRig{Database: rig.Database}
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
 	const childArchitect = "ses-architect-of-the-parked-child"
@@ -215,13 +215,13 @@ func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
 	t.Parallel()
 	for _, project := range []struct {
 		name    string
-		project managementProject
+		project testserver.ManagementProject
 	}{
-		{name: "listed", project: listedProject},
-		{name: "unlisted", project: unlistedProject},
+		{name: "listed", project: testserver.ListedProject},
+		{name: "unlisted", project: testserver.UnlistedProject},
 	} {
 		t.Run(project.name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.project.serving)
+			rig := testserver.ProvenSessionsRigOn(t, project.project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			controller := rig.ProvenSession(t, apitest.ChildStatusController)
@@ -272,9 +272,9 @@ func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
 func TestManagingParentCannotUndoARepeatStopBeforeFirstAdmission(t *testing.T) {
 	t.Parallel()
 	patch := childStatusRoute{method: http.MethodPatch, version: "v2"}
-	for _, project := range managementProjects {
-		t.Run(project.name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.serving)
+	for _, project := range testserver.ManagementProjects {
+		t.Run(project.Name, func(t *testing.T) {
+			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))

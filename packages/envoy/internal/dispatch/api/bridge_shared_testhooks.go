@@ -47,6 +47,8 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
+var AllowedStepForTest = allowedStep
+
 var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
@@ -85,6 +87,8 @@ type AttemptClaimFieldsForTest struct {
 }
 
 type BlockSchemaReadForTest = blockSchemaRead
+
+const BodyNoneForTest = bodyNone
 
 type BroadcastReadForTest = broadcastRead
 
@@ -171,6 +175,8 @@ const CodeStateNotPermittedForTest = codeStateNotPermitted
 
 const CodeVisibilityWiderThanParentForTest = codeVisibilityWiderThanParent
 
+func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
+
 var CommentBodyV2EtagForTest = commentBodyV2.etag
 
 type CommentBodyV2ForTest = commentBodyV2
@@ -191,8 +197,6 @@ type CommentThreadFollowerForTest = commentThreadFollower
 type CommentThreadFollowersForTest = commentThreadFollowers
 
 const CommentThreadRepliesQueryForTest = commentThreadRepliesQuery
-
-var CompressAnswersForTest = compressAnswers
 
 type ConstraintReadForTest = constraintRead
 
@@ -249,6 +253,8 @@ var FirstTermForTest = firstTerm
 
 var FixedRelatedViewerForTest = fixedRelatedViewer
 
+const GapInputNotDeclaredForTest = gapInputNotDeclared
+
 type GateReaderFieldsForTest struct {
 	S *server
 }
@@ -274,6 +280,20 @@ func GoingRunGoneRemovedForTest(v *goingRunGone) bool { return v.removed }
 func GoingRunGoneStatedForTest(v *goingRunGone) bool { return v.stated }
 
 type GoingRunInputForTest = goingRunInput
+
+var GoingStepsForTest = goingSteps
+
+func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
+
+type HandlerRefusalFieldsForTest struct {
+	Code    string
+	Message string
+	Status  int
+}
+
+type HandlerRefusalForTest = handlerRefusal
+
+func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
 
 const HandoffRequestLimitForTest = handoffRequestLimit
 
@@ -354,6 +374,12 @@ var ItemBlockRowsQueriesForTest = itemBlockRowsQueries
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type KnownSessionsForTest = knownSessions
+
+type LayerJudgementForTest = layerJudgement
+
+func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.inputRefusal }
+
+func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
 var LegionRoleTokenOfForTest = legionRoleTokenOf
 
@@ -466,6 +492,10 @@ func NewGateReaderForTest(f GateReaderFieldsForTest) *GateReader {
 	return &GateReader{s: f.S}
 }
 
+func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *handlerRefusal {
+	return &handlerRefusal{code: f.Code, message: f.Message, status: f.Status}
+}
+
 func NewHeadStatesForTest(f HeadStatesFieldsForTest) *headStates {
 	return &headStates{checks: f.Checks, head: f.Head, pullChecks: f.PullChecks, pullRequests: f.PullRequests, repo: f.Repo, states: f.States, verificationVersion: f.VerificationVersion}
 }
@@ -482,6 +512,10 @@ func NewMessageRelayForTest(f MessageRelayFieldsForTest) *messageRelay {
 
 func NewNodeStateWriteForTest(f NodeStateWriteFieldsForTest) *nodeStateWrite {
 	return &nodeStateWrite{allowed: f.Allowed, at: f.At, issue: f.Issue, state: f.State, target: f.Target, who: f.Who}
+}
+
+func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
+	return &plannedStep{body: f.Body, path: f.Path, route: f.Route, values: f.Values}
 }
 
 func NewRelaySettleForTest(f RelaySettleFieldsForTest) *relaySettle {
@@ -542,6 +576,23 @@ var OpenAsksStatementForTest = openAsksStatement
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
+
+func PlannedStepBodyForTest(v *plannedStep) *[]byte { return &v.body }
+
+func PlannedStepCallForTest(v *plannedStep) *commandCall { return &v.call }
+
+type PlannedStepFieldsForTest struct {
+	Body   []byte
+	Path   string
+	Route  *core.ApiRoute
+	Values core.StepPath
+}
+
+type PlannedStepForTest = plannedStep
+
+func PlannedStepPathForTest(v *plannedStep) *string { return &v.path }
+
+func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
 
 type PointerWrittenForTest = pointerWritten
 
@@ -618,6 +669,12 @@ const RoomReadIntervalForTest = roomReadInterval
 
 var RouteContextForTest = routeContext
 
+func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
+
+var RouteLayerTableForTest = routeLayerTable
+
+var RouteMountedAtForTest = routeMountedAt
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 type RunReportReturnInputForTest = runReportReturnInput
@@ -682,7 +739,11 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 	return v.brokerTokenStillLive
 }
 
+var ServerCallerOfForTest = (*server).callerOf
+
 var ServerCallerStillResolvesForTest = (*server).callerStillResolves
+
+func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -748,9 +809,15 @@ var ServerGateCallerScopesForTest = (*server).gateCallerScopes
 
 var ServerGoingBodiesForTest = (*server).goingBodies
 
+func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
+
 var ServerGoingSearchForTest = (*server).goingSearch
 
+func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
+
 func ServerGraphExcerptLogsForTest(v *server) **slog.Logger { return &v.GraphExcerptLogs }
+
+var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
 
 func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
 
@@ -763,6 +830,10 @@ func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
 func ServerInboxStatementBoundForTest(v *server) *time.Duration { return &v.InboxStatementBound }
 
 func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimit }
+
+var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
+
+var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = (*server).keepGoingReview
 
@@ -806,6 +877,8 @@ func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Priorit
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
+func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }
+
 func ServerQuestionBlocksCacheForTest(v *server) **refs.QuestionBlocksCache {
 	return &v.QuestionBlocksCache
 }
@@ -837,6 +910,8 @@ func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receivi
 var ServerRecordGoingRequestForTest = (*server).recordGoingRequest
 
 func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.ReferencesBound }
+
+var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
 var ServerRelatedCheckForTest = (*server).RelatedCheck
 
@@ -938,6 +1013,8 @@ type StateTargetForTest = stateTarget
 
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
+var StepAnswerOfForTest = stepAnswerOf
+
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
 var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
@@ -1001,6 +1078,8 @@ var WithAPIVersionForTest = withAPIVersion
 var WithDecodedV2ForTest = withDecodedV2
 
 var WithMountedRouteForTest = withMountedRoute
+
+var WithStepActorForTest = withStepActor
 
 type WriteAttemptsAnswerForTest = writeAttemptsAnswer
 

@@ -80,7 +80,7 @@ func TestManagingParentResumeRequiresTheChildsDependenciesToBeDone(t *testing.T)
 	before := childStatusSnapshotOf(t, rig, child)
 	requireChildStatusRefusal(t, patch.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "open dependency")
 	requireChildStatusUnchanged(t, rig, before, child)
-	setChildStatusAsPerson(t, rig, blocker, "done")
+	testserver.SetChildStatusAsPerson(t, rig, blocker, "done")
 	apitest.RequireTaken(t, "the parent resumes the eligible child", patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 }
 

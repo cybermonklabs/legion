@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -139,7 +138,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
+	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
 type issueListV2Query struct {
@@ -881,6 +880,8 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
 }
 
+const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`
+
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.RequireResultV2(w, r, id) {
@@ -891,18 +892,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
-	if body.Reason == "" {
-		core.WriteError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	body.Reason = retractionReason(body.Reason)
+	if err := retractionReasonRefusal(body.Reason); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	unchanged := func(standing model.CheckResultRetracted) bool {
-		present := body
-		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return core.PutChangesNothing(body, present, core.SetBy(core.ActorIdentity(standing.Actor)), core.ActorIdentity(actor))
-	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, retractionUnchangedBy(body, actor)); !ok {
 		return
 	}
 	result, err := core.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), core.CheckResultSelect+` where id = $1`, id))

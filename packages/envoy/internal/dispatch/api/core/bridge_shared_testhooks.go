@@ -29,11 +29,15 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AdmitCallerForTest = AdmitCaller
+
 type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
 
 type AdviceDeclinedAskForTest = adviceDeclinedAsk
+
+const AgentTokenUseForTest = agentTokenUse
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -144,6 +148,8 @@ const BodyKindUnionForTest = BodyKindUnionForAPI
 
 const BodyStateUnionForTest = BodyStateUnionForAPI
 
+const BodyUploadForTest = BodyUploadForAPI
+
 type BroadcastExclusionForTest = BroadcastExclusion
 
 type BroadcastRecoveryForTest = BroadcastRecovery
@@ -172,9 +178,9 @@ const CallerIssuePlanForTest = CallerIssuePlanForAPI
 
 var CallerKindFactsOfForTest = CallerKindFactsOf
 
-func CallerKindFactsRefusesForTest(v *callerKindFacts) CallerRefusal { return v.Refuses }
+func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.Refuses }
 
-func CallerKindFactsRefusesUnlistedForTest(v *callerKindFacts) bool { return v.RefusesUnlisted }
+func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
 type CallerKindForTest = callerKind
 
@@ -228,6 +234,8 @@ const CallerUnscopedForTest = CallerUnscopedForAPI
 
 const CallerWorkflowWaitSessionForTest = CallerWorkflowWaitSessionForAPI
 
+type CapabilityStepAnswerForTest = CapabilityStepAnswer
+
 type CheckStatePullRequestFieldsForTest struct {
 	IsFormer  bool
 	Number    int
@@ -274,6 +282,8 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
 var CodePairForTest = CodePair
 
+var CollectDeclaredMembersForTest = collectDeclaredMembers
+
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -293,6 +303,8 @@ const CompressibleMinimumForTest = CompressibleMinimum
 const ControllerRuleForTest = ControllerRuleForAPI
 
 var CountBM25ForTest = countBM25
+
+var CurrentSessionMoveForTest = CurrentSessionMove
 
 var CutTextForTest = CutText
 
@@ -487,6 +499,8 @@ func EventStreamRelayWaitFuncForTest(v *EventStreamRelay) func() { return v.Wait
 
 var EveryReaderForTest = EveryReader
 
+var ExternalURLForTest = externalURL
+
 var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
 var FootnoteParseOfForTest = footnoteParseOf
@@ -507,6 +521,8 @@ type GoingGrantFieldsForTest struct {
 }
 
 const GoingGrantSignInForTest = GoingGrantSignIn
+
+func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
 
 type GraphExcerptReadForTest = GraphExcerptRead
 
@@ -579,6 +595,10 @@ type JsonArtifactUploadForTest = JsonArtifactUpload
 
 var JsonBodyLimitForTest = jsonBodyLimit
 
+func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
+
+var JudgedRoutesForTest = JudgedRoutes
+
 var KeyedBodyCloseForTest = (*KeyedBody).Close
 
 var KeyedMethodForTest = KeyedMethod
@@ -586,8 +606,6 @@ var KeyedMethodForTest = KeyedMethod
 type KeyedRouteForTest = KeyedRoute
 
 const KindCollectionForTest = KindCollectionForAPI
-
-const KindComputationForTest = KindComputationForAPI
 
 const KindItemForTest = KindItemForAPI
 
@@ -660,6 +678,8 @@ type LiveSubscriptionStreamFieldsForTest struct {
 
 var LoadArtifactRowByIDForTest = LoadArtifactRowByID
 
+var LoadCheckResultsForTest = LoadCheckResults
+
 const LocalSettingSQLForTest = localSettingSQL
 
 var LockAgentArtifactsForTest = lockAgentArtifacts
@@ -714,6 +734,8 @@ type MovedApprovalRequestForTest = movedApprovalRequest
 
 type MyReviewsReadForTest = MyReviewsRead
 
+func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
+
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
@@ -748,6 +770,8 @@ func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 	return &HeldRequestKey{Kept: f.Kept, Recovery: f.Recovery, Response: f.Response, Status: f.Status}
 }
 
+var NewLensForTest = NewLens
+
 func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
 	return &LiveKind{Resumes: f.Resumes, Start: f.Start}
 }
@@ -780,6 +804,10 @@ func NewReasoningWriteForTest(f ReasoningWriteFieldsForTest) *ReasoningWrite {
 	return &ReasoningWrite{At: f.At, Issue: f.Issue, Nodes: f.Nodes, ReasoningCaller: f.ReasoningCaller}
 }
 
+func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
+	return &RefusedRow{Err: f.Err}
+}
+
 func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
 	return &RelatedInput{ExcludeIssues: f.ExcludeIssues, KeywordsOnly: f.KeywordsOnly, Project: f.Project, Question: f.Question, record: f.Record, source: f.Source, Text: f.Text, Title: f.Title, Viewer: f.Viewer}
 }
@@ -798,6 +826,14 @@ func NewRouteRegistriesForTest(f RouteRegistriesFieldsForTest) *RouteRegistries 
 
 func NewRouteRegistryForTest(f RouteRegistryFieldsForTest) *routeRegistry {
 	return &routeRegistry{Defaults: f.Defaults, Module: f.Module, rows: f.Rows}
+}
+
+func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
+	return &RuleCaller{Actor: f.Actor, Broker: f.Broker, Credential: f.Credential, Human: f.Human, Viewer: f.Viewer}
+}
+
+func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
+	return &RuleStep{Body: f.Body, Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
@@ -829,7 +865,7 @@ func NewV2IssueListTextKeyForTest(f V2IssueListTextKeyFieldsForTest) *v2IssueLis
 }
 
 func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
-	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members}
+	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members, Raw: f.Raw}
 }
 
 func NewWriteConflictCaseForTest(f WriteConflictCaseFieldsForTest) *WriteConflictCase {
@@ -957,6 +993,8 @@ const ProjectPathProjectForTest = ProjectPathProjectForAPI
 
 const ProjectPathResultForTest = ProjectPathResultForAPI
 
+const ProjectPathSessionForTest = ProjectPathSessionForAPI
+
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
@@ -976,6 +1014,8 @@ type ReadEntryForTest = ReadEntry
 var ReadIssueActorRoleForTest = ReadIssueActorRole
 
 var ReadSearchEngineForTest = ReadSearchEngine
+
+var ReadSightRowForTest = ReadSightRow
 
 var ReadVerificationApprovalForTest = ReadVerificationApproval
 
@@ -1020,6 +1060,10 @@ type ReferenceQuestionsForTest = ReferenceQuestions
 const ReferenceTargetsMaxForTest = ReferenceTargetsMax
 
 var RefreshSearchTermStatsForTest = RefreshSearchTermStats
+
+type RefusedRowFieldsForTest struct {
+	Err error
+}
 
 const RelatedCheckAllowanceForTest = relatedCheckAllowance
 
@@ -1071,7 +1115,7 @@ func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
 
 type RelayedEventForTest = RelayedEvent
 
-var RenderCodeForTest = renderCode
+var RenderCodeForTest = RenderCode
 
 var ReplayKeptMembersForTest = replayKeptMembers
 
@@ -1160,6 +1204,32 @@ type RouteRowForTest = RouteRow
 type RouteScopeSetForTest = RouteScopeSet
 
 type RouteShapeForTest = RouteShape
+
+type RuleAtCallForTest = RuleAtCall
+
+func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
+
+type RuleCallerFieldsForTest struct {
+	Actor      model.Actor
+	Broker     bool
+	Credential *model.Credential
+	Human      bool
+	Viewer     model.Viewer
+}
+
+type RuleCallerForTest = RuleCaller
+
+var RuleCallerWithViewerForTest = RuleCaller.WithViewer
+
+type RuleStepFieldsForTest struct {
+	Body     []byte
+	Decoded  *V2Request
+	Path     PathValues
+	Route    *ApiRoute
+	SentPath string
+}
+
+type RuleStepForTest = RuleStep
 
 const RunHeartbeatLapseForTest = RunHeartbeatLapse
 
@@ -1358,7 +1428,7 @@ func SightRowKindForTest(v *sightRow) string { return v.kind }
 
 func SightRowValueOfForTest(v sightRow) string { return v.value }
 
-var SightStatementsForTest = SightStatements
+var SightRowsForTest = SightRows
 
 var SignalForTest = Signal
 
@@ -1402,6 +1472,10 @@ type SpecScopeFieldsForTest struct {
 	Scope string
 }
 
+func StandInIdForTest(v *StandIn) string { return v.Id }
+
+func StandInNamesForTest(v *StandIn) *NamedTarget { return v.Names }
+
 type StateTargetFieldsForTest struct {
 	Address string
 	End     StoredEnd
@@ -1413,6 +1487,8 @@ type StatusChangeAnswerForTest = StatusChangeAnswer
 type StatusChangeEntryForTest = StatusChangeEntry
 
 type StatusChangeRecoveryForTest = StatusChangeRecovery
+
+type StepPathForTest = StepPath
 
 type StoredEndFieldsForTest struct {
 	Id   string
@@ -1477,6 +1553,7 @@ type V2RequestFieldsForTest struct {
 	Body     any
 	BodyRead bool
 	Members  map[string]json.RawMessage
+	Raw      []byte
 }
 
 type V2RequestForTest = V2Request
@@ -1513,6 +1590,8 @@ func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { 
 func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
 
 func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
+
+var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteReasoningNodesForTest = WriteReasoningNodes
 
