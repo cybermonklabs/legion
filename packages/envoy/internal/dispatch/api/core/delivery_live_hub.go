@@ -298,7 +298,7 @@ func (h *DeliveryHub) legionViewers(g *hubGeneration, views ...*deliveryView) (m
 	for try := 1; ; try++ {
 		epoch := h.Server.SocketAccess.Epoch()
 		viewers, err := h.readLegionViewers(g, views...)
-		if err != nil || try == legionViewerReads || epoch == h.Server.SocketAccess.Epoch() {
+		if err != nil || try < 0 || epoch == h.Server.SocketAccess.Epoch() {
 			return viewers, err
 		}
 	}
