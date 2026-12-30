@@ -13,6 +13,13 @@ func Config(kubeconfig string) (*rest.Config, error) {
 	if err != nil {
 		return nil, errors.New("kubeconfig must contain a usable explicit Kubernetes configuration")
 	}
+	server, _, err := rest.DefaultServerUrlFor(config)
+	if err != nil {
+		return nil, errors.New("the kubeconfig's server is no usable address")
+	}
+	if server.User != nil {
+		return nil, errors.New("the kubeconfig's server address carries user information: give the user's credentials in its users entry")
+	}
 	return config, nil
 }
 

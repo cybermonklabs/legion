@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -415,12 +416,12 @@ type speculation struct {
 	structs    int
 }
 
-func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change func(*crdt.Transaction) error) ([]byte, speculation, error) {
+func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change func(*crdt.Transaction) error, staged ...[]byte) ([]byte, speculation, error) {
 	room, moved := s.readPointRoom(write, doc)
 	if moved {
 		return nil, speculation{}, errMovedPastReadPoint
 	}
-	priors := write.priors()
+	priors := slices.Concat(write.priors(), staged)
 	unread := len(priors) == 0 && !write.pointInside
 	first := unread && write.opened
 	forkReadSeam := first && write.forkReadInSpeculation() && s.afterForkRead != nil
@@ -485,15 +486,15 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 	}
 }
 
-func (s *Service) speculateWrite(ctx context.Context, write *liveWrite, doc *crdt.Doc, change func(*crdt.Transaction) error) (*crdt.Doc, []byte, speculation, error) {
-	update, read, err := s.speculateOperation(write, doc, change)
+func (s *Service) speculateWrite(ctx context.Context, write *liveWrite, doc *crdt.Doc, change func(*crdt.Transaction) error, staged ...[]byte) (*crdt.Doc, []byte, speculation, error) {
+	update, read, err := s.speculateOperation(write, doc, change, staged...)
 	if !errors.Is(err, errMovedPastReadPoint) {
 		return doc, update, read, err
 	}
 	if doc, err = s.operationDocument(ctx, write); err != nil {
 		return nil, nil, speculation{}, err
 	}
-	update, read, err = s.speculateOperation(write, doc, change)
+	update, read, err = s.speculateOperation(write, doc, change, staged...)
 	return doc, update, read, err
 }
 

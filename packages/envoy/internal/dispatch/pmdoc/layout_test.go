@@ -965,6 +965,29 @@ func carryCensusSize(census *[]blockCarryUnit) int {
 	return size
 }
 
+func carryRecordSize(record *carryRecord) int {
+	if record == nil || record == &carryEmptyRecord {
+		return 0
+	}
+	size := int(unsafe.Sizeof(*record)) + len(record.typ) + len(record.checkbox) + len(record.definition) + len(record.children)*int(unsafe.Sizeof(record))
+	for _, attrs := range record.attrs {
+		size += len(attrs)
+	}
+	if record.codeColons != nil {
+		size += int(unsafe.Sizeof(*record.codeColons))
+	}
+	for _, leaf := range record.leaves {
+		size += int(unsafe.Sizeof(leaf)) + len(leaf.head.line) + len(leaf.head.footnote)
+		for _, held := range leaf.writings {
+			size += len(held.text) + len(held.escapes)*int(unsafe.Sizeof(carryEscape{}))
+		}
+	}
+	for _, child := range record.children {
+		size += carryRecordSize(child)
+	}
+	return size
+}
+
 func carryUnitSize(unit *carryUnit) int {
 	size := int(unsafe.Sizeof(*unit)) + len(unit.nodes)*int(unsafe.Sizeof(carryNode{})) + len(unit.flip)*int(unsafe.Sizeof(uint32(0)))
 	labels := func(held []string) int {

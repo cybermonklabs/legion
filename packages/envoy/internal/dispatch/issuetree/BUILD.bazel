@@ -2,9 +2,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
 
+_CONVERSATION_SCALE = [
+    "TestConversationReadsAnIssueOf5000PersonPostsInTime",
+    "TestConversationReadsAnIssueOfAgentThreadsInTime",
+]
+
 go_library(
     name = "issuetree",
     srcs = [
+        "conversation.go",
         "encode.go",
         "page.go",
         "plan.go",
@@ -13,7 +19,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -31,6 +39,7 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_test.go",
         "encode_test.go",
         "fixtures_test.go",
         "page_prepare_test.go",
@@ -40,7 +49,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_FIXTURE_BOUNDS),
+        anchored(_FIXTURE_BOUNDS + _CONVERSATION_SCALE),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -85,4 +94,18 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_scale_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
 )

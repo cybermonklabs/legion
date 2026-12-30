@@ -53,7 +53,7 @@ func TestCompleteReadSurfacesShareOneSchemaRetryBudget(t *testing.T) {
 	for _, row := range []struct {
 		name, path, match, tree string
 	}{
-		{"single ask", "/api/v1/asks/" + ask.ID, "\n\t\twhere a.id = $1\n\t", "ask.question_tree"},
+		{"single ask", "/api/v1/asks/" + ask.ID, "\n\t\tfrom ask_followers f\n", "ask.question_tree"},
 		{"single v2 ask", "/api/v2/asks/" + ask.ID + "?include=thread", "order by a.id", "question_tree"},
 		{"v2 ask list", "/api/v2/asks?project=SRFACE&include=thread", "select statement_timestamp()", "items.0.question_tree"},
 		{"comment thread", "/api/v1/comments/" + comment.ID, "from comments where id = $1", "comment.body_tree"},

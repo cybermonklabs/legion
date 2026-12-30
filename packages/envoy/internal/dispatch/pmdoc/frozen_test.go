@@ -409,7 +409,7 @@ func TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16(t *testing.T) {
 			if len(matches) < 2 {
 				continue
 			}
-			value := finder.text.value
+			value := finder.text.flattened().value
 			want := make([]Candidate, 0, len(matches))
 			for _, match := range matches {
 				want = append(want, Candidate{
