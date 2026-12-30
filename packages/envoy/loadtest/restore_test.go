@@ -500,8 +500,9 @@ func writeDumpOfAPolicy(t *testing.T, admin *pgx.Conn, server url.URL) string {
 // second database of that server, where the roles stand. pg_dump writes the role's name into the
 // policy with --no-owner and --no-privileges too. Each time the policy names dispatch_app, the role
 // can neither log in nor pass row security, and the restoring login can take it and inherits
-// nothing from it. Roles belong to a server, so each case has a server of its own, and no other
-// test sees them.
+// nothing from it. A login that may create no role is refused before the restore writes anything,
+// so the same database takes the next restore. Roles belong to a server, so each case has a server
+// of its own, and no other test sees them.
 func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -550,14 +551,19 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 			}
 			defer func() { _ = admin.Close(context.WithoutCancel(ctx)) }()
 			file := writeDumpOfAPolicy(t, admin, *server)
-			if _, err := admin.Exec(ctx, `create role restorer login createdb createrole`); err != nil {
-				t.Fatal(err)
+			for _, statement := range []string{`create role restorer login`, `create database first owner restorer`, `create database second owner restorer`} {
+				if _, err := admin.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
 			}
 			server.User = url.User("restorer")
+			if err := form.restore(t, file, testdb.DatabaseURL(*server, "first")); err == nil || !strings.Contains(err.Error(), "make the roles that the dump's policies name") {
+				t.Errorf("the restore of a login that may create no role answers %v, want the refusal to name the policies' roles", err)
+			}
+			if _, err := admin.Exec(ctx, `alter role restorer createrole`); err != nil {
+				t.Fatal(err)
+			}
 			for _, database := range []string{"first", "second"} {
-				if _, err := admin.Exec(ctx, `create database `+database+` owner restorer`); err != nil {
-					t.Fatal(err)
-				}
 				target := testdb.DatabaseURL(*server, database)
 				if err := form.restore(t, file, target); err != nil {
 					t.Fatalf("the %s restore into the server: %v", database, err)
