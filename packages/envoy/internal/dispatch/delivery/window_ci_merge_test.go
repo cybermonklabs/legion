@@ -287,7 +287,7 @@ func TestAWindowSettlementThatBecomesEligibleWaitsForItsLegacyRead(t *testing.T)
 				heldDurable: heldDurable{tuning: tuningFor(t)}}
 			msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
 				Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, in.tuning.headWriteMaxDeliveries)}
-			if end := in.windowNotRecorded(ctx, msg, err); end != deliverHandBack {
+			if end := in.windowNotRecorded(msg, err); end != deliverHandBack {
 				t.Fatalf("the newly eligible settlement ended with %v, want hand-back", end)
 			}
 			if recorded, err := effectClaimed(ctx, pool, effectMergeWindow); err != nil || recorded {
@@ -382,21 +382,13 @@ func (p *transactionProbe) Head(ctx context.Context, owner, repo, number, sha st
 
 func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
 	tuning := tuningFor(t)
-	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuning}}
+	in := &Intake{heldDurable: heldDurable{tuning: tuning}}
 	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
 		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
 	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread)
-	if end := in.windowNotRecorded(withDeliveryID(ctx, "delivery-moved"), msg, moved); end != deliverHandBack {
+	if end := in.windowNotRecorded(msg, moved); end != deliverHandBack {
 		t.Errorf("the serving-mode move ended its last delivery with %v, want it handed back (%v)", end, deliverHandBack)
-	}
-	var owed int
-	if err := pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
-		t.Fatal(err)
-	}
-	if owed != 0 {
-		t.Errorf("repairs owed after the hand-back = %d, want none", owed)
 	}
 }
 
