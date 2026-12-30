@@ -263,7 +263,6 @@
 ["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300
 ["TestTheLiveSocketRefusesACutTokenNamingTheCut"]	300
 ["TestTheLiveSocketRefusesAReadOnlyPersonalToken"]	300
-["TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow"]	300
 ["TestTheMountedServerAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
 ["TestThePastTimeIssueListingRefusesAFilterWithNoHistory"]	300
