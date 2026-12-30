@@ -22,9 +22,9 @@ It keeps the sequence number of a graph fact in the comparison unless its predic
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
 `TestEveryTableIsClassedForRowSecurity` compares the list with the catalog of a migrated database, and joins each table to the parents that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function and trigger with the one that a migrated database holds.
-The triggers of a table are made from its entry.
-After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
-A file that `main` holds stays as it is: the changed function goes into a new migration.
+The triggers of a table are made from its entry, and an entry that changes needs a new migration, because a file that `main` holds stays as it is.
+`go test ./internal/dispatch/store -run '^TestTheDatabaseHoldsWhatTheGeneratorRenders$' -write-key-functions=20270101120000_direct_posts` writes `20270101120000_direct_posts.up.sql` with only the functions and triggers that the database before it holds in another form.
+The columns that they read come in a migration with a lower number.
 
 **A row whose source nobody stores is closed, and its save is never refused.**
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.

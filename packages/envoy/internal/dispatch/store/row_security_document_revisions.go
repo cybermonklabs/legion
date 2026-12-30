@@ -127,10 +127,6 @@ end $$;
 revoke all on function public.artifacts_question_revisions() from public;
 `
 
-func restoredFunctionSQL(source string) string {
-	return "do $restore$\nbegin\n  execute $function$" + strings.TrimSpace(source) + "$function$;\nend $restore$;\n"
-}
-
 func documentRevisionOriginalFunction(name string) (string, error) {
 	source, err := migrationFiles.ReadFile("migrations/20261203165018_question_map_revisions.up.sql")
 	if err != nil {
@@ -153,10 +149,10 @@ func documentRevisionOriginalFunction(name string) (string, error) {
 	return strings.Replace(body[:end+len("\nend $$;")], "create function ", "create or replace function ", 1) + "\n", nil
 }
 
-func documentRevisionBumpSQL(name string, locking bool) (string, error) {
+func documentRevisionBumpSQL(name string) (string, error) {
 	source, err := documentRevisionOriginalFunction(name)
-	if err != nil || !locking {
-		return source, err
+	if err != nil {
+		return "", err
 	}
 	switch name {
 	case "question_document_bump", "question_version_bump":
@@ -168,19 +164,13 @@ func documentRevisionBumpSQL(name string, locking bool) (string, error) {
 	return source, nil
 }
 
-func documentRevisionMaintenanceSQL(asOwner bool) string {
-	rights := "alter function %[1]s security invoker;\nalter function %[1]s reset all;\n"
-	if asOwner {
-		rights = "alter function %[1]s security definer;\nalter function %[1]s set search_path = pg_catalog, public, pg_temp;\nrevoke all on function %[1]s from public;\n"
-	}
+func documentRevisionMaintenanceSQL() string {
+	const rights = "alter function %[1]s security definer;\nalter function %[1]s set search_path = pg_catalog, public, pg_temp;\nrevoke all on function %[1]s from public;\n"
 	var sql strings.Builder
 	for _, name := range documentRevisionMaintenanceFunctions {
 		function := "public." + name + "()"
 		altered := fmt.Sprintf(rights, function)
 		if name == "messages_question_revisions" {
-			if !asOwner {
-				altered += "grant execute on function " + function + " to public;\n"
-			}
 			altered = "do $legacy$\nbegin\n  if to_regprocedure('" + function + "') is not null then\n    execute $function$" + altered + "$function$;\n  end if;\nend $legacy$;\n"
 		}
 		sql.WriteString(altered)
@@ -203,44 +193,17 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 		sql.WriteString(stamp)
 	}
 	for _, name := range []string{"question_document_bump", "question_version_bump", "question_owner_bump"} {
-		bump, err := documentRevisionBumpSQL(name, true)
+		bump, err := documentRevisionBumpSQL(name)
 		if err != nil {
 			return "", err
 		}
 		sql.WriteString(bump)
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
-	sql.WriteString(documentRevisionMaintenanceSQL(true))
+	sql.WriteString(documentRevisionMaintenanceSQL())
 	locked, rest, found := strings.Cut(triggersAtOnce(sql.String()), " mode nowait;\n")
 	if !found {
 		return "", fmt.Errorf("retained document revisions: the migration does not lock its tables at once")
 	}
 	return locked + " mode nowait;\n" + retainedDocumentRevisionsReadSQL + rest + retainedDocumentRevisionsBackfillSQL, nil
-}
-
-// RowSecurityDocumentRevisionsDownSQL drops the stampers and removes actual-removal provenance. PUBLIC gets EXECUTE back on
-// messages_question_revisions alone: only a database that ran an earlier text of 20261203165018 holds that function, so
-// 20261229060000, which takes EXECUTE from PUBLIC on the trigger functions of a fresh database, does not name it.
-func RowSecurityDocumentRevisionsDownSQL() (string, error) {
-	var sql strings.Builder
-	sql.WriteString("drop trigger artifacts_question_document_removal_begin on public.artifacts;\ndrop trigger artifacts_question_document_removal_proof on public.artifacts;\ndrop trigger artifacts_question_document_removal_finish on public.artifacts;\ndrop function public.question_document_removal_proof();\n")
-	original, err := documentRevisionOriginalFunction("artifacts_question_revisions")
-	if err != nil {
-		return "", err
-	}
-	sql.WriteString(original)
-	sql.WriteString("alter function public.artifacts_question_revisions() security invoker;\nalter function public.artifacts_question_revisions() reset all;\n")
-	sql.WriteString(documentRevisionMaintenanceSQL(false))
-	for _, name := range retainedDocumentRevisionTables {
-		sql.WriteString(dropStampSQL(name))
-	}
-	for _, name := range []string{"question_document_bump", "question_version_bump", "question_owner_bump"} {
-		bump, err := documentRevisionBumpSQL(name, false)
-		if err != nil {
-			return "", err
-		}
-		sql.WriteString(restoredFunctionSQL(bump))
-	}
-	sql.WriteString("drop table public.question_document_removals;\n")
-	return sql.String(), nil
 }

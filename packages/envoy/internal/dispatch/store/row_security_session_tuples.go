@@ -1,8 +1,6 @@
 package store
 
 import (
-	"fmt"
-	"io/fs"
 	"maps"
 	"slices"
 	"strings"
@@ -66,57 +64,5 @@ func RowSecuritySessionTuplesSQL(classes RowSecurityList) (string, error) {
 		function, _, _ := strings.Cut(propagation, "\ncreate or replace trigger ")
 		sql.WriteString(function + "\n")
 	}
-	return sql.String(), nil
-}
-
-// RowSecuritySessionTuplesDownSQL restores exact preceding function definitions before dropping the marks.
-func RowSecuritySessionTuplesDownSQL() (string, error) {
-	return rowSecuritySessionTuplesDownSQL(migrationFiles)
-}
-
-func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
-	classes := contentFinalRegistry()
-	var functions []string
-	for _, name := range []string{"agent_sessions", "graph_nodes"} {
-		if classes["graph_tuples"].installed() && classes[name].passesKeys() {
-			functions = append(functions, name+"_row_security_propagate")
-		}
-	}
-	entries, err := fs.ReadDir(files, "migrations")
-	if err != nil {
-		return "", err
-	}
-	definitions := map[string]string{}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".up.sql") || entry.Name() >= "20261229080234_" {
-			continue
-		}
-		content, err := fs.ReadFile(files, "migrations/"+entry.Name())
-		if err != nil {
-			return "", err
-		}
-		text := string(content)
-		for _, function := range functions {
-			start := strings.Index(text, "create or replace function public."+function+"() returns trigger")
-			if start < 0 {
-				continue
-			}
-			end := strings.Index(text[start:], "revoke all on function public."+function+"() from public;")
-			if end < 0 {
-				return "", fmt.Errorf("session tuples: %s has no revoke boundary in %s", function, entry.Name())
-			}
-			end += start + len("revoke all on function public."+function+"() from public;")
-			definitions[function] = text[start:end] + "\n"
-		}
-	}
-	var sql strings.Builder
-	sql.WriteString("set local lock_timeout = '500ms';\n")
-	for _, function := range functions {
-		if definitions[function] == "" {
-			return "", fmt.Errorf("session tuples: no preceding definition of %s", function)
-		}
-		sql.WriteString(definitions[function])
-	}
-	sql.WriteString("drop table public.session_tuple_marks;\n")
 	return sql.String(), nil
 }

@@ -128,15 +128,19 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 }
 
 // TestTheDatabaseHoldsWhatTheGeneratorRenders compares the functions and triggers of a migrated database with the
-// generator's own, where the test beside it compares files. A file can lose a body that the generator renders, and a later
-// migration can replace a function by hand. Each stamp and each propagation of the database has to be among them.
+// generator's own. An entry can change without a migration, and a migration can replace a function by hand. Each stamp and
+// each propagation of the database has to be among them. With -write-key-functions it writes the missing migration.
 // The controls empty the body of one function of each kind, and the comparison names that function alone.
 func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 	t.Parallel()
+	if *writeKeyFunctions != "" {
+		writeChangedKeyFunctions(t, *writeKeyFunctions)
+		return
+	}
 	database := openTestStore(t)
 	statements := generatedStatements(t)
 	for _, name := range unlikeGenerated(t, database, statements, nil) {
-		t.Errorf("the database holds another %s than the generator renders", name)
+		t.Errorf("the database holds another %s than the generator renders: write a migration with -write-key-functions=<its name>", name)
 	}
 
 	rendered := map[string]bool{}
@@ -163,6 +167,9 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
+	if t.Failed() {
+		return
+	}
 	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
 		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
 			var definition string

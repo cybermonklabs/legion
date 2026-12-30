@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 
@@ -14,39 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) {
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			var rendered string
-			var err error
-			if direction == "up" {
-				rendered, err = RowSecurityDocumentRevisionsSQL()
-			} else {
-				rendered, err = RowSecurityDocumentRevisionsDownSQL()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := "migrations/20261229080223_retained_document_revisions." + direction + ".sql"
-			var stored []byte
-			if *updateContentRowSecurity {
-				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				stored, err = os.ReadFile(path)
-			} else {
-				stored, err = migrationFiles.ReadFile(path)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(stored) != rendered {
-				t.Fatalf("%s differs from the canonical retained-document revision builder", path)
-			}
-		})
-	}
-}
 
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	database := openTestStore(t)

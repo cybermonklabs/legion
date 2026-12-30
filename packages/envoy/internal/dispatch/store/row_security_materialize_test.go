@@ -2,10 +2,8 @@ package store
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,136 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
-
-// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
-func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
-	migrations, err := RowSecurityContentMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendered := map[string]bool{}
-	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		rendered[path] = true
-		matchContentMigration(t, path, migration.Up)
-	}
-	requireNoOtherContentFile(t, rendered)
-	for _, stage := range []struct {
-		name string
-		up   func() (string, error)
-		down func() (string, error)
-	}{
-		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
-			if *updateContentRowSecurity {
-				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
-			}
-			return RowSecuritySessionTuplesDownSQL()
-		}},
-	} {
-		for _, direction := range []string{"up", "down"} {
-			render := stage.up
-			if direction == "down" {
-				render = stage.down
-			}
-			sql, err := render()
-			if err != nil {
-				t.Fatal(err)
-			}
-			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
-		}
-	}
-	matchCoverageStamps(t)
-	matchIssueListStamps(t)
-}
-
-func matchContentMigration(t *testing.T, path, rendered string) {
-	t.Helper()
-	if *updateContentRowSecurity {
-		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	held, err := migrationFiles.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != rendered {
-		writer, _, _ := strings.Cut(t.Name(), "/")
-		t.Errorf("%s differs from its renderer. A migration that main holds is never written again: put the change into a new one. Only a file that no release has can be regenerated, with -run '^%s$' -update-content-row-security", path, writer)
-	}
-}
-
-func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
-	t.Helper()
-	var files fs.FS = migrationFiles
-	if *updateContentRowSecurity {
-		files = os.DirFS(".")
-	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range held {
-		if rendered[path] {
-			continue
-		}
-		if !*updateContentRowSecurity {
-			t.Errorf("%s has no renderer. A migration that main holds stays: keep its renderer. Only a file that no release has can be removed, with -run '^%s$' -update-content-row-security", path, t.Name())
-		} else if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func heldMigration(t *testing.T, path string) string {
-	t.Helper()
-	read := migrationFiles.ReadFile
-	if *updateContentRowSecurity {
-		read = os.ReadFile
-	}
-	held, err := read(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(held)
-}
-
-func matchCoverageStamps(t *testing.T) {
-	t.Helper()
-	const path = "migrations/20261229080224_retained_search_maintenance.up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
-	if !found {
-		t.Fatalf("%s has no coverage stamper", path)
-	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, path, written+stamp)
-}
-
-func matchIssueListStamps(t *testing.T) {
-	t.Helper()
-	const path = "migrations/20261229080235_issue_list_and_run_security.up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.issues_never_appended_row_security_stamp()")
-	if !found {
-		t.Fatalf("%s has no stamp of issues_never_appended", path)
-	}
-	written, _, _ = strings.Cut(written, "lock table ")
-	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
-		stamp, err := RowSecurityClasses.stampSQL(table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		written += stamp
-	}
-	matchContentMigration(t, path, triggersAtOnce(written))
-}
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
 // before the first stamp is.
@@ -236,8 +104,11 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 // another table meanwhile.
 func TestAContentFileOfOneTableHoldsNoOtherWhileItWaits(t *testing.T) {
 	const comments = "20261229080039_content_columns_comments"
-	columns := RowSecurityMigration{Name: comments, Up: heldMigration(t, "migrations/"+comments+".up.sql")}
-	for _, migration := range []RowSecurityMigration{columns} {
+	held, err := migrationFiles.ReadFile("migrations/" + comments + ".up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range []RowSecurityMigration{{Name: comments, Up: string(held)}} {
 		t.Run(migration.Name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
