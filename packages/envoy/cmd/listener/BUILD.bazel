@@ -2013,6 +2013,39 @@ go_test_part(
     ],
 )
 
+[
+    go_test_part(
+        name = "next_listener_%d" % index,
+        of = "listener_test",
+        args = [
+            "-test.count=3",
+            "-test.v",
+            "-test.run",
+            anchored([
+                "TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether",
+                "TestAQuietSessionHearsNothingMoreWhereTheWalkHasSeenWhatLeft",
+                "TestARegistrationSentAgainAfterALostAnswerTellsTheSameNotice",
+                "TestTheFrontsGapIsKeptForAHostThatConfirmsUntilItDoes",
+                "TestAQuietSessionWhoseConsumerIsOlderThanItsMailHearsOfNoLoss",
+                "TestAQuietSessionWithAnOpenPlaceOnOneServerHearsOfALossTwiceAtMost",
+                "TestAYoungMessageThatSomebodyRemovesIsToldOnce",
+                "TestALossFromWhileTheSessionWasAwayIsToldOnceAtItsReturn",
+                "TestASessionThatReadItsMailBeforeItsConsumerWasMadeHearsOfNoLoss",
+                "TestARefusedReadOfAPositionLeavesTheWalkToAnotherListener",
+                "TestAnAnswerThatTheListenerHasNoRoomToRememberIsNotOwedAgain",
+                "TestAMessageShownInThePullThatWithheldItIsStillTold",
+            ]),
+        ],
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for index in range(1)
+]
+
 _EXPIRY_JOIN_PARTS = [
     "listener_expiry_join_test_part_1",
     "listener_expiry_join_test_part_2",
