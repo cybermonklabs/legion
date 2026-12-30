@@ -131,7 +131,7 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	return nil
 }
 
-func readIssueBillingOwners(ctx context.Context, q store.Queryer, issues []issueListItemV2) error {
+func readIssueBillingOwners(ctx context.Context, q Queryer, issues []issueListItemV2) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -143,19 +143,43 @@ func readIssueBillingOwners(ctx context.Context, q store.Queryer, issues []issue
 		keys[index], byKey[issue.Key] = issue.Key, issue
 	}
 	rows, err := q.Query(ctx, `
-		select i.key, coalesce(i.assignee, p.default_assignee)
+		select i.key, coalesce(i.assignee, p.default_assignee), i.project_key, i.assignee is null
 		from issues i join projects p on p.key = i.project_key
 		where i.key = any($1::text[]) and p.visibility = 'public'`, keys)
 	if err != nil {
 		return err
 	}
-	var key string
+	var key, project string
 	var email *string
-	_, err = pgx.ForEachRow(rows, []any{&key, &email}, func() error {
+	var byDefault bool
+	defaulted := map[string][]string{}
+	_, err = pgx.ForEachRow(rows, []any{&key, &email, &project, &byDefault}, func() error {
 		*byKey[key].BillingOwnerEmail = email
+		if byDefault {
+			defaulted[project] = append(defaulted[project], key)
+		}
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	viewer, limited := RestrictedPersonViewer(ctx)
+	if !limited {
+		return nil
+	}
+	for project, unassigned := range defaulted {
+		known, err := ProjectNamedPeople(ctx, q, viewer, project, []string{**byKey[unassigned[0]].BillingOwnerEmail})
+		if err != nil {
+			return err
+		}
+		if len(known) != 0 {
+			continue
+		}
+		for _, key := range unassigned {
+			*byKey[key].BillingOwnerEmail = nil
+		}
+	}
+	return nil
 }
 
 type issueListRowV2 struct {
