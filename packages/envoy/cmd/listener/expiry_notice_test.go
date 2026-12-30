@@ -799,6 +799,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
 				t.Parallel()
 				rig := newExpiryRig(t)
+				rig.relays.receiptWait = time.Hour
 				if !confirms {
 					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
 				}

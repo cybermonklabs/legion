@@ -75,6 +75,11 @@ func clusteredHubSelector(release string) map[string]string {
 // (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
 // AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
 //
+// SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
+// store of three copies is on disk on two servers. No nats-server build released so far may have it
+// on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods.
+//
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
 // that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
@@ -109,6 +114,7 @@ type ClusteredNatsHubArgs struct {
 	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
 	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways                bool                                `pulumi:"syncAlways,optional"`
 	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
 	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
 	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
@@ -208,6 +214,7 @@ type clusteredHubSettings struct {
 	images                       struct{ nats, reloader, exporter string }
 	natsReplicas, streamMaxBytes int
 	notificationsRetention       string
+	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
 	natsComputeClassName         string
@@ -394,6 +401,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.notificationsRetention = *args.NotificationsRetention
 	}
+	s.syncAlways = args.SyncAlways
 	var err error
 	if s.size, err = hubSizing(args); err != nil {
 		return clusteredHubSettings{}, err

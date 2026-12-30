@@ -179,6 +179,24 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
+// With syncAlways on, every server's JetStream block takes sync_interval always, which a server
+// reads only at its start, so the pods also carry it in a restart annotation; off, nothing names
+// sync_interval and nats-server keeps its default.
+func TestClusteredHubChartValuesSyncAlways(t *testing.T) {
+	t.Parallel()
+	on := clusteredArgs()
+	on.SyncAlways = true
+	values := chartValues(t, runClusteredHub(t, on))
+	jetstream := values["config"].(map[string]any)["jetstream"].(map[string]any)
+	require.Equal(t, map[string]any{"sync_interval": "always"}, jetstream["merge"], "with syncAlways on, config.jetstream.merge sets sync_interval always")
+	require.Equal(t, "always", podAnnotations(values)["envoy-infra.sjawhar.dev/sync-interval"], "with syncAlways on, the pods roll for the setting")
+
+	rendered, err := json.Marshal(chartValues(t, runClusteredHub(t, clusteredArgs())))
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "sync_interval", "with syncAlways off, its default, the values set no sync_interval")
+	require.NotContains(t, string(rendered), "envoy-infra.sjawhar.dev/sync-interval", "with syncAlways off, no annotation rolls the pods for it")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
 	t.Parallel()

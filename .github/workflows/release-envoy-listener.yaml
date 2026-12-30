@@ -320,6 +320,17 @@ jobs:
       actions: read
       packages: write
     steps:
+      - name: Require the build run's daemon rollback check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ github.event.workflow_run.id }}
+          BUILD_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ $BUILD_RUN =~ ^[1-9][0-9]*$ && $BUILD_ATTEMPT =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/$BUILD_ATTEMPT/jobs" |
+            jq -e '[.[].jobs[] | select(.name == "daemon_rollback")] |
+                   length == 1 and .[0].conclusion == "success"' >/dev/null
       - name: Read the source commit selected by the main workflow
         id: source
         shell: bash
