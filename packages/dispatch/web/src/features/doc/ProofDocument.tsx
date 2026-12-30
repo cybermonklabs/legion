@@ -69,6 +69,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { AskCard } from "../inbox/AskCard";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -237,6 +238,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
@@ -329,6 +331,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -643,6 +646,20 @@ export function ProofDocument({
       onAskAnswered?.(askId);
     },
     [queryClient, artifact.id, onAskAnswered]
+  );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
   );
   const openBlockAsks = useMemo(
     () =>
@@ -1558,13 +1575,14 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
