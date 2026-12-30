@@ -128,6 +128,16 @@ func source(pkg, body string) string {
 
 func TestAnEditThatChangesNoFunctionThatRanStillRunsTheTest(t *testing.T) {
 	t.Parallel()
+	// Each grain is a package that uses no other, so four projects hold a part of them each, beside each other.
+	for part := range slices.Chunk(grains, (len(grains)+3)/4) {
+		t.Run("from "+part[0].name, func(t *testing.T) {
+			t.Parallel()
+			grained(t, part)
+		})
+	}
+}
+
+func grained(t *testing.T, grains []grain) {
 	h := newHost(t)
 	put := func(g grain, name, body string) {
 		if strings.HasSuffix(name, ".go") {
