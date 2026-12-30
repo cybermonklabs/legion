@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -663,6 +664,47 @@ describe("a handled message stays handled while its conversation lasts", () => {
       expect(restarted.settled(inbox)).toEqual(["done"]);
       expect(restarted.shown("Which branch is this?")).toHaveLength(1);
     })
+  );
+
+  test.each([
+    ["before its hand-over was saved", { asked: 0, isMarked: false }],
+    ["between its hand-over and its answer", { asked: 1, isMarked: true }],
+  ] as const)(
+    "a side question cut off %s is one card at the next start, and is not asked again",
+    async (_, once) =>
+      await inRow(async () => {
+        const words = "Which branch is this?";
+        const raw = personMail({ mode: "btw", body: words });
+        let asked = 0;
+        const options: RecordedHostOptions = {
+          runEphemeralTurn: () => {
+            asked += 1;
+            return new Promise<never>(() => undefined);
+          },
+        };
+        const journal = new ConfirmedJournal();
+        const label = `side-question-cut-off-${once.asked}`;
+        const killed = await bootRecordedHost(label, journal, options);
+        if (once.asked === 0) journal.hold((row) => names(row, '"kind":"hand-over"'));
+        killed.relay(1, raw);
+        await until(
+          "the hand-over to wait for its save, or the question to be asked",
+          rowProbe(() => journal.waiting().length > 0 || asked > 0)
+        );
+        expect(asked).toBe(once.asked);
+        const kept = journal.reopened();
+        journal.leave();
+
+        const restarted = await bootRecordedHost(`${label}-again`, kept, options);
+        const inbox = restarted.relay(1, raw, { delivered: 2 });
+        await settlement(restarted, inbox);
+        expect(restarted.settled(inbox)).toEqual(["done"]);
+        const cards = restarted.shown(words);
+        expect(cards.map(({ content }) => content.includes(MAY_BE_A_REPEAT))).toEqual([
+          once.isMarked,
+        ]);
+        expect(asked).toBe(once.asked);
+      })()
   );
 
   test.each([

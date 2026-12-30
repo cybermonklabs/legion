@@ -126,7 +126,7 @@ func readFanoutListEntry(r *recordReader) *FanoutListEntry {
 }
 
 func writeFanoutListEntry(v *FanoutListEntry) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.text("write_id", v.WriteID)
 	o.text("first_seq", strconv.FormatUint(v.FirstSeq, 10))
@@ -156,7 +156,7 @@ func readFanoutListID(r *recordReader) *FanoutListID {
 }
 
 func writeFanoutListID(v *FanoutListID) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.text("write_id", v.WriteID)
 	return o.bytes()
@@ -180,7 +180,7 @@ func readFanoutSubagentBeforeList(r *recordReader) *FanoutSubagentBeforeList {
 }
 
 func writeFanoutSubagentBeforeList(v *FanoutSubagentBeforeList) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
 	return o.bytes()
@@ -324,7 +324,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 }
 
 func writeFanoutRow(v *FanoutRow) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("copy", strconv.FormatUint(v.Copy, 10))
 	if v.Gap {
 		o.boolean("gap", true)
@@ -402,7 +402,7 @@ func readFanoutStop(r *recordReader) *FanoutStop {
 }
 
 func writeFanoutStop(v *FanoutStop) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("cause", v.Cause)
 	o.text("since", strconv.FormatInt(v.Since, 10))
 	return o.bytes()
@@ -425,7 +425,7 @@ func readFanoutBegan(r *recordReader) *FanoutBegan {
 }
 
 func writeFanoutBegan(v *FanoutBegan) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	return o.bytes()
@@ -506,7 +506,7 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 }
 
 func writeFanoutPlace(v *FanoutPlace) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	if v.LogSeq > 0 || v.LogAt != 0 {
@@ -566,7 +566,7 @@ func readFanoutOwner(r *recordReader) *FanoutOwner {
 }
 
 func writeFanoutOwner(v *FanoutOwner) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("process", v.Process)
 	return o.bytes()
 }
@@ -602,7 +602,7 @@ func readFanoutNameCount(r *recordReader) *FanoutNameCount {
 }
 
 func writeFanoutNameCount(v *FanoutNameCount) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("count", strconv.FormatUint(v.Count, 10))
 	o.text("last_seq", strconv.FormatUint(v.LastSeq, 10))
 	return o.bytes()
@@ -632,8 +632,8 @@ func readFanoutNewSession(r *recordReader) *FanoutNewSession {
 }
 
 func writeFanoutNewSession(v *FanoutNewSession) []byte {
-	o := newMarkObject()
-	o.raw("counts", markList(v.Counts[:], func(item FanoutNameCount) []byte { return writeFanoutNameCount(&item) }))
+	o := newJSONObject()
+	o.raw("counts", jsonList(v.Counts[:], func(item FanoutNameCount) []byte { return writeFanoutNameCount(&item) }))
 	o.text("log_first", strconv.FormatUint(v.LogFirst, 10))
 	return o.bytes()
 }
@@ -682,7 +682,7 @@ func readFanoutBehind(r *recordReader) *FanoutBehind {
 }
 
 func writeFanoutBehind(v *FanoutBehind) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.raw("list", v.List)
@@ -755,7 +755,7 @@ func readFanoutSign(r *recordReader) *FanoutSign {
 }
 
 func writeFanoutSign(v *FanoutSign) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("store", v.Store)
 	o.text("bucket", v.Bucket)
 	o.text("seq", strconv.FormatUint(v.Seq, 10))
@@ -818,7 +818,7 @@ func readFanoutLoss(r *recordReader) *FanoutLoss {
 }
 
 func writeFanoutLoss(v *FanoutLoss) []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	o.text("value", v.Value)
 	o.text("before", v.Before)
 	o.text("through", strconv.FormatUint(v.Through, 10))
