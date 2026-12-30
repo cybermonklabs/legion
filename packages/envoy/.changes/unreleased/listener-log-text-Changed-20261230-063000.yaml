@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The listener's log no longer holds the text of a message. The names of topics, roles,
+  repositories, checks and statuses stay. The line `listener received` has no
+  `payload_summary` any more; it keeps `source`, `source_session`, `topic` and `event_id`. Where a
+  message does not decode, the `error` of a line says what is wrong and at which byte, and quotes
+  nothing of the message: this covers `listener decode failed`, which now also names the `topic`
+  and, where it was read, the `event_id`, `listener kept role message cannot be decoded`, the lines
+  of a stored copy that does not decode, the line of a relay socket that holds a notice it cannot
+  verify, and `listener ci repairs: acknowledged an answer unread`. Each `listener ci repairs` line
+  about an answer names its `topic` and, where it was read, its `event_id`, gives a `kind` the
+  listener does not know as `unknown`, and names the `head_sha` only where it is a whole commit id.
+  `github ci check run skipped` names the repository in place of the id it could not read, a
+  suite, App or run id from GitHub that is no number reads `not-a-number`, and `github sender` names
+  only the type of a sender field that is no text. Dispatch reads CI repair answers with the same
+  decoders, so its error for an answer it cannot read changes in the same way. Lines written before
+  this release stay in the log store until their retention ends.
+time: 2026-12-30T06:30:00Z
+custom:
+    Issue: INFRA-8286
