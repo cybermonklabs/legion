@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
-	"golang.org/x/net/idna"
 )
 
 const ghWaitReplyGrace = 2 * time.Second
@@ -46,7 +45,7 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 2
 	}
 	endpoint, err := url.Parse(os.Getenv("ENVOY_URL"))
-	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || gitHubWaitHost(endpoint.Hostname()) {
+	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
 		fmt.Fprintln(stderr, "legion gh wait-ci: ENVOY_URL must name the Envoy listener")
 		return 1
 	}
@@ -127,21 +126,6 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 3
 	}
 	return 0
-}
-
-func gitHubWaitHost(host string) bool {
-	if strings.IndexFunc(host, func(r rune) bool { return r > 127 }) >= 0 {
-		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-			host = ascii
-		}
-	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	for _, domain := range []string{"github.com", "ghe.com", "githubusercontent.com", "githubassets.com", "github.io", "github.dev", "ghcr.io"} {
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			return true
-		}
-	}
-	return false
 }
 
 func authorizeGhWait(req *http.Request) error {
