@@ -20,6 +20,17 @@ export function issueDocumentCommentKey(issueKey: string, outline: boolean): Que
   return [...issueComposerKey(issueKey, outline), DOCUMENT_COMMENT];
 }
 
+export const issueDocumentQuoteNavigation = { documentQuote: true } as const;
+
+export function opensIssueDocumentQuote(state: unknown): boolean {
+  return (
+    state !== null &&
+    typeof state === "object" &&
+    "documentQuote" in state &&
+    state.documentQuote === true
+  );
+}
+
 export function isIssueDocumentCommentKey(key: QueryKey | undefined): boolean {
   return (
     key?.length === 3 &&
