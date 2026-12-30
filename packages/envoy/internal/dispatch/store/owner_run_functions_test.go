@@ -26,6 +26,10 @@ var ownerRunFunctions = []string{
 	"check_states_owe_verification_approval",
 	"priority_members_recompute",
 	"workflow_run_launch_team_lifecycle",
+	"workflow_sync_step",
+	"workflow_sync_step_link",
+	"workflow_sync_step_node",
+	"workflow_truncate_step_order",
 }
 
 var (

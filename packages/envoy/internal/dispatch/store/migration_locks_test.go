@@ -265,6 +265,19 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
 		"20261229230807_workflow_step_aggregate_views": {},
+		"20261230140000_workflow_step_maintenance": {
+			"workflow_nodes": {"ShareRowExclusiveLock"},
+		},
+		"20261230140100_workflow_step_columns": {
+			"workflow_step_order": {"AccessExclusiveLock"},
+		},
+		"20261230140200_workflow_step_security": {
+			"workflow_step_order": {"ShareRowExclusiveLock"},
+		},
+		"20261230140300_workflow_step_policies": {
+			"workflow_step_fill":  {"AccessExclusiveLock"},
+			"workflow_step_order": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

@@ -126,9 +126,14 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
+	tasks := make([]model.StepTask, len(items))
 	for index := range items {
 		first := read[items[index].Key]
 		items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		tasks[index].Steps = first.records
+	}
+	if err := HideStepIdentities(ctx, tx, tasks); err != nil {
+		return err
 	}
 	if billingOwner {
 		return readIssueBillingOwners(ctx, tx, items)

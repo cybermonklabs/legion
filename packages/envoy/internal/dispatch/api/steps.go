@@ -416,5 +416,8 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
 	}
+	if err := core.HideStepIdentities(ctx, q, read.Tasks); err != nil {
+		return model.IssueSteps{}, err
+	}
 	return read, nil
 }

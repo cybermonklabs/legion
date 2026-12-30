@@ -74,6 +74,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 				requireIssuesKeyed(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
 			},
 		},
+		workflowStepKeyCase(),
 	}
 }
 

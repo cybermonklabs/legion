@@ -254,10 +254,15 @@ func TestTheReadersPrioritiesReadGoesThroughThePartialIndexes(t *testing.T) {
 	database := seedReadersPriorityFixture(t)
 	apitest.SeedExec(t, database, "make SIDE private", `update projects set owner = 'alice', visibility = 'private' where key = 'SIDE'`)
 	apitest.SettleSpeedCorpus(t, database)
-	request := storetest.Request(t, database)
+	storetest.TurnRowSecurityOn(t, database)
 	ids := livePriorityIDs(t, database)
-	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: "bob", Sees: []string{"CORE"}})
-	connection, err := request.Pool.Acquire(ctx)
+	ctx := t.Context()
+	asReader := []string{
+		"set local enable_seqscan = off",
+		"select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)",
+		"set local role " + store.RequestRole,
+	}
+	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
@@ -273,8 +278,8 @@ func TestTheReadersPrioritiesReadGoesThroughThePartialIndexes(t *testing.T) {
 			parameters, literals := benchtime.PreparedArguments(t, text.name, arguments...)
 			for name, plan := range map[string]json.RawMessage{
 				"the generic plan": explaintest.AnalyzedGenericPlan(t, ctx, connection,
-					fmt.Sprintf("readers_indexes_%d_%d", textNumber, scopeNumber), text.sql, parameters, literals, "set local enable_seqscan = off"),
-				"the plan for its values": explaintest.AnalyzedPlanUnder(t, ctx, request.Pool, text.sql, []string{"set local enable_seqscan = off"}, arguments...),
+					fmt.Sprintf("readers_indexes_%d_%d", textNumber, scopeNumber), text.sql, parameters, literals, asReader...),
+				"the plan for its values": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text.sql, asReader, arguments...),
 			} {
 				requirePriorityMembersReadThroughItsIndexes(t, plan, fmt.Sprintf("%s under %s with the projects %v", text.name, name, projects), true, read)
 			}

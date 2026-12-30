@@ -81,8 +81,10 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
 	matchCoverageStamps(t)
-	matchIssueListStamps(t)
-	matchOtherPolicies(t)
+	matchStamps(t, "migrations/20261229080235_issue_list_and_run_security.up.sql", "issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports")
+	matchStamps(t, "migrations/20261230140200_workflow_step_security.up.sql", "workflow_step_order")
+	matchPolicies(t, "migrations/20261229080524_other_policies.up.sql", otherPoliciesTables)
+	matchPolicies(t, "migrations/20261230140300_workflow_step_policies.up.sql", []string{"workflow_step_fill", "workflow_step_order"})
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -156,15 +158,14 @@ func matchCoverageStamps(t *testing.T) {
 	matchContentMigration(t, path, written+stamp)
 }
 
-func matchIssueListStamps(t *testing.T) {
+func matchStamps(t *testing.T, path string, tables ...string) {
 	t.Helper()
-	const path = "migrations/20261229080235_issue_list_and_run_security.up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.issues_never_appended_row_security_stamp()")
+	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public."+tables[0]+"_row_security_stamp()")
 	if !found {
-		t.Fatalf("%s has no stamp of issues_never_appended", path)
+		t.Fatalf("%s has no stamp of %s", path, tables[0])
 	}
 	written, _, _ = strings.Cut(written, "lock table ")
-	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
+	for _, table := range tables {
 		stamp, err := RowSecurityClasses.stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
@@ -187,17 +188,17 @@ var otherPoliciesTables = []string{
 	"workflow_run_reports",
 }
 
-func matchOtherPolicies(t *testing.T) {
+func matchPolicies(t *testing.T, path string, tables []string) {
 	t.Helper()
 	var policies strings.Builder
-	for _, table := range otherPoliciesTables {
+	for _, table := range tables {
 		policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
 		if err != nil {
 			t.Fatal(err)
 		}
 		policies.WriteString(policy)
 	}
-	matchContentMigration(t, "migrations/20261229080524_other_policies.up.sql", RowSecurityClasses.readsStopped(contentPolicies.Wait, otherPoliciesTables, policies.String()))
+	matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there

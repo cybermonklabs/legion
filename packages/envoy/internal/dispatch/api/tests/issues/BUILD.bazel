@@ -156,6 +156,7 @@ go_test(
         "issue_status_write_test.go",
         "issue_steps_plan_document_test.go",
         "issue_steps_plan_test.go",
+        "issue_steps_rls_test.go",
         "issue_stop_cancelled_same_project_test.go",
         "issue_stop_cancelled_test.go",
         "issue_stop_event_type_test.go",
