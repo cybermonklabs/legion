@@ -158,6 +158,10 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
+	if run.StopReason != nil && !goingReasonDispatchWrote(*run.StopReason) {
+		unknown := goingEndUnknown
+		run.StopReason = &unknown
+	}
 	reply, err := goingrun.LastReply(ctx, pool, id)
 	if err == nil && (reply != "" || run.StopReason != nil) {
 		said := []string{reply}
@@ -166,10 +170,14 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		}
 		var reader *planBackend
 		var hides []bool
+		hidden := false
 		if reader, err = s.goingPlanReader(ctx, pool, caller); err == nil {
 			hides, err = reader.namesHidden(ctx, run.Words, said)
 		}
-		if err == nil && hides[0] {
+		if err == nil && reply != "" {
+			hidden, err = reader.inputsHidden(ctx, id)
+		}
+		if err == nil && (hides[0] || hidden) {
 			reply = ""
 		}
 		if err == nil && len(hides) == 2 && hides[1] {

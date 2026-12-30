@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged.",
+    "description": "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged. A repeat under the same Idempotency-Key answers the run as the caller reads it now.",
     "operationId": "putApiV2GoingRunsByIdState",
     "parameters": [
       {

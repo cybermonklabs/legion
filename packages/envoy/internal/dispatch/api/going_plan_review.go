@@ -96,6 +96,14 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	if hidden, err := reader.inputsHidden(r.Context(), id); err != nil || hidden {
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+		} else {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		}
+		return false
+	}
 	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
