@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import math
@@ -1000,7 +1001,13 @@ sh_test rule //pkg/new:moved
         self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", plan['env']['LEGION_BUILD_SERVICE'])
         self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan', plan['run'])
-        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}'}, prepare['outputs'])
+        self.assertEqual({'parts': '${{ steps.plan.outputs.parts }}',
+                          'build_service': '${{ steps.plan.outputs.build_service }}',
+                          'selection_sha256': '${{ steps.plan.outputs.selection_sha256 }}'}, prepare['outputs'])
+        for job in (ci, worker):
+            self.assertEqual("${{ needs.prepare-packages.outputs.build_service || 'false' }}",
+                             job['env']['LEGION_BUILD_SERVICE'])
+            self.assertEqual('${{ needs.prepare-packages.outputs.selection_sha256 }}', job['env']['LEGION_SELECTION_SHA256'])
         self.assertEqual('prepare-packages', worker['needs'])
         self.assertEqual("github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''", worker['if'])
         self.assertEqual({'fail-fast': False, 'matrix': {'part': '${{ fromJSON(needs.prepare-packages.outputs.parts) }}'}},
@@ -1054,9 +1061,10 @@ sh_test rule //pkg/new:moved
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         output.unlink()
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
-                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                                env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base,
+                                           'GIT_NO_LAZY_FETCH': '1', 'LEGION_BUILD_SERVICE': 'false'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\nbuild_service=false\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
@@ -1074,7 +1082,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual(f'helper_ref={base}\n', output.read_text())
         self.git('worktree', 'add', '-q', '--detach', 'helpers', base)
         subprocess.run(['bash', '-c', plan['run']], cwd=self.root, check=True,
-                       env=env | {'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
+                       env=env | {'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1', 'LEGION_BUILD_SERVICE': 'true'})
         trusted, = self.root.glob('prepare-packages.*')
         self.assertEqual('packages/envoy\n', (trusted / 'changelog-packages').read_text())
 
@@ -1152,6 +1160,34 @@ sh_test rule //pkg/new:moved
         labels = [f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, 9 * per_worker + 20)]
         env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
                    GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger')
+
+        def run_jobs(outputs, selected, without=''):
+            """Run each worker's take and the ci job's check with the env that ci.yaml gives each job."""
+            needs = {'needs': {'prepare-packages': {'outputs': outputs}}}
+            jobs = {}
+            for name in ('package-part', 'ci'):
+                given = {key: github_value(value, needs) or '' for key, value in required['jobs'][name]['env'].items()
+                         if key in ('LEGION_PACKAGE_PARTS', 'LEGION_BUILD_SERVICE', 'LEGION_SELECTION_SHA256') and
+                         (name, key) != (without, 'LEGION_BUILD_SERVICE')}
+                jobs[name] = {key: value for key, value in self.env.items() if key != 'LEGION_BUILD_SERVICE'} | given | dict(
+                    TESTED_SHA=merge, LEGION_BASE_SHA=base, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2')
+            runner = Path(tempfile.mkdtemp(dir=self.root))
+            results = runner / 'package-results'
+            results.mkdir()
+            ran = []
+            for part in json.loads(outputs['parts']):
+                worker = runner / part
+                worker.mkdir()
+                (worker / 'affected-targets.txt').write_text(''.join(label + '\n' for label in selected))
+                ran.append(subprocess.run(
+                    [sys.executable, '-I', '.github/scripts/ci-larger-parts.py', 'take'], cwd=self.root, text=True,
+                    capture_output=True, env=jobs['package-part'] | dict(RUNNER_TEMP=str(worker), LEGION_PACKAGE_PART=part,
+                                                                         BEP_DIR=str(results / f'bazel-bep-part-2-{part}'))))
+            (runner / 'affected-targets.txt').write_text(''.join(label + '\n' for label in selected))
+            ran.append(subprocess.run([sys.executable, '-I', '.github/scripts/ci-larger-parts.py', 'check'], cwd=self.root,
+                                      text=True, capture_output=True, env=jobs['ci'] | dict(RUNNER_TEMP=str(runner))))
+            return [result.returncode for result in ran], ''.join(result.stderr for result in ran)
+
         for count, workers, service in [(len(labels), 10, 'true'), (len(labels), 0, 'false'),
                                         (per_worker + 1, 2, 'true'), (per_worker, 0, 'true')]:
             with self.subTest(count=count, service=service):
@@ -1162,8 +1198,29 @@ sh_test rule //pkg/new:moved
                 result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, env=env, capture_output=True, text=True)
                 self.assertEqual(0, result.returncode, result.stderr)
                 parts = json.dumps([str(part) for part in range(1, workers + 1)], separators=(',', ':')) if workers else ''
-                self.assertEqual(f'parts={parts}\n', output.read_text())
+                selected = sorted(labels[:count])
+                planned = hashlib.sha256(''.join(label + '\n' for label in selected).encode()).hexdigest()
+                self.assertEqual(f'selection_sha256={planned}\nparts={parts}\nbuild_service={service}\n', output.read_text())
                 self.assertIn('^(medium|large|enormous)$', (self.root / 'query').read_text())
+                outputs = dict(line.split('=', 1) for line in output.read_text().splitlines())
+                if not workers:
+                    continue
+                # Every worker and the ci job plan again with the switch and selection that prepare-packages
+                # passed on; a job without the switch plans no parts and stops.
+                self.assertEqual(([0] * (workers + 1), ''), run_jobs(outputs, selected))
+                codes, errors = run_jobs(outputs, selected, without='package-part')
+                self.assertEqual([1] * workers + [1], codes)
+                self.assertIn('do not match', errors)
+                codes, errors = run_jobs(outputs, selected, without='ci')
+                self.assertEqual([0] * workers + [1], codes)
+                self.assertIn('do not match', errors)
+                codes, errors = run_jobs(outputs, selected[:-1])
+                self.assertEqual([1] * (workers + 1), codes)
+                self.assertIn('not the planned selection', errors)
+        for outputs, switch in [({}, 'false'), ({'build_service': 'false'}, 'false'), ({'build_service': 'true'}, 'true')]:
+            for name in ('package-part', 'ci'):
+                needs = {'needs': {'prepare-packages': {'outputs': outputs}}}
+                self.assertEqual(switch, github_value(required['jobs'][name]['env']['LEGION_BUILD_SERVICE'], needs))
 
     def test_one_required_job_of_a_pull_request_checks_the_test_inventory(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())

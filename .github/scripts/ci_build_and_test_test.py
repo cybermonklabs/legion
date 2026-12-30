@@ -1,7 +1,9 @@
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
+import runpy
 import shlex
 import shutil
 import signal
@@ -310,26 +312,43 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertEqual((runner / "bazel-bep/required-targets.txt").read_text(), self.selection)
 
     def test_larger_workers_take_every_kth_test_and_ci_accepts_their_evidence_without_running_bazel(self):
-        labels = sorted(f"//packages/dispatch:e2e_full_shard_{number}" for number in range(1, 8))
+        per_worker = runpy.run_path(str(ROOT / ".github/scripts/ci-larger-parts.py"))["LABELS_PER_WORKER"]
+        labels = sorted(f"//packages/dispatch:e2e_full_shard_{number}" for number in range(1, 2 * per_worker + 2))
         parts, selection = ["1", "2", "3"], "".join(label + "\n" for label in labels)
-        larger = dict(LEGION_PACKAGE_TESTS="larger", LEGION_PACKAGE_PARTS=json.dumps(parts))
+        planned = hashlib.sha256(selection.encode()).hexdigest()
+        larger = dict(LEGION_PACKAGE_TESTS="larger", LEGION_PACKAGE_PARTS=json.dumps(parts), LEGION_BUILD_SERVICE="true",
+                      LEGION_SELECTION_SHA256=planned)
         workers = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-        for index, part in enumerate(parts):
-            with self.subTest(part=part):
-                worker, chunk = workers / part, labels[index::len(parts)]
-                worker.mkdir()
-                (worker / "affected-targets.txt").write_text(selection)
-                reports = [{"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": self.metadata(part)}},
-                           *(event for label in chunk for event in package_test(label))]
-                ran = self.step("Build and test", worker, GITHUB_JOB="package-part", LEGION_PACKAGE_PART=part,
-                                LEGION_REPORT_SUFFIX=f"-part-2-{part}", BAZEL_EVENTS_test=package_events(*reports), **larger)
-                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-                self.assertEqual((worker / "affected-targets.txt").read_text().splitlines(), chunk)
-                self.assertIn("--test_size_filters=medium,large,enormous", (worker / "test.args").read_text().splitlines())
 
-        def collector():
+        def worker(part, **given):
+            runner = Path(tempfile.mkdtemp(dir=workers)) if given else workers / part
+            runner.mkdir(exist_ok=True)
+            (runner / "affected-targets.txt").write_text(given.pop("selection", selection))
+            chunk = labels[parts.index(part)::len(parts)]
+            reports = [{"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": self.metadata(part)}},
+                       *(event for label in chunk for event in package_test(label))]
+            ran = self.step("Build and test", runner, GITHUB_JOB="package-part", LEGION_PACKAGE_PART=part,
+                            LEGION_REPORT_SUFFIX=f"-part-2-{part}", BAZEL_EVENTS_test=package_events(*reports),
+                            **(larger | given))
+            return runner, chunk, ran
+
+        for part in parts:
+            with self.subTest(part=part):
+                runner, chunk, ran = worker(part)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertEqual((runner / "affected-targets.txt").read_text().splitlines(), chunk)
+                self.assertIn("--test_size_filters=medium,large,enormous", (runner / "test.args").read_text().splitlines())
+        for change, given, reason in (("one test fewer", {"selection": selection.partition("\n")[2]}, "not the planned selection"),
+                                      ("no service", {"LEGION_BUILD_SERVICE": "false"}, "do not match")):
+            with self.subTest(change=change):
+                runner, _, ran = worker("2", **given)
+                self.assertNotEqual(ran.returncode, 0, ran.stdout)
+                self.assertIn(reason, ran.stderr)
+                self.assertFalse(list(runner.glob("*.args")), "the worker ran Bazel")
+
+        def collector(listed=selection):
             runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-            (runner / "affected-targets.txt").write_text(selection)
+            (runner / "affected-targets.txt").write_text(listed)
             for part in parts:
                 shutil.copytree(workers / part / "bazel-bep", runner / "package-results" / f"bazel-bep-part-2-{part}")
             return runner
@@ -341,6 +360,8 @@ class PackagePartsStepTest(BuildAndTestStep):
         shutil.rmtree(runner / "package-results/bazel-bep-part-2-3")
         self.assertIn("must come from one attempt", self.collect(runner, **larger))
         self.assertIn("must come from one attempt", self.collect(collector(), **(larger | {"LEGION_PACKAGE_PARTS": '["1","2"]'})))
+        self.assertIn("not the planned selection", self.collect(collector(selection.partition("\n")[2]), **larger))
+        self.assertIn("do not match", self.collect(collector(), **(larger | {"LEGION_BUILD_SERVICE": "false"})))
 
     def test_a_worker_rejects_results_for_the_whole_selection_and_preserves_a_bazel_failure(self):
         ran = self.run_worker(self.temp / "whole", "layout", self.selection.splitlines())

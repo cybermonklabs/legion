@@ -43,6 +43,8 @@ jobs:
         working-directory: ${{ inputs.selection == 'larger' && '.' || 'source' }}
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
+      build_service: ${{ steps.plan.outputs.build_service }}
+      selection_sha256: ${{ steps.plan.outputs.selection_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env: &planner-checkout
@@ -90,6 +92,7 @@ jobs:
           GIT_NO_LAZY_FETCH: '1'
           SELECTION: ${{ inputs.selection }}
           # The planners' one switch for the build service: ci-package-parts.py's build_service() reads it.
+          # The jobs that plan again get it from this step's output.
           LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
@@ -104,10 +107,13 @@ jobs:
           if [[ ${SELECTION:-} == larger ]]; then
             python3 -I "$trusted/scripts/ci-required.py" "$base" "$GITHUB_SHA" larger > "$trusted/larger-targets.txt"
             parts=$(python3 -I .github/scripts/ci-larger-parts.py plan "$trusted/larger-targets.txt")
+            selection=$(python3 -I .github/scripts/ci-larger-parts.py digest "$trusted/larger-targets.txt")
+            printf 'selection_sha256=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           else
             parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$base" "$GITHUB_SHA")
           fi
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+          printf 'build_service=%s\n' "$LEGION_BUILD_SERVICE" >> "$GITHUB_OUTPUT"
 
   ci:
     # GitHub evaluates a name only when the job runs; a skipped draft must not post a passing `ci`.
@@ -123,6 +129,8 @@ jobs:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
+      LEGION_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build_service || 'false' }}
+      LEGION_SELECTION_SHA256: ${{ needs.prepare-packages.outputs.selection_sha256 }}
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -1077,6 +1085,8 @@ jobs:
     env:
       LEGION_PACKAGE_TESTS: ${{ inputs.selection || 'required' }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
+      LEGION_BUILD_SERVICE: ${{ needs.prepare-packages.outputs.build_service || 'false' }}
+      LEGION_SELECTION_SHA256: ${{ needs.prepare-packages.outputs.selection_sha256 }}
       LEGION_PACKAGE_PART: ${{ matrix.part }}
       LEGION_REPORT_SUFFIX: -part-${{ github.run_attempt }}-${{ matrix.part }}
       BAZELISK_SKIP_WRAPPER: '1'

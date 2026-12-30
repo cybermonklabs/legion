@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import runpy
@@ -357,6 +358,10 @@ def shards(count):
     return sorted(f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, count + 1))
 
 
+def digest(labels):
+    return hashlib.sha256(''.join(label + '\n' for label in sorted(labels)).encode()).hexdigest()
+
+
 class LargerPartsCommandTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -383,6 +388,8 @@ class LargerPartsCommandTest(unittest.TestCase):
         return self.command('plan', listed, **given)
 
     def take(self, labels, parts):
+        # The planner selected these labels too; a test that plans other labels sets the digest after this.
+        self.env['LEGION_SELECTION_SHA256'] = digest(labels)
         taken = {}
         for name in parts:
             self.selected.write_text(''.join(label + '\n' for label in labels))
@@ -430,6 +437,39 @@ class LargerPartsCommandTest(unittest.TestCase):
         shutil.rmtree(receipt.parent)
         self.command('check', fails=True, LEGION_PACKAGE_PARTS='["1","2","3"]')
 
+    def test_workers_and_ci_need_the_planned_selection_and_build_service_switch(self):
+        labels = shards(PER_WORKER + 2)
+        parts = json.loads(self.plan(reversed(labels)))
+        self.assertEqual(['1', '2'], parts)
+        planned = self.command('digest', self.root / 'larger-targets.txt').strip()
+        self.assertEqual(digest(labels), planned)
+        one_less = labels[:-1]
+        self.assertEqual(parts, json.loads(self.plan(one_less)))
+        for selected in (one_less, labels[1:], [], labels + ['//packages/dispatch:extra_test']):
+            with self.subTest(selected=len(selected)):
+                self.selected.write_text(''.join(label + '\n' for label in selected))
+                for name in parts:
+                    self.assertIn('not the planned selection', self.command(
+                        'take', fails=True, LEGION_SELECTION_SHA256=planned, LEGION_PACKAGE_PARTS=json.dumps(parts),
+                        LEGION_PACKAGE_PART=name, BEP_DIR=str(self.root / 'bep')))
+                self.assertFalse((self.root / 'bep').exists())
+        # Workers and ci that select the same 31 of the planner's 32 tests agree with each other, not the plan.
+        self.take(one_less, parts)
+        self.command('check', LEGION_PACKAGE_PARTS=json.dumps(parts))
+        self.assertIn('not the planned selection',
+                      self.command('check', fails=True, LEGION_SELECTION_SHA256=planned, LEGION_PACKAGE_PARTS=json.dumps(parts)))
+        self.take(labels, parts)
+        self.command('check', LEGION_PACKAGE_PARTS=json.dumps(parts))
+        given = dict(LEGION_PACKAGE_PARTS=json.dumps(parts), LEGION_PACKAGE_PART='1', BEP_DIR=str(self.root / 'bep'))
+        for value in ('false', None):
+            with self.subTest(service=value):
+                if value is None:
+                    del self.env['LEGION_BUILD_SERVICE']
+                switch = {} if value is None else {'LEGION_BUILD_SERVICE': value}
+                self.assertIn('do not match', self.command('take', fails=True, **given, **switch))
+                self.assertIn('do not match', self.command('check', fails=True, LEGION_PACKAGE_PARTS=json.dumps(parts), **switch))
+                self.assertEqual(self.selected.read_text().splitlines(), labels)
+
     def test_no_parts_without_the_build_service_and_only_true_or_false_switch_it(self):
         labels = shards(9 * PER_WORKER + 19)
         self.assertEqual(len(json.loads(self.plan(labels))), 10)
@@ -444,15 +484,19 @@ class LargerPartsCommandTest(unittest.TestCase):
         for labels in (['//...'], ['//pkg:all'], ['//pkg:*'], ['//p/../q:test'], ['pkg:test'], [WEB, WEB]):
             with self.subTest(labels=labels):
                 self.plan(labels, fails=True)
-        self.selected.write_text(''.join(label + '\n' for label in shards(5)))
+                self.command('digest', self.root / 'larger-targets.txt', fails=True)
+        labels = shards(PER_WORKER + 1)
+        self.assertEqual(['1', '2'], json.loads(self.plan(labels)))
+        self.selected.write_text(''.join(label + '\n' for label in labels))
         for parts, part in [('[]', '1'), ('["1"]', '1'), ('["2","1"]', '1'), ('["1","3"]', '1'),
                             ('["1","1"]', '1'), ('["a","b"]', 'a'), ('["1","2"]', '3'), ('["1","2"]', '')]:
             with self.subTest(parts=parts, part=part):
                 self.command('take', fails=True, LEGION_PACKAGE_PARTS=parts, LEGION_PACKAGE_PART=part,
-                             BEP_DIR=str(self.root / 'bep'))
-                self.assertEqual(self.selected.read_text().splitlines(), shards(5))
+                             LEGION_SELECTION_SHA256=digest(labels), BEP_DIR=str(self.root / 'bep'))
+                self.assertEqual(self.selected.read_text().splitlines(), labels)
         self.command(fails=True)
         self.command('plan', fails=True)
+        self.command('digest', fails=True)
 
 
 if __name__ == '__main__':
