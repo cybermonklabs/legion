@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -118,104 +117,78 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchIte
 	return searchItemsDrainFailed
 }
 
-// The build before this one runs this fill under the same name, so the two builds of a roll take
-// one lease.
-const bm25CountsFillLease = "search-items-fill"
+// BM25CountsFillLease is the lease of the BM25 counts fill. The build before this one runs the fill
+// under the same name, so the two builds of a roll take one lease.
+const BM25CountsFillLease = "search-items-fill"
 
-const bm25CountsFillRetry = 5 * time.Minute
+// SearchWordCountsFillLease is the lease of the search word counts' walk.
+const SearchWordCountsFillLease = "search-word-counts-fill"
 
-var bm25CountsFillPauseLines = sessionanswers.PauseLines{
-	Paused:    "dispatch: BM25 count fill paused for slow answers reads",
-	Continues: "dispatch: BM25 count fill continues",
-}
+const searchWordCountsFillInterval = time.Minute
 
-// RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
-// bm25CountsFillLease, pausing before each batch while the answers reads latency times are slow
-// (sessionanswers.Pause), and keeps trying for that lease until the fill's record reads done,
-// whichever process finishes it (runLeasedFill). It tries again every retry (bm25CountsFillRetry when
-// retry is zero), jittered; only a test gives one (the server's DISPATCH_TEST_LEASE_INTERVAL). Every
-// process whose roles include api starts it in the background (cmd/dispatch/roles.go).
+const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
+
+// RunSearchCounts makes the BM25 counts fill's pass and then walks for the search word counts until
+// ctx ends. Every process whose roles include worker runs it, in one job on one lease caller
+// (cmd/dispatch/roles.go), so in one process only one of the two takes the search items lock at a
+// time.
+//
+// It reopens the fill once, at its start, where the stored counts carry another fingerprint. Each
+// look of the walk then reads the fill's record and, while the record reads open, tries
+// BM25CountsFillLease once for a pass (store.FillBM25CountsWhen, which calls pause before each batch).
+// So a fill that another process holds does not hold up the walk, and a process takes over at its next
+// look a fill that a killed one left.
+//
+// The walk (store.FillSearchWordCounts) runs under SearchWordCountsFillLease at each look that finds a
+// project on the counts' list: the migration lists every project once, and a recount by hand or a
+// statement that finds a count wrong lists one while the server runs. A failed walk is logged, and the
+// next look goes on from the cursors its committed batches left. The first look that finds the list
+// empty, at the start and after each walk, writes searchWordCountsListEmptyLine with how many times in
+// all a statement listed a project again, so that line says whether the triggers ever kept a count
+// wrong.
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
-// Config.Serving): its pause reads the answers reads this process serves, and a process the
-// registry has not admitted serves none, so before then the pause would never hold the fill back.
-// So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
-// before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
+// Config.Serving). So it writes nothing in a process the registry refuses or still waits to admit.
+// ctx ending before serving closes returns at once.
+//
+// interval, jittered, is the wait between looks (searchWordCountsFillInterval when it is zero); only a
+// test gives one (the server's DISPATCH_TEST_LEASE_INTERVAL).
+func RunSearchCounts(ctx context.Context, database *store.Store, leases duty.Leases, pause func(context.Context) error, serving <-chan struct{}, interval time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency, retry)
+	runSearchCountsOn(ctx, clock.Real(), database, leases, pause, interval)
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, retry time.Duration) {
-	var pause func(context.Context) error
-	if latency != nil {
-		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
-	}
-	loop := fillLoop{
+func runSearchCountsOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, interval time.Duration) {
+	fill := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          cmp.Or(retry, bm25CountsFillRetry),
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
 		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
 		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
 	}
-	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
+	gone := false
+	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil && ctx.Err() == nil {
+		if gone = fill.progressRowGone(err); !gone {
+			slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 		}
-		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
-	done, err := loop.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error(loop.doneFailedLine, "error", err)
-	} else if done {
-		return
-	}
-	runLeasedFill(ctx, c, leases, bm25CountsFillLease, loop)
-}
-
-const searchWordCountsFillLease = "search-word-counts-fill"
-
-const searchWordCountsFillInterval = time.Minute
-
-const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
-
-// RunSearchWordCountsFill walks search_items for the search word counts
-// (store.FillSearchWordCounts) whenever a project is on their list, under
-// searchWordCountsFillLease, so one process of a roll walks, and looks again every
-// interval (searchWordCountsFillInterval when interval is zero), jittered, until ctx ends: the
-// migration lists every project once, and a recount by hand or a statement that finds a count wrong
-// lists one while the server runs. A look takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
-// empty, at its start and after each walk, with how many times in all a statement listed a project
-// again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
-// triggers keep every project's counts and whether a statement has ever found one of them wrong.
-//
-// Every process whose roles include worker runs it, as a job with a lease caller of its own
-// (cmd/dispatch/roles.go), since the BM25 counts fill runs in the processes whose roles include api.
-// The two can run at one time: both take the search items lock for one bounded batch at a time, so a
-// worker batch can wait behind one batch of each.
-//
-// A failed walk is logged and the next look tries again from the cursors its committed batches
-// left; ctx ending is no failure.
-func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases, interval time.Duration) {
-	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases, interval)
-}
-
-func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration) {
 	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true
 	warned := map[string]int{}
 	for {
+		if !gone {
+			var owed bool
+			if owed, gone = fill.owed(ctx); owed {
+				_, gone = tryLeasedFill(ctx, leases, BM25CountsFillLease, fill)
+			}
+		}
 		listed, relists, err := database.SearchWordCountsOwed(ctx)
 		switch {
 		case ctx.Err() != nil:
@@ -224,7 +197,7 @@ func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *sto
 			slog.Error("dispatch: the search word counts walk could not read whether it is owed", "error", err)
 		case listed:
 			sayEmpty = true
-			duty.Exclusive(ctx, nil, leases, searchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {
+			duty.Exclusive(ctx, nil, leases, SearchWordCountsFillLease, time.Time{}, 0, func(ctx context.Context) {
 				rows, err := database.FillSearchWordCounts(ctx, warned)
 				if err != nil && ctx.Err() == nil {
 					slog.Error("dispatch: the search word counts walk failed", "error", err, "rows", rows)

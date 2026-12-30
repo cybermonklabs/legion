@@ -59,6 +59,8 @@ const (
 // same words.
 const Message = "dispatch: request"
 
+const RolesMessage = "dispatch: roles"
+
 var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
 
 var installed atomic.Pointer[slog.Logger]
@@ -586,11 +588,8 @@ func Handler(route string, next http.Handler, shares *Shares) http.Handler {
 // HandlerOn is Handler timing each request on clk, nil being clock.Real(), and writing its line to
 // logger, nil being the line's output (SetOutput, else stderr), and the one debug line of a request
 // its client closed (ClosedByClient) to logger too, nil being the default logger, charging each
-// request's database time on shares. A server that times work of its own inside the request on a
-// clock a test drives (api's Deps.Clock, which the answers read's sessionanswers.Latency shares in
-// a test) times the request's line on that clock too, so the line and that work read one clock; a
-// server that writes its own lines to a logger of its own (api's Deps.Logger) writes its requests'
-// lines there too.
+// request's database time on shares. A server that writes its own lines to a logger of its own
+// (api's Deps.Logger) writes its requests' lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

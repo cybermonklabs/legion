@@ -71,7 +71,6 @@ go_test(
         "rows_read_test.go",
         "session_answers_access_test.go",
         "session_answers_cursor_test.go",
-        "session_answers_latency_test.go",
         "session_answers_test.go",
         "session_audience_frame_test.go",
         "session_moves_routes_test.go",
@@ -111,17 +110,17 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -197,9 +196,5 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = [
-        "access_cases_test",
-        "no_database_test",
-    ],
+    long_parts = ["access_cases_test"],
 )
