@@ -306,7 +306,7 @@ func TestMergeBotOperatorStaging(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{
 				stagingWorkflow: workflow, stagingVerdict: aggregateJob, stagingSingle: "",
-				stagingExempt: "", stagingFailedTargetsStep: legStep, stagingBuildStep: buildStep,
+				stagingExempt: "", stagingFailedTargetsStep: legStep, stagingBuildStep: buildStep, stagingMemoryCheckStep: "",
 				stagingSetupSteps: "[]", stagingSingleSetupSteps: "[]",
 			}
 			pulls := 2

@@ -30,6 +30,9 @@ type StagingConfig struct {
 	// SkippedJobs are the jobs that a run may list, all of them and all skipped, beside SingleJob.
 	SkippedJobs                  []string
 	FailedTargetsStep, BuildStep string
+	// MemoryCheckStep is the step that checks the runner for out-of-memory kills. When it fails
+	// after BuildStep failed, the failure's reason names the memory check. Empty names no such step.
+	MemoryCheckStep              string
 	SetupSteps, SingleSetupSteps []string
 }
 

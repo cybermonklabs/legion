@@ -183,7 +183,8 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 // conclusions, including missing or unrecognized values, retain an unexplained entry.
 // A verdict job can summarize other failures. A failed-target file explains a job only when its
 // configured work step failed alone. When another step failed after the configured build step,
-// the diagnostic labels stay but the cause stays unknown. Other failures remain unexplained.
+// the diagnostic labels stay but the cause stays unknown; its reason names the memory check when
+// that step is the configured MemoryCheckStep. Other failures remain unexplained.
 // Sibling cancellations set Cancelled, which forbids landing. If no job failed, the cancelled
 // jobs remain unexplained.
 // The bot retries a required artifact it cannot read within its recovery reach.
@@ -373,7 +374,7 @@ func failureAfterBuild(job delivery.FetchedJob, config mergebot.StagingConfig) s
 			buildFailed = true
 		case !buildFailed || step.Name == config.BuildStep:
 			return ""
-		case step.Name == "Check for runner out-of-memory kills":
+		case config.MemoryCheckStep != "" && step.Name == config.MemoryCheckStep:
 			reason = "The runner memory check failed."
 		case reason == "":
 			reason = "Another step failed after the build."

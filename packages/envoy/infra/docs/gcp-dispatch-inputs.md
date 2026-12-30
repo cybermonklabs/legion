@@ -93,6 +93,8 @@ Set `verdictJob` for a split workflow, `singleJob` for a sole job, or both when 
 `skippedJobs` is an array of the jobs that a run may list beside `singleJob`, each skipped. Set it whenever `singleJob` is set; an empty array accepts `singleJob` alone.
 `exemptJob` names an optional job whose conclusion is covered by the workflow's conclusion.
 `failedTargetsStep` and `buildStep` identify the exact steps whose failures the split and sole-job artifacts can explain.
+`memoryCheckStep` optionally names the step that checks the runner for out-of-memory kills.
+When it fails after the sole job's `buildStep` failed, the recorded reason names the memory check; without it, the reason says only that another step failed after the build.
 `setupSteps` and `singleSetupSteps` are arrays of step names that count as setup for each layout.
 The component renders the names in `ENVOY_MERGE_BOT_STAGING_*` and encodes the arrays as JSON.
 

@@ -312,6 +312,7 @@ func TestMergeBotActionsRenderWithStagingOff(t *testing.T) {
 		"exemptJob":         property.New("Report metadata"),
 		"failedTargetsStep": property.New("Read group failures"),
 		"buildStep":         property.New("Exercise group"),
+		"memoryCheckStep":   property.New("Count runner kills"),
 		"setupSteps":        stringArray("Prepare, configure"),
 		"singleSetupSteps":  stringArray("Start runner"),
 	}))
@@ -331,7 +332,7 @@ func TestMergeBotActionsRenderWithStagingOff(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, []any{
-		"groups.yml", "Judgment", "Test group", `["Plan group","Test part"]`, "Report metadata", "Read group failures", "Exercise group",
+		"groups.yml", "Judgment", "Test group", `["Plan group","Test part"]`, "Report metadata", "Read group failures", "Exercise group", "Count runner kills",
 		`["Prepare, configure"]`, `["Start runner"]`, "heads.yml", "Test head", "Exercise head",
 	}, selectors)
 }

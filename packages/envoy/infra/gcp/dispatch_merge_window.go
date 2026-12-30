@@ -169,6 +169,7 @@ type DispatchMergeBotStagingArgs struct {
 	ExemptJob         string   `pulumi:"exemptJob,optional"`
 	FailedTargetsStep string   `pulumi:"failedTargetsStep,optional"`
 	BuildStep         string   `pulumi:"buildStep,optional"`
+	MemoryCheckStep   string   `pulumi:"memoryCheckStep,optional"`
 	SetupSteps        []string `pulumi:"setupSteps,optional"`
 	SingleSetupSteps  []string `pulumi:"singleSetupSteps,optional"`
 }
@@ -203,6 +204,7 @@ func dispatchMergeBotActions(args *DispatchArgs) []mergeBotActionSetting {
 			mergeBotActionSetting{"mergeBotStaging.exemptJob", "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB", a.ExemptJob},
 			mergeBotActionSetting{"mergeBotStaging.failedTargetsStep", "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP", a.FailedTargetsStep},
 			mergeBotActionSetting{"mergeBotStaging.buildStep", "ENVOY_MERGE_BOT_STAGING_BUILD_STEP", a.BuildStep},
+			mergeBotActionSetting{"mergeBotStaging.memoryCheckStep", "ENVOY_MERGE_BOT_STAGING_MEMORY_CHECK_STEP", a.MemoryCheckStep},
 			mergeBotActionSetting{"mergeBotStaging.setupSteps", "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS", actionStepsJSON(a.SetupSteps)},
 			mergeBotActionSetting{"mergeBotStaging.singleSetupSteps", "ENVOY_MERGE_BOT_STAGING_SINGLE_SETUP_STEPS", actionStepsJSON(a.SingleSetupSteps)},
 		)

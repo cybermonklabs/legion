@@ -21,6 +21,7 @@ const (
 	stagingExempt            = "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB"
 	stagingFailedTargetsStep = "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP"
 	stagingBuildStep         = "ENVOY_MERGE_BOT_STAGING_BUILD_STEP"
+	stagingMemoryCheckStep   = "ENVOY_MERGE_BOT_STAGING_MEMORY_CHECK_STEP"
 	stagingSetupSteps        = "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS"
 	stagingSingleSetupSteps  = "ENVOY_MERGE_BOT_STAGING_SINGLE_SETUP_STEPS"
 	ownCIWorkflow            = "ENVOY_MERGE_BOT_OWN_CI_WORKFLOW"
@@ -57,6 +58,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Exact step name whose failure the failed-target artifact of a multi-job run can explain."},
 		{Name: stagingBuildStep, Required: "no",
 			Description: "Exact work step name whose failure the sole job's build-event artifact can explain."},
+		{Name: stagingMemoryCheckStep, Required: "no",
+			Description: "Exact name of the step that checks the runner for out-of-memory kills. When it fails after the sole job's work step failed, the recorded reason names the memory check; without it, the reason says only that another step failed after the build."},
 		{Name: stagingSetupSteps, Required: "no",
 			Description: "JSON array of setup step names for multi-job runs. Without it Dispatch recognizes no named setup steps for these runs."},
 		{Name: stagingSingleSetupSteps, Required: "no",
@@ -127,7 +130,7 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 	staging := mergebot.StagingConfig{
 		Workflow:   workflow(stagingWorkflow),
 		VerdictJob: text(stagingVerdict, false), SingleJob: text(stagingSingle, false), ExemptJob: text(stagingExempt, false),
-		FailedTargetsStep: text(stagingFailedTargetsStep, false), BuildStep: text(stagingBuildStep, false),
+		FailedTargetsStep: text(stagingFailedTargetsStep, false), BuildStep: text(stagingBuildStep, false), MemoryCheckStep: text(stagingMemoryCheckStep, false),
 		SkippedJobs: nameList(stagingSkippedJobs, "job"),
 		SetupSteps:  nameList(stagingSetupSteps, "step"), SingleSetupSteps: nameList(stagingSingleSetupSteps, "step"),
 	}

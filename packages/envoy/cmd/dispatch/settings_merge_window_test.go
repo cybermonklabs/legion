@@ -24,6 +24,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	stagingExempt:                           TestMergeBotActionsSettings,
 	stagingFailedTargetsStep:                TestMergeBotActionsSettings,
 	stagingBuildStep:                        TestMergeBotActionsSettings,
+	stagingMemoryCheckStep:                  TestMergeBotActionsSettings,
 	stagingSetupSteps:                       TestMergeBotActionsSettings,
 	stagingSingleSetupSteps:                 TestMergeBotActionsSettings,
 	ownCIWorkflow:                           TestMergeBotActionsSettings,
@@ -64,7 +65,7 @@ func withMergeBotFixtureEnv(t testing.TB, overrides map[string]string) map[strin
 	t.Helper()
 	fixture := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile))
 	for _, name := range []string{stagingWorkflow, stagingVerdict, stagingSingle, stagingSkippedJobs, stagingExempt,
-		stagingFailedTargetsStep, stagingBuildStep, stagingSetupSteps, stagingSingleSetupSteps,
+		stagingFailedTargetsStep, stagingBuildStep, stagingMemoryCheckStep, stagingSetupSteps, stagingSingleSetupSteps,
 		ownCIWorkflow, ownCIJob, ownCIBuildStep} {
 		if _, set := overrides[name]; !set {
 			overrides[name] = fixture[name]
@@ -82,7 +83,7 @@ func TestMergeBotActionsSettings(t *testing.T) {
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
 		stagingWorkflow:                    "groups.yml", stagingVerdict: "Final verdict", stagingSingle: "Test all",
 		stagingSkippedJobs: `["Plan groups", "Test group"]`,
-		stagingExempt:      "Release notes", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group",
+		stagingExempt:      "Release notes", stagingFailedTargetsStep: "Compare targets", stagingBuildStep: "Exercise group", stagingMemoryCheckStep: "Count runner kills",
 		stagingSetupSteps: `["Prepare runner, sandbox"]`, stagingSingleSetupSteps: `["Start runner"]`,
 		ownCIWorkflow: "heads.yaml", ownCIJob: "Test head", ownCIBuildStep: "Exercise head",
 	}
@@ -91,6 +92,7 @@ func TestMergeBotActionsSettings(t *testing.T) {
 	if staging.Workflow != "groups.yml" || staging.VerdictJob != "Final verdict" || staging.SingleJob != "Test all" ||
 		!slices.Equal(staging.SkippedJobs, []string{"Plan groups", "Test group"}) ||
 		staging.ExemptJob != "Release notes" || staging.FailedTargetsStep != "Compare targets" || staging.BuildStep != "Exercise group" ||
+		staging.MemoryCheckStep != "Count runner kills" ||
 		!staging.IsSetupStep("Prepare runner, sandbox", false) || !staging.IsSetupStep("Start runner", true) ||
 		own.Workflow != "heads.yaml" || own.Job != "Test head" || own.BuildStep != "Exercise head" {
 		t.Fatalf("read staging settings %+v and own CI settings %+v", staging, own)

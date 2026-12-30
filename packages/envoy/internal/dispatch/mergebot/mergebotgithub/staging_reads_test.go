@@ -26,7 +26,7 @@ import (
 var stagingNames = mergebot.StagingConfig{
 	Workflow: "ci.yaml", VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "private-names",
 	SkippedJobs:       []string{"prepare-packages", "package-part"},
-	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test",
+	FailedTargetsStep: "Judge this leg", BuildStep: "Build and test", MemoryCheckStep: "Check for runner out-of-memory kills",
 	SetupSteps:       []string{"Set up job", "Initialize containers", "Stop containers", "Complete job", "Run actions/checkout", "Run actions/setup-node", "Run ./.github/actions/setup-bun", "Set up Bazel", "Set up Bazel for the graph checks", "Download this run's selection", "Pull the test container images", "Check the service allows the tests' Dispatch processes", "Keep this leg's evidence"},
 	SingleSetupSteps: []string{"Set up job", "Complete job", "Run actions/checkout", "Run ./.github/actions/setup-bazel", "Run actions/upload-artifact"},
 }

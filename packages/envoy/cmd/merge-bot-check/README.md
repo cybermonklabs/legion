@@ -26,7 +26,8 @@ Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 Use the Actions settings in effect for the runs being audited.
 `workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
-The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
+The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep`, `buildStep` and `memoryCheckStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
+`memoryCheckStep` is optional: it names the step after `buildStep` whose failure the cause reports as a failed runner memory check.
 `skippedJobs` names the jobs that a run may list beside `singleJob`: all of them, each skipped without steps on the same head. Without it, `singleJob` must be the only job.
 If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
 

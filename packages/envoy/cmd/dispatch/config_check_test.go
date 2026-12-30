@@ -185,6 +185,7 @@ var configCheckCases = map[string]configCheckCase{
 	stagingExempt:                                {"check\x01invalid-secret", nil},
 	stagingFailedTargetsStep:                     {"step\x01invalid-secret", nil},
 	stagingBuildStep:                             {"step\x01invalid-secret", nil},
+	stagingMemoryCheckStep:                       {"step\x01invalid-secret", nil},
 	stagingSetupSteps:                            {"invalid-secret", nil},
 	stagingSingleSetupSteps:                      {"invalid-secret", nil},
 	ownCIWorkflow:                                {"invalid-secret", nil},

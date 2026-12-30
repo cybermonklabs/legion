@@ -142,6 +142,31 @@ func TestStagingKeepsTheFirstBuildFailure(t *testing.T) {
 				t.Fatalf("read unrelated or unfinished steps: %v", steps)
 			}
 		}
+		// The memory check is the step StagingConfig.MemoryCheckStep names, not a fixed step name.
+		renamed := strings.Replace(oom, "Check for runner out-of-memory kills", "Count runner kills", 1)
+		for _, tc := range []struct {
+			step, configured string
+			named            bool
+		}{
+			{renamed, "Count runner kills", true},
+			{oom, "Count runner kills", false},
+			{oom, "", false},
+		} {
+			zipped := stagingZip(t, "build.json", []byte(build), stagingZipMember{"bep.json", []byte(interrupted)}, stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			config := stagingNames
+			config.MemoryCheckStep = tc.configured
+			reads := oneJobBEPReader(t, zipped, []string{buildStep, tc.step}, nil).WithStagingConfig(config)
+			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure", HeadSHA: head, BaseSHA: mergeBase})
+			if err != nil || len(failures.Jobs) != 1 {
+				t.Fatalf("failures = %+v, %v", failures, err)
+			}
+			file := failures.Jobs[0].Evidence.File
+			if file == nil || len(file.Targets) != 1 ||
+				strings.Contains(file.Infrastructure, "The runner memory check failed.") != tc.named ||
+				strings.Contains(file.Infrastructure, "Another step failed after the build.") == tc.named {
+				t.Fatalf("step %s with MemoryCheckStep %q: %+v, want the memory check named = %t", tc.step, tc.configured, file, tc.named)
+			}
+		}
 	})
 	t.Run("unreadable build cannot hide a failed test", func(t *testing.T) {
 		failures := oneJobBEPFailures(t, stagingZip(t, "build.json", []byte("not a build"), stagingZipMember{"bep.json", []byte(oneJobTestBEP)}))

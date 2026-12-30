@@ -6,6 +6,7 @@
   "exemptJob": "private-names",
   "failedTargetsStep": "Judge this leg",
   "buildStep": "Build and test",
+  "memoryCheckStep": "Check for runner out-of-memory kills",
   "setupSteps": ["Set up job", "Initialize containers", "Run actions/checkout"],
   "singleSetupSteps": ["Set up job", "Run actions/checkout", "Run ./.github/actions/setup-bazel"]
 }

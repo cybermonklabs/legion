@@ -6,7 +6,8 @@ body: |-
   renders them from mergeBotStaging and mergeBotOwnCI. A deployment that sets
   ENVOY_MERGE_BOT_STAGING_SINGLE_JOB must also set
   ENVOY_MERGE_BOT_STAGING_SKIPPED_JOBS, a JSON array of the jobs that a staging
-  run may list as skipped.
+  run may list as skipped. ENVOY_MERGE_BOT_STAGING_MEMORY_CHECK_STEP optionally
+  names the step that checks the runner for out-of-memory kills.
 time: 2026-12-28T00:55:50Z
 custom:
   Issue: INFRA-7964
