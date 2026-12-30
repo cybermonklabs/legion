@@ -12,7 +12,7 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/broken-text
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -35,10 +35,7 @@
+@@ -38,10 +38,7 @@
  }
  
  func onWorkspace(address string, workspace []string) bool {
@@ -21,6 +21,6 @@
 -		return false
 -	}
 +	_, domain, _ := strings.Cut(address, "@")
- 	ascii, valid := oidc.DomainALabels(domain)
- 	return valid && slices.Contains(workspace, ascii)
- }
+ 	domain = fold.ASCII(domain)
+ 	return slices.ContainsFunc(workspace, func(configured string) bool {
+ 		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))

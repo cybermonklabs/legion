@@ -36,6 +36,16 @@ func hasBrokenALabel(domain string) bool {
 	return false
 }
 
+// DomainInLetters is ascii, a domain name as its A-labels, in its own letters, or as it stands where an A-label
+// has none.
+func DomainInLetters(ascii string) string {
+	letters, err := idna.Lookup.ToUnicode(ascii)
+	if err != nil {
+		return ascii
+	}
+	return letters
+}
+
 func WorkspaceDomainALabel(entry string) (string, bool) {
 	ascii, ok := DomainALabels(entry)
 	return ascii, ok && entry == strings.ToLower(entry)

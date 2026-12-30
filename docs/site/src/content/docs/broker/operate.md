@@ -442,6 +442,8 @@ It counts as `project_list,changed`, not a refusal.
 
 A person's member kind is classified from Dispatch's existing person answer.
 `full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
+Its domain counts as the setting has it, by its name or its `xn--` form, with capitals from A to Z or without.
+In any other spelling the person is limited, since Dispatch may know them under the usual one.
 While Dispatch cannot be asked, the sign-in is judged by the kind that Dispatch last answered about that person, `full`, `restricted` or `none` alike, for less than an hour.
 Without such an answer, or with an unknown kind, it is refused as `path_try_again`, and never judged as a limited member's.
 The broker logs one WARN line a minute for each person whom it judges so, with the kind and the time of the answer.
@@ -478,6 +480,7 @@ The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=f
 
 While all of Dispatch is away, nobody gets a new token from the broker either.
 So a session signs in again only until its token ends: about 15 minutes later by default, and five at most for a token that a restricted member's machine login traded.
+A restricted member who signed in with `agent-secrets login` is out after the ten minutes above.
 
 [What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
 

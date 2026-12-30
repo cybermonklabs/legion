@@ -3,12 +3,12 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/subdomain
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -40,7 +40,7 @@
- 		return false
+@@ -44,7 +44,7 @@
  	}
- 	ascii, valid := oidc.DomainALabels(domain)
--	return valid && slices.Contains(workspace, ascii)
-+	return valid && slices.ContainsFunc(workspace, func(one string) bool { return ascii == one || strings.HasSuffix(ascii, "."+one) })
+ 	domain = fold.ASCII(domain)
+ 	return slices.ContainsFunc(workspace, func(configured string) bool {
+-		return oidc.IsDomainName(configured) && (domain == configured || domain == oidc.DomainInLetters(configured))
++		return oidc.IsDomainName(configured) && (strings.HasSuffix("."+domain, "."+configured) || domain == oidc.DomainInLetters(configured))
+ 	})
  }
  
- func isDotAtom(local string) bool {

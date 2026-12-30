@@ -1,6 +1,6 @@
 # nats-people-workspace-conversion-error-ignored: a domain whose conversion failed counts by what the conversion gave back beside its error.
-# package: ./internal/cipher/projectaccess/
-# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/malformed-punycode
+# package: ./internal/oidc/
+# must fail: TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone
 --- a/packages/envoy/internal/oidc/workspace_domains.go
 +++ b/packages/envoy/internal/oidc/workspace_domains.go
 @@ -22,8 +22,8 @@
