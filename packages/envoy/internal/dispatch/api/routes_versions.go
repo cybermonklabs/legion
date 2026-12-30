@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 
@@ -18,7 +19,7 @@ const (
 
 func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
@@ -43,6 +44,11 @@ func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 		row.Replay = declaration.Replay(s.Server)
 	}
 	row.RefuseKey = declaration.RefuseKey
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			return authorize(s.Server, w, r, stored)
+		}
+	}
 	row.DocumentOwner = core.DocumentOwnerOf(row.Pattern)
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}

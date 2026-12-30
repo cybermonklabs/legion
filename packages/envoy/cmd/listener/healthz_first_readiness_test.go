@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -211,7 +213,15 @@ func firstReadySelectionReadError(t *testing.T) {
 	fake := newFakeLeaseClock()
 	rig.lease.now = fake.now
 	rig.lease.step()
-	get := firstReadyHealthz(t, openHealthzDeps(t, rig.client, rig.receiver))
+	deps := openHealthzDeps(t, rig.client, rig.receiver)
+	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, rig.client, logging.NewWithWriter("test", io.Discard),
+		heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh), bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(delivery.close)
+	deps.consumers = delivery
+	get := firstReadyHealthz(t, deps)
 	if err := server.Reload(t, publishDeniedConfig(public, "$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket)); err != nil {
 		t.Fatal(err)
 	}

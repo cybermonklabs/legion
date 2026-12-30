@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +100,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
 	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	process.awaitLinesQueuedSoFar(t)
 	if process.logged(settingsReadLog) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
@@ -283,10 +285,6 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			t.Fatalf("seed the issue for the queued peer: %v", err)
 		}
 	}
-	github.pulls = []map[string]any{windowOffPull(7, "ACME-1", "feature", subjectHead)}
-	if brokerRead {
-		github.pulls = append(github.pulls, windowOffPull(8, "ACME-2", "queued", github.broker.peer))
-	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
 	if brokerRead {
@@ -353,7 +351,16 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = startWindowOffWorker(t, func(conflicts.Request) {})
 		}
 	}
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	options := dispatchOptions{NATSURL: natsURL, Env: env}
+	var pipe *fillablePipe
+	if brokerRead && runtime.GOOS == "linux" {
+		pipe = newFillablePipe(t)
+		options.Stderr = pipe.write
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	if pipe != nil {
+		pipe.follow(process)
+	}
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -366,9 +373,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, github.pulls[0])
+	sequence := publishWindowOffPullRequest(t, publisher, github, 7, "ACME-1", "feature", subjectHead)
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, github.pulls[1])
+		sequence = publishWindowOffPullRequest(t, publisher, github, 8, "ACME-2", "queued", github.broker.peer)
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -383,41 +390,39 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if err := database.Pool.QueryRow(t.Context(), `select state, head_sha from pull_request_heads where repo = $1 and number = 7`, windowOffRepo).Scan(&state, &head); err != nil || state != "open" || head != subjectHead {
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v", subjectHead, state, head, err)
 	}
+	if pipe != nil {
+		pipe.block(t)
+	}
 	close(handled)
 	if brokerRead {
 		github.waitForBrokerRead(t, database, publisher)
 	}
+	if pipe != nil {
+		pipe.resume(t, process)
+	}
 	return process, github, database
 }
 
-func windowOffPull(number int, issue, ref, head string) map[string]any {
-	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
-	return map[string]any{
-		"number": number, "state": "open", "title": issue + ": Window test", "body": "Dispatch: " + issue,
-		"user": map[string]any{"login": "octocat"}, "created_at": "2026-01-01T00:00:00Z",
-		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, number),
-		"head":     map[string]any{"sha": head, "ref": ref, "repo": repo},
-		"base":     map[string]any{"ref": "main", "repo": repo},
-	}
-}
-
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, pull map[string]any) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"action": "opened", "number": pull["number"], "repository": pull["base"].(map[string]any)["repo"], "pull_request": pull})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var webhook map[string]any
-	if err := json.Unmarshal(body, &webhook); err != nil {
-		t.Fatal(err)
-	}
-	number, suffix := pull["number"], ""
+	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
+	pull := map[string]any{
+		"number": float64(number),
+		"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"body": "Dispatch: " + issue,
+		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
-		Body: webhook,
+		Body: map[string]any{
+			"action": "opened", "number": float64(number), "repository": repo, "pull_request": pull,
+		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
 		t.Fatalf("want one pull request envelope for acme/window#%d, got %+v", number, items)
@@ -438,10 +443,36 @@ type windowOffGitHub struct {
 	t       *testing.T
 	handled <-chan struct{}
 	broker  *windowOffBrokerFixture
-	pulls   []map[string]any
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
+	pulls   map[string]string
+}
+
+func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
+	body, err := json.Marshal(pull)
+	if err != nil {
+		g.t.Fatalf("encode pull request #%d: %v", number, err)
+	}
+	commits, err := json.Marshal([]any{map[string]any{"sha": pull["head"].(map[string]any)["sha"], "commit": map[string]any{
+		"message": pull["title"], "author": map[string]any{"date": "2026-01-01T00:00:00Z"},
+	}}})
+	if err != nil {
+		g.t.Fatalf("encode the commits of pull request #%d: %v", number, err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pulls == nil {
+		g.pulls = map[string]string{}
+	}
+	path := fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number)
+	g.pulls[path], g.pulls[path+"/commits"] = string(body), string(commits)
+}
+
+func (g *windowOffGitHub) pull(path string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[path]
 }
 
 func (g *windowOffGitHub) requests(windowOnly bool) []string {
@@ -578,6 +609,10 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8",
+		// The delivery pass reads the commits of an open pull request too, every five seconds.
+		"GET " + windowOffRepoPath + "/pulls/7/commits", "GET " + windowOffRepoPath + "/pulls/8/commits":
+		window, answer = false, g.pull(r.URL.Path)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
@@ -601,9 +636,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		label += " (" + run.Name + ")"
 		status, answer = http.StatusCreated, `{"id":1}`
 	}
-	if pull := g.pullRead(label); pull != "" {
-		window, answer = false, pull
-	}
 	g.recordRequest(label, window)
 	if answer == "" {
 		githubtest.Unexpected(g.t, w, r)
@@ -618,29 +650,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = fmt.Fprint(w, answer)
-}
-
-func (g *windowOffGitHub) pullRead(label string) string {
-	for _, pull := range g.pulls {
-		read := fmt.Sprintf("GET %s/pulls/%d", windowOffRepoPath, pull["number"])
-		var answer any
-		switch label {
-		case read:
-			answer = pull
-		case read + "/commits":
-			answer = []any{map[string]any{"sha": pull["head"].(map[string]any)["sha"], "commit": map[string]any{
-				"message": pull["title"], "author": map[string]any{"date": pull["created_at"]},
-			}}}
-		default:
-			continue
-		}
-		body, err := json.Marshal(answer)
-		if err != nil {
-			g.t.Errorf("encode the answer to %s: %v", label, err)
-		}
-		return string(body)
-	}
-	return ""
 }
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {

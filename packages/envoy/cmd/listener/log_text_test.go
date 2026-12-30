@@ -1,0 +1,406 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/webhook"
+)
+
+const (
+	logTextWords  = "words-of-a-message-that-no-line-holds"
+	logTextNumber = "7316529480137.25"
+	logTextRune   = "Ж"
+)
+
+func logTextMessage(topic string) contracts.Envelope {
+	item := listenerTestEnvelope(topic, "log-text-"+id.New())
+	item.PayloadSummary, item.Payload = "a summary of "+logTextWords, "a payload of "+logTextWords
+	return item
+}
+
+func logTextUnreadable(topic, field string) []byte {
+	return logTextUnreadableAs(id.New(), topic, field)
+}
+
+func logTextUnreadableAs(eventID, topic, field string) []byte {
+	return fmt.Appendf(nil, `{"event_id":%q,"source":"agent","topic":%q,"payload_summary":%q,"payload":%q,%s}`,
+		eventID, topic, logTextWords, logTextWords, field)
+}
+
+func requireNoLogText(t *testing.T, logs map[string]string) {
+	t.Helper()
+	for log, text := range logs {
+		for line := range strings.Lines(text) {
+			for _, mark := range []string{logTextWords, logTextNumber, logTextRune} {
+				if strings.Contains(line, mark) {
+					t.Errorf("the listener's %s holds %q of a message: %s", log, mark, line)
+				}
+			}
+		}
+	}
+}
+
+// The listener's whole log is its own logger at every level, the process's default logger, which
+// the bus client writes to, and its event lines. Marked messages take the listener's ways to
+// receive, hand on, keep and refuse one, and the test awaits the frame, the answer or the line that
+// each ends with, or the message's settlement where it ends with none of them. A message carries
+// three marks: a run of words in its summary and its payload, and, where it does not decode, a number
+// or one character that no line of the listener writes, which are what a JSON decoder quotes of the
+// text it refuses. A way with a line of its own needs a message of its own here.
+//
+//nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
+func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
+	const (
+		holder, absent, follower = "ses_log_text_holder", "ses_log_text_absent", "ses_log_text_follower"
+		held, unheld, unreadable = "log-text-held", "log-text-unheld", "log-text-unreadable"
+		relayed                  = "notifications.dispatch.issue.LOGTEXT-1.comment"
+		followed                 = "notifications.dispatch.issue.LOGTEXT-2.comment"
+		project                  = "LOGTEXT"
+	)
+	every := &slog.HandlerOptions{Level: slog.LevelDebug}
+	defaults := &cmdtest.LockedBuffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
+	events := eventlinetest.Install(t, eventline.Listener, "log-text", time.Hour)
+
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	logs := harness.logs
+	harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	harness.config.consumerHold = time.Millisecond
+	harness.config = wireTestRoleForwarder(t, harness.config)
+	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
+	rig.deps.confirmed = newConfirmedRecord(t)
+	rig.relays.receiptWait = math.MaxInt64
+	rig.relays.setOwned(true)
+	cfg := *rig.deps.delivery
+	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
+		t.Helper()
+		return testwait.Until(t, fmt.Sprintf("%d lines %q with %v", n, line, where), func() ([]map[string]any, bool) {
+			found := linesIn(logs.String(), line, where)
+			return found, len(found) >= n
+		})
+	}
+
+	standIn := startSessionStandIn(t, url, holder, answerDone)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1", relayed))
+	rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+held+`"}`)
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: follower, MachineID: cfg.machineID}, []string{followed}); err != nil {
+		t.Fatalf("follow %s: %v", followed, err)
+	}
+	requireRelayed := func(what string, n int) []relayedFrame {
+		t.Helper()
+		frames := standIn.receive(t, n)
+		for _, frame := range frames {
+			if !strings.Contains(string(frame.msg.Data), logTextWords) {
+				t.Fatalf("UNKNOWN: %s reached the session as %.300s, which holds no mark", what, frame.msg.Data)
+			}
+		}
+		return frames
+	}
+
+	receiver := startReceiverRigOnHeldLeaseClock(t, url, cfg.machineID, "pod-a", jetStreamDeliveryHandler(cfg), testReceiveTiming(), testLeaseTiming())
+	receiver.awaitState(t, receiveActive, 10*time.Second)
+	storeBytes := func(subject string, data []byte) uint64 {
+		t.Helper()
+		ack, err := client.JS().Publish(subject, data)
+		if err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	storeMessage := func(subject string, item contracts.Envelope) contracts.Envelope {
+		t.Helper()
+		storeBytes(subject, marshalListenerEnvelope(t, item))
+		return item
+	}
+
+	own := []contracts.Envelope{
+		storeMessage(contracts.LegacyAgentSubject(holder), logTextMessage(contracts.LegacyAgentSubject(holder))),
+		storeMessage(formSubject(t, project, holder), logTextMessage(contracts.AgentSubject(project, holder))),
+		storeMessage(relayed, logTextMessage(relayed)),
+	}
+	requireFrames(t, requireRelayed("a message its own consumer holds", len(own)), own...)
+
+	badMode := logTextMessage(followed)
+	badMode.Payload = `{"delivery":{"mode":"` + logTextWords + `"}}`
+	received := []contracts.Envelope{
+		storeMessage(contracts.LegacyAgentSubject(absent), logTextMessage(contracts.LegacyAgentSubject(absent))),
+		storeMessage(formSubject(t, project, absent), logTextMessage(contracts.AgentSubject(project, absent))),
+		storeMessage(contracts.LegacyAgentSubject(absent), logTextMessage(contracts.RoleTopicPrefix+held)),
+		storeMessage(followed, logTextMessage(followed)),
+		storeMessage(followed, badMode),
+	}
+
+	lane := coreNATSDeliveryHandler(cfg)
+	toHeld, toUnheld := logTextMessage(contracts.RoleTopicPrefix+held), logTextMessage(contracts.RoleTopicPrefix+unheld)
+	toUnheld.SourceSession = "ses_log_text_sender"
+	for _, item := range []contracts.Envelope{toHeld, toUnheld} {
+		lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+		received = append(received, item)
+	}
+	requireFrames(t, requireRelayed("a message to a role it holds", 1), toHeld)
+	for _, item := range received {
+		awaitLines("listener received", map[string]any{"event_id": item.EventID, "topic": item.Topic}, 1)
+	}
+	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
+
+	refused := logTextMessage(followed)
+	refused.DedupeKey = ""
+	misnumbered, misnumberedLane := id.New(), id.New()
+	storeBytes(followed, logTextUnreadableAs(misnumbered, followed, `"issued_at":`+logTextNumber))
+	storeBytes(followed, logTextUnreadable(followed, logTextRune))
+	storeBytes(followed, marshalListenerEnvelope(t, refused))
+	lane(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + held, Data: logTextUnreadableAs(misnumberedLane, contracts.RoleTopicPrefix+held, `"holder_epoch":`+logTextNumber)})
+	for _, want := range []struct{ topic, event, reason string }{
+		{followed, misnumbered, "is no int64"},
+		{followed, "", "the JSON is malformed at byte"},
+		{followed, refused.EventID, "dedupe_key is required"},
+		{contracts.RoleTopicPrefix + held, misnumberedLane, "is no int64"},
+	} {
+		line := awaitLines("listener decode failed", map[string]any{"topic": want.topic, "event_id": want.event}, 1)[0]
+		if reason, _ := line["error"].(string); !strings.Contains(reason, want.reason) {
+			t.Errorf("the line of the message %q on %s that does not decode says %q, want %q", want.event, want.topic, reason, want.reason)
+		}
+	}
+
+	publish := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(data)))
+		return recorder
+	}
+	message := func(role string, change map[string]any) map[string]any {
+		body := map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "message": logTextWords, "payload": logTextWords}
+		for key, value := range change {
+			body[key] = value
+		}
+		return body
+	}
+	for _, row := range []struct {
+		what   string
+		body   map[string]any
+		status int
+	}{
+		{"to a held role", message(held, nil), http.StatusOK},
+		{"to a role nobody holds", message(unheld, map[string]any{"source_session": "ses_log_text_sender"}), http.StatusAccepted},
+		{"too large for the bus", message(held, map[string]any{"payload": logTextWords + strings.Repeat("p", int(client.Conn.MaxPayload()))}), http.StatusRequestEntityTooLarge},
+		{"in a delivery mode there is none of", message(held, map[string]any{"payload": badMode.Payload}), http.StatusForbidden},
+		{"under a publisher's own source", message(held, map[string]any{"source": "github"}), http.StatusBadRequest},
+		{"whose text is a number", message(held, map[string]any{"message": json.Number(logTextNumber)}), http.StatusBadRequest},
+	} {
+		if answer := publish(row.body); answer.Code != row.status {
+			t.Fatalf("UNKNOWN: a publish %s: status %d, body %.300s; want %d", row.what, answer.Code, answer.Body.String(), row.status)
+		}
+	}
+	requireRelayed("a publish to a role it holds", 1)
+
+	storeBytes(bus.KeptRoleSubject(unreadable), []byte(`{"`+logTextWords+`" 1}`))
+	for _, role := range []string{unheld, unreadable} {
+		rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+role+`"}`)
+	}
+	requireRelayed("a kept role message handed to the role's next holder", 2)
+	awaitLines(hourUndecodableLine, map[string]any{"role": unreadable}, 1)
+
+	large := logTextMessage(contracts.LegacyAgentSubject(holder))
+	large.Payload += strings.Repeat("p", int(client.Conn.MaxPayload())-len(marshalListenerEnvelope(t, large)))
+	largeData := marshalListenerEnvelope(t, large)
+	largeSeq := storeBytes(large.Topic, largeData)
+	requireRelayed("the notice of a message too large to relay", 1)
+	awaitLines(relayTooLargeLine, map[string]any{"event_id": large.EventID}, 1)
+
+	streamID, err := client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	at := time.Now()
+	socket := &relaySocket{sockets: &relaySockets{client: client, logger: cfg.logger}, session: holder, admitted: ciphertoken.Caller{Projects: []string{project}},
+		repositories: &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{project: {readAt: at}}}}
+	socket.forward(1, &natsgo.Msg{
+		Subject: bus.DeliverSubject(holder), Reply: relayFrameReceipt(holder),
+		Header: bus.RelayFrameHeader(large.Topic, largeSeq, streamID, 1, at, false, bus.RelayGapRetention),
+		Data:   []byte(`{"source":"envoy","dedupe_key":"` + relayNoticeDedupePrefix + `x","payload_summary":"` + logTextWords + `","issued_at":` + logTextNumber + `}`),
+	})
+	awaitLines("listener: the relay socket held a frame it could not verify against the message the stream holds; it answers each such frame nak, unlogged, until it verifies one, which is logged",
+		map[string]any{"session_id": holder, "reason": withheldNoticeNotCanonical}, 1)
+
+	wakeKey := "log-text-wake-" + id.New()
+	if _, err := client.JS().Publish(bus.LegionWakeTopic, logTextUnreadable(bus.LegionWakeTopic, `"issued_at":`+logTextNumber), natsgo.MsgId(wakeKey)); err != nil {
+		t.Fatalf("store the wake report's unreadable copy: %v", err)
+	}
+	wakeClock := clocktest.New(at)
+	keeper := newTestReportKeeper(t, wakeClock)
+	publishWakeReport(keeper, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
+	awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)
+	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(reportRetry))
+	wakeClock.Advance(reportRetry)
+	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
+	keeper.terminate()
+	awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)
+
+	const delivery, redelivery = "log-text-delivery-1", "log-text-delivery-2"
+	github := webhook.GitHubHandler(webhookTestSecret, "", "", client, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))
+	opened := bytes.ReplaceAll(recordedDelivery(t, "pull_request-opened"), []byte("Update the README with new information."), []byte(logTextWords))
+	deliver := func(event, id string, body []byte) int {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+		for name, value := range githubHeaders(webhookTestSecret, id, body) {
+			request.Header.Set(name, value)
+		}
+		request.Header.Set("X-GitHub-Event", event)
+		recorder := httptest.NewRecorder()
+		github.ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	if status := deliver("pull_request", delivery, opened); status != http.StatusOK {
+		t.Fatalf("UNKNOWN: a GitHub delivery was answered %d, want 200: %s", status, defaults.String())
+	}
+	const pullRequest = "notifications.github.scrubbed-login-1.Hello-World.pr.2"
+	stored, err := client.JS().GetLastMsg(bus.Stream, pullRequest)
+	if err != nil {
+		t.Fatalf("read the delivery's stored message: %v", err)
+	}
+	var next contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &next); err != nil || !strings.Contains(next.PayloadSummary, logTextWords) || next.SourceEventID != delivery {
+		t.Fatalf("UNKNOWN: the delivery's stored message is %.600s (%v), want a summary with a mark and the delivery's own id", stored.Data, err)
+	}
+	next.SourceEventID, next.DedupeKey = redelivery, strings.Replace(next.DedupeKey, delivery, redelivery, 1)
+	if _, err := client.JS().Publish(pullRequest, logTextUnreadable(pullRequest, `"issued_at":`+logTextNumber), natsgo.MsgId(bus.StoredMsgID(next))); err != nil {
+		t.Fatalf("store the next delivery's unreadable copy: %v", err)
+	}
+	if status := deliver("pull_request", redelivery, opened); status == http.StatusOK || !strings.Contains(defaults.String(), "decode sequence") {
+		t.Fatalf("UNKNOWN: a GitHub delivery whose stored copy does not decode was answered %d, want it failed for that copy: %s", status, defaults.String())
+	}
+
+	words := map[string]any{"text": logTextWords}
+	for i, row := range []struct {
+		event, recorded, line string
+		mark                  func(body map[string]any)
+	}{
+		{"issue_comment", "issue_comment-created", "github sender login=<non-string login: map[string]interface {}> ",
+			func(body map[string]any) { body["sender"].(map[string]any)["login"] = words }},
+		{contracts.GithubCheckSuite, "check_suite-completed", "whose App cannot hold a head suite=not-a-number app_id=not-a-number ",
+			func(body map[string]any) {
+				suite := body["check_suite"].(map[string]any)
+				suite["id"], suite["app"].(map[string]any)["id"] = words, logTextWords
+			}},
+	} {
+		var body map[string]any
+		if err := json.Unmarshal(recordedDelivery(t, row.recorded), &body); err != nil {
+			t.Fatal(err)
+		}
+		row.mark(body)
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliver(row.event, fmt.Sprintf("log-text-mistyped-%d", i), data)
+		if !strings.Contains(defaults.String(), row.line) {
+			t.Errorf("no line of the %s delivery with a value of another type holds %q: %s", row.event, row.line, defaults.String())
+		}
+	}
+
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	testwait.Until(t, fmt.Sprintf("the listener's durable to have acknowledged through %d", stream.State.LastSeq), func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(cfg.machineID))
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= stream.State.LastSeq
+	})
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
+}
+
+//nolint:paralleltest // logtest.SetDefault changes the process.
+func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
+	every := &slog.HandlerOptions{Level: slog.LevelDebug}
+	defaults, logs := &cmdtest.LockedBuffer{}, &cmdtest.LockedBuffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(defaults, every))
+	logger := logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	repairs, repairTopic := &ciRepairs{logger: logger.Slog()}, contracts.GithubCIRepairSubject("acme", "widgets")
+	repair := func(payload string) []byte {
+		item := logTextMessage(repairTopic)
+		item.Payload = payload
+		return marshalListenerEnvelope(t, item)
+	}
+	read := func(kind, field string) []byte {
+		return repair(`{"repair":true,"kind":"` + kind + `","repo":"acme/widgets","reason":"overdue",` + field + `}`)
+	}
+	commit := strings.Repeat("ab", 20)
+	pastEveryFloat := `{"id":` + logTextNumber + `e999}`
+	unread := map[string]any{"topic": repairTopic}
+	for i, answer := range []struct {
+		data    []byte
+		outcome eventline.AckOutcome
+		error   string
+		kind    any
+		head    any
+	}{
+		{logTextUnreadable(repairTopic, `"issued_at":`+logTextNumber), eventline.AckGiveUp, "is no int64", nil, nil},
+		{repair(logTextRune), eventline.AckGiveUp, "the JSON is malformed at byte 2", nil, nil},
+		{repair(`{"repair":true,"kind":"check_run","repo":"` + logTextWords + `"}`), eventline.AckGiveUp, "its repo names no owner", nil, nil},
+		{repair(`{"repair":true,"kind":"check_run","repo":"acme/widgets","reason":"` + logTextWords + `"}`), eventline.AckGiveUp, "it was read for no reason a repair has", nil, nil},
+		{read(contracts.GithubCheckRun, `"read_at":"`+logTextWords+`"`), eventline.AckGiveUp, "the JSON holds a value that its field does not take", nil, nil},
+		{read(contracts.GithubCheckRun, `"body":`+pastEveryFloat), eventline.AckGiveUp, "is no float64", contracts.GithubCheckRun, nil},
+		{read(contracts.GithubWorkflowRun, `"body":`+pastEveryFloat), eventline.AckGiveUp, "is no float64", contracts.GithubWorkflowRun, nil},
+		{read(contracts.GithubStatusKind, `"body":{"statuses":[`+pastEveryFloat+`]}`), eventline.AckGiveUp, "is no float64", contracts.GithubStatusKind, nil},
+		{read(contracts.GithubCheckRun, `"body":{"head_sha":"abc","id":{"text":"`+logTextWords+`"}}`), eventline.AckAck, "", contracts.GithubCheckRun, nil},
+		{read(contracts.GithubLaneStartCoverKind, `"head_sha":"`+commit+`","object_name":"`+logTextWords+`","body":{}`), eventline.AckAck, "", contracts.GithubLaneStartCoverKind, commit},
+		{read(contracts.GithubStatusKind, `"head_sha":"`+logTextWords+`"`), eventline.AckAck, "", contracts.GithubStatusKind, nil},
+		{read(logTextWords, `"body":{}`), eventline.AckAck, "", "unknown", nil},
+	} {
+		if outcome := repairs.fold(testwait.Context(t), repairTopic, answer.data); outcome != answer.outcome {
+			t.Fatalf("UNKNOWN: the CI repair answer %s was settled %s, want %s", answer.data, outcome, answer.outcome)
+		}
+		lines := linesIn(logs.String(), "listener ci repairs: acknowledged an answer unread", unread)
+		if len(lines) != i+1 {
+			t.Fatalf("UNKNOWN: %d lines of an answer acknowledged unread name the topic %s, want %d: %v", len(lines), repairTopic, i+1, lines)
+		}
+		line := lines[i]
+		if reason, _ := line["error"].(string); !strings.HasSuffix(reason, answer.error) {
+			t.Errorf("the line of the CI repair answer %s says %q, want it to end with %q", answer.data, reason, answer.error)
+		}
+		if line["kind"] != answer.kind || line["head_sha"] != answer.head {
+			t.Errorf("the line of the CI repair answer %s names the kind %v and the head %v, want %v and %v", answer.data, line["kind"], line["head_sha"], answer.kind, answer.head)
+		}
+		if named, _ := line["event_id"].(string); !strings.Contains(string(answer.data), `"event_id":"`+named+`"`) || named == "" {
+			t.Errorf("the line of the CI repair answer %s names the event %q, want its own", answer.data, named)
+		}
+	}
+	if !strings.Contains(defaults.String(), "github ci check run skipped") {
+		t.Fatalf("UNKNOWN: no line says that a check run without a usable id was left out: %s", defaults.String())
+	}
+	requireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String()})
+}
