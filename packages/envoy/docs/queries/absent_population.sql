@@ -21,8 +21,8 @@
 -- A registration that the listener refuses is not an accepted one, also where it renews the
 -- session's entry because a list could not be read (the causes private_projects_unknown and
 -- repositories_unknown). Outside an unproven span, while such a list is unread for more than 300
--- seconds, a session whose registration needs that list counts as absent if it still runs and has no
--- relay socket, so a minute of that outage can be the day's largest. The rise of
+-- seconds, a session whose registration needs that list can count as absent if it still runs and has
+-- no relay socket, so a minute of that outage can be the day's largest. The rise of
 -- envoy_registrations_refused_total by `cause` shows the outage.
 
 SET TimeZone = 'UTC';

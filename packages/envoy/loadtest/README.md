@@ -6926,7 +6926,8 @@ table opener `var subcommands = []subcommand{`. `up` refuses a source without th
 whose copied file is a link or no regular file, and a dispatch table that holds the opener on
 other than exactly one line, naming the anchor. For 9b92ac14 with INFRA-707's head, nothing else
 is needed: the build compiles, and the binary's `stored-order` without `DATABASE_URL` answers
-`stored-order: DATABASE_URL is required`.
+`stored-order: DATABASE_URL is required`. A source whose two files import a package that the
+dispatch tree lacks does not compile there; name an earlier source.
 
 The escape `--stored-order-checker-commit <sha>` builds the checker wholly from another commit
 whose tree has the command. `up` warns that its renderer may differ from Dispatch's, so a mismatch

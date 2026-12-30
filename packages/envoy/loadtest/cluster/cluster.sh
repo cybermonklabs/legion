@@ -421,7 +421,6 @@ STORED_ORDER_COMMAND=packages/envoy/cmd/dispatch/storedorder.go
 STORED_ORDER_FILES=(packages/envoy/internal/dispatch/docs/storedorder.go "$STORED_ORDER_COMMAND")
 STORED_ORDER_REGISTRY=packages/envoy/cmd/dispatch/subcommands.go
 STORED_ORDER_ANCHOR='var subcommands = []subcommand{'
-STORED_ORDER_OPENER=$'^\t[{](name: )?"stored-order", (run: )?func[(]'
 CHECKER_TMP="" STORED_ORDER_STATE=""
 STORED_ORDER_SECONDS=${LOADTEST_STORED_ORDER_SECONDS:-7200}
 [[ $STORED_ORDER_SECONDS =~ ^[1-9][0-9]*$ ]] ||
@@ -1811,12 +1810,12 @@ build_at_commit() {
 stored_order_entry() {
   local table
   table=$(git -C "$REPO_DIR" cat-file -p "$1:$STORED_ORDER_REGISTRY" 2>/dev/null) || return 1
-  awk -v opener="$STORED_ORDER_OPENER" '$0 ~ opener { n++; on = 1 } on { print } on && $0 == "\t}}," { on = 0; closed++ }
+  awk '/^\t\{"stored-order", func\(/ { n++; on = 1 } on { print } on && $0 == "\t}}," { on = 0; closed++ }
     END { exit !(n == 1 && closed == 1) }' <<<"$table"
 }
 
 stored_order_register() {
-  local file=$1 entry=$2 commit=$3 n
+  local file=$1 entry=$2 commit=$3 n opener=$'^\t{"stored-order", func('
   if [ ! -f "$file" ]; then
     printf 'the overlay: dispatch commit %s has no %s, the subcommand table that registers stored-order\n' "$commit" "$STORED_ORDER_REGISTRY" >&2
     return 1
@@ -1827,13 +1826,13 @@ stored_order_register() {
       "$commit" "$STORED_ORDER_REGISTRY" "$STORED_ORDER_ANCHOR" "$n" >&2
     return 1
   fi
-  if grep -qE -- "$STORED_ORDER_OPENER" "$file"; then
+  if grep -q -- "$opener" "$file"; then
     printf "the overlay: dispatch commit %s's %s registers stored-order already\n" "$commit" "$STORED_ORDER_REGISTRY" >&2
     return 1
   fi
   ENTRY=$entry awk -v anchor="$STORED_ORDER_ANCHOR" '{ print } $0 == anchor { print ENVIRON["ENTRY"] }' "$file" >"$file.tmp" &&
     mv -- "$file.tmp" "$file" || return 1
-  n=$(grep -cE -- "$STORED_ORDER_OPENER" "$file") || true
+  n=$(grep -c -- "$opener" "$file") || true
   if ((n != 1)); then
     printf "the overlay: dispatch commit %s's %s registers stored-order on %s lines after the edit, not 1\n" "$commit" "$STORED_ORDER_REGISTRY" "$n" >&2
     return 1
@@ -1879,7 +1878,7 @@ stored_order_args() {
       commit_source stored-order-source "$source" "$f" "so it lacks INFRA-707's stored-order command"
     done
     stored_order_entry "$source" >/dev/null ||
-      die "up: --stored-order-source $source's $STORED_ORDER_REGISTRY holds no single stored-order entry (a line starting {\"stored-order\", func( or {name: \"stored-order\", run: func(, and the }}, that closes it); name a commit that registers the command"
+      die "up: --stored-order-source $source's $STORED_ORDER_REGISTRY holds no single stored-order entry (a line starting {\"stored-order\", func( and the }}, that closes it); name a commit that registers the command"
   fi
 }
 
