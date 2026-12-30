@@ -232,8 +232,7 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     )
     (said,) = load(root)[1]
     assert said == (
-        "C code that was loaded can have read files, and nobody hears it: "
-        "libc.so.6, tables"
+        "C code that was loaded can have read files, and nobody hears it: libc.so.6, tables"
     )
 
 
@@ -335,7 +334,8 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(root: pathli
     assert "'code/part.txt'" in in_a_process(root, program)
 
 
-def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path) -> None:
+@pytest.mark.parametrize("under", ["/", "."])
+def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path, under: str) -> None:
     """Notes on a program begin before anybody knows its project, so they are on the whole disk. For
     each import Python looks in many places, and to find out who asks takes longer than that. So the
     host says first what can count."""
@@ -348,12 +348,14 @@ def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path) -
         import os, sys, incremental_watch as watch
         from incremental_watch import _load
         sys.path.insert(0, os.getcwd())
+        under = os.path.abspath(UNDER)
         traced, real = [], _load._Load._asked_by
         _load._Load._asked_by = lambda self: traced.append(1) or real(self)
-        below = os.getcwd()[1:] + "/"
-        for counts in (lambda kind, path: kind == "dir" or "/data/" in path, None):
+        below = os.getcwd()[1:] + "/" if under == "/" else ""
+        own = os.getcwd() + "/data/"
+        for counts in (lambda kind, path: (path + "/").startswith(own), None):
             traced.clear(), sys.modules.pop("mine", None)
-            watch.load_begins("/", until=__file__, counts=counts)
+            watch.load_begins(under, until=__file__, counts=counts)
             import mine
             os.listdir("data")
             watch.load_is_over()
@@ -361,7 +363,7 @@ def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path) -
             print(len(traced) > 5, [one for one in found if one[1] == below + "mine.py"])
             print([path[len(below):] for _, path in found if path.startswith(below + "data/")])
     """
-    lines = in_a_process(root, program).splitlines()
+    lines = in_a_process(root, program.replace("UNDER", repr(under))).splitlines()
     assert lines[0] == "False []"
     assert lines[1] == lines[3] == "['data/words.txt']"
     assert lines[2].startswith("True [('file', ")
