@@ -29,7 +29,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
-  A push does not cancel `Full CI`; a later `Full CI` run whose tests start on another merge commit replaces the earlier run, and a run of the same merge commit starts no tests and leaves it running.
+  A push leaves the first attempt of `Full CI` running, and a later first attempt replaces it only if the larger tests start.
   A rerun and a merge bot staging run are never cancelled this way.
   GitHub does not promise to deliver two pushes in order.
   If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
