@@ -35,6 +35,8 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {Target: "/api/v2/request-keys/drive-upload/received",
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
+	"GET /api/v2/me/invocations/{id}": {Target: "/api/v2/me/invocations/drive-invocation",
+		Statement: apitest.StatementOf(`\bfrom\s+request_invocations\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {

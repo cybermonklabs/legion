@@ -1,0 +1,14 @@
+# nats-read-prints-server-address: a read that no server answers prints the address of the kubeconfig, a token in its path included.
+# package: ./infra/barrierread/
+# must fail: TestAReadThatNoServerAnswersDoesNotPrintTheAddress
+--- a/packages/envoy/infra/barrierread/source.go
++++ b/packages/envoy/infra/barrierread/source.go
+@@ -32,7 +32,7 @@
+ // withoutAddress is err without the address of its request, which can hold a credential.
+ func withoutAddress(err error) error {
+ 	var request *url.Error
+-	if errors.As(err, &request) {
++	if errors.As(err, &request) && false {
+ 		return request.Err
+ 	}
+ 	return err
