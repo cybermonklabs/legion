@@ -90,9 +90,10 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// WriteDestinationResolver reads destinations for stored events without publishing them.
+// WriteDestinationResolver reads destinations for stored events without publishing them. It asks
+// Envoy within the context that envoy returns, and the database within ctx.
 // It can return partial destinations with an error.
-type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+type WriteDestinationResolver func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
@@ -1073,6 +1074,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries routeRegistries) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
+	}
+	if splitting := indexesSplittingReaders(searchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
 	set := deps.ProcessRoles
 	if set == 0 {
