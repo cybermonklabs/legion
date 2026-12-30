@@ -269,7 +269,7 @@ func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caug
 	}
 	change := asks.Recorded(recorded.State, recorded.Answer, recorded.Resolution)
 	change.Who, change.At, change.Event = event.actor, event.at, event.id
-	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
+	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		return false, err
 	}
 	return true, nil

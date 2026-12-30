@@ -94,6 +94,7 @@ In a checkout, `go test` also refuses a symlink; the Bazel test does not, becaus
 
 The runner bounds each lock wait of a transactional migration (`pgmigrate.LockTimeout`, `pgmigrate.FirstLockTimeout` for its first lock, or the `lock_timeout` that the migration sets itself) because PostgreSQL queues the later reads and writes of transactions that hold no lock on the table behind a waiting ACCESS EXCLUSIVE request for their table.
 After a lock timeout it ends the attempt and releases its advisory key before it diagnoses the holders and pauses, so the queued requests can run.
+A lock that is refused at once (`nowait`) is tried again after 200 ms (`pgmigrate.LockRefusedRetryPause`), while the pause after a wait that timed out, or after a lost deadlock, grows with each attempt.
 A holder that is a prepared transaction goes unnamed, because `pg_stat_activity` lists none.
 The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
 Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
@@ -105,11 +106,12 @@ Its dial for that cancel has no bound of its own, so that a machine that connect
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
-A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's inferred SHARE UPDATE EXCLUSIVE lock covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
+A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's inferred SHARE UPDATE EXCLUSIVE lock covers the table of an index that such a statement names at the top level or in a `DO` body, also in a dollar-quoted text directly after `EXECUTE`.
 If the first statement is `LOCK TABLE … IN ACCESS SHARE MODE NOWAIT`, the runner executes it before taking the inferred locks and infers those locks from the remaining statements.
-The first lock does not cover a table that only dynamic SQL names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
+The first lock does not cover a table that only SQL built at run time names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
 A routine autovacuum skips a table on which the first lock is held, and an `ANALYZE` waits for that lock.
 A stronger lock that the migration then takes goes ahead of a request that its first lock holds up.
+`nowait` is refused beside a vacuum and never cancels it, so a migration that locks its tables that way rests on the first lock to cancel a routine autovacuum.
 The first lock skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
@@ -186,6 +188,7 @@ Keep `api.RunIssueAskRepair` off read paths because it can write documents; its 
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
 A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none.
+A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARN under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 For an operator's unredacted read of a holder `<pid>` on the live database, with a login in `pg_read_all_stats`:
 
 ```sql
@@ -223,11 +226,21 @@ Stop writing the old shape no earlier than the release after the one that stops 
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
+It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
+It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
+One that locks several never waits: behind `set local lock_timeout` its first statement is one `lock table … nowait` for all of them, and the runner tries again after a refusal.
+A partitioned table counts as several, and `lock table` on the parent takes its partitions.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
+
+- Give a new column a name that no other table has if the previous build joins the two tables and writes that name with no table in front.
+  Postgres refuses such a statement as ambiguous (SQLSTATE `42702`), and in a sub-select the name can silently read the new column instead of the outer query's.
+  A search for the name does not show this, because the join is often a constant of another file.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
@@ -767,20 +780,46 @@ Queue one for every owner that changes project too, because the delete and clear
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
 
-The owner repair copies a whole owner in one SQL statement of at most five seconds.
-Before that statement the repair tries the owner's advisory key, and the statement first locks the owner's source rows `FOR SHARE NOWAIT`.
-Keep the key: a write that hides an owner and leaves its sources meets no row lock of the repair, so without the key the repair could write a copy after the hide has deleted them all.
+The owner repair first reads, without the owner's key, which copies of the owner are stale and which are missing or differ from their source, and then repairs those in batches of one transaction each.
+A batch holds the owner's key for about 150 ms and one step more, which is a page of deletes with the question after it or one write, so a write of a vector waits for one batch and not for the whole owner.
+So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
+The claim takes only entries that were seen before its bound: the start of the oldest open transaction of the Dispatch login, and never later than the claim's own look at those transactions.
+Without the second half a claim that sees no open transaction would also take an entry that another server saw a moment later, while a transaction that this entry has to wait for is still open.
+So by the read every transaction of the Dispatch login that was open when the entry was seen has ended, and none of them still brings a copy of an older project.
+A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
+A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
+So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
+It asks for the owner in the same statement, because the sources of a deleted document can outlive it, and each of its windows would otherwise cost a write that does nothing.
+The claim takes the owner's other entries before the bound along, and the end of the repair deletes those by their ids and leaves every other one.
+The claim looks for them among the 1,000 entries from the owner's oldest one on, because the queue can hold hundreds of thousands; one further back waits for a later claim.
+Do not ask for all stale copies of the owner in each batch: without statistics, and beside many other documents also with them, PostgreSQL answers whether each copy has a source by one lookup for each copy, and for an owner of many thousand windows that takes longer than the batch, so it would never end.
+The read goes by the owner's indexes, and its comparison looks up the 100 ids of a page one by one (`lateral … limit 1`), because a join on them can read the whole table for each page, with statistics and without.
+Each page is a transaction of its own, because one transaction for the whole read would be the oldest open one for every other server, and their claims would wait for it.
+A batch looks up the source of each id too, but of at most 500 ids at a time, and the delete asks for it in a subquery that PostgreSQL cannot turn into a hash of all sources.
+Between the read and a batch other transactions change the owner, so each delete asks its whole condition again, and each write reads the source and the owner again and leaves a copy alone that is right by then.
+Do not let a batch work without the key, or try the key in the statement that deletes: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
+The key is also tried once before the read, because a pass would otherwise read a long owner and then find a writer on it.
+An owner with nothing to repair needs no key to end: a writer that comes after the read repairs its own copy.
+An owner gets one turn in a pass, which is its read and then about a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
+An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
+After the read a batch that finds a writer on the key is tried again after 20 ms, until the turn ends.
+Entries that are gone mean that another server has finished the owner, and it counts as done.
+An error from PostgreSQL in one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
+A lost connection ends it.
+When the turn of an unfinished or a failed owner ends, its entries go to the end of the queue at once, also when the pass is cancelled during that turn.
+That write has 2 s of its own, also after the end of the pass, and waits up to a second for the entries' rows, because a cancelled batch lets go of them a moment after the cancel, and `skip locked` would leave the owner first.
+They get a new `queued_at` too, because the warning about a stalled repair takes an old one as a sign that an open transaction holds it up.
+An owner whose read the end of the pass cuts off keeps its place, so that a later pass has more time for it.
+If the read had half of the pass already, the owner goes last and the pass ends with an error, because an owner whose read never fits into a pass would keep all others out.
+How far a pass reads a long owner depends on what the database has in its cache.
+The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
+Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
+The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
 The previous release's repair tries no key: its locks on the source rows hold it apart from the product's deletes of posts and removal of documents, which delete those rows, but not from a manual SQL statement that hides an owner.
 So during a rolling release an older server can leave a copy of an owner that such a statement hides at that moment.
 The background sweep passes each owner once and is then done, so it does not delete a copy that an older server leaves behind its cursor.
 No search finds or counts such a copy, because each meaning arm tests the copy's owner and its source row.
-An owner whose key or source rows another transaction holds keeps its place in the queue, and the pass goes on with the next one.
-Any other error ends the pass and leaves that entry first in the queue.
-An owner with some hundreds of windows to copy beside a large built graph can exceed the five seconds: its repair then copies nothing and stays first in the queue, and no repair behind it runs.
-A source with a malformed id can cost another owner's copy, because the repair takes the owner from the text between the id's first two slashes.
-The repair does not split an owner's work over several transactions, and does not move a failed entry back.
-The owner repair relies on the convention that the Dispatch login writes vectors; an operator's manual vector insert under another login is not waited for.
-It claims only entries whose `seen_at` precedes the oldest such transaction's start.
+The owner repair relies on the convention that the Dispatch login writes owners and vectors: PostgreSQL hides the start of another login's transaction from it, so an operator's manual write of an owner or a vector under another login is not waited for.
 Its wait for older transactions leaves out a `VACUUM`, a concurrent index build and its parallel workers, and each session with no assigned transaction id whose application name begins with `store.MaintenanceApplicationPrefix`, because these maintenance operations write no vectors and can run for hours.
 Give that prefix to no session that writes vectors.
 

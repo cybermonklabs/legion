@@ -1,4 +1,4 @@
-import { ToolbarButton } from "@legion/design/ui";
+import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -22,7 +22,7 @@ import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "../focus-place";
+import { ARM_ON_PRESS, focusNoScroll, landWhole, useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
 import { PanelPopover } from "../PanelPopover";
@@ -39,6 +39,8 @@ const FILTER_WORD = "Filter";
 
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 
+const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
+
 const SLACK_PX = 0.5;
 
 function Slot({
@@ -51,7 +53,7 @@ function Slot({
   if (children === undefined || children === null) return null;
   return (
     <div
-      className={`flex shrink-0 gap-2 ${stacked ? "flex-col items-start" : "flex-nowrap items-center"}`}
+      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2"}`}
       data-row-slot=""
     >
       {children}
@@ -60,13 +62,14 @@ function Slot({
 }
 
 interface LineLayout {
+  readonly byReader: boolean;
   readonly room: number;
   readonly gap: number;
   readonly more: number;
   readonly widths: ReadonlyMap<string, number>;
 }
 
-type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
+type LineReading = Omit<LineLayout, "byReader" | "more"> & { readonly more: number | undefined };
 
 function chipRoom(box: HTMLElement, row: HTMLElement): number {
   const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -115,7 +118,8 @@ function readLine(
 function merged(
   before: LineLayout | null,
   reading: LineReading | null,
-  keys: readonly string[]
+  keys: readonly string[],
+  byReader: boolean
 ): LineLayout | null {
   if (reading === null) return null;
   const widths = new Map<string, number>();
@@ -131,7 +135,7 @@ function merged(
     before.more === more &&
     before.widths.size === widths.size &&
     [...widths].every(([key, width]) => before.widths.get(key) === width);
-  return same ? before : { gap: reading.gap, more, room: reading.room, widths };
+  return same ? before : { byReader, gap: reading.gap, more, room: reading.room, widths };
 }
 
 function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean): number {
@@ -217,10 +221,9 @@ function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
 }
 
-function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void {
-  if (event.target !== noted.current) return;
-  if (event.relatedTarget === null && document.activeElement === event.target) return;
-  noted.current = null;
+function focusLeaves(noted: Element | undefined, event: FocusEvent): boolean {
+  if (event.target !== noted) return false;
+  return event.relatedTarget !== null || document.activeElement !== event.target;
 }
 
 const NO_ACTIONS: readonly BarActionProps[] = [];
@@ -320,10 +323,11 @@ export function ControlRow<TData = unknown>({
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focusedAction = useRef<Element | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
+  const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader] = useNarrowBar(rowRef);
+  const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -361,15 +365,17 @@ export function ControlRow<TData = unknown>({
   const displayNow = useRef(display);
   displayNow.current = display;
 
-  const measure = useRef(() => {});
+  const causedByReader = () =>
+    layout === layoutBefore.current ? byReader.current() : layout?.byReader === true;
+  const measure = useRef((_byReader: boolean) => {});
   const measuredFor = useRef("");
   useLayoutEffect(() => {
     const drawn = keys.slice(0, shown);
-    measure.current = () => {
+    measure.current = (caused) => {
       const box = boxRef.current;
       if (box === null) return;
       const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
-      setLayout((before) => merged(before, reading, keys));
+      setLayout((before) => merged(before, reading, keys, caused));
     };
     if (boxRef.current === null) {
       measuredFor.current = "";
@@ -378,21 +384,21 @@ export function ControlRow<TData = unknown>({
     const drawing = JSON.stringify([inPanel.length, drawn, searchGivesWay ? search?.value : null]);
     if (drawing === measuredFor.current) return;
     measuredFor.current = drawing;
-    measure.current();
+    measure.current(causedByReader());
   });
   useLayoutEffect(() => {
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    const read = () => measure.current(byReader.current());
+    const stopBox = observeStrip(box, read, { childList: true });
     const row = searchGivesWay ? rowRef.current : null;
-    const stopRow =
-      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    const stopRow = row === null ? undefined : observeStrip(row, read, { childList: true });
     return () => {
       stopBox();
       stopRow?.();
     };
-  }, [inPhone, searchGivesWay]);
+  }, [byReader, inPhone, searchGivesWay]);
   useLayoutEffect(() => {
     const pending = handOff.held();
     if (pending === undefined || pending.from.isConnected) return;
@@ -411,15 +417,21 @@ export function ControlRow<TData = unknown>({
   });
   const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
+    const refitted = causedByReader();
+    layoutBefore.current = layout;
     const narrowed = narrowBar && !wasNarrow.current;
     wasNarrow.current = narrowBar;
-    const held = focusedAction.current;
-    if (held === null || held.isConnected) return;
-    focusedAction.current = null;
-    if (!narrowed || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null) {
-      return;
-    }
-    controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
+    const held = focused.current;
+    if (held === null || held.element.isConnected) return;
+    focused.current = null;
+    const ofChips = held.from === "chips";
+    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
+    const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
+    const next = ofChips
+      ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
+      : controlIn(rowRef.current, CONTROL.moreMenu);
+    if (next !== null) focusNoScroll(next);
   });
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
@@ -431,9 +443,10 @@ export function ControlRow<TData = unknown>({
     const menu = displayNow.current;
     if (!moved || menu === undefined || !menu.open) return;
     menu.onOpenChange(false);
-    if (taken && narrowedByReader.current && focusOnDocument() && rowRef.current !== null) {
-      controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
-    }
+    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
+      return;
+    const more = controlIn(rowRef.current, CONTROL.moreMenu);
+    if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
     const slot = element.closest("[data-row-slot]");
@@ -444,13 +457,15 @@ export function ControlRow<TData = unknown>({
   }, triggerNow);
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     noteFocus(event);
-    const target = event.target;
-    focusedAction.current =
-      target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
+    const element = event.target;
+    if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
+    else if (element.closest("[data-bar-actions]") !== null) {
+      focused.current = { element, from: "action" };
+    } else focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
-    forgetOnBlur(focusedAction, event);
-    forgetOnBlur(focusedDisplay, event);
+    if (focusLeaves(focused.current?.element, event)) focused.current = null;
+    if (focusLeaves(focusedDisplay.current ?? undefined, event)) focusedDisplay.current = null;
   };
 
   const chipsBox = (
@@ -723,7 +738,7 @@ export function ControlRow<TData = unknown>({
         >
           {children?.("lead")}
           {}
-          <div className="flex flex-col items-start gap-2" ref={lineRef}>
+          <div className={STACK} ref={lineRef}>
             {switchSlot}
             {triggerSlot}
             <Slot stacked>{endControls}</Slot>
