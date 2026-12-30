@@ -64,6 +64,7 @@ func nativeBuild(times string) cmdtest.Command {
 
 func pathBuild(fromPathLasts string) cmdtest.Command {
 	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
 		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
 }
 
@@ -196,7 +197,7 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 	return path
 }
 
-type storedPathAnswer struct{ path, problem, install string }
+type storedPathAnswer struct{ path, problem, install, differs string }
 
 func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
 	t.Helper()
@@ -210,7 +211,7 @@ func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token stri
 		text, _ := answer[name].(string)
 		return text
 	}
-	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install")}
+	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install"), field("envoy_list_differs")}
 }
 
 type pathSession struct {
@@ -355,6 +356,15 @@ func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
 }
 
+func (p pathSession) missedItsPath(t *testing.T, before float64, waited time.Duration) bool {
+	t.Helper()
+	missed := p.refusedUnread(t, before)
+	if missed && waited < hubPathLimit {
+		t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, waited)
+	}
+	return missed
+}
+
 func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
@@ -365,11 +375,8 @@ func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nat
 			return true
 		}
 		took := time.Since(began)
-		if !p.refusedUnread(t, unread) {
+		if !p.missedItsPath(t, unread, took) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
-		}
-		if took < hubPathLimit {
-			t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, took)
 		}
 		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
 		return false
@@ -472,12 +479,17 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 
 func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.Client {
 	t.Helper()
+	return p.clientAt(t, "http://"+broker.Addr)
+}
+
+func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Client {
+	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
 	if err := os.WriteFile(identity, []byte(p.podToken(t)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://" + broker.Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
+		BrokerURL: cipheraddr.New(brokerURL), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
 		Session: p.name, Paths: []string{"legacy", "native"}, Now: p.now,
 	})
 	if err != nil {
@@ -489,10 +501,24 @@ func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.C
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	option, keeper := natscred.Session(client)
-	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)
-	conn := p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
-	go keeper.Keep(t.Context(), conn)
-	return conn
+	keptOnceIn := func(o *nats.Options) error {
+		connected := o.ConnectedCB
+		o.ConnectedCB = func(conn *nats.Conn) {
+			if connected != nil {
+				connected(conn)
+			}
+			go keeper.Keep(t.Context(), conn)
+		}
+		return nil
+	}
+	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
+	return p.letIn(t, func() (*nats.Conn, error) {
+		conn, err := nats.Connect(p.hub, options...)
+		if err != nil {
+			keeper.Failed(err)
+		}
+		return conn, err
+	})
 }
 
 func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {
