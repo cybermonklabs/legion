@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -26,6 +31,7 @@ import (
 
 const (
 	admittedParkSession = "ses-other"
+	admittedParkProven  = "ses-proven-park"
 	admittedParkExit    = 60 * time.Second
 	admittedParkQuiet   = 10 * time.Second
 	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
@@ -55,8 +61,9 @@ type admittedParkEvent struct {
 	Seq   int64  `json:"seq"`
 	Type  string `json:"type"`
 	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
 	} `json:"actor"`
 	Payload struct {
 		Status     string   `json:"status"`
@@ -75,15 +82,27 @@ type admittedParkRow struct {
 func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
-	p := newAdmittedParkRig(t, "session", "person", "title", "protected")
-	session, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3]
+	p := newAdmittedParkRig(t, "compatibility", "proven", "person", "title", "protected")
+	compatibility, proven, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4]
 	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
-	p.step("session-park-in-compatibility-mode", func(t *testing.T) {
+	p.step("session-park-compatibility-mode", func(t *testing.T) {
 		p.setting(t, false)
-		p.park(t, session, map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken), "session:"+admittedParkSession, true)
+		p.park(t, compatibility, func(t *testing.T) (int, []byte) {
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+compatibility.root,
+				map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken))
+		}, "session:"+admittedParkSession, false, true)
+	})
+	p.step("proven-session-park", func(t *testing.T) {
+		p.setting(t, false)
+		p.park(t, proven, func(t *testing.T) (int, []byte) {
+			return p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v1/issues/"+proven.root, map[string]any{"status": "backlog"})
+		}, "session:"+admittedParkProven, true, false)
 	})
 	p.step("person-park", func(t *testing.T) {
-		p.park(t, person, map[string]any{"status": "backlog"}, signedInAsThePerson, "", false)
+		p.park(t, person, func(t *testing.T) (int, []byte) {
+			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+person.root,
+				map[string]any{"status": "backlog"}, signedInAsThePerson)
+		}, "", false, false)
 	})
 	p.step("session-title-edit-stops-nothing", func(t *testing.T) {
 		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
@@ -171,7 +190,7 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 	return p
 }
 
-func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, body map[string]any, credential func(*http.Request), want string, replay bool) {
+func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay bool) {
 	t.Helper()
 	child := p.worker(t, tree.child)
 	roots := p.liveWorkers(tree.root)
@@ -180,20 +199,23 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, body map[str
 		t.Fatalf("premise: %s holds stop receipts %v before the move", tree.child, seen)
 	}
 	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes", tree.child, child.role, child.pid, tree.root, len(roots))
-	status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root, body, credential)
+	notice, held := p.holdNotice(t, tree.child)
+	status, answer := write(t)
 	if status != http.StatusOK {
-		t.Fatalf("PATCH %s %v = %d %s, want 200", tree.root, body, status, answerNote(answer))
+		t.Fatalf("the move of %s to backlog = %d %s, want 200", tree.root, status, answerNote(answer))
 	}
 	event := p.committed(t, tree.root, "status")
 	if want == "" {
-		want = event.actor()
+		want, proven = event.actor(), event.Actor.Proven
 	}
-	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s, changed %v, status %s, status_role %q",
-		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
-	if event.actor() != want || event.Payload.Status != "backlog" || event.Payload.StatusRole != "" {
-		t.Fatalf("premise: the committed move is %s to %s with status_role %q, want %s to backlog with none", event.actor(), event.Payload.Status, event.Payload.StatusRole, want)
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s proven %t, changed %v, status %s, status_role %q",
+		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Actor.Proven, event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
+	if event.actor() != want || event.Actor.Proven != proven || event.Payload.Status != "backlog" || event.Payload.StatusRole != "" {
+		t.Fatalf("premise: the committed move is %s proven %t to %s with status_role %q, want %s proven %t to backlog with none",
+			event.actor(), event.Actor.Proven, event.Payload.Status, event.Payload.StatusRole, want, proven)
 	}
 	p.taken(t, tree.root, event.Seq)
+	p.releaseNotice(t, tree, notice, held)
 	exited := func() bool {
 		for _, worker := range append([]admittedParkWorker{child}, roots...) {
 			if runs, _ := worker.runs(); runs {
@@ -232,6 +254,75 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, body map[str
 	if replay {
 		p.replay(t, tree, event.Seq)
 	}
+}
+
+func (p *admittedParkRig) holdNotice(t *testing.T, child string) (notice, held string) {
+	t.Helper()
+	notice = "notifications.dispatch.issue." + p.cfg.Project + "." + child + ".issue.stopped"
+	held = "notifications.held." + p.cfg.Project + "." + child + ".issue.stopped"
+	p.transform(t, &jetstream.SubjectTransformConfig{Source: notice, Destination: held})
+	return notice, held
+}
+
+func (p *admittedParkRig) releaseNotice(t *testing.T, tree admittedParkTree, notice, held string) {
+	t.Helper()
+	ctx := t.Context()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var stored *jetstream.RawStreamMsg
+	idleRigEventually(t, "Dispatch's issue.stopped notice of "+tree.child+" held on "+held, func() bool {
+		msg, err := stream.GetLastMsgForSubject(ctx, held)
+		stored = msg
+		return err == nil
+	})
+	before := p.stopsSeen(t, tree.child)
+	p.transform(t, nil)
+	msg := &nats.Msg{Subject: notice, Data: stored.Data, Header: nats.Header{}}
+	for key, values := range stored.Header {
+		if !strings.EqualFold(key, "Nats-Msg-Id") {
+			msg.Header[key] = values
+		}
+	}
+	ack, err := p.js.PublishMsg(ctx, msg)
+	if err != nil {
+		t.Fatalf("release %s's held notice on %s: %v", tree.child, notice, err)
+	}
+	dispatchHandled(t, p.js, p.cfg.Project, ack.Sequence)
+	t.Logf("held %s's issue.stopped notice (stream message %d, sequence %d of its event) until the daemon took %s's event; %s's receipts before its release %v; released as stream message %d and handled",
+		tree.child, stored.Sequence, admittedParkEnvelopeSeq(stored.Data, tree.child), tree.root, tree.child, before, ack.Sequence)
+}
+
+func (p *admittedParkRig) transform(t *testing.T, transform *jetstream.SubjectTransformConfig) {
+	t.Helper()
+	ctx := t.Context()
+	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatalf("read the notification stream's configuration: %v", err)
+	}
+	config := info.Config
+	config.SubjectTransform = transform
+	if _, err := p.js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("set the notification stream's subject transform to %+v: %v", transform, err)
+	}
+}
+
+func (p *admittedParkRig) provenWrite(t *testing.T, session, method, path string, body any) (int, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, p.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return dispatchAnswerWithClient(t, client, p.board.base, method, path, body, func(request *http.Request) {
+		request.Header.Set("Authorization", "DPoP "+token)
+	})
 }
 
 func (p *admittedParkRig) titleEdit(t *testing.T, tree admittedParkTree, body map[string]any) {
