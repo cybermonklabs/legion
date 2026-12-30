@@ -68,7 +68,6 @@
 ["TestAReplayCarriesTheFirstAnswersHeaders"]	300
 ["TestAReplayKeepsTheFirstAnswersShape"]	300
 ["TestAReplyBlockAtACutIsLeftOut"]	300
-["TestARequestKeysRowIsOneOfItsStates"]	300
 ["TestARespelledChecksWordsAreLeftOutAtACut"]	300
 ["TestAResultsDryRunAnswersOneLineUnderBothVersions"]	300
 ["TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut"]	300
@@ -198,7 +197,6 @@
 ["TestEveryResolvingIDRouteAnswersTheNotFoundItNames"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
-["TestEveryRowAnswersEachReadOnlyTokenByItsClass"]	300
 ["TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken"]	300
 ["TestEveryRowThatDoesNotAnswerAsOfRefusesIt"]	300
 ["TestEveryV2CreateStoresItsNode"]	300

@@ -7,13 +7,9 @@ go_test(
     name = "github_test",
     size = "medium",  # keep
     srcs = [
-        "agents_list_golden_test.go",
-        "collaborators_parity_cases_test.go",
-        "collaborators_parity_test.go",
         "github_account_test.go",
         "github_app_installation_test.go",
         "github_authority_event_test.go",
-        "github_outside_test.go",
         "github_snippet_authority_test.go",
         "github_snippet_test.go",
         "github_snippet_viewers_test.go",

@@ -114,10 +114,6 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
 var OpenAPITimestampForTest = openAPITimestamp
 
-type PersonNodesV2QueryForTest = personNodesV2Query
-
-func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
-
 const PremortemConvertRouteForTest = premortemConvertRoute
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
@@ -163,8 +159,6 @@ type RouteLayerFieldsForTest struct {
 type RouteLayerForTest = routeLayer
 
 var ServeAtCutForTest = serveAtCut
-
-var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted

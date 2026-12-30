@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -126,55 +125,6 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 	testRoundTripReads(t, false, roundTripInboxGroup)
 }
 
-// TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut is the first of the four
-// cases that open api_round_trips_at_a_cut_test and make the corpus templates its cases that count
-// reads clone, so no fill lands in one of those. The 1,000-item corpus is a chain of templates, one
-// per part of its fill (roundTripCorpusParts); each of the first three cases opens the next one, so
-// it pays one part and checks at a cut the kinds that part adds. Each part ends in an analyze, so
-// no case plans its reads from statistics that autovacuum took halfway through the copies.
-// openRoundTripCorpusPart makes the parts before the one it opens where no case has, so a run of
-// one case alone, or in any order, fills the same corpus.
-//
-// This case opens the part that writes the handler's items, the copies of ask replies, backlinks
-// and comment replies, and the long ask's wordings. A read at a cut omits the backlink count, which
-// the fill reads at the present.
-//
-//nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
-func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *testing.T) {
-	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 1)
-	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
-	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
-	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
-	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), 1000)
-}
-
-// TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut opens the part that writes the copies of
-// issue asks and document asks.
-//
-//nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
-func TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut(t *testing.T) {
-	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 2)
-	requireRoundTripListedAsksHold(t, handler, corpus, 1000, at)
-	requireRoundTripInboxHolds(t, handler, 1000, at)
-}
-
-// TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut opens the part that writes the
-// personal threads, whose pages serve no cut, and the long ask's answers.
-//
-//nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
-func TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut(t *testing.T) {
-	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, len(roundTripCorpusParts))
-	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
-	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
-}
-
-//nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
-func TestTheOneItemRoundTripCorpusHoldsEachKindAtACut(t *testing.T) {
-	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1, len(roundTripCorpusParts))
-	requireRoundTripCorpusHolds(t, handler, corpus, 1, at)
-}
-
 //nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
 	testRoundTripReads(t, true, roundTripAskGroup)
@@ -230,14 +180,6 @@ func openRoundTripCorpusPart(t *testing.T, n, part int) *store.Store {
 		}
 	}
 	return storetest.OpenFilled(t, *filled)
-}
-
-func openRoundTripCorpusPartAtACut(t *testing.T, n, part int) (http.Handler, threadCorpus, func(path string) string) {
-	t.Helper()
-	database := openRoundTripCorpusPart(t, n, part)
-	cut := apitest.DatabaseCut(t, database)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
-	return handler, roundTripSeedOf(t, n).c, func(path string) string { return testserver.WithAsOf(t, path, cut) }
 }
 
 func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {

@@ -321,8 +321,6 @@ type IssueConstraintsForTest = issueConstraints
 
 const IssueContinuationSweepLimitForTest = issueContinuationSweepLimit
 
-const IssueContinuationWriteNoteForTest = core.IssueContinuationWriteNote
-
 type IssueDecisionsForTest = issueDecisions
 
 type IssueDesignGatesForTest = issueDesignGates
