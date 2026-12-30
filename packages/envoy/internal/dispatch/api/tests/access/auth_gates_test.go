@@ -96,6 +96,7 @@ func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
 		{"a CI job's results", resultsTokenGateRows},
 		{"a repeated create", keptAnswerGateRows},
 		{"a task that another project's team took", outsideTeamGateRows},
+		{"a plan that hands a task to a child issue", delegatedPlanGateRows},
 	} {
 		t.Run(world.name, func(t *testing.T) {
 			rows := world.rows(t, gates)
@@ -313,6 +314,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a report whose key asks for the launch it reports", Gate: "api.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a daemon's check of a prepared pull request", Gate: "api.(*server).preparedPullBasis", Status: http.StatusOK, Send: asDaemon(http.MethodPost, workflow+apitest.PreparedPullRoute, apitest.PreparedPullBody(own.Issue))},
 		{What: "a session's read of an issue's workflow", Gate: "api.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
+		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.issueNeedTargets", Status: http.StatusBadRequest, Send: asPerson(http.MethodPost, issue+"/artifacts",
+			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"})},
 		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "api.(*server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
 		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
 			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"priority": 0, "actor": apitest.NamedSession(apitest.BrokerTestSession)}})},
@@ -466,6 +469,27 @@ func outsideTeamGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Ga
 		}},
 		{What: "another project's daemon closing the task's custody", Gate: "core.(*Server).executesOutsideTask", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return source.Call(t, http.MethodPost, "/tasks/work/release/close", taker.Daemon, map[string]any{"team_run": team, "attempt": grant.Attempt})
+		}},
+	}
+}
+
+func delegatedPlanGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRow {
+	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Metrics: metrics.New(), Tracer: gates, Serve: gates.Serve})
+	tour := &testserver.RouteTour{Handler: broker.Handler, Database: broker.Database, BrokerTokens: broker.Broker}
+	child, parent := testserver.NewDependencyPlanIssue(t, tour, "work"), tour.Issue(t)
+	apitest.WantStatus(t, "put the child under the parent",
+		child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]string{"parent": parent.Key}), http.StatusOK)
+	parent.Document = testserver.CreateIssueDocument(t, tour.Handler, parent.Key, "plan.md",
+		":::plan_task{#delegate issue=\"dispatch://"+child.Issue.Key+"\"}\nHand this to the child.\n:::\n").ID
+	plan := testserver.DependencyPlanIssue{Plan: uuid.NewString(), TaskWorkflowRig: testserver.TaskWorkflowRig{
+		RouteTour: tour, Issue: parent, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOf(parent.Key), nil).As,
+	}}
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = child.Issue.Key
+	apitest.WantStatus(t, "select the plan that names the child", tour.Serve(plan.Selection(t, plan.Plan, 1, delegate)), http.StatusOK)
+	return []apitest.GateRow{
+		{What: "a person's read of the workflow of a plan that names a child", Gate: "workflowstore.(*dependencyResultsReader).visible", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+			return plan.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil)
 		}},
 	}
 }
