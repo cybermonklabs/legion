@@ -41,16 +41,13 @@ type fold struct {
 	events    map[string]*row
 	sent      map[string]*row
 	calls     map[string]*call
+	done      []*call
 	callEnded bool
-	bounded   bool
-	callsRead bool
-	moved     bool
-	message   string
-	turnEnd   int64
-	stop      line
+	began     int64
+	turnEnds  []int64
+	before    int64
 	given     int
 	turnID    string
-	started   bool
 	model     string
 
 	placed int
@@ -68,13 +65,11 @@ type logID struct {
 type row struct {
 	id         string
 	first      int64
-	last       int64
 	shown      int64
 	at         int64
 	parts      []*part
 	pictures   []picture
 	streaming  bool
-	proven     bool
 	size       int
 	before     int
 	user       bool
@@ -106,7 +101,6 @@ type call struct {
 	args     string
 	row      *row
 	first    int64
-	unread   bool
 	streamed capped
 	output   string
 	pictures []picture
@@ -134,7 +128,7 @@ type subagent struct {
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
-		log: log, session: session, from: from, whole: whole,
+		log: log, session: session, from: from, whole: whole, began: from,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{},
 	}
 	f.turn(0, "")
@@ -145,7 +139,6 @@ func newFold(log logID, session string, from int64, whole bool) *fold {
 }
 
 func (f *fold) add(l line) {
-	defer func() { f.started = true }()
 	f.last = max(f.last, l.number)
 	l.at = cmp.Or(l.at, f.at, f.log.start)
 	f.at = l.at
@@ -169,7 +162,7 @@ func (f *fold) add(l line) {
 		f.compaction(l)
 	case "notice":
 		heading := map[string]string{"warning": "Warning:", "error": "Error:"}[u.Severity]
-		f.event(l, "", true, cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
+		f.event(l, "", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
 	case legionacp.UpdateTurnStarted:
@@ -208,18 +201,17 @@ func (f *fold) setState(l line) {
 	}
 }
 
-func (f *fold) newRow(l line, prefix string, proven bool) *row {
-	r := &row{
-		id: prefix + strconv.FormatInt(l.number, 10), first: l.number, last: l.number, shown: l.number,
-		at: l.at, proven: f.whole || proven,
-	}
+func (f *fold) newRow(l line, prefix string) *row {
+	r := &row{id: prefix + strconv.FormatInt(l.number, 10), first: l.number, shown: l.number, at: l.at}
 	f.placed++
 	r.before = f.placed
-	f.rows = append(f.rows, r)
+	if f.before == 0 || r.first < f.before {
+		f.rows = append(f.rows, r)
+	}
 	return r
 }
 
-func (r *row) touch(l line) { r.last, r.shown = l.number, l.number }
+func (r *row) touch(l line) { r.shown = l.number }
 
 func (r *row) add(kind, message, text string) {
 	if r.user && r.size >= rowBytes {
@@ -262,7 +254,6 @@ func (f *fold) closeReply(l line) {
 		f.open.shown = l.number
 	}
 	f.open, f.writing = nil, nil
-	f.bounded = true
 }
 
 func (f *fold) userMessage(l line) {
@@ -273,7 +264,7 @@ func (f *fold) userMessage(l line) {
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
 		}
-		r = f.sentRow(l, id, f.started)
+		r = f.sentRow(l, id)
 		r.message = u.MessageID
 		f.writing = r
 	}
@@ -281,9 +272,9 @@ func (f *fold) userMessage(l line) {
 	r.addContent(l, textPart)
 }
 
-func (f *fold) sentRow(l line, id string, proven bool) *row {
+func (f *fold) sentRow(l line, id string) *row {
 	f.closeReply(l)
-	r := f.newRow(l, "u:", proven)
+	r := f.newRow(l, "u:")
 	r.user, r.deliveryID = true, id
 	if f.session == f.log.root {
 		r.author = authorOf(l.update.Meta.ActingFor)
@@ -315,7 +306,7 @@ func (f *fold) messageState(l line) {
 	}
 	r := f.sent[u.MessageID]
 	if r == nil && name == "refused" {
-		r = f.sentRow(l, u.MessageID, true)
+		r = f.sentRow(l, u.MessageID)
 		r.id = "u:" + u.MessageID
 		r.add(textPart, "", cmp.Or(wordsOf(u.Prompt), "(no text)"))
 	}
@@ -330,14 +321,14 @@ func (f *fold) messageState(l line) {
 	r.touch(l)
 }
 
-func (f *fold) event(l line, key string, proven bool, heading, body string) *row {
+func (f *fold) event(l line, key, heading, body string) *row {
 	if body == "" {
 		return nil
 	}
 	r := f.events[key]
 	if r == nil {
 		f.closeReply(l)
-		r = f.newRow(l, eventPrefix, proven)
+		r = f.newRow(l, eventPrefix)
 		r.user = true
 		if key != "" {
 			f.events[key] = r
@@ -364,7 +355,7 @@ func (f *fold) compaction(l line) {
 	case known == nil || known.parts[1].text.String() == compacting:
 		body = "The earlier conversation was shortened."
 	}
-	f.event(l, key, u.Status == "in_progress", "Compaction:", body)
+	f.event(l, key, "Compaction:", body)
 }
 
 func (f *fold) sessionMessage(l line) {
@@ -379,20 +370,16 @@ func (f *fold) sessionMessage(l line) {
 	} else if kid := f.kid(other); kid != nil && kid.title != "" {
 		name = kid.title
 	}
-	f.event(l, "message:"+u.MessageID, true, heading+name+":", wordsOf(readBlocks(u.Content)))
+	f.event(l, "message:"+u.MessageID, heading+name+":", wordsOf(readBlocks(u.Content)))
 }
 
 func (f *fold) replyChunk(l line, kind string) {
 	message := l.update.MessageID
-	if f.message != "" && message != f.message {
-		f.moved = true
-	}
-	f.message = cmp.Or(f.message, message)
 	r := f.open
-	if known := f.replies[message]; known != nil && known.size < rowBytes && f.placed-known.before < rowsInAReply {
+	if known := f.replies[message]; known != nil && f.goesOn(known) {
 		r = known
 	} else if r == nil || r.hasCalls() || r.size >= rowBytes {
-		r = f.startReply(l, r != nil && (r.hasCalls() || r.proven))
+		r = f.startReply(l)
 	}
 	if message != "" {
 		f.replies[message] = r
@@ -401,14 +388,17 @@ func (f *fold) replyChunk(l line, kind string) {
 	r.addContent(l, kind)
 }
 
+func (f *fold) goesOn(r *row) bool {
+	return r.size < rowBytes && f.placed-r.before < rowsInAReply
+}
+
 func (r *row) hasCalls() bool {
 	return slices.ContainsFunc(r.parts, func(p *part) bool { return p.call != nil })
 }
 
-func (f *fold) startReply(l line, certain bool) *row {
-	proven := certain || f.bounded && f.moved
+func (f *fold) startReply(l line) *row {
 	f.closeReply(l)
-	r := f.newRow(l, "a:", proven)
+	r := f.newRow(l, "a:")
 	r.streaming, r.model = true, f.model
 	f.open, f.callEnded = r, false
 	return r
@@ -435,13 +425,12 @@ func (f *fold) toolCall(l line, begins bool) {
 	if begins && c.row == nil {
 		r := f.open
 		if r == nil || f.callEnded || r.size >= rowBytes {
-			r = f.startReply(l, r == nil && f.bounded || r != nil && (f.callEnded || r.proven))
+			r = f.startReply(l)
 		}
 		c.row = r
 		r.parts = append(r.parts, &part{kind: "tool-call", call: c})
 		r.size += partBytes + len(c.id) + contracts.AgentStreamToolTitleChars
 		r.touch(l)
-		f.moved = true
 	}
 	ends := u.ends()
 	if c.describe(u) && c.row != nil {
@@ -534,51 +523,27 @@ func (f *fold) turn(number int64, turn string) {
 
 func (f *fold) endTurn(l line, stopped bool) {
 	f.closeReply(l)
-	f.moved = true
+	clear(f.replies)
+	clear(f.events)
 	f.turn(l.number, "")
-	before := f.turnEnd
-	f.turnEnd = l.number
-	if before == 0 {
-		f.stop = line{}
-		if stopped {
-			f.stop = l
+	began := f.began
+	f.began = l.number + 1
+	f.turnEnds = append(f.turnEnds, l.number)
+	for id, c := range f.calls {
+		if stopped && c.ended == 0 && c.row != nil && c.first >= began {
+			c.failed = true
+			if c.streamed.units == 0 {
+				c.output = stoppedOutput
+			}
+			f.end(c, l)
 		}
-	}
-	if !stopped {
-		return
-	}
-	for _, c := range f.running(before) {
-		f.stopCall(c, l)
-	}
-}
-
-func (f *fold) running(since int64) (running []*call) {
-	for _, c := range f.calls {
-		if c.ended == 0 && (c.row != nil || c.unread) && c.first > since {
-			running = append(running, c)
-		}
-	}
-	return running
-}
-
-func (f *fold) know(open []*call) {
-	for _, c := range open {
-		if known := f.calls[c.id]; known != nil {
-			known.first, known.unread = c.first, true
+		if c.ended == 0 {
 			continue
 		}
-		f.calls[c.id] = c
-	}
-}
-
-func (f *fold) stopCall(c *call, l line) {
-	c.failed = true
-	if c.streamed.units == 0 {
-		c.output = stoppedOutput
-	}
-	f.end(c, l)
-	if c.row != nil {
-		c.row.last = l.number
+		delete(f.calls, id)
+		if c.shown != 0 {
+			f.done = append(f.done, c)
+		}
 	}
 }
 
@@ -735,23 +700,38 @@ func (f *fold) subagents(number int64) {
 }
 
 func (f *fold) forget(rows int) {
-	if len(f.rows) <= rows {
-		return
-	}
 	records := f.records()
-	clean := f.cleanCuts(records, false, true)
-	first := len(records) - rows/2
-	for first > 0 && !clean[first] {
-		first--
+	oldest, size := len(records)-min(f.given, len(records)), 0
+	for kept := 0; oldest > 0 && kept < 2*rows && size < 2*contracts.AgentStreamHistoryBytes; kept++ {
+		oldest--
+		size += records[oldest].size()
 	}
-	if first == 0 {
+	if oldest == 0 {
 		return
 	}
-	place := records[first].place
-	f.whole = false
-	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return r.first < place })
-	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return r.first < place })
-	maps.DeleteFunc(f.events, func(_ string, r *row) bool { return r.first < place })
-	maps.DeleteFunc(f.sent, func(_ string, r *row) bool { return r.first < place })
-	maps.DeleteFunc(f.calls, func(_ string, c *call) bool { return c.ended != 0 && c.ended < place })
+	place := records[oldest].place
+	for _, r := range f.replies {
+		if f.goesOn(r) {
+			place = min(place, r.first)
+		}
+	}
+	if f.open != nil {
+		place = min(place, f.open.first)
+	}
+	shown := func(number int64) bool { return number >= place && (f.before == 0 || number < f.before) }
+	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
+	maps.DeleteFunc(f.sent, func(_ string, r *row) bool { return !shown(r.first) })
+	maps.DeleteFunc(f.replies, func(_ string, r *row) bool { return !f.goesOn(r) })
+	f.done = slices.DeleteFunc(f.done, func(c *call) bool { return !shown(c.ended) })
+	for id, c := range f.calls {
+		switch {
+		case c.ended == 0 || shown(c.ended) || c.row != nil && shown(c.row.first):
+		case c.ended < place:
+			f.calls[id] = &call{id: id, name: c.name, first: c.first, ended: c.ended, at: c.at, failed: c.failed}
+		default:
+			delete(f.calls, id)
+		}
+	}
+	f.turnEnds = slices.DeleteFunc(f.turnEnds, func(end int64) bool { return end < place })
+	f.whole = f.whole && place <= records[0].place
 }
