@@ -2525,6 +2525,7 @@ def test_a_look_at_a_file_system_asks_whether_the_path_is_there(
     look: str, root: pathlib.Path, stage: Finish
 ) -> None:
     (root / "there").write_text("")
+    time.sleep(0.05)  # so it was there before the stage, whatever such a look says of it
 
     def work() -> None:
         eval(look.format("there"))
@@ -2533,7 +2534,7 @@ def test_a_look_at_a_file_system_asks_whether_the_path_is_there(
 
     record = stage(work)
     assert record["links"] == ["absent", "there"]
-    assert record["got"] == {"absent": None}
+    assert record["got"] == {"absent": None, "there": "file"}
 
 
 @pytest.mark.parametrize(
