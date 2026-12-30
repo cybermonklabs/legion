@@ -62,7 +62,7 @@ func (s *server) resolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 
 	latest := "0"
 	if pin != 0 {
-		latest = resultLatestStoredSQL
+		latest = core.ResultLatestStoredSQL
 	}
 	rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
@@ -175,7 +175,6 @@ func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, r
 const (
 	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
 	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
-	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
 )
 
 func unknownResultPin(value string, latest int) error {

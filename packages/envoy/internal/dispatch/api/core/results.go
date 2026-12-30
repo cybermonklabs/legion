@@ -68,15 +68,18 @@ type ResultWrite struct {
 }
 
 type IssueCheckResults struct {
-	Checks                 []displaymodel.CheckBlock `json:"checks"`
-	Issue                  string                    `json:"issue"`
-	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	Checks                      []displaymodel.CheckBlock `json:"checks"`
+	Issue                       string                    `json:"issue"`
+	VerificationArtifactID      string                    `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int                       `json:"approved_verification_version,omitempty"`
+	LiveVerificationVersion     int                       `json:"live_verification_version,omitempty"`
 }
 
 type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	ApprovedOnly  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -114,13 +117,20 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
-	if atCut {
+	switch {
+	case atCut:
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
+	case view.ApprovedOnly:
+		checks, body.ApprovedVerificationVersion, body.LiveVerificationVersion, err =
+			readApprovedVerificationChecks(ctx, s.Deps.Store.Pool, artifact, trees)
+	default:
+		checks, body.ApprovedVerificationVersion, err = readVerificationChecks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
+	}
+	if view.ApprovedOnly && len(checks) == 0 {
+		return body, nil, nil
 	}
 	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {

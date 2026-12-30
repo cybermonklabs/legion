@@ -90,7 +90,13 @@
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
-    "envoy.private.direct_send.handled.*.*.*.*.*.*"
+    "envoy.private.direct_send.handled.*.*.*.*.*.*",
+    "envoy.task.v1.*",
+    "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
+    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer-reply.v1.PRIV.*.*",
+    "$KV.envoy_exact_session_tasks.PRIV.*"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
@@ -98,7 +104,10 @@
     "notifications.envoy.relayreply.m.>",
     "_INBOX_envoy._session_access_edge.m.>",
     "envoy.dispatch.edge-controller-claim-reply.m.*",
-    "envoy.controller-feed.intake-answers.m.*"
+    "envoy.controller-feed.intake-answers.m.*",
+    "envoy.task.v1.*",
+    "envoy.task-offer.v1.PRIV.*",
+    "envoy.task-offer-reply.v1.PRIV.m.*"
   ],
   "publish_deny": [
     "notifications.dispatch.>",

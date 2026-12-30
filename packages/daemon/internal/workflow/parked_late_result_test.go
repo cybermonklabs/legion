@@ -520,6 +520,6 @@ func (r *waitRig) workerDied() string {
 
 func (r *waitRig) heldNotices() string {
 	r.t.Helper()
-	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
+	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'notice' and issue = $1
 		and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
 }

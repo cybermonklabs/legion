@@ -105,9 +105,9 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	}
 }
 
-func (r *podUpdateRig) podWaitHeldNotices() []record.ControllerNotice {
+func (r *podUpdateRig) podWaitHeldNotices() []record.Notice {
 	r.t.Helper()
-	var held []record.ControllerNotice
+	var held []record.Notice
 	for _, notice := range r.notices() {
 		if notice.Kind == record.PodWaitHeldNotice {
 			held = append(held, notice)
@@ -367,7 +367,7 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	enqueue := rig.s.plan.enqueue
 	var refused atomic.Bool
 	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
+		if notice, ok := payloads[0].(record.Notice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
 			return false, nil
 		}
 		return enqueue(ctx, issue, payloads...)

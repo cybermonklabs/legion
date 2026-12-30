@@ -618,7 +618,7 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 	}
 }
 
-func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
+func TestAStoppedTreesSpecDecisionReportSendsNoControllerCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -665,9 +665,9 @@ func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the copy queued before the close and the controller row: %v", err)
 	}
-	if relayed() != 1 || to(controllerRoleTopic) != 1 || to(architectTopic(t, "LEGION-1")) != 0 ||
+	if relayed() != 1 || to(controllerRoleTopic) != 0 || to(architectTopic(t, "LEGION-1")) != 0 ||
 		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key=legion-outbox:78") {
-		t.Fatalf("%d relays, %d to the controller, %d to the architect, log %q; want one relay told to the controller once, none to the architect, and the copy logged as handled before",
+		t.Fatalf("%d settlements, %d to the controller, %d to the architect, log %q; want one settlement, no publication and a deduplicated repeat",
 			relayed(), to(controllerRoleTopic), to(architectTopic(t, "LEGION-1")), logged.String())
 	}
 }

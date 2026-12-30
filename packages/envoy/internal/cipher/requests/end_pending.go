@@ -100,14 +100,10 @@ const endPendingRequestsStatement = `with ended as (
 )
 select id, enrollment_id, record_id from ended`
 
-// endedRequestWakesQuery answers, for each request of $1 that is owed a receipt, the session it
-// goes to: its session as the broker holds it everywhere (storedRequestSession), which is the
-// session its enrollment records, whatever the request named, and for an enrollment that records
-// none, as a person's sign-in on a machine records none, the session the request named when it
-// was made. A request with neither is owed none. Neither is a request of a revoked enrollment,
-// unless the enrollment ended dormant, as carriesForItsSession in package enroll reads it: a box
-// whose lease lapsed leaves its pending request standing for its session, which still hears of
-// the request's end.
+// endedRequestWakesQuery reads the session owed a receipt for each ended request. The
+// enrollment's stored session takes precedence. Only an unrevoked, non-dormant interactive
+// enrollment without a stored session uses the request's session. A dormant enrollment can
+// still receive a wake at its stored session, as carriesForItsSession in package enroll allows.
 //
 // It must be a statement of its own, after endPendingRequestsStatement in the same READ COMMITTED
 // transaction. An adoption moves a box's requests, overdue ones too, to the enrollment that
@@ -115,10 +111,15 @@ select id, enrollment_id, record_id from ended`
 // end it under the adopting enrollment; a join in that statement reads its first snapshot, which
 // does not hold that enrollment, and would find no session. This statement takes a snapshot of its
 // own, which does.
-var endedRequestWakesQuery = `select r.id::text, ` + storedRequestSession + `
+const endedRequestWakesQuery = `select request_id, session_id from (
+	select r.id::text as request_id, coalesce(nullif(e.session_id, ''), case
+		when e.kind = 'session' and e.revoked_at is null and e.dormant_since is null
+		then nullif(r.session_id, '')
+	end) as session_id
 	from requests r join enrollments e on e.id = r.enrollment_id
 		and (e.revoked_at is null or e.dormant_since is not null)
-	where r.id = any($1::uuid[]) and ` + storedRequestSession + ` is not null`
+	where r.id = any($1::uuid[])
+) as recipients where session_id is not null`
 
 // endedRequestWake is one receipt an ended request is owed: the request and the session it goes to.
 type endedRequestWake struct {

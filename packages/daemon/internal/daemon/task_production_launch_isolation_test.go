@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -84,18 +83,6 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	before := prior.Claim()
 	if before.Session == "" || before.Locator == nil {
 		t.Fatalf("the reviewer has no live session: %+v", before)
-	}
-
-	// Each fake channel must observe a read before its absence can establish isolation.
-	_, _ = reviewerConn.WorkspaceWork(ctx, custodyTestIssue, time.Second, nil)
-	_, _ = r.rt.WorkspaceWork(ctx, custodyTestIssue, reviewer, nil)
-	_, _ = r.rt.PodWorkspaceWork(ctx, custodyTestIssue, nil)
-	workspaceReads := func() [3]int {
-		return [3]int{len(reviewerConn.WorkspaceWorkReads()), len(r.rt.CallsOf("WorkspaceWork")), len(r.rt.CallsOf("PodWorkspaceWork"))}
-	}
-	baseline := workspaceReads()
-	if baseline != [3]int{1, 1, 1} {
-		t.Fatalf("the three workspace controls recorded %v, want one read per channel", baseline)
 	}
 
 	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
@@ -274,9 +261,6 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	if after.Session != before.Session || !reflect.DeepEqual(before.Locator, after.Locator) ||
 		len(reviewerConn.Prompts()) != 0 || len(r.rt.CallsOf("Stop")) != 0 {
 		t.Fatalf("the production launch disturbed the reviewer: before %+v, after %+v", before, after)
-	}
-	if afterReads := workspaceReads(); afterReads != baseline {
-		t.Fatalf("the production launch read the reviewer workspace: before %v, after %v", baseline, afterReads)
 	}
 }
 

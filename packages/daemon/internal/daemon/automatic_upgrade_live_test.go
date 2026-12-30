@@ -51,7 +51,7 @@ const (
 
 var upgradeControls = map[string]string{
 	"controller-minute": "part1-the-controller-agrees-the-upgrade-minute",
-	"replace-unsafe":    "part2-the-first-round-keeps-the-pod-with-unpushed-work",
+	"replace-unsafe":    "part1-the-task-stays-in-its-pod-on-the-first-image",
 	"discard-task":      "part2-the-task-resumes-in-its-session-with-its-work",
 	"discard-work":      "part2-the-task-resumes-in-its-session-with-its-work",
 }
@@ -77,11 +77,13 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 		r.step(upgradeControls["controller-minute"], r.awaitControllerMinute)
 	}
 	r.step("part1-the-daemon-and-worker-image-upgrade-drains-the-pod", r.upgrade)
+	if r.control == "replace-unsafe" {
+		r.step("control-deletes-the-original-pod", r.deleteOriginalPod)
+	}
 	r.step("part1-the-task-stays-in-its-pod-on-the-first-image", r.stands)
+	r.step("part2-the-role-pushes-its-work", r.pushBeforeRound)
 	r.step("part2-the-plan-names-a-slot-the-pod-was-built-without", r.planSlot)
-	r.step("part2-the-first-round-keeps-the-pod-with-unpushed-work", r.firstRoundKeeps)
-	r.step("part2-the-role-pushes-the-work-in-a-later-turn", r.pushAfterKeep)
-	r.step("part2-a-second-round-replaces-the-pod", r.secondRoundReplaces)
+	r.step("part2-the-round-replaces-the-pod", r.roundReplaces)
 	r.step("part2-the-task-resumes-in-its-session-with-its-work", r.resumedAfterRound)
 	r.step("no-controller-took-a-turn", r.noController)
 	if r.control != "" {
@@ -129,7 +131,6 @@ type upgradeRun struct {
 	session      string
 	generation   uint64
 	pod1, pod2   upgradePod
-	part2Since   time.Time
 	replacedMark int
 	round1       upgradeRound
 	report       upgradeReport
@@ -160,15 +161,14 @@ type upgradeStepResult struct {
 }
 
 type upgradeSnapshot struct {
-	Moment  string            `json:"moment"`
-	At      time.Time         `json:"at"`
-	Claim   map[string]any    `json:"claim"`
-	Pods    []upgradePod      `json:"pods"`
-	Decline *upgradeDecline   `json:"decline"`
-	Round   upgradeRound      `json:"round"`
-	Ask     *record.RootAsk   `json:"ask"`
-	Issue   map[string]any    `json:"issue"`
-	Origin  map[string]string `json:"origin"`
+	Moment string            `json:"moment"`
+	At     time.Time         `json:"at"`
+	Claim  map[string]any    `json:"claim"`
+	Pods   []upgradePod      `json:"pods"`
+	Round  upgradeRound      `json:"round"`
+	Ask    *record.RootAsk   `json:"ask"`
+	Issue  map[string]any    `json:"issue"`
+	Origin map[string]string `json:"origin"`
 }
 
 type upgradePod struct {
@@ -180,23 +180,6 @@ type upgradePod struct {
 	Images     []string  `json:"images"`
 	Containers []string  `json:"containers"`
 	spec       corev1.PodSpec
-}
-
-type upgradeDecline struct {
-	DeclinedAt time.Time `json:"declinedAt"`
-	CheckedAt  time.Time `json:"checkedAt"`
-	Role       string    `json:"role"`
-	Reason     string    `json:"reason"`
-	Head       string    `json:"head"`
-	Commits    int       `json:"commits"`
-	Changed    bool      `json:"changed"`
-	PodUID     string    `json:"podUid"`
-}
-
-func (d *upgradeDecline) work() bool { return d != nil && (d.Commits > 0 || d.Changed) }
-
-func (d *upgradeDecline) keeps(uid string, since time.Time) bool {
-	return d.work() && d.PodUID == uid && !d.CheckedAt.Before(since)
 }
 
 type upgradeRound struct {
@@ -580,6 +563,18 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 		r.pod1.UID, r.images[0], r.images[1])
 }
 
+func (r *upgradeRun) deleteOriginalPod(s *upgradeStep) {
+	zero := int64(0)
+	err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
+	if err != nil {
+		s.fail("delete the original pod %s: %v", r.pod1.Name, err)
+	}
+	s.await(time.Minute, "the control's deletion of the original pod", func() (bool, string) {
+		pods := r.livePods(s)
+		return !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID }), fmt.Sprintf("%+v", pods)
+	})
+}
+
 func (r *upgradeRun) stands(s *upgradeStep) {
 	began := time.Now()
 	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
@@ -635,9 +630,7 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 }
 
 func (r *upgradeRun) planSlot(s *upgradeStep) {
-	r.part2Since = time.Now()
 	agent := r.nameSecondImplementer(s)
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdTurn: true, holdEnd: true})
 	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
 		round := r.round()
 		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
@@ -684,34 +677,11 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	return agent
 }
 
-func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
-	read := s.await(8*time.Minute, "the first round's read and its keep of the pod", func() (bool, string) {
-		decline, round := r.decline(), r.round()
-		kept := decline.keeps(r.pod1.UID, r.part2Since)
-		return kept && round.Round == "", fmt.Sprintf("decline %+v, round %+v", decline, round)
-	})
-	if r.control == "replace-unsafe" {
-		zero := int64(0)
-		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
-		s.note("control replace-unsafe: deleted the pod %s behind the daemon's back (%v)", r.pod1.Name, err)
-	}
-	var pods []upgradePod
-	if testwait.Holds(15*time.Second, 500*time.Millisecond, func() bool {
-		pods = r.livePods(s)
-		return len(pods) != 1 || pods[0].UID != r.pod1.UID
-	}) {
-		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod1.UID, pods)
-	}
-	if held := r.origin.holds(r.work1); len(held) > 0 {
-		s.fail("origin holds work 1 on %v before the role pushed it", held)
-	}
-	r.snapshot(s, "the-first-round-keeps-the-pod")
-	s.note("the round %s ended with no replacement and the pod %s stays with work 1 unpushed: %s", r.round1.Round, r.pod1.UID, read)
-}
-
-func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
+func (r *upgradeRun) pushBeforeRound(s *upgradeStep) {
+	r.model.enqueue(upgradeAction{kind: "push", holdTurn: true, holdEnd: true})
+	r.deliver(s, "Automatic upgrade proof: push your work before the update round.")
 	var push *upgradeRequest
-	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 1", func() (bool, string) {
+	s.await(8*time.Minute, "the implementer's turn that pushes work 1", func() (bool, string) {
 		for _, req := range r.model.since(0, "implementer") {
 			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") && r.model.holding() == req.seq {
 				push = req
@@ -726,18 +696,13 @@ func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 || !slices.Contains(r.origin.holds(r.work1), branch) {
 		s.fail("the push did not leave origin's %s at work 1: %q; origin holds it on %v", branch, out, r.origin.holds(r.work1))
 	}
-	s.note("the implementer pushed work 1 to origin's %s at request #%d, a turn that opened after the keep", branch, push.seq)
+	s.note("the implementer pushed work 1 to origin's %s at request #%d", branch, push.seq)
 }
 
-func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
-	var second upgradeRound
+func (r *upgradeRun) roundReplaces(s *upgradeStep) {
 	var replacement upgradePod
 	discarded := false
-	s.await(15*time.Minute, "a second round over the pod and its replacement", func() (bool, string) {
-		round := r.round()
-		if round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil && round.OpenedAt.After(*r.round1.OpenedAt) && second.OpenedAt == nil {
-			second = round
-		}
+	s.await(15*time.Minute, "the opened round to replace the pod", func() (bool, string) {
 		pods := r.livePods(s)
 		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
 		if gone && r.control == "discard-work" && !discarded {
@@ -750,11 +715,10 @@ func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 				replacement = p
 			}
 		}
-		return second.OpenedAt != nil && gone && replacement.UID != "", fmt.Sprintf("round %+v, pods %+v", round, pods)
+		return gone && replacement.UID != "", fmt.Sprintf("round %+v, pods %+v", r.round(), pods)
 	})
 	r.replacedMark = r.model.last()
 	r.pod2 = replacement
-	r.report.Rounds = append(r.report.Rounds, second)
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	spec, _ := json.Marshal(r.pod2.spec)
 	if !strings.Contains(string(spec), string(agent)) {
@@ -763,9 +727,9 @@ func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	if !slices.Contains(r.pod2.Images, r.images[1]) || slices.Contains(r.pod2.Images, r.images[0]) {
 		s.fail("the pod %s that replaced %s runs %v, where %s alone is wanted", r.pod2.UID, r.pod1.UID, r.pod2.Images, r.images[1])
 	}
-	r.snapshot(s, "the-second-round-replaces-the-pod")
-	s.note("the second round, opened %s, replaced the pod %s by %s, which is built with the slot %s from %s",
-		second.OpenedAt.UTC().Format(time.RFC3339), r.pod1.UID, r.pod2.UID, agent, r.images[1])
+	r.snapshot(s, "the-round-replaces-the-pod")
+	s.note("the round %s replaced the pod %s by %s, which is built with the slot %s from %s",
+		r.round1.Round, r.pod1.UID, r.pod2.UID, agent, r.images[1])
 	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1}})
 }
 
@@ -823,12 +787,6 @@ func (r *upgradeRun) noRound(s *upgradeStep) {
 	}
 }
 
-func (r *upgradeRun) declinedIn(uid string, since *time.Time) func() bool {
-	return func() bool {
-		return r.decline().keeps(uid, *since)
-	}
-}
-
 func (r *upgradeRun) awaitOutput(s *upgradeStep, seq int, what string) string {
 	var out string
 	s.await(5*time.Minute, "the result of "+what, func() (bool, string) {
@@ -872,16 +830,6 @@ func upgradePodOf(pod corev1.Pod) upgradePod {
 	}
 	p.spec = pod.Spec
 	return p
-}
-
-func (r *upgradeRun) decline() *upgradeDecline {
-	var d upgradeDecline
-	err := r.st.Pool().QueryRow(context.Background(), `select declined_at, checked_at, role, reason, head, commits, changed, pod_uid
-		from idle_release_declines where issue = $1`, r.issue).Scan(&d.DeclinedAt, &d.CheckedAt, &d.Role, &d.Reason, &d.Head, &d.Commits, &d.Changed, &d.PodUID)
-	if err != nil {
-		return nil
-	}
-	return &d
 }
 
 func (r *upgradeRun) round() upgradeRound {
@@ -964,7 +912,7 @@ func (r *upgradeRun) snapshot(s *upgradeStep, moment string) upgradeSnapshot {
 	}
 	ask, _ := r.rootAsk()
 	recorded := upgradeSnapshot{
-		Moment: moment, At: time.Now().UTC(), Claim: r.listed(r.implementer), Pods: r.livePods(s), Decline: r.decline(),
+		Moment: moment, At: time.Now().UTC(), Claim: r.listed(r.implementer), Pods: r.livePods(s),
 		Round: r.round(), Ask: ask, Issue: issueFields,
 		Origin: map[string]string{
 			r.origin.branch:            r.origin.head(r.origin.branch),

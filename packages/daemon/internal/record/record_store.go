@@ -334,6 +334,7 @@ type Store interface {
 
 	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
+	RecordCheckRepairUndelivered(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string) error
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
@@ -675,6 +676,7 @@ type Store interface {
 	FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error
 
 	KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error)
+	KeepAssigneeMessageFirstAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, at time.Time) (time.Time, error)
 
 	StateRowsAfter(ctx context.Context, tx pgx.Tx, head OutboxRow) ([]OutboxRow, error)
 

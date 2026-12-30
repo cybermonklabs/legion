@@ -721,6 +721,14 @@ function movesInboxThreads(event: DispatchEvent, viewer: string | undefined): bo
   if (INBOX_THREAD_WRITES[event.type] !== true && !issueWrite) {
     return false;
   }
+  if (
+    event.issue_key != null &&
+    event.type === "message.answered" &&
+    payloadString(event, "target") === undefined &&
+    payloadString(event, "thread_target") === undefined
+  ) {
+    return true;
+  }
   if (event.type === "issue.updated" && payloadStrings(event, "thread_logins") === undefined) {
     const changes = issueChanges(event);
     return changes === undefined || changes.has("status") || changes.has("assignee");
@@ -1394,6 +1402,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
+  } else if (event.type === "message.edited" || event.type === "message.deleted") {
+    const id = payloadString(event, "id");
+    if (id !== undefined) {
+      targets.push(
+        inboxThreadRowsOf(
+          key,
+          (row) => row.kind === "message" && (row.thread_id === id || row.reply?.id === id)
+        )
+      );
+    }
   } else if (event.type === "artifact.version") {
     targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
   } else if (approvalGateMoved) {

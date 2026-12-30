@@ -368,7 +368,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	return intake.Result{Refusal: refusal}, nil
 }
 
-func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
+func (a *operation) endPass(ctx context.Context, tx pgx.Tx, _ []string, tick, block bool) error {
 	var judged *passJudgement
 	final := func() (*passJudgement, error) {
 		if judged != nil {
@@ -383,14 +383,11 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 			return err
 		}
 	}
-	if err := a.wakeForOwedTodo(ctx, tx, final); err != nil {
-		return err
-	}
-	if err := a.wakeForFreeSlot(ctx, tx, released, final); err != nil {
+	if err := a.clearLegacyTodoWake(ctx, tx); err != nil {
 		return err
 	}
 	if tick {
-		if err := a.tickWake(ctx, tx, final); err != nil {
+		if err := a.logTick(ctx, tx, final); err != nil {
 			return err
 		}
 	}
@@ -426,7 +423,7 @@ func afterCommit(ctx context.Context, fn func()) {
 	}
 }
 
-func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
+func (a *Admission) logTick(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
 		return err
@@ -438,9 +435,10 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Slots: read.slots}, a.project, a.now())
-	return err
+	if a.openCapabilities != nil {
+		a.openCapabilities()
+	}
+	return nil
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
@@ -586,12 +584,8 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
-	if observation.LabelledTriageRoot() {
-		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
-				return nil, nil, err
-			}
-		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
+	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
+		if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -602,20 +596,11 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	case !handed:
 		a.log.Debug("admission: not handed to Legion", "issue", observation.Key, "label", dispatch.LegionLabel)
 		a.refreshHeldSummary(observation)
-		now := a.now()
 		if !reparents {
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
-			return nil, nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+			return nil, nil, nil
 		}
 		_, released, err := a.promoteWritten(ctx, tx)
-		if err != nil {
-			return nil, nil, err
-		}
-		judged, err := a.finalJudgement(ctx, tx)
-		if err != nil || !a.slotFree(judged) {
-			return released, nil, err
-		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -703,68 +688,6 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 		}
 	}
 	return nil
-}
-
-func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []string, final func() (*passJudgement, error)) error {
-	// The native admission pass refills capacity itself. A positively identified
-	// positional release can still wake the controller while that path is served.
-	index := slices.IndexFunc(released, func(issue string) bool { return !a.UsesTypedAdmission(ctx, issue) })
-	if index < 0 {
-		return nil
-	}
-	judged, err := final()
-	if err != nil || !a.slotFree(judged) {
-		return err
-	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[index], a.now())
-	return err
-}
-
-const todoWakeDelay = 30 * time.Second
-
-func (a *Admission) slotFree(judged *passJudgement) bool {
-	if a.cap <= 0 {
-		return false
-	}
-	issues, facts := judged.issues, judged.judgedFacts
-	own := record.OwnSlots(issues, judged.reservations.withSlots(judged.slots))
-	rule := facts.Rule.OrMain()
-	held := record.HoldersOf(issues, own)
-	taking := 0
-	for _, candidate := range judged.line {
-		if _, pending := judged.reservations[candidate.Issue.Key]; pending {
-			continue
-		}
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
-			rule.StartsOutsideCap(candidate.Issue) {
-			continue
-		}
-		taking++
-	}
-	return rule.CapCounted(held)+taking < a.cap
-}
-
-func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind)
-	if err != nil || pending {
-		return false, err
-	}
-	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
-		notice.OpenCapabilities = a.openCapabilities()
-	}
-	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
 }
 
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {

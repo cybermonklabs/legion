@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -443,13 +443,6 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	}
 }
 
-func parkedAskRoot() record.Issue {
-	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
-	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "U",
-		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
-}
-
 func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDecision {
 	t.Helper()
 	var kept *record.ParkedDecision
@@ -478,27 +471,32 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 	const ref = "dispatch://LEGION-208/ask/ask-q"
 	for _, tc := range []struct {
-		name    string
-		late    intake.Fact
-		relayed []string
+		name string
+		late intake.Fact
 	}{
 		{name: "an earlier close of the question",
-			late:    intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)},
-			relayed: []string{"ask-resolved " + ref}},
+			late: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)}},
 		{name: "an earlier reply naming no comment",
-			late:    intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)},
-			relayed: []string{"ask-resolved " + ref, "ask-reply " + ref}},
+			late: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, parkedAskRoot(), phase.Done)
+			root := askRoot()
+			root.Status, root.DispatchStatus, root.HandedOver = "todo", "todo", true
+			seedAt(t, pool, root, phase.Admitted)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-			if _, err := pool.Exec(context.Background(), `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-208'`); err != nil {
-				t.Fatalf("claim the kept resolution: %v", err)
+			resolution := keptDecision(t, pool, ref)
+			if resolution == nil || resolution.Decision != record.DecisionAskResolved {
+				t.Fatalf("the kept decision = %+v, want the resolution kept while the root waits for a slot", resolution)
 			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				start := record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, Tree: root.Key, Task: "Read the resolution on " + ref}
+				kept := record.KeptDecisions{Decisions: []record.DecisionMark{resolution.Mark()}}
+				return EnqueueNaming(t.Context(), tx, record.NewStore(), root.Key, root.Key, start, &kept, at(8).At)
+			})
 			newer := keptDecision(t, pool, ref)
 			if newer == nil || newer.Decision != record.DecisionAskResolved || newer.ClaimedBy == 0 {
 				t.Fatalf("the kept decision before the late fact = %+v, want the claimed resolution", newer)
@@ -509,8 +507,8 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			if got := keptDecision(t, pool, ref); got == nil || got.Decision != newer.Decision || !got.At.Equal(newer.At) || got.ClaimedBy != newer.ClaimedBy {
 				t.Fatalf("the kept decision after the late %T = %+v, want the newer %+v as it stood, claimed", tc.late, got, *newer)
 			}
-			if got := parkedDecisionRefs(t, pool); !slices.Equal(got, tc.relayed) {
-				t.Fatalf("the parked-decision notices = %q, want %q", got, tc.relayed)
+			if got := parkedDecisionRefs(t, pool); len(got) != 0 {
+				t.Fatalf("the controller decision copies for a root waiting for a slot = %q, want none", got)
 			}
 		})
 	}

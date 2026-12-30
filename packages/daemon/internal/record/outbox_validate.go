@@ -29,6 +29,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
 	case MessagePost:
+		if delivery := value.AssigneeDelivery; delivery != nil {
+			if delivery.DefectID < 0 || value.Artifact != nil || value.HookPrompts != nil ||
+				value.NoticeFallback || strings.TrimSpace(value.Body) == "" {
+				return fmt.Errorf("an assignee message requires a body and carries no comment fallback, artifact or hook prompt")
+			}
+			if delivery.ProjectQuestion && (delivery.DefectID != 0 || strings.Contains(issue, "-")) {
+				return fmt.Errorf("a project upgrade question requires a project key and carries no issue defect")
+			}
+		}
 		if artifact := value.Artifact; artifact != nil {
 			if !artifactSlug.MatchString(artifact.Name) {
 				return fmt.Errorf("a message's artifact is named %q, which is no Dispatch slug: runs of lowercase ASCII letters and digits, each two joined by one dash", artifact.Name)
@@ -44,6 +53,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if prompts.Role == "" || len(prompts.Paragraphs) == 0 || value.Artifact != nil {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
+		}
+	case MergeUncertain:
+		if !claim.IsIssueKey(issue) || value.ReopenSeq <= 0 || value.Requester == "" ||
+			strings.TrimSpace(value.Request) == "" || len(value.Missing) == 0 || value.Evidence.Class() != MergeHistoryAnswered {
+			return fmt.Errorf("an uncertain merge requires its reopen, request and incomplete prior merge evidence")
 		}
 	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case SelectedClaimRefresh:
@@ -137,11 +151,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				"parked-decision notice relaying a design approval or changes request does",
 				value.Kind)
 		}
-		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
-			return fmt.Errorf("a %s notice carries an update round only when it is one", value.Kind)
-		}
-		if update := value.Update; update != nil && (update.Round == "" || len(update.Waiting) == 0) {
-			return fmt.Errorf("an update-stalled notice requires its round and the claims it waits on")
+		if err := validateUpdateStalled(value.Kind, value.Update); err != nil {
+			return err
 		}
 		if value.Kind != TickNotice && len(value.Held) > 0 {
 			return fmt.Errorf("a %s notice carries held issues only when it is a tick", value.Kind)
@@ -526,9 +537,31 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	return nil
 }
 
+func validateUpdateStalled(kind NoticeKind, update *UpdateStalled) error {
+	if (kind == UpdateStalledNotice) != (update != nil) {
+		return fmt.Errorf("a %s notice carries an update round only when it is one", kind)
+	}
+	if update != nil && (update.Round == "" || len(update.Waiting) == 0) {
+		return fmt.Errorf("an update-stalled notice requires its round and the claims it waits on")
+	}
+	return nil
+}
+
 func validateNotice(issue string, value Notice) error {
 	if err := value.validateObligation(); err != nil {
 		return err
+	}
+	if value.Kind == EventGivenUpNotice {
+		if !claim.IsRole(value.Role) || value.Reason == "" || (value.Claim == "" && value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("an event give-up notice requires its reason and an issue architect or an exact claim")
+		}
+		project, err := claim.ProjectToken(claim.ProjectOfKey(issue))
+		if err != nil {
+			return err
+		}
+		if _, err := ClaimOrOwn(project, issue, value.Role, value.Claim); err != nil {
+			return err
+		}
 	}
 	if value.Kind == RefreshHeldNotice {
 		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
@@ -565,8 +598,8 @@ func validateNotice(issue string, value Notice) error {
 			return err
 		}
 	}
-	if value.Update != nil {
-		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
+	if err := validateUpdateStalled(value.Kind, value.Update); err != nil {
+		return err
 	}
 	if value.Pause != nil {
 		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
@@ -645,7 +678,7 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
 	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
+	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
 		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {

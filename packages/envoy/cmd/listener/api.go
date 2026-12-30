@@ -606,6 +606,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
+		if request.Delivery != nil {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "send does not accept a delivery field", "delivery")
+			return
+		}
 		body = request.MessageBody
 		if searchRoute && (body.Source != "dispatch" || request.ControllerDelivery != contracts.ControllerDeliverySearch || !request.SearchIntake) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
@@ -954,6 +958,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				var err error
 				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
 				return original, err
+			}
+			if item.Role == "" && brokerWakeCaller(r) && brokerReceipt(item) {
+				return d.client.PublishSessionOnlyAck(ctx, item, body.IdempotencyKey != "")
 			}
 			if body.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
@@ -3417,6 +3424,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, "session_id")
 			return
 		}
+		if !bindTaskRegistration(w, r, &body) {
+			return
+		}
 		d.initRegistrationMemory(machineID)
 		accepted := false
 		if d.consumers != nil {
@@ -4035,6 +4045,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(searchSendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskSendPath, sendTaskHandler(d, logger))
+	v1.HandleFunc(listenerwire.TaskClaimPath, taskRecipientHandler(d, false))
+	v1.HandleFunc(listenerwire.TaskReceiptPath, taskRecipientHandler(d, true))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")

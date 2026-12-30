@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,14 +30,15 @@ import (
 )
 
 const (
-	lateFailProject   = "LEGION"
-	lateFailReceipt   = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
-	lateFailHead      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
-	lateFailCheck     = "verify-doc"
-	lateFailCloseID   = 40
-	lateFailCloseSeq  = 7
-	lateFailResultID  = 41
-	lateFailResultSeq = 8
+	lateFailProject      = "LEGION"
+	lateFailReceipt      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+	lateFailHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	lateFailCheck        = "verify-doc"
+	lateFailCloseID      = 40
+	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
+	lateFailCloseSeq     = 7
+	lateFailResultID     = 41
+	lateFailResultSeq    = 8
 )
 
 type lateFailEvent struct {
@@ -53,7 +56,7 @@ func lateFailVerifiedClose(key, parent string, at time.Time) lateFailEvent {
 	return lateFailEvent{ID: lateFailCloseID, IssueKey: key, Seq: lateFailCloseSeq, Type: "issue.closed", Notify: true, CreatedAt: at,
 		Actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
 		Payload: map[string]any{"key": key, "status": "done", "title": key, "parent": parent, "labels": []string{"legion"}, "closed_at": at,
-			"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}
+			"close": map[string]string{"disposition": "verified", "request_id": lateFailCloseRequest}}}
 }
 
 func lateFailRecorded(key string, at time.Time) lateFailEvent {
@@ -88,6 +91,37 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 						}
 					}
 				}
+				if issue, closeRead := strings.CutSuffix(key, "/close"); closeRead && req.URL.RawQuery == "" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == issue && snapshot.Status == "done" &&
+							slices.ContainsFunc(events, func(event lateFailEvent) bool {
+								return event.IssueKey == issue && event.Type == "issue.closed"
+							}) {
+							_ = json.NewEncoder(w).Encode(dispatch.CloseState{
+								Issue: issue, Revision: snapshot.Revision, State: "closed", Disposition: "verified",
+								Request: &dispatch.CloseRecord{Issue: issue, RequestID: lateFailCloseRequest,
+									ExpectedRevision: lateFailCloseSeq - 1, Outcome: "closed", Revision: lateFailCloseSeq},
+							})
+							return
+						}
+					}
+				}
+				if req.URL.Query().Get("exclude") == "artifacts" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							issue := map[string]any{"key": key, "project": snapshot.Project, "title": key,
+								"status": snapshot.Status, "last_seq": snapshot.Revision}
+							if snapshot.Labeled {
+								issue["labels"] = []string{"legion"}
+							}
+							if snapshot.Parent != nil {
+								issue["parent"] = snapshot.Parent.Issue
+							}
+							_ = json.NewEncoder(w).Encode(issue)
+							return
+						}
+					}
+				}
 			}
 			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
 				if key, ok = strings.CutSuffix(key, "/events"); ok {
@@ -97,6 +131,21 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 							_ = json.NewEncoder(w).Encode([]lateFailEvent{event})
 							return
 						}
+					}
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok &&
+				req.URL.RawQuery == fmt.Sprintf("after=%d&limit=200", lateFailCloseSeq) {
+				if issue, eventsRead := strings.CutSuffix(key, "/events"); eventsRead {
+					page := make([]lateFailEvent, 0, 1)
+					for _, event := range events {
+						if event.IssueKey == issue && event.Seq > lateFailCloseSeq {
+							page = append(page, event)
+						}
+					}
+					if len(page) != 0 {
+						_ = json.NewEncoder(w).Encode(page)
+						return
 					}
 				}
 			}
@@ -217,10 +266,11 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 	t.Parallel()
 	closedAt := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
 	recordedAt := closedAt.Add(time.Second)
-	reason := fmt.Sprintf("Dispatch recorded failure %s at commit %s.", lateFailReceipt, lateFailHead)
+	reason := fmt.Sprintf("Dispatch recorded failure %s for check %s at commit %s.", lateFailReceipt, lateFailCheck, lateFailHead)
 
 	t.Run("the fail of a closed child goes to its parent's architect alone", func(t *testing.T) {
 		const root, parent, child, task = "LEGION-1", "LEGION-2", "LEGION-3", "child-task"
+		reason := reason + " If the remedy needs a person's decision, open one Dispatch question on " + parent + " for that person."
 		rootKey, parentKey := root, parent
 		rig := newLateFailRig(t, []record.Issue{
 			{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: lateFailProject, Tree: root,
@@ -280,7 +330,7 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		rig.refuseControllerCopies(before, child)
 	})
 
-	t.Run("a closed root keeps its fail and tells no one", func(t *testing.T) {
+	t.Run("a closed root keeps its failure for its next admission", func(t *testing.T) {
 		const root = "LEGION-1"
 		rig := newLateFailRig(t, []record.Issue{
 			{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: lateFailProject, Tree: root,
@@ -294,9 +344,122 @@ func TestAFailAfterAVerifiedCloseReachesOnlyTheParentArchitectThatOwnsItsRemedy(
 		rig.failAfterClose(root)
 		rig.refuseControllerCopies(before, root)
 		if written := rig.rowsAfter(before); len(written) != 0 {
-			t.Fatalf("the fail after the close of the root %s wrote the outbox rows %+v, want none: a closed root keeps the fail for its next authorized start",
-				root, written)
+			t.Fatalf("the fail after the close of %s wrote %+v, want the defect without delivery", root, written)
 		}
 		rig.keptFailure(root, recordedAt)
 	})
+}
+
+func TestClosedRootAskNeedsDispatchRecipientConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, response, terminalReason string
+		status                         int
+		unconfirmed, expire            bool
+	}{
+		{name: "old Dispatch returns success", status: http.StatusCreated, response: `{"id":"message"}`, unconfirmed: true},
+		{name: "Dispatch confirms receipt", status: http.StatusCreated, response: `{"id":"message","notify_assignee":true}`},
+		{name: "Dispatch has no reachable person", status: http.StatusBadRequest,
+			response:       `{"code":"INVALID_MESSAGE","error":"neither the issue assignee nor the project default is reachable"}`,
+			terminalReason: "neither the issue assignee nor the project default is reachable"},
+		{name: "the unconfirmed receipt expires", status: http.StatusCreated, response: `{"id":"message"}`, unconfirmed: true, expire: true,
+			terminalReason: "delivery could not be confirmed before the 24-hour Dispatch receipt expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			var elapsed atomic.Int64
+			started := time.Now()
+			now := func() time.Time { return started.Add(time.Duration(elapsed.Load())) }
+			runner, listener := routedOutbox(t, &logs, now)
+			root := retroRunningTree()
+			putOutboxIssue(t, runner.pool, runner.records, root)
+			const defectText = "Dispatch recorded a failed check."
+			var defectID int64
+			if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				defectID, err = runner.records.PutDefect(ctx, tx, record.Defect{Issue: root.Key, Kind: record.DefectKindCheck,
+					Text: defectText, Check: "verify", Result: "failed-result", ReportedAt: now()})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			type send struct {
+				Path, Key string
+				Notify    bool
+			}
+			requests := make(chan send, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Notify bool `json:"notify_assignee"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Errorf("decode issue message: %v", err)
+				}
+				key := r.Header.Get("Idempotency-Key")
+				requests <- send{Path: r.URL.Path, Key: key, Notify: payload.Notify}
+				w.Header().Set("Idempotency-Key", key)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.response)
+			}))
+			t.Cleanup(server.Close)
+			runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, root.Key,
+				record.MessagePost{Body: "Who should repair this check?", AssigneeDelivery: &record.AssigneeMessageDelivery{DefectID: defectID}}, now()))
+			id := noticeRowID(t, runner.pool)
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-requests:
+				want := send{Path: "/api/v2/issues/" + root.Key + "/messages", Key: messageKey(runner.dispatchProject, id), Notify: true}
+				if got != want {
+					t.Fatalf("the server received %+v, want %+v", got, want)
+				}
+			default:
+				t.Fatal("the sender never attempted the check repair question")
+			}
+			if tc.unconfirmed {
+				const want = "Dispatch did not confirm delivery to the issue's assignee or project default"
+				var lastError string
+				var first time.Time
+				if err := runner.pool.QueryRow(t.Context(), `select last_error, (payload #>> '{assignee_delivery,first_attempt_at}')::timestamptz
+					from outbox where id = $1`, id).Scan(&lastError, &first); err != nil || !strings.Contains(lastError, want) ||
+					first.Sub(started).Abs() > time.Microsecond {
+					t.Fatalf("a 201 without a recipient confirmation left outbox error %q and first attempt %s (%v), want %q at %s",
+						lastError, first, err, want, started)
+				}
+			}
+			if tc.expire {
+				elapsed.Store(int64(25 * time.Hour))
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-requests:
+					t.Error("the sender retried after the 24-hour receipt expired")
+				default:
+				}
+			}
+			if !tc.unconfirmed || tc.expire {
+				if rows := outboxRows(t, runner.pool); rows != 0 {
+					t.Errorf("the completed write or terminal failure left %d outbox rows, want zero", rows)
+				}
+			}
+			var kept string
+			if err := runner.pool.QueryRow(t.Context(), `select text from defects where id = $1`, defectID).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if tc.terminalReason != "" {
+				if !strings.HasPrefix(kept, defectText) || !strings.Contains(kept, tc.terminalReason) {
+					t.Errorf("the defect records %q, want the original fact and terminal reason %q", kept, tc.terminalReason)
+				}
+			} else if kept != defectText {
+				t.Errorf("the defect records %q, want only %q", kept, defectText)
+			}
+			if topics := listener.attemptedTopics(); len(topics) != 0 {
+				t.Fatalf("the issue question attempted role deliveries to %v", topics)
+			}
+		})
+	}
 }
