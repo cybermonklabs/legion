@@ -167,7 +167,7 @@ It leaves out `workflow_step_order_changed()`, because `20261229230807` drops th
 Its down file grants execution to the same list, and refuses while one of those functions runs as its owner.
 The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
 
-One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if `20261229060000` lists the function and no later file made it anew.
+One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if `20261229060000` or `20261230094000` lists the function and no later file made it anew.
 Every other function takes two.
 
 ## Rolling releases
