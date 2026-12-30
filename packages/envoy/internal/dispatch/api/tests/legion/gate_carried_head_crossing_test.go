@@ -31,8 +31,7 @@ func TestAPlanChangeAndAPassThatEndsTheCreditOfItsPullRequestsBothFinish(t *test
 		order by a.number, b.number limit 1`).Scan(&first, &last); err != nil {
 		t.Fatal(err)
 	}
-	exec(`insert into projects (key, name, default_assignee, default_repo) values ('GDGT', 'Gadgets', 'alice', 'acme/gadgets')`)
-	exec(`insert into project_repository_ids (project, repo, repository_id) values ('GDGT', 'acme/gadgets', 41)`)
+	exec(`insert into projects (key, name, default_assignee) values ('GDGT', 'Gadgets', 'alice')`)
 	const storeIssue = `insert into issues (key, project_key, number, title, status, created_by, rank)
 		select 'GDGT-' || number, 'GDGT', number, 'Work', 'todo', '{"kind":"system","id":"test"}', number::text from (values ($1::integer)) given(number)`
 	exec(storeIssue, 1)

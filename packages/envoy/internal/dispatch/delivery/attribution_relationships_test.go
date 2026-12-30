@@ -202,7 +202,8 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 					head, outcomeTargets = attributedHeadRow(number, &issue, sourceTitleBody), targetsDeliveryProject
 					head.State = "merged"
 				}
-				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				recordTestRepositoryIDs(t, ctx, pool, repo)
+				if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := pool.Exec(ctx, `insert into merge_bot_outcomes(repo,number,head,kind,ended_at)
@@ -221,6 +222,11 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 			}
 			storeWholeReadNamingNothing(t, ctx, pool, repo, number)
 			requireTargets(t, ctx, pool, "the changes before the stored attribution moved", changesOfPullRequest, repo, number, targetsDeliveryProject)
+			if name == "move unheaded" {
+				if _, err := pool.Exec(ctx, `update projects set default_repo = null`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if n, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 100); err != nil || n != 1 {
 				t.Fatalf("stored attribution moved %d rows, %v; want one", n, err)
 			}

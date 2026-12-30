@@ -456,13 +456,6 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	if issue := issueOf(); issue != nil {
 		t.Fatalf("#170 issue = %s before any link names it, want none", *issue)
 	}
-	requireFetches := func(when string, want int32) {
-		t.Helper()
-		if n := pullFetches.Load(); n != want {
-			t.Fatalf("%s: pull request fetched %d times, want %d", when, n, want)
-		}
-	}
-	requireFetches("before any link names it", 0)
 
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-171"}, map[string][]string{
 		"ATTR-171": {"https://github.com/acme/widgets/pull/170"},
@@ -471,14 +464,9 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	if issue := issueOf(); issue == nil || *issue != "ATTR-171" {
 		t.Fatalf("#170 issue = %v after ATTR-171 linked it, want ATTR-171", issue)
 	}
-	requireFetches("in the pass after the link, which reads the words that the delivery row does not prove", 1)
-	reconcile.runOnce(ctx)
-	requireFetches("while the read that GitHub refused waits for its retry", 1)
-	if _, err := pool.Exec(ctx, `update pull_request_items set item_claims_retry_after = now() - interval '1 second' where number = 170`); err != nil {
-		t.Fatalf("end the wait of #170: %v", err)
+	if n := pullFetches.Load(); n != 0 {
+		t.Fatalf("pull request fetched %d times; want 0 (stored inputs need no GitHub call)", n)
 	}
-	reconcile.runOnce(ctx)
-	requireFetches("once that wait has ended", 2)
 }
 
 func noRuns(t *testing.T, fake *fakeGitHub) {

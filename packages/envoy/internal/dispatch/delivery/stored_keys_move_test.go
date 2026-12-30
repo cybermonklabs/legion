@@ -49,6 +49,7 @@ insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values (
 insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, recorded_by)
 	values ('acme/gadgets', 'web', '<commit>', now(), 'delivery_run', 1, '{}');
 insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/gadgets', 'main', 'x', '{}', now());
+insert into repository_default_branches (repo, default_branch, read_at) values ('acme/gadgets', 'main', now()) on conflict do nothing;
 insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
 	values ('acme/gadgets', '<queued>', 'refs/heads/gh-readonly-queue/main/pr-<number>-aa', 'x');
 insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
