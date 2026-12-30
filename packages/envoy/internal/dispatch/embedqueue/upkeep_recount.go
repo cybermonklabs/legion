@@ -211,7 +211,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			aged = append(aged, window)
 		}
 	}
-	if err := repairWindows(queued, commitChunkRows); err != nil {
+	if err := repairWindows(queued, 500); err != nil {
 		return active, err
 	}
 	if err := repairWindows(aged, coverageStatementRows); err != nil {

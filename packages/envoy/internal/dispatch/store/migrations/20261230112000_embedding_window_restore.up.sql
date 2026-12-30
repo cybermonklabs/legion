@@ -8,7 +8,7 @@
 -- queue's delete: the mark triggers of each table read the other as the statement leaves it, so
 -- one statement for both would count the change twice.
 create or replace function public.embedding_windows_enqueue(p_kind text, p_owner text, p_windows jsonb) returns void
-language plpgsql set enable_seqscan = off as $$
+language plpgsql as $$
 declare
   v_windows jsonb;
   v_project text;

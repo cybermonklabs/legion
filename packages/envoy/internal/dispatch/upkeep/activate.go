@@ -18,7 +18,7 @@ import (
 
 // InputTables are the tables that the counts and ages of search upkeep are measured from. A measurement locks them before
 // it takes its snapshot: a table that a migration rewrites while the measurement waits for it reads as empty.
-const InputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs, embedding_queue`
+const InputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs`
 
 const lockUpkeepInputs = `lock table ` + InputTables + ` in access share mode`
 

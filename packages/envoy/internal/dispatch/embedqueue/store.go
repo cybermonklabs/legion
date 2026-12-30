@@ -263,7 +263,7 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 		}
 	}
 	settled := 0
-	for chunk := range slices.Chunk(stored, commitChunkRows) {
+	for chunk := range slices.Chunk(stored, 500) {
 		n, err := settleChunk(ctx, deps, chunk)
 		if err != nil {
 			return nil, 0, fmt.Errorf("settle stored embeddings: %w", err)

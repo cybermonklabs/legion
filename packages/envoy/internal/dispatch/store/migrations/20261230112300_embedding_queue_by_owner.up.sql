@@ -5,13 +5,13 @@
 
 create function public.embedding_queue_windows(p_kind text, p_owner text)
 returns table (id text, covers text[], content_hash text)
-language sql stable set enable_seqscan = off as $$
+language sql stable as $$
   select q.id, q.covers, q.content_hash from public.embedding_queue q
   where q.kind = p_kind and pg_catalog.split_part(q.id, '#', 1) = p_owner
 $$;
 
 create function public.embedding_queue_drop_windows(p_kind text, p_owner text, p_kept text[]) returns void
-language sql set enable_seqscan = off as $$
+language sql as $$
   delete from public.embedding_queue q
   where q.kind = p_kind and pg_catalog.split_part(q.id, '#', 1) = p_owner and q.id <> all(p_kept)
 $$;
