@@ -1296,7 +1296,8 @@ export function MentionComposer({
         replyTo.parentKind,
         replyTo.id,
         owner.kind === "issue" ? owner.issueKey : undefined,
-        replyTo.questionDocument
+        replyTo.questionDocument,
+        replyTo.actor?.kind
       )}
       to={replyTo.to}
     />

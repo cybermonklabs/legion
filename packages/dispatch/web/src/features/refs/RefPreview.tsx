@@ -472,7 +472,8 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
   const issue = "key" in route ? route.key : undefined;
-  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
+  const post =
+    item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (

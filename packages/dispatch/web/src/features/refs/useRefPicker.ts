@@ -107,7 +107,13 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
+  const source = textSourceOf(
+    textSourceKind(hit.kind),
+    hit.id,
+    issue,
+    hit.question_document,
+    hit.author?.kind
+  );
   if (tree === undefined) return { label };
   const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
   return { label, prose: { markdown, source, taskComments, tree } };

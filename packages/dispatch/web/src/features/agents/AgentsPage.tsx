@@ -245,7 +245,8 @@ function AgentExchangeReply({
                 "message",
                 parent.id,
                 parent.issue_key,
-                parent.question_document
+                parent.question_document,
+                parent.author.kind
               ),
               ...(parent.issue_key === null
                 ? {}

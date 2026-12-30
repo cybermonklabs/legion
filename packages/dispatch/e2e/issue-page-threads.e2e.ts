@@ -2543,3 +2543,38 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await alice.close();
   }
 });
+
+// SLOW(>=2s): real message writes and a signed-in load of their Threads record
+test("Threads localizes the stored session reply and keeps the human message as written", async ({
+  browser,
+}) => {
+  const utc = "2026-03-08T06:30:00Z";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Deployment window" });
+  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
+  const session = await createMessage(
+    issue.key,
+    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
+    await loadThreads(page, issue.key, human.id);
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", human.id);
+
+    const stamp = `time[datetime="${utc}"]`;
+    const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM");
+    const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
+    await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
+    await expect(rootBody.locator(stamp)).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});

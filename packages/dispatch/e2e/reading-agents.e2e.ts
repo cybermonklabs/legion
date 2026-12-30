@@ -256,12 +256,16 @@ test("session-switch-answer: the header's line after a model switch draws every 
   const delivery = await sentDelivery(`/model ${SWITCHED_MODEL}`);
   await replyToMessageDelivery(
     delivery.id,
-    { attempt: delivery.attempt, body: readingText(world) },
+    {
+      attempt: delivery.attempt,
+      body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`,
+    },
     { id: READING_SESSION_ID, kind: "session" }
   );
   await expect(status).toContainText("The session answered:");
 
   await expectReadsReferences(status.locator(".dispatch-markdown"), world, "link");
+  await expect(status.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and the session's replay, then the

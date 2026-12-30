@@ -178,7 +178,13 @@ function ReferencesDisclosure({
 
 function nameSource(node: ReferenceLink["node"]): TextSource | undefined {
   return node.kind === "comment" || node.kind === "ask" || node.kind === "message"
-    ? textSourceOf(node.kind, node.id, node.issue_key, node.question_document)
+    ? textSourceOf(
+        node.kind,
+        node.id,
+        node.issue_key,
+        node.question_document,
+        node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+      )
     : undefined;
 }
 

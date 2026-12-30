@@ -265,7 +265,13 @@ function ConversationReply({
         edited: parent?.edited_at,
         excerpt: parent?.body ?? "",
         excerptTree: parent?.body_tree,
-        source: textSourceOf("message", parent?.id, issueKey, parent?.question_document),
+        source: textSourceOf(
+          "message",
+          parent?.id,
+          issueKey,
+          parent?.question_document,
+          parent?.author.kind
+        ),
         to:
           reply.in_reply_to === null
             ? undefined

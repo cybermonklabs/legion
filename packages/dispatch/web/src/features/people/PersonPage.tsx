@@ -96,7 +96,8 @@ export function PersonPage(): ReactNode {
                     textSourceKind(row.kind),
                     row.id,
                     parseIssuePath(row.href)?.key,
-                    row.question_document
+                    row.question_document,
+                    undefined
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}

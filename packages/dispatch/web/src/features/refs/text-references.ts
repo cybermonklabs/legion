@@ -59,6 +59,19 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 }
 
 export function textSourceOf(
+  kind: Exclude<TextSource["kind"], "message"> | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined
+): TextSource | undefined;
+export function textSourceOf(
+  kind: TextSource["kind"] | undefined,
+  id: string | null | undefined,
+  issue: string | null | undefined,
+  document: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
+): TextSource | undefined;
+export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
   issue: string | null | undefined,

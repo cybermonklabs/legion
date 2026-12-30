@@ -92,9 +92,15 @@ test("broadcasts-list-body: a Broadcasts row's one-line body draws every form bu
   page,
 }) => {
   const world = await seedReadingWorld();
-  await broadcastToReadingSession(readingText(world));
+  const sent = await broadcastToReadingSession(
+    `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}`
+  );
+  expect(sent.author.kind).toBe("user");
 
   await page.goto("/agents/broadcasts");
   const row = page.getByRole("region", { name: "Broadcasts" }).getByRole("listitem");
-  await expectReadsReferences(row.locator("[data-markdown-preview]"), world, "inert");
+  const preview = row.locator("[data-markdown-preview]");
+  await expectReadsReferences(preview, world, "inert");
+  await expect(preview).toContainText("2026-03-08T06:30:00Z");
+  await expect(preview.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
