@@ -264,7 +264,7 @@ export function ContentsList({
 
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
         <h2 className={CAP} {...pageChrome}>
           {CONTROL_LABELS.contents}
         </h2>
