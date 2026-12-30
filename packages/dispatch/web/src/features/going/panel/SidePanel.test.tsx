@@ -176,6 +176,61 @@ test("an Ask whose run reads done before its answer arrives sends nothing until 
   }
 });
 
+test("an Ask whose run ends done with no words sends one bar-run action, failed, once its end is read", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  try {
+    await askedAt(1_000);
+    ended(shell, "run-1", { state: "done" });
+    await give(shell, "run-1", "row", {});
+    expect(watch.marks()).toEqual([]);
+    await give(shell, "run-1", "end", { reason: "", state: "done" });
+    expect(watch.marks()).toEqual([{ aid: "bar-run", outcome: "failed" }]);
+  } finally {
+    shell.restore();
+    watch.restore();
+  }
+});
+
+for (const together of [false, true]) {
+  test(`an Ask whose run ends done after words that a plan was to follow is whole when its end is read${together ? ", with its end in the same read" : ""}`, async () => {
+    const watch = watchTiming();
+    const shell = openShell();
+    // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+    const reply = { text: "Two are open.", then: "plan" };
+    try {
+      await askedAt(1_000);
+      watch.clock.now = 2_000;
+      if (together) {
+        ended(shell, "run-1", { state: "done" });
+        await giveTogether(shell, "run-1", [
+          ["reply", reply],
+          ["end", { reason: "", state: "done" }],
+        ]);
+      } else {
+        await give(shell, "run-1", "reply", reply);
+        expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
+        expect(watch.marks()).toEqual([]);
+        watch.clock.now = 3_000;
+        ended(shell, "run-1", { state: "done" });
+        await give(shell, "run-1", "end", { reason: "", state: "done" });
+      }
+      expect(within(panel()).getByTestId("plan-run").textContent).toContain("Two are open.");
+      expect(watch.marks()).toEqual([
+        {
+          aid: "bar-run",
+          first_word_ms: 1_000,
+          outcome: "shown",
+          whole_ms: together ? 1_000 : 2_000,
+        },
+      ]);
+    } finally {
+      shell.restore();
+      watch.restore();
+    }
+  });
+}
+
 test("an Ask's first word is timed when the panel shows it, not when it arrives", async () => {
   const watch = watchTiming();
   const shell = openShell();

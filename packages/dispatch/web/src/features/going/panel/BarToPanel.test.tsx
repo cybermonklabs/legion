@@ -7,6 +7,7 @@ import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { takeTiming } from "../plan-card/RunTiming";
 import {
   ASKER,
   answered,
@@ -203,6 +204,42 @@ test("a change request kept at the side whose panel closes before its plan ends 
             (context.aid === "bar-plan" || context.aid === "bar-run")
         )
     ).toEqual([{ aid: "bar-plan", outcome: "abandoned" }]);
+  } finally {
+    shell.restore();
+    mark.mockRestore();
+  }
+});
+
+test("a change request kept at the side while the panel shows another run ends abandoned when the panel closes", async () => {
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    await startInTheBar(shell, "set DEMO-16 to P2");
+    expect(runsStarted(shell)).toHaveLength(2);
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context)
+        .filter(
+          (context) =>
+            context !== undefined &&
+            "aid" in context &&
+            (context.aid === "bar-plan" || context.aid === "bar-run")
+        )
+    ).toEqual([
+      { aid: "bar-plan", outcome: "abandoned" },
+      { aid: "bar-plan", outcome: "abandoned" },
+    ]);
+    expect(takeTiming("run-2")).toBeUndefined();
   } finally {
     shell.restore();
     mark.mockRestore();

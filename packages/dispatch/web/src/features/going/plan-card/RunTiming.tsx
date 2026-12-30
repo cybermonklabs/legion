@@ -78,6 +78,25 @@ export function usePaintedWords(): Painted | undefined {
   return useContext(PaintedWords);
 }
 
+/** Ends a press whose final words show: shown with its times for an Ask, answered for a change. */
+function finish(timing: Timing, at: number): void {
+  if (timing.aid === "bar-run") shown(timing, at);
+  else if (!timing.done) {
+    timing.done = true;
+    rumMark(TIMING_MARK.modelAid, { aid: "bar-plan", outcome: "answered" });
+  }
+}
+
+const blank = (words: string | undefined) => (words ?? "").trim() === "";
+
+/**
+ * A run that ended done, with its every event read and no final reply, ends on the words it showed
+ * before a plan that never came. They are its whole answer from the moment its end is read.
+ */
+function endsOnAnswer(model: RunModel): boolean {
+  return model.phase === "question" && model.endRead === true && blank(model.reply);
+}
+
 function shown(timing: Timing, at: number): void {
   if (timing.done) return;
   timing.done = true;
@@ -131,18 +150,17 @@ export function RunTiming({
     if (model.phase === "review" && (model.plan?.rows?.length ?? 0) > 0) shown(timing, now);
     else if (model.phase === "failure")
       timing.end(model.failure?.own === true ? "stopped" : "failed");
+    else if (endsOnAnswer(model)) {
+      if (blank(model.answer)) timing.end("failed");
+      else finish(timing, now);
+    }
   });
   const painted: Painted = (words, final) => {
     if (timing === undefined || timing.done || words.trim() === "") return;
     const now = performance.now();
     if (model.steps.length > 0) timing.stepAt ??= now;
     timing.wordAt ??= now;
-    if (!final) return;
-    if (timing.aid === "bar-run") shown(timing, now);
-    else {
-      timing.done = true;
-      rumMark(TIMING_MARK.modelAid, { aid: "bar-plan", outcome: "answered" });
-    }
+    if (final) finish(timing, now);
   };
   return <PaintedWords.Provider value={painted}>{children}</PaintedWords.Provider>;
 }

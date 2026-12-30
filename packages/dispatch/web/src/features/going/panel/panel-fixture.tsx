@@ -67,6 +67,9 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
         <Route element={<Page />} path="*" />
       </Routes>
       <Link to={OTHER_PAGE}>Another page</Link>
+      <button onClick={() => setBarOpen(true)} type="button">
+        Open the bar
+      </button>
       <SearchPalette
         onClose={() => {
           setBarOpen(false);

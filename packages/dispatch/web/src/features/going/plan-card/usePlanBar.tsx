@@ -257,6 +257,7 @@ export function restingModel(
     edit: live.edit,
     edits: live.edits,
     ended: live.ended,
+    endRead: local.endRead,
     failure: undefined,
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
@@ -799,6 +800,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     edit: live.edit,
     edits: live.edits,
     ended,
+    endRead: local.endRead,
     failure: shownFailure,
     hint: waits
       ? phase === "landing"

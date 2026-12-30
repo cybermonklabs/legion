@@ -1107,6 +1107,27 @@ test("a change request stopped with its Stop before the server names the run sen
   }
 });
 
+test("a change request answered with words before a plan that never comes sends one bar-plan action, answered, when its run ends", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", {
+      text: "Two are open.",
+      // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+      then: "plan",
+    });
+    expect(runView().textContent).toContain("Two are open.");
+    expect(watch.marks()).toEqual([]);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "answered" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
 test("a change request that fails before its plan sends one bar-plan action, failed, with no time", async () => {
   const watch = watchRunTiming();
   const bar = openBar();

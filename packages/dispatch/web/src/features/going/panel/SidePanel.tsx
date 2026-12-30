@@ -116,13 +116,21 @@ function PanelBody({
     taken.current = taking.key;
     setFailed(undefined);
     setRetry(undefined);
+    const wanted = () => panelState().taking?.key === taking.key;
     if (taking.kind === "run") {
+      const { id } = taking.run;
+      // Closing the panel, or another request in it, ends the press passed with a run it has not
+      // opened. A run it opened took its press already, so that drop does nothing.
+      const stop = subscribePanel(() => {
+        if (wanted()) return;
+        stop();
+        dropTiming(id);
+      });
       keepRun(taking.run);
-      setWanted(taking.run.id);
+      setWanted(id);
       return;
     }
     if (login === undefined) return;
-    const wanted = () => panelState().taking?.key === taking.key;
     const ask = (key: string, press: PressTiming) => {
       let passed: string | undefined;
       // Closing the panel, or another request in it, ends the press of a run it has not opened.
