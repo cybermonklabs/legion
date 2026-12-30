@@ -40,17 +40,34 @@ const (
 // sessions that a session's transcript comes from, or a session closed after a restore. A closed
 // session is named by Session or by SessionSHA256, never by both, and has the projects it may know.
 type OwnSessionUse struct {
-	Number              int64           `json:"number"`
-	Kind                string          `json:"kind"`
-	Session             string          `json:"session"`
-	SessionSHA256       *string         `json:"session_sha256"`
-	Person              *string         `json:"person"`
-	Projects            *[]string       `json:"projects"`
-	Unresolved          bool            `json:"unresolved"`
-	TranscriptSources   json.RawMessage `json:"transcript_sources"`
-	Registration        *string         `json:"registration"`
-	RegisteredAt        *int64          `json:"registered_at"`
-	TranscriptSourcesAt *int64          `json:"transcript_sources_at"`
+	// Number is Dispatch's number for the row.
+	Number int64 `json:"number"`
+	// Kind is use, transcript_sources or restore_closed.
+	Kind string `json:"kind"`
+	// Session is the session's name, or an empty text for a closed session that is named by its digest alone.
+	Session string `json:"session"`
+	// SessionSHA256 is the SHA-256 digest of a closed session's name, in hexadecimal. Null where Session has
+	// the name.
+	SessionSHA256 *string `json:"session_sha256"`
+	// Person is the person of a use. Null where Dispatch knows none, and in each row that is no use.
+	Person *string `json:"person"`
+	// Projects are the projects of a use, or those that a closed session may know. An empty list is none,
+	// and null says that nobody knows them.
+	Projects *[]string `json:"projects"`
+	// Unresolved says that Dispatch could not settle what the use was, so the row adds nothing to what the
+	// session is known to hold.
+	Unresolved bool `json:"unresolved"`
+	// TranscriptSources is the object that names the sessions whose transcripts the session began with. Its
+	// kind is none, sessions or incomplete. Null in a row of another kind.
+	TranscriptSources json.RawMessage `json:"transcript_sources"`
+	// Registration is the registration of the session that reported TranscriptSources. Null where none is
+	// known.
+	Registration *string `json:"registration"`
+	// RegisteredAt is when that registration was made, in milliseconds since 1970. Null where it is not known.
+	RegisteredAt *int64 `json:"registered_at"`
+	// TranscriptSourcesAt is when TranscriptSources was reported, in milliseconds since 1970. Null where it
+	// is not known.
+	TranscriptSourcesAt *int64 `json:"transcript_sources_at"`
 }
 
 // NumberedUse is a row of the broker's record. Rows become readable in the order of their numbers.
@@ -64,23 +81,40 @@ type OwnSessionUse struct {
 // Each use that was issued before its session was sealed has a lower number than the SealedRecord and
 // reaches Dispatch before it. So Dispatch judges a session only once that row has arrived.
 type NumberedUse struct {
-	Number    int64   `json:"number"`
-	Kind      string  `json:"kind"`
-	Session   string  `json:"session"`
+	// Number is the broker's number for the row.
+	Number int64 `json:"number"`
+	// Kind says what the row records: use, before_records, sealed, issued_with_yes, issued_with_coverage,
+	// issued_without_yes, dispatch_own or restore_closed.
+	Kind string `json:"kind"`
+	// Session is the session that the row is about. It is empty only where Own names a closed session by its
+	// digest.
+	Session string `json:"session"`
+	// Principal is the account that the credential was issued to. Null where nobody knows it, and in each
+	// row that is no use or issuance.
 	Principal *string `json:"principal"`
 	TokenUse
-	Principals []string       `json:"principals"`
-	UseNumber  *int64         `json:"use_number"`
-	Own        *OwnSessionUse `json:"own"`
-	CoveredBy  []int64        `json:"covered_by"`
+	// Principals are the accounts that held the session before the record began. The list is empty in a row
+	// that is not before_records, and where no account is known.
+	Principals []string `json:"principals"`
+	// UseNumber is the number of the use that an issuance answers. Null in a row that is not issued_with_yes
+	// or issued_with_coverage.
+	UseNumber *int64 `json:"use_number"`
+	// Own is Dispatch's own row, in a dispatch_own row. Null in every other.
+	Own *OwnSessionUse `json:"own"`
+	// CoveredBy are the numbers of the earlier issued rows that already gave the session everything that the
+	// use names. The list is empty in a row that is not issued_with_coverage.
+	CoveredBy []int64 `json:"covered_by"`
 }
 
 // HistoricalAccount is what the broker's settings say now of an account that held a session before
 // the record began. Null Projects: they do not list the account. An empty list: they list it with
 // no project.
 type HistoricalAccount struct {
-	Principal string    `json:"principal"`
-	Projects  *[]string `json:"projects"`
+	// Principal is the account.
+	Principal string `json:"principal"`
+	// Projects are the projects that the broker's settings give the account now. Null where they do not list
+	// the account, and an empty list where they give it no project.
+	Projects *[]string `json:"projects"`
 }
 
 // NumberedUses is one message of the broker to Dispatch: the rows of its record after After, and the
@@ -90,16 +124,31 @@ type HistoricalAccount struct {
 // Uses holds every row of the broker from After to the last one it carries, so a row that Dispatch
 // has in that range and the message has not is one that the broker lost, and Dispatch sends it back.
 type NumberedUses struct {
-	After              int64               `json:"after"`
-	Uses               []NumberedUse       `json:"uses"`
-	BrokerNewest       int64               `json:"broker_newest"`
-	OwnNewest          int64               `json:"own_newest"`
-	KnewRowRulesSince  *string             `json:"knew_row_rules_since"`
-	KnewEffectiveOn    *bool               `json:"knew_effective_on"`
-	SealCursor         string              `json:"seal_cursor"`
-	HeldOwn            []int64             `json:"held_own"`
-	NotHeldOwn         []int64             `json:"not_held_own"`
-	OwnUses            []OwnSessionUse     `json:"own_uses"`
+	// After is the last number that Dispatch has confirmed.
+	After int64 `json:"after"`
+	// Uses are the rows of the broker's record after After, in the order of their numbers. The list is empty
+	// where there is none.
+	Uses []NumberedUse `json:"uses"`
+	// BrokerNewest is the greatest number of the broker's record that this exchange is to reach.
+	BrokerNewest int64 `json:"broker_newest"`
+	// OwnNewest is the number of the last row of Dispatch's own that the broker took from an answer.
+	OwnNewest int64 `json:"own_newest"`
+	// KnewRowRulesSince is the RowRulesSince that the broker last stored. Null where it has none, and while
+	// a restored record is being filled.
+	KnewRowRulesSince *string `json:"knew_row_rules_since"`
+	// KnewEffectiveOn is the EffectiveOn that the broker last stored. Null where it has none, and while a
+	// restored record is being filled.
+	KnewEffectiveOn *bool `json:"knew_effective_on"`
+	// SealCursor is the SealCursor of Dispatch's last answer. An empty text begins the list again.
+	SealCursor string `json:"seal_cursor"`
+	// HeldOwn are the numbers of Dispatch's own rows that the broker has stored and Dispatch has not yet
+	// confirmed as stored.
+	HeldOwn []int64 `json:"held_own"`
+	// NotHeldOwn are the numbers of Dispatch's own rows that Dispatch asked for and the broker does not have.
+	NotHeldOwn []int64 `json:"not_held_own"`
+	// OwnUses are the rows of Dispatch's own that Dispatch asked for and the broker has.
+	OwnUses []OwnSessionUse `json:"own_uses"`
+	// HistoricalAccounts has one entry for each account that a before_records row of Uses names.
 	HistoricalAccounts []HistoricalAccount `json:"historical_accounts"`
 }
 
@@ -113,21 +162,36 @@ type NumberedUses struct {
 // null EffectiveOn leaves the broker's last answer about the row rules in force. MissingOwn asks for
 // rows of Dispatch's own.
 type UseConfirmation struct {
-	Confirmed      int64           `json:"confirmed"`
-	Reset          bool            `json:"reset"`
-	EffectiveOn    *bool           `json:"effective_on"`
-	RowRulesSince  *string         `json:"row_rules_since"`
-	OwnUses        []OwnSessionUse `json:"own_uses"`
-	OwnNewest      int64           `json:"own_newest"`
-	BrokerUses     []NumberedUse   `json:"broker_uses"`
-	BrokerNewest   int64           `json:"broker_newest"`
-	SessionsToSeal []string        `json:"sessions_to_seal"`
-	SealCursor     string          `json:"seal_cursor"`
-	BrokerComplete bool            `json:"broker_complete"`
-	OwnComplete    bool            `json:"own_complete"`
-	SealsComplete  bool            `json:"seals_complete"`
-	ConfirmedOwn   []int64         `json:"confirmed_own"`
-	MissingOwn     []int64         `json:"missing_own"`
+	// Confirmed is the last number of the broker's record that Dispatch has stored without a gap.
+	Confirmed int64 `json:"confirmed"`
+	// Reset asks the broker to send its rows again from Confirmed.
+	Reset bool `json:"reset"`
+	// EffectiveOn says whether Dispatch's row rules are on. Null leaves what the broker last stored.
+	EffectiveOn *bool `json:"effective_on"`
+	// RowRulesSince is when the row rules were turned on, as Dispatch writes it. Null where they never were.
+	RowRulesSince *string `json:"row_rules_since"`
+	// OwnUses are the next rows that Dispatch recorded on its own and the broker lacks.
+	OwnUses []OwnSessionUse `json:"own_uses"`
+	// OwnNewest is the greatest number of Dispatch's own rows.
+	OwnNewest int64 `json:"own_newest"`
+	// BrokerUses are rows of the broker's own record that the broker has lost.
+	BrokerUses []NumberedUse `json:"broker_uses"`
+	// BrokerNewest is the greatest number of the broker's record that Dispatch knows of.
+	BrokerNewest int64 `json:"broker_newest"`
+	// SessionsToSeal are the sessions for which the broker is to write a sealed row.
+	SessionsToSeal []string `json:"sessions_to_seal"`
+	// SealCursor is the place in Dispatch's list of sessions to seal from which the next answer goes on.
+	SealCursor string `json:"seal_cursor"`
+	// BrokerComplete says that the broker lacks no row of its own record once it has stored this answer.
+	BrokerComplete bool `json:"broker_complete"`
+	// OwnComplete says that the broker lacks no row of Dispatch's own once it has stored this answer.
+	OwnComplete bool `json:"own_complete"`
+	// SealsComplete says that no session is left to seal after this answer.
+	SealsComplete bool `json:"seals_complete"`
+	// ConfirmedOwn are the numbers of HeldOwn that Dispatch has recorded as stored by the broker.
+	ConfirmedOwn []int64 `json:"confirmed_own"`
+	// MissingOwn are the numbers of Dispatch's own rows that Dispatch lost and asks the broker for.
+	MissingOwn []int64 `json:"missing_own"`
 }
 
 // SessionUseRestore is one page of what an operator gives the step after a restore, while every broker
@@ -135,14 +199,23 @@ type UseConfirmation struct {
 // page of one restore has the same Restore, a name that no earlier restore had, and an ID of its own. A
 // session that is sealed stays as it is, but All or RulesWereOff closes it as well.
 type SessionUseRestore struct {
-	Restore       string   `json:"restore"`
-	ID            string   `json:"id"`
-	Sessions      []string `json:"sessions"`
-	Projects      []string `json:"projects"`
-	RulesWereOff  bool     `json:"rules_were_off"`
-	All           bool     `json:"all"`
-	RowRulesSince string   `json:"row_rules_since"`
-	BrokerNewest  int64    `json:"broker_newest"`
+	// Restore is the name of this restore. No earlier restore had it.
+	Restore string `json:"restore"`
+	// ID is the name of this page.
+	ID string `json:"id"`
+	// Sessions are the sessions of this page that may have uses which the restored database lost.
+	Sessions []string `json:"sessions"`
+	// Projects are the projects that the named sessions may know.
+	Projects []string `json:"projects"`
+	// RulesWereOff says that the row rules were off during the time that the restored database lost. It
+	// closes each named session, as All does.
+	RulesWereOff bool `json:"rules_were_off"`
+	// All closes each named session, also one that is sealed.
+	All bool `json:"all"`
+	// RowRulesSince is when the row rules were turned on, as Dispatch writes it.
+	RowRulesSince string `json:"row_rules_since"`
+	// BrokerNewest is the greatest number of the broker's record that Dispatch knows of.
+	BrokerNewest int64 `json:"broker_newest"`
 }
 
 // UnmarshalJSON takes an object with every member present, no other member and no null.

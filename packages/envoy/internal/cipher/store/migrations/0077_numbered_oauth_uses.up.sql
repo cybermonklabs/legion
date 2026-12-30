@@ -130,7 +130,7 @@ do $define$
 begin
   execute format($create$
 create function %1$I.append_oauth_use(p jsonb, keep_earlier boolean default true) returns bigint
-  language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+  language plpgsql security definer set search_path = pg_catalog, pg_temp set enable_seqscan = off as $body$
 declare
   digest bytea;
   next_number bigint;
@@ -206,7 +206,7 @@ $create$, current_schema());
   execute format($create$
 create function %1$I.keep_issued_oauth_use(p_session text,p_principal text,p_person text,p_service text,p_held_for text,
     p_scope text,p_projects text[],p_issued timestamptz,keep_earlier boolean default true)
-  returns bigint language plpgsql security definer set search_path = pg_catalog, pg_temp as $body$
+  returns bigint language plpgsql security definer set search_path = pg_catalog, pg_temp set enable_seqscan = off as $body$
 declare
   recorded_number bigint;
   evidence jsonb;
@@ -280,6 +280,8 @@ revoke execute on function lock_oauth_token_facts() from public;
 revoke execute on function append_oauth_use(jsonb,boolean) from public;
 revoke execute on function record_oauth_use(text,text,text,text,text,text,text[],timestamptz,text,text[],boolean) from public;
 revoke execute on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) from public;
+comment on function append_oauth_use(jsonb,boolean) is 'A connection keeps the plans that it made, so without sequential scans a plan from a short record stays right when the record has grown.';
+comment on function keep_issued_oauth_use(text,text,text,text,text,text,text[],timestamptz,boolean) is 'It scans no table in sequence, for the reason that append_oauth_use gives.';
 revoke execute on function retain_oauth_historical_principals() from public;
 create trigger oauth_token_facts_historical_principals before insert on oauth_token_facts
   for each row execute function retain_oauth_historical_principals();

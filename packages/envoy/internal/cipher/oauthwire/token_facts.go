@@ -27,10 +27,17 @@ type SessionUse struct {
 // tokens' rows did not hold the claim, so nothing is known of it, and an empty text that they
 // named none.
 type TokenUse struct {
-	Person       *string    `json:"person"`
-	Service      *string    `json:"service"`
-	HeldFor      *string    `json:"held_for"`
-	ProjectScope *string    `json:"project_scope"`
-	Projects     *[]string  `json:"projects"`
+	// Person is the person whom the tokens spoke for.
+	Person *string `json:"person"`
+	// Service is the service that tokens without a person spoke for.
+	Service *string `json:"service"`
+	// HeldFor is the person who held the session's name when a machine's tokens were issued under it.
+	HeldFor *string `json:"held_for"`
+	// ProjectScope is the word that says what Projects means.
+	ProjectScope *string `json:"project_scope"`
+	// Projects are the projects that the tokens were held to. An empty list is tokens held to none, as those
+	// for each project of Person are.
+	Projects *[]string `json:"projects"`
+	// FirstTokenAt is when the first of the tokens was asked for. Null where nobody knows it.
 	FirstTokenAt *time.Time `json:"first_token_at"`
 }
