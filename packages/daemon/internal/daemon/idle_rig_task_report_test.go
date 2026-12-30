@@ -24,17 +24,15 @@ func (r *idleWakeRig) renewTask(t *testing.T, issue idleRigIssue, text string) s
 	}
 	defer st.Close()
 	attempt := r.tasks.renew(ctx, st, issue.key, issue.role, text)
-	r.board.mu.Lock()
-	held := r.board.issues[issue.key]
-	held.listedSeq = r.board.lastSeq(issue.key) + 1
-	r.board.issues[issue.key] = held
-	seq := held.listedSeq
-	r.board.mu.Unlock()
-	r.publishDispatch("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, map[string]any{
-		"issue_key": issue.key, "artifact_id": nil, "project": r.cfg.Project, "seq": seq, "type": report.TaskChangedEvent,
-		"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
-		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": report.TaskChanged{Task: string(issue.role)},
+	subject := "notifications.dispatch.issue." + issue.key + "." + report.TaskChangedEvent
+	stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return map[string]any{
+			"issue_key": issue.key, "artifact_id": nil, "project": r.cfg.Project, "seq": seq, "type": report.TaskChangedEvent,
+			"actor": map[string]string{"kind": "system", "id": "task-workflow"}, "notify": true,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": report.TaskChanged{Task: string(issue.role)},
+		}
 	})
+	r.publish(subject, "dispatch", eventID, string(stored))
 	return attempt
 }
 
@@ -91,17 +89,15 @@ func (r *idleWakeRig) reportTask(t *testing.T, issue idleRigIssue) {
 		receipt, reported = r.tasks.reportDone(issue.key, issue.role)
 		return reported
 	})
-	r.board.mu.Lock()
-	held := r.board.issues[issue.key]
-	held.listedSeq = r.board.lastSeq(issue.key) + 1
-	r.board.issues[issue.key] = held
-	seq := held.listedSeq
-	r.board.mu.Unlock()
-	r.publishDispatch("notifications.dispatch.issue."+issue.key+"."+report.Event, map[string]any{
-		"issue_key": issue.key, "artifact_id": nil, "project": r.cfg.Project, "seq": seq, "type": report.Event,
-		"actor": map[string]string{"kind": "session", "id": receipt.Session}, "notify": true,
-		"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": report.Wake{Run: receipt.Run, Receipt: receipt.ID},
+	subject := "notifications.dispatch.issue." + issue.key + "." + report.Event
+	stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return map[string]any{
+			"issue_key": issue.key, "artifact_id": nil, "project": r.cfg.Project, "seq": seq, "type": report.Event,
+			"actor": map[string]string{"kind": "session", "id": receipt.Session}, "notify": true,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": report.Wake{Run: receipt.Run, Receipt: receipt.ID},
+		}
 	})
+	r.publish(subject, "dispatch", eventID, string(stored))
 	token := r.roleToken(issue, issue.role)
 	idleRigEventually(t, "the report of "+string(token)+"'s task to settle the delivery of its launch", func() bool {
 		return r.api.claim(token).Pending == nil
