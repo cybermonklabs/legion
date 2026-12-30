@@ -1,6 +1,7 @@
 import { type ReactNode, useMemo } from "react";
 
 import type { AssembledTree } from "../assemble";
+import { READING_PAPER } from "../TreeRow";
 import { DecisionsView } from "./DecisionsView";
 import { SpecView } from "./SpecView";
 import { VerificationView } from "./VerificationView";
@@ -44,7 +45,7 @@ export function TreeView({
     <ViewProvider value={hands}>
       <section
         aria-label={VIEW_WORDS.labels[view]}
-        className="@container/view w-full min-w-0 px-2 py-3 @min-[600px]/view:px-4"
+        className={`@container/view w-full min-w-0 px-2 py-3 @min-[600px]/view:px-4 ${READING_PAPER}`}
         data-conversation-tree=""
         data-tree-view={view}
       >
