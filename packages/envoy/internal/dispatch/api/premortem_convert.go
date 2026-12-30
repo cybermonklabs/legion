@@ -479,12 +479,16 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func checksOf(entries []PremortemEntry) []string {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	err := core.LockReasoningOwners(ctx, tx, key, checks)
+	return checks
+}
+
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	err := core.LockReasoningOwners(ctx, tx, key, checksOf(entries))
 	if err == nil {
 		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
@@ -703,13 +707,14 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	key := r.PathValue("key")
+	tx, err := s.BeginReasoningWrite(ctx, key, checksOf(entries)...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, err := ConvertPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, key, r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
@@ -745,7 +750,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	s.Deps.Docs.CountRoomSyncSends(report.sends)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
-		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
+		s.StoreDisplayTrees(ctx, key, core.WalkedTexts(report.texts)...)
 	}
 	core.WriteJSON(w, http.StatusOK, report)
 }
