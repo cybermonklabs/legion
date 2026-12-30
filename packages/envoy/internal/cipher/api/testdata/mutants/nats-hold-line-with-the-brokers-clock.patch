@@ -1,0 +1,14 @@
+# nats-hold-line-with-the-brokers-clock: the line has the broker's time and not the stored one, so a repeat's line looks like a second act.
+# package: ./internal/cipher/api/
+# must fail: TestTheLogHasALineForEachStoredChangeOfTheHold
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -304,7 +304,7 @@
+ 		return
+ 	}
+ 	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
+-		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(stored.UpdatedAt)}, more...)...)
++		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(time.Now())}, more...)...)
+ }
+ 
+ // holdMoveBody is PUT /v1/nats-hold's body.
