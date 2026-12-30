@@ -8,8 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -338,40 +336,15 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	t.Parallel()
 	index := storedTextIndex(t)
 
-	// The two OpenAPI documents are read beside the seed, which spends its time waiting on the
-	// server and the store; read after the cut, they cost the case 2-7 s on hosted runs
-	// (INFRA-9347). Only the reader writes documents, and the case reads it after the receive.
-	// Every way out of the case waits for the reader and reports what it recorded.
-	documents := map[core.ApiVersionForTest]map[string]any{}
-	reader := &apitest.RecordingT{T: t}
-	read := make(chan struct{})
-	go func() {
-		defer close(read)
-		apitest.RunRecovering(func() {
-			for _, version := range testserver.OpenAPIVersions {
-				tree, _ := testserver.ReadOpenAPITreeOf(reader, version)
-				documents[version], _ = tree.(map[string]any)
-			}
-		}, func(text string) { reader.Record(text, true) })
-	}()
-	defer func() {
-		<-read
-		reader.Report(false)
-	}()
-
 	world := newStoredTextWorld(t)
 	cut := world.Cut(t)
-	<-read
-	reader.Report(true)
+	documents := map[core.ApiVersionForTest]map[string]any{}
+	for _, version := range testserver.OpenAPIVersions {
+		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		documents[version], _ = tree.(map[string]any)
+	}
 
-	routes := 0
-	var reads atomic.Int64
-	// The GETs between two fixed points run storedTextReadsAtOnce at a time, each as the case's own
-	// subtest on a goroutine the case bounds. As parallel subtests they gave up the case's
-	// -test.parallel slot and waited behind the shard's other cases for one (INFRA-9347).
-	beside := make(chan struct{}, storedTextReadsAtOnce)
-	var walking sync.WaitGroup
-	defer walking.Wait()
+	routes, reads := 0, 0
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
@@ -394,29 +367,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		for _, at := range append([]string{read.target}, read.also...) {
 			targets = append(targets, world.Fill(t, at))
 		}
-		walk := func(t *testing.T) {
-			apitest.FailOnPanic(t, func() {
-				reads.Add(int64(world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
-			})
-		}
-		// A read served over POST, or a GET whose read class declares a write, is a fixed point: it
-		// runs alone, after every read the table lists before it and before every read after it.
-		if route.Method != http.MethodGet || testserver.DeclaredClass(route).Writes != core.ReadWritesNothing {
-			walking.Wait()
-			t.Run(name, walk)
-			continue
-		}
-		beside <- struct{}{}
-		walking.Add(1)
-		go func() {
-			defer walking.Done()
-			defer func() { <-beside }()
-			t.Run(name, walk)
-		}()
+		t.Run(name, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+		})
 	}
-	walking.Wait()
-	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads.Load())
+	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }
-
-// storedTextReadsAtOnce bounds the stored-text reads that run at once between two fixed points.
-const storedTextReadsAtOnce = 4

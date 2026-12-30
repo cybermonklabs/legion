@@ -250,14 +250,14 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # The walk of every route that answers stored text reads four routes at once, and the twelve
-    # read-only token walks of the mounted server run beside each other (INFRA-9347). Each runs in
-    # this part of its package, which reserves the four CPUs of a four-CPU runner (cpu:4), and the
-    # check refuses a report in which the case did not run.
+    # The walk of every route that answers stored text (package issues) and the read-only token
+    # walks of the mounted server (package routes), which their packages' go_test shards ran for
+    # over a minute each beside their other tests (INFRA-9347). Each runs in this part of its
+    # package, and the check refuses a report in which the case did not run.
     "stored_text_routes_test": _part(
         ["stored_text_routes"],
         check = _CASES_CHECK,
-        tags = _MEMORY + ["cpu:4"],
+        tags = _MEMORY,
     ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],

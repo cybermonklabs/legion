@@ -63,9 +63,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			continue
 		}
 		t.Run("the document declares the tree of "+path.At(), func(t *testing.T) {
-			apitest.FailOnPanic(t, func() {
-				apitest.RequireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.SchemaPath(), path.Entry.Form != apitest.TreeEventEnvelope)
-			})
+			apitest.RequireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.SchemaPath(), path.Entry.Form != apitest.TreeEventEnvelope)
 		})
 	}
 	held := map[string]bool{}
