@@ -726,6 +726,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 		if a.Result.Status == native.SessionListStatusStored {
 			for _, number := range c.numbers {
 				w.settled[number] = true
+				delete(w.overtaken, number)
 			}
 			if a.Result.Later != nil {
 				for _, t := range a.Result.Later.Topics {

@@ -862,7 +862,7 @@ func (f *follows) judges(n *followNews, r *native.SessionListResult) {
 		follows, isAnswered := answered[t]
 		switch {
 		case slices.Contains(has.topics, t), has.takenOff[t] != "", slices.Contains(n.restored, t), f.isOwnName(t):
-		case isAnswered && !follows, slices.Contains(was.untold, t), f.wished(t).ends:
+		case isAnswered && !follows, f.wished(t).ends:
 		case r.Later != nil && slices.Contains(r.Later.Topics, t):
 		default:
 			n.lost = append(n.lost, t)

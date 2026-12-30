@@ -1182,3 +1182,38 @@ func TestFollows_FO21_ARefusalTakesThePlaceOfALoss(t *testing.T) {
 		t.Fatalf("%+v comes, want the refusal of C and nothing else of it", due.news)
 	}
 }
+
+func TestFollows_FO21_ATopicThatCameWithoutAWordIsToldOnceItIsGone(t *testing.T) {
+	t.Parallel()
+	for _, starts := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the program starts again %t", starts), func(t *testing.T) {
+			t.Parallel()
+			r := runsWith(t, savedList(10, topicB))
+			r.brings("list start, on l1:10")
+			r.hears(changedIn(7, 5, topicB, topicC))
+			r.brings("save l2:5 [b c]", "list start, on l2:5")
+			r.saves()
+			if starts {
+				r = runsWith(t, followRecord{followed: r.f.known.followed})
+				r.brings("list start, on l2:5")
+			}
+			a := changedIn(7, 6, topicB)
+			a.Status = native.SessionListStatusStored
+			r.hears(a)
+			r.brings("save l2:6 [b], off c changed_elsewhere")
+		})
+	}
+	t.Run("both lists wait behind one save", func(t *testing.T) {
+		t.Parallel()
+		r := behindASlowSave(t, topicB)
+		r.wishes(topicD, false)
+		r.f.next(r.now)
+		r.hears(changedIn(7, 5, topicB, topicC))
+		r.f.next(r.now)
+		r.isOvertaken(changedIn(7, 6, topicB), 5*time.Second)
+		r.saves()
+		if due := r.f.next(r.now); due.news == nil || len(due.news.takenOff)+len(due.news.takenOn) != 0 {
+			t.Fatalf("%+v comes, want no word on C, which the host never had", due.news)
+		}
+	})
+}
