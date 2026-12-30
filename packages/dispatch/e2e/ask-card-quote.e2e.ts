@@ -1038,8 +1038,42 @@ test("words selected in a message on the Conversation tab stay selected for Quot
   );
 });
 
-for (const how of ["a drag, which focuses the agent", "a touch, which focuses nothing"] as const) {
-  test(`words selected in an agent by ${how}, are no longer selected when the agent goes to a folded group`, async ({
+interface OpenedAgent {
+  readonly reply: Locator;
+  readonly row: Locator;
+}
+
+async function openUnreadAgent(page: Page): Promise<OpenedAgent> {
+  const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
+  await row.locator("[data-agent-toggle]").click();
+  const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
+  await expect(reply).toBeVisible();
+  await expect(row).toHaveAttribute("data-agent-section", "needs-you");
+  return { reply, row };
+}
+
+async function selectWithoutFocus(page: Page, reply: Locator): Promise<void> {
+  await releaseFocus(page);
+  await selectAcross(reply, "Both hold", reply, ".");
+  await expect(page.locator("body")).toBeFocused();
+}
+
+const AGENT_SELECTIONS = [
+  {
+    how: "by a drag, which focuses the agent",
+    select: async (page: Page, { reply, row }: OpenedAgent) => {
+      await dragOver(page, reply, "Both hold", ".");
+      await expect(row).toBeFocused();
+    },
+  },
+  {
+    how: "by a script, which focuses nothing",
+    select: (page: Page, { reply }: OpenedAgent) => selectWithoutFocus(page, reply),
+  },
+];
+
+for (const { how, select } of AGENT_SELECTIONS) {
+  test(`words selected in an agent ${how}, are no longer selected when the agent goes to a folded group`, async ({
     page,
   }) => {
     await page.setViewportSize(WIDE);
@@ -1052,18 +1086,9 @@ for (const how of ["a drag, which focuses the agent", "a touch, which focuses no
     await page.goto("/agents");
     await toggleAgentGroup(page, "active");
     const read = await holdRequests(page, "PUT", AGENT_READ);
-    const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
-    await row.locator("[data-agent-toggle]").click();
-    const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
-    await expect(reply).toBeVisible();
-    await expect(row).toHaveAttribute("data-agent-section", "needs-you");
-    if (how.startsWith("a drag")) {
-      await dragOver(page, reply, "Both hold", ".");
-      await expect(row).toBeFocused();
-    } else {
-      await releaseFocus(page);
-      await selectAcross(reply, "Both hold", reply, ".");
-    }
+    const agent = await openUnreadAgent(page);
+    const { row } = agent;
+    await select(page, agent);
     expect(await barActions(page)).toEqual(["Quote replyq"]);
 
     await read.release();
@@ -1076,6 +1101,31 @@ for (const how of ["a drag, which focuses the agent", "a touch, which focuses no
     await expect(bar(page), "the bar stays though nothing is selected").toHaveCount(0);
   });
 }
+
+test("words selected in an agent while nothing has the focus stay selected for Quote reply when the agent changes its group", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  await setLiveSessions([THREAD_SESSION]);
+  await seedProject();
+  await seedAgentThread({
+    body: "Which checks have you read?",
+    replies: ["Both hold: the mirror keeps **one lease per shard**."],
+  });
+  await page.goto("/agents");
+  const read = await holdRequests(page, "PUT", AGENT_READ);
+  const { reply, row } = await openUnreadAgent(page);
+  await selectWithoutFocus(page, reply);
+  await read.release();
+  await expect(row).toHaveAttribute("data-agent-section", "active");
+  await expect(page.locator("body")).toBeFocused();
+  expect(await barActions(page)).toEqual(["Quote replyq"]);
+  await page.keyboard.press("q");
+  await expectQuoted(
+    row.locator("[data-agent-composer] textarea"),
+    "> Both hold: the mirror keeps **one lease per shard**.\n\n"
+  );
+});
 
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
 test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
