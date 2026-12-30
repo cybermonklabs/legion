@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -77,13 +78,17 @@ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
-		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
+		if err := (sessionlist.Store{Schema: schema}).PrepareHold(ctx, conn); err != nil {
+			return err
+		}
+		return logindb.PrepareWrites(ctx, conn)
 	}
 }
 
 func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+	writes := logindb.NewWrites(pool)
 	return sessionPaths{
-		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
+		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
 		rules: settings.Rules, text: settings.Install, metrics: metrics,
 	}
 }
