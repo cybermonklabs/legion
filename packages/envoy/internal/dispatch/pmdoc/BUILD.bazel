@@ -182,6 +182,7 @@ go_test(
     name = "pmdoc_test",
     size = "medium",  # keep
     srcs = [
+        "agree_with_readback_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
@@ -295,6 +296,7 @@ go_test(
         "read_in_view_test.go",
         "read_test.go",
         "read_unshared_test.go",
+        "readback_hooks_test.go",
         "readback_test.go",
         "reanchor_test.go",
         "refusals_test.go",
