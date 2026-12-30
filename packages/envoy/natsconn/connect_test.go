@@ -3,7 +3,6 @@ package natsconn_test
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"os"
 	"syscall"
@@ -15,34 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
 func TestConnectEndsATLSHandshakeTheServerNeverAnswersAtItsTimeout(t *testing.T) {
 	t.Parallel()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	seen := make(chan error, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			defer conn.Close()
-			_, err = io.Copy(io.Discard, conn)
-		}
-		seen <- err
-	}()
+	silent := tlstimeouttest.Silent(t)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := natsconn.Connect("wss://"+listener.Addr().String(), nats.Timeout(time.Second))
+		_, err := natsconn.Connect("wss://"+silent, nats.Timeout(time.Second))
 		ended <- err
 	}()
 	if err := testwait.Receive(t, "the connect to end at its timeout", ended); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the connect ended with %v, want its timeout", err)
-	}
-	if err := testwait.Receive(t, "the server to see the connection end", seen); err != nil {
-		t.Fatalf("the server's read of the connection ended with %v, want its end", err)
 	}
 }
 
