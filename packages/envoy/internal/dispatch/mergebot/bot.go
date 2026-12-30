@@ -457,7 +457,7 @@ func SameGroup(a, b Group) bool {
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
-				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness && x.NamesKnown == y.NamesKnown
 		}) &&
 		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch
