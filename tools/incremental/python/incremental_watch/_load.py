@@ -58,9 +58,14 @@ class _Load:
         self.began_in: set[types.FrameType] = set()  # the host's calls that go on around it
         self._own = (until, *own)
         self._libraries: dict[str, bool | None] = {}  # None for code that is of neither
+        self._looks_at: tuple[str, str | None] = "", None  # and where that is from the root
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
-        if (below := self._from_root(path)) is None:
+        looks_at, below = self._looks_at
+        if looks_at != path:
+            below = self._from_root(path)
+        self._looks_at = "", None  # the next look can find a link there
+        if below is None:
             return
         if is_python:
             if (libraries := self._asked_by()) is None:
@@ -73,7 +78,7 @@ class _Load:
         a library, where they lie below the root."""
         inside = path + "/"
         if not inside.startswith(self.under):
-            if self._places.is_installed(inside):
+            if self._places.is_installed(inside) or self._places.is_above(path):
                 return None
             with _hooks.quiet():
                 inside = os.path.join(os.path.realpath(path), "")
@@ -159,7 +164,8 @@ class _Load:
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
     def has_made(self, path: str) -> bool:
-        return False
+        self._looks_at = path, (below := self._from_root(path))
+        return below is None
 
     def remove(self, path: str) -> None:
         at = there(path, follow=False)

@@ -383,6 +383,53 @@ def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path)
     ]
 
 
+def test_what_the_host_does_in_quiet_is_not_told(root: pathlib.Path) -> None:
+    """Also where the project's own code has called it, whose looks through the host count else."""
+    host = root.parent / "host/more.py"
+    host.parent.mkdir()
+    host.write_text(
+        "import os, incremental_watch as watch\n"
+        "def judge():\n    with watch.quiet():\n        os.listdir('.'), os.path.exists('own.txt')\n"
+        "    os.path.exists('after.txt')\n"
+    )
+    (root / "project.py").write_text("import more\nmore.judge()\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), {str(host.parent)!r}]
+        import more
+        watch.load_begins(os.getcwd(), until=__file__, own=[{str(host.parent)!r}])
+        import project
+        watch.load_is_over()
+        print([one for one in watch.questions()[0] if "after" in str(one) or "own" in str(one)])
+        print([one for one in watch.questions()[0] if one.get("dir") in ("", ".")])
+    """
+    assert in_a_process(root, program) == "[{'link': 'after.txt'}]\n[]\n"
+
+
+def test_a_look_above_the_project_takes_no_more_looks(root: pathlib.Path) -> None:
+    """A host that resolves each input of a project asks about each directory above it, each time.
+    A link from outside that leads into the project is heard."""
+    elsewhere = root.parent / "elsewhere"
+    elsewhere.symlink_to(root)
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text(
+        "import os\nabove = os.getcwd()\n"
+        "while above != '/':\n    above = os.path.dirname(above)\n    os.stat(above)\n"
+        f"print(resolved)\nos.path.exists({str(elsewhere / 'words.txt')!r})\nprint(len(resolved))\n"
+    )
+    program = """
+        import builtins, os, posixpath, sys, incremental_watch as watch
+        sys.path.insert(0, os.getcwd())
+        builtins.resolved, real = [], posixpath.realpath
+        watch.load_begins(os.getcwd(), until=__file__)
+        posixpath.realpath = lambda path, **named: resolved.append(path) or real(path, **named)
+        import project
+        watch.load_is_over()
+        print([one for one in watch.questions()[0] if "words" in str(one)])
+    """
+    assert in_a_process(root, program) == "[]\n1\n[{'link': 'words.txt'}]\n"
+
+
 @pytest.mark.parametrize("asks", ["the project", "the host"])
 def test_an_archive_counts_where_the_project_imports_from_it(root: pathlib.Path, asks: str) -> None:
     """What its code reads counts in any case."""
