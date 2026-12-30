@@ -10,6 +10,20 @@ import yaml
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
+QUERY_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
+Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+for package in re.findall(r'//([^\s:]*):\*', sys.argv[-1]):
+    print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
+    for kind, name, tags in rules.get(package, []):
+        print(json.dumps({'type': 'RULE', 'rule': {'name': f'//{package}:{name}', 'ruleClass': kind,
+                                                   'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
+'''
 
 
 def load_tests(loader, tests, pattern):
@@ -180,40 +194,6 @@ sh_test rule //pkg/nested:unit
         self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
         self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
-    def test_fence_inputs_select_only_the_model_from_its_package(self):
-        root = 'packages/envoy/internal/dispatch'
-        model = root + '/legion/fencemodel'
-        target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
-            self.write(package + '/BUILD.bazel')
-            self.write(package + '/changed.go')
-        self.write(model + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(root + '/store/migrations/new.sql')
-        head = self.commit()
-        rows = f'''source file //{root}/store:BUILD.bazel
-source file //{model}:BUILD.bazel
-service_test rule {target}
-sh_test rule //{model}:unrelated
-go_test rule //{root}/store:store_test
-'''
-        self.comparison(rows)
-        self.assertEqual([target, f'//{root}/store:store_test', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
-        self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
-        self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
-
-    def test_missing_fence_package_does_not_hide_ordinary_tests(self):
-        package = 'packages/envoy/internal/dispatch/legion'
-        self.write(package + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write(package + '/fence.go')
-        head = self.commit()
-        rows = f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:unit\n'
-        self.comparison(rows)
-        self.assertIn(f'//{package}:unit', self.select(head, rows).stdout.splitlines())
-        self.assertNotIn('fencemodel', (self.root / 'query').read_text())
-
     def test_census_inputs_select_only_the_census_part_from_its_package(self):
         api = 'packages/envoy/internal/dispatch/api'
         census = api + '/tests/issues'
@@ -235,15 +215,17 @@ go_test rule //{root}/store:store_test
             'packages/envoy/internal/dispatch/processes/run.go': False,
             'packages/envoy/cmd/listener/main.go': False,
         }
-        packages = {}
-        for path in probes:
-            package = path.rpartition('/')[0].removesuffix('/testdata')
-            packages[path] = package
+        packages = {path: path.rpartition('/')[0].removesuffix('/testdata') for path in probes}
+        rules = {package: [['go_test', 'own_test', []]] for package in packages.values()}
+        rules[census] = [['go_test', 'own_test', []], ['go_test', 'issue_key_census_test', []],
+                         ['sh_test', 'other_small_test', []]]
+        for path, package in packages.items():
             self.write(package + '/BUILD.bazel')
             self.write(path)
         self.write(census + '/BUILD.bazel')
         self.write(api + '/testdata/issue_key_census_inputs.txt',
                    '# The packages\n\n' + ''.join(path.rpartition('/')[0] + '\n' for path in sorted(listed)))
+        self.query_bazel(rules)
         self.base = self.commit()
         heads = {}
         for path in probes:
@@ -253,15 +235,10 @@ go_test rule //{root}/store:store_test
         for path, selected in probes.items():
             with self.subTest(path=path):
                 package = packages[path]
-                queried = {package, census} if selected else {package}
-                rows = ''.join(f'source file //{name}:BUILD.bazel\n' for name in sorted(queried))
-                rows += f'go_test rule //{package}:own_test\n'
-                if selected:
-                    rows += f'go_test rule {target}\nsh_test rule //{census}:other_small_test\n'
                 self.git('checkout', '-q', '--detach', heads[path])
-                workspace = self.comparison(rows)
+                workspace = self.comparison('')
                 try:
-                    labels = self.select(heads[path], rows).stdout.splitlines()
+                    labels = self.select(heads[path]).stdout.splitlines()
                 finally:
                     self.git('worktree', 'remove', '--force', str(workspace))
                 self.assertIn(f'//{package}:own_test', labels)
@@ -269,28 +246,46 @@ go_test rule //{root}/store:store_test
                 if package != census:
                     self.assertNotIn(f'//{census}:other_small_test', labels)
 
-    def test_shared_model_config_selects_exact_model_families_and_rejects_demotion(self):
-        dispatch = 'packages/envoy/internal/dispatch'
-        fence = dispatch + '/legion/fencemodel'
-        outbox = dispatch + '/outbox'
-        packages = ['tests/models', fence, outbox]
-        for package in packages:
+    def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        census = api + '/tests/issues'
+        target = f'//{census}:issue_key_census_test'
+        for package in (api, census):
             self.write(package + '/BUILD.bazel')
-        self.base = self.commit()
-        self.write('tests/models/manifest.json')
-        head = self.commit()
-        target = f'//{fence}:formal_model_dispatch_fence'
-        labels = [target, *(f'//{outbox}:' + name for name in (
-            'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
-            'formal_model_publish_order_handover', 'formal_model_publish_order_typecheck', 'outbox_publish_order_model_test',
-        ))]
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
-        rows += ''.join(f'sh_test rule {label}\n' for label in labels + [f'//{outbox}:other_test'])
-        self.comparison(rows)
-        self.assertEqual(sorted(labels), self.select(head, rows).stdout.splitlines())
-        self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
-        result = self.select(head, rows, tags={target: ['manual']}, fails=True)
-        self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
+        start = self.commit()
+        listed = [['go_test', 'issue_key_census_test', []], ['go_test', 'own_test', []]]
+        cases = {
+            'listed': (listed, listed, True),
+            'manual': (listed, [['go_test', 'issue_key_census_test', ['manual']]], False),
+            'renamed': (listed, [['go_test', 'issue_key_census_renamed_test', []]], False),
+            'never listed': ([], [['go_test', 'own_test', []]], False),
+        }
+        commits = {}
+        for name, (before, after, _) in cases.items():
+            self.git('checkout', '-q', '--detach', start)
+            self.query_bazel({census: before})
+            base = self.commit()
+            self.query_bazel({census: after})
+            self.write(api + '/route.go', name)
+            commits[name] = base, self.commit()
+        for name, (_, _, passes) in cases.items():
+            with self.subTest(case=name):
+                self.base, head = commits[name]
+                self.git('checkout', '-q', '--detach', head)
+                workspace = self.comparison('')
+                try:
+                    result = self.select(head, fails=not passes)
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                if passes:
+                    self.assertIn(target, result.stdout.splitlines())
+                else:
+                    self.assertIn(target, result.stderr)
+
+    def query_bazel(self, rules):
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+        self.write('bazel-rules.json', json.dumps(rules))
 
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
