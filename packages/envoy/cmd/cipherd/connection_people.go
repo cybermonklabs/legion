@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/cipher/closer"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -31,8 +30,8 @@ type dispatchLosses struct {
 	failing bool
 }
 
-func newDispatchLosses(store people.Store, keys accesswire.Keys) *dispatchLosses {
-	return &dispatchLosses{store: store, access: &people.Access{Keys: keys, CutOn: store.CutOn}, read: func(ctx context.Context, tx pgx.Tx) (people.Authorities, error) {
+func newDispatchLosses(store people.Store, access *people.Access) *dispatchLosses {
+	return &dispatchLosses{store: store, access: access, read: func(ctx context.Context, tx pgx.Tx) (people.Authorities, error) {
 		held, err := (sessionlist.Store{Schema: store.Schema}).ReadHeld(ctx, tx)
 		if err != nil {
 			return people.Authorities{}, err

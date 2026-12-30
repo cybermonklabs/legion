@@ -242,6 +242,7 @@ _PEOPLE_LIVE_TESTS = [
     "TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays",
     "TestHoldLiftSurvivesCipherHistoryChange",
     "TestEachRevisionOfAPreparationFinishesByItself",
+    "TestARestoredListLetsNobodyInBeforeDispatchHasAnswered",
 ]
 
 _DISPATCH_CUT_LIVE_TESTS = [
@@ -529,6 +530,7 @@ go_test(
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
         "session_paths_outage_live_test.go",
+        "session_paths_restores_live_test.go",
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",

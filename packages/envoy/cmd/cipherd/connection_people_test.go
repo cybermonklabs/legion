@@ -81,7 +81,7 @@ func (d dispatchSource) applyList(t *testing.T, number int64, list accesswire.Li
 }
 
 func (d dispatchSource) losses() *dispatchLosses {
-	return newDispatchLosses(d.store, d.keys)
+	return newDispatchLosses(d.store, &people.Access{Keys: d.keys, CutOn: d.store.CutOn})
 }
 
 func (r *looksRig) dispatch(t *testing.T) dispatchSource {

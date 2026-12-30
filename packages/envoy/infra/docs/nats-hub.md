@@ -771,8 +771,12 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
-   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   reaches the hub gets the new address together with `restore`, never before it.
+   Once the restored database serves, one of the auth pods marks it and logs
+   `people: the login's database counts as restored, so no access list in it counts until Dispatch has answered again`.
+   Wait for that line, with a time after the restore.
+   If none comes within a minute, restart one auth pod, still with `restore`: a pod also marks the database at its start.
+   Then set the row of the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way
    ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
@@ -793,7 +797,9 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    the tool's open record of it, as the `after` of its next request. A path that was set again has
    another `link` than before the restore, and a request that names the old one is refused with
    `other_path` for good.
-5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+5. Do this step only after the line of step 2 is there: without the mark, the restored access list lets in
+   whom Dispatch has removed since the backup.
+   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
    30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no

@@ -24,7 +24,7 @@ func newDispatchFollower(access *people.Access, login *loginDatabase, client *pr
 	if cut != nil {
 		store.StartCuts = cut.looks.begin
 		cut.looks.begins = make(chan chan struct{})
-		cut.looks.resolveBy(newDispatchLosses(store, access.Keys))
+		cut.looks.resolveBy(newDispatchLosses(store, access))
 	}
 	return &people.Follower{Store: store, Keys: access.Keys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
 		Metrics: people.NewMetrics(registry)}

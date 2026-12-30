@@ -226,7 +226,7 @@ func newOutage(t *testing.T, loss string) *outage {
 		whileTheTestRuns(t, "the follower of the service "+s.name+" to end", follower.Run)
 	}
 	testwait.Until(t, "the first signed list to be applied", func() (people.State, bool) {
-		state, err := people.Store{Pool: o.pool, Schema: o.schema}.Read(testwait.Context(t), keys)
+		state, err := readAppliedList(testwait.Context(t), o.pool, o.schema, &people.Access{Keys: keys})
 		return state, err == nil && state.Usable && state.Source.Record.Number() == 10
 	})
 	return o
