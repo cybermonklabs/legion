@@ -26,8 +26,8 @@ import { type ReactNode, useId, useState } from "react";
 export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
-  ["icons", ["clock", "chevron-down", "more", "order"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
