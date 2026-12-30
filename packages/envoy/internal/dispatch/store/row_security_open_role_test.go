@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,22 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// closedByAnotherIssue names the relations whose class declares no request and on which requests still hold rights, by
-// the issue that takes the rights away.
-var closedByAnotherIssue = map[string][]string{
-	"INFRA-10020": {
-		"merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_tree_claims",
-		"merge_window_passes", "pull_request_texts",
-	},
-	"INFRA-10022": {
-		"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "delivery_owed_envelopes",
-		"merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",
-		"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed", "merge_window_decision_inputs",
-		"merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions", "merge_window_file_failures",
-		"merge_window_mergeable_attempts", "merge_window_post_attempts", "merge_window_readiness_check_runs",
-		"merge_window_readiness_policy_fences", "merge_window_reconcile_attempts", "merge_window_repairs",
-		"merge_window_verdicts", "pull_request_closes", "refs_one_source_seed_cursor",
-	},
+// stillOpenToRequests names the relations whose class declares no request and on which requests hold rights until a
+// later migration takes them away.
+var stillOpenToRequests = []string{
+	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
+	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_runner_events",
+	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
+	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
+	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",
+	"merge_window_file_failures", "merge_window_mergeable_attempts", "merge_window_passes",
+	"merge_window_post_attempts", "merge_window_readiness_check_runs", "merge_window_readiness_policy_fences",
+	"merge_window_reconcile_attempts", "merge_window_repairs", "merge_window_verdicts", "pull_request_closes",
+	"pull_request_texts", "refs_one_source_seed_cursor",
 }
 
 // openRoleRules are the policies that reach dispatch_open, by name or as a member of another role.
@@ -68,16 +63,15 @@ func openRoleFaults(t *testing.T, tx pgx.Tx) []string {
 			and (has_any_column_privilege('dispatch_app', c.oid, 'SELECT, INSERT, UPDATE') or has_table_privilege('dispatch_app', c.oid, 'DELETE')
 				or has_any_column_privilege('dispatch_open', c.oid, 'SELECT, INSERT, UPDATE') or has_table_privilege('dispatch_open', c.oid, 'DELETE'))`)
 	closed := closedRelations(t, tx)
-	named := slices.Concat(slices.Collect(maps.Values(closedByAnotherIssue))...)
 	for _, name := range held {
 		class := RowSecurityClasses[name]
-		if class.Class == RowSecurityServer && !class.Requests && class.ClosedLater == "" && !slices.Contains(named, name) {
+		if class.Class == RowSecurityServer && !class.Requests && class.ClosedLater == "" && !slices.Contains(stillOpenToRequests, name) {
 			faults = append(faults, name+" keeps a right that its class does not declare")
 		}
 	}
-	for _, name := range named {
+	for _, name := range stillOpenToRequests {
 		if !slices.Contains(held, name) || slices.Contains(closed, name) {
-			faults = append(faults, name+" is closed by now, and closedByAnotherIssue still names it")
+			faults = append(faults, name+" is closed by now, and stillOpenToRequests still names it")
 		}
 	}
 
@@ -164,8 +158,8 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 		{"a server's table that no migration closes", `alter table public.dpop_proofs disable row level security; drop policy dispatch_row_security on public.dpop_proofs;
 			drop policy dispatch_other_roles on public.dpop_proofs; grant select, insert, update, delete on public.dpop_proofs to dispatch_app, dispatch_open`,
 			[]string{"dpop_proofs keeps a right that its class does not declare"}},
-		{"a table that its issue has closed by now", `revoke all on public.merge_window_verdicts from dispatch_app, dispatch_open`,
-			[]string{"merge_window_verdicts is closed by now, and closedByAnotherIssue still names it"}},
+		{"a table that is closed by now", `revoke all on public.merge_window_verdicts from dispatch_app, dispatch_open`,
+			[]string{"merge_window_verdicts is closed by now, and stillOpenToRequests still names it"}},
 		{"a right that dispatch_open alone has", `grant select on public.session_tuple_marks to dispatch_open`, marksDiffer},
 		{"one column of a closed table", `grant select (session_id) on public.session_tuple_marks to dispatch_open`,
 			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks.session_id/SELECT"}},

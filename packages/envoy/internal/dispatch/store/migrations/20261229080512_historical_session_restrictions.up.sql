@@ -23,8 +23,8 @@
 -- sorts after agent_sessions_first_use, so it reads what committed while that trigger waited for the
 -- session's lock.
 --
--- Locks: EXCLUSIVE on both tables, at once and with NOWAIT, holds back no plain read. An open write of
--- either refuses it, and the runner tries again. On session_reached_projects it holds back the next write
+-- Locks: EXCLUSIVE on the three tables, at once and with NOWAIT, holds back no plain read. An open write of
+-- one of them refuses it, and the runner tries again. On session_reached_projects it holds back the next write
 -- of a pair until this commits, so the copy misses none. On agent_sessions an open write that names a
 -- session refuses it too, since its stamp reads that session's row for key share. It stands for the
 -- first-use lock of every session at once, so the locks of this transaction do not grow with the
@@ -40,7 +40,7 @@
 -- neither. The function reads events and session_owners, and no table that a later release drops, so
 -- the trigger stays when session_reached_projects goes.
 set local lock_timeout = '500ms';
-lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;
+lock table public.agent_sessions, public.session_history_complete, public.session_reached_projects in exclusive mode nowait;
 
 create function public.agent_sessions_mark_seen_before() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
