@@ -16,3 +16,7 @@ func RandomBlockID(t *testing.T, length int) string {
 	}
 	return hex.EncodeToString(raw)[:length]
 }
+
+func BoundCallout(id string) string {
+	return ":::callout{#" + id + " kind=\"note\" title=\"\"}\nA note.\n:::\n"
+}
