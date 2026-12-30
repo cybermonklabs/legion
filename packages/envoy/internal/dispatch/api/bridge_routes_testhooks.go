@@ -110,8 +110,6 @@ var MaskedBoundaryForTest = maskedBoundary
 
 const MergeBotShadowReadBoundForTest = mergeBotShadowReadBound
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
-
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -161,6 +159,8 @@ type ReferenceRowV2ForTest = referenceRowV2
 const ReferencesReadBoundForTest = referencesReadBound
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -243,6 +243,8 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 var ServerRunSubscriptionForTest = (*server).runSubscription
 
 var ServerServeLiveSocketForTest = (*server).serveLiveSocket
+
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
