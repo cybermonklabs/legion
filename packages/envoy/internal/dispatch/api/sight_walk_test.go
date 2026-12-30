@@ -14,6 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+const (
+	sightAskEventRead  = "GET /api/v2/events/{id}"
+	sightAskEventQuery = "assignee=me&kind=ask"
+)
+
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
@@ -193,6 +198,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
+				if name == sightAskEventRead && strings.HasSuffix(call.target, "?"+sightAskEventQuery) &&
+					(response.Code != http.StatusNotFound || gateRefusalOf(response).Code != apicode.NotFound.Name()) {
+					t.Errorf("%s at %s as %s answered %d %.600s, want 404 NOT_FOUND", name, call.target, login, response.Code, response.Body.String())
+				}
 				if route.Sight == sightUntilPrivate && !refused {
 					if refusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
@@ -262,6 +271,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				continue
 			}
 			held := heldMarkers(markers, call, response.Body.String())
+			if name == sightAskEventRead {
+				seen = seen || (response.Code == http.StatusOK && len(held) > 0)
+				continue
+			}
 			switch route.Sight {
 			case sightOwn, sightDeployment:
 				if len(held) > 0 {

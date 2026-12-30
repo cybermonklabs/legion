@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -87,11 +88,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		sightHidden, sightHiddenSession)
-	if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
-	}, "alice"); asked.Code != http.StatusCreated {
-		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
-	}
+	ask := createAskForEventRead(t, tour.handler, issue.Key, "Which way for HIDDEN's work?", sightControl)
+	f.walkValues[sightAskEventRead+" {id}"] = strconv.FormatInt(*ask.OpenedEventID, 10)
+	f.walkValues[sightAskEventRead+" ?"] = sightAskEventQuery
 	if sub := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
