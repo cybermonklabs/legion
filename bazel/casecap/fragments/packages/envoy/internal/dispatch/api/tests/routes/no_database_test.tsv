@@ -16,13 +16,11 @@
 ["TestNewDepsRefusesAnInputWithNoDocumentService"]	300
 ["TestNoSchemaRequiresOneNameTwice"]	300
 ["TestOpenAPIDocumentDeclaresEverySchemaItReferences"]	300
-["TestOpenAPIDocumentIsTheSameBytesEveryRun"]	300
 ["TestRegisterRefusesANilLifetime"]	300
 ["TestRegisterRefusesARouteThatIsNotClassed"]	300
 ["TestRouteIndexListsEveryRouteSortedByPathThenMethod"]	300
 ["TestServedOpenAPIDocument"]	300
 ["TestTheBackgroundWaitHoldsForWorkARequestLeftRunning"]	300
-["TestTheIssueBodiesDescribeTheDueDateAsANullableDay"]	300
 ["TestTheV2CreateOfAProjectAnswersTheItemItsListPages"]	300
 ["TestTheV2GoingTableIsTheSuccessorsOfTheV1Table"]	300
 ["TestTheV2IndexAndDocumentStateTheBoundsOfEveryList"]	300
