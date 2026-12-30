@@ -471,18 +471,21 @@ const (
 )
 
 type managedFixture struct {
-	podUID           string
-	parentUID        string
-	owner            string
-	workspace        string
-	class            string
-	action           string
-	managerUID       string
-	workloadUID      string
-	workloadOwnerUID string
-	queue            string
-	selectedWorker   string
-	admissionStatus  string
+	podUID            string
+	parentUID         string
+	owner             string
+	workspace         string
+	class             string
+	action            string
+	managerUID        string
+	workloadUID       string
+	workloadOwnerUID  string
+	queue             string
+	selectedWorker    string
+	admissionStatus   string
+	placementStamp    string
+	placementOrigin   string
+	placementWorkload string
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -533,10 +536,16 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
 		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
 			metadata["uid"] = snapshot.parentUID
-			metadata["labels"].(map[string]string)["example.com/origin"] = "manager"
+			if snapshot.placementOrigin != "" {
+				metadata["labels"].(map[string]string)["example.com/origin"] = snapshot.placementOrigin
+			}
 			annotations := metadata["annotations"].(map[string]string)
-			annotations["example.com/manager-uid"] = "manager-sandbox-uid"
-			annotations["example.com/workload"] = managedFixturePod
+			if snapshot.placementStamp != "" {
+				annotations["example.com/manager-uid"] = snapshot.placementStamp
+			}
+			if snapshot.placementWorkload != "" {
+				annotations["example.com/workload"] = snapshot.placementWorkload
+			}
 			encode(map[string]any{
 				"apiVersion": podperson.SandboxAPIVersion, "kind": "Sandbox", "metadata": metadata,
 				"spec": map[string]any{"podTemplate": map[string]any{"metadata": snapshot.launchMetadata()}},
@@ -636,6 +645,7 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 		podUID: "old-pod-uid", parentUID: "sandbox-uid", owner: "ada", workspace: "12345", class: "personal", action: "Deny",
 		managerUID: "manager-sandbox-uid", workloadUID: "workload-uid", workloadOwnerUID: "manager-sandbox-uid",
 		queue: "fixture-queue", selectedWorker: "fixture-worker", admissionStatus: "True",
+		placementStamp: "manager-sandbox-uid", placementOrigin: "manager", placementWorkload: managedFixturePod,
 	}
 	state := new(atomic.Pointer[managedFixture])
 	state.Store(&live)
@@ -794,6 +804,32 @@ func (b managedPersonPodBroker) release(key *ecdsa.PrivateKey, enrollment, id, t
 		t.Fatal(err)
 	}
 	return b.post(path, map[string]string{"Proof": presented, oauthwire.ManagedPodProofHeader: token}, nil)
+}
+
+func TestManagedPersonPodDistinguishesDirectAndPlacedLaunches(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, nil)
+	for _, tc := range []struct {
+		name                    string
+		stamp, origin, workload string
+		want                    int
+	}{
+		{"placed", "manager-sandbox-uid", "manager", managedFixturePod, http.StatusOK},
+		{"direct", "", "", "", http.StatusOK},
+		{"placement stamp missing", "", "manager", managedFixturePod, http.StatusForbidden},
+		{"placement origin missing", "manager-sandbox-uid", "", managedFixturePod, http.StatusForbidden},
+		{"placement Workload missing", "manager-sandbox-uid", "manager", "", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := b.live
+			next.placementStamp, next.placementOrigin, next.placementWorkload = tc.stamp, tc.origin, tc.workload
+			b.state.Store(&next)
+			by, status, _ := b.managedLogin(b.oldToken)
+			if status != tc.want || (by.credentialID != "") != (tc.want == http.StatusOK) {
+				t.Fatalf("launcher login returned %d, credential issued = %t; want %d", status, by.credentialID != "", tc.want)
+			}
+		})
+	}
 }
 
 func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
