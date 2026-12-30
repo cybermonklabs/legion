@@ -20,25 +20,27 @@ import (
 )
 
 type verificationAnswer struct {
-	Repo     string  `json:"repo"`
-	Number   int     `json:"number"`
-	Head     string  `json:"head"`
-	Issue    *string `json:"issue"`
-	Revision int64   `json:"revision"`
-	Pass     bool    `json:"pass"`
-	LegionPR bool    `json:"legion_pr"`
-	Counted  []struct {
-		Kind    string `json:"kind"`
-		ID      string `json:"id"`
-		Commit  string `json:"commit"`
-		Source  string `json:"source"`
-		Detail  string `json:"detail"`
-		Carried *struct {
-			From   string `json:"from"`
-			Answer string `json:"answer"`
-		} `json:"carried"`
-	} `json:"counted"`
-	Missing []verificationMissing `json:"missing"`
+	Repo     string                `json:"repo"`
+	Number   int                   `json:"number"`
+	Head     string                `json:"head"`
+	Issue    *string               `json:"issue"`
+	Revision int64                 `json:"revision"`
+	Pass     bool                  `json:"pass"`
+	LegionPR bool                  `json:"legion_pr"`
+	Counted  []verificationCounted `json:"counted"`
+	Missing  []verificationMissing `json:"missing"`
+}
+
+type verificationCounted struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Commit  string `json:"commit"`
+	Source  string `json:"source"`
+	Detail  string `json:"detail"`
+	Carried *struct {
+		From   string `json:"from"`
+		Answer string `json:"answer"`
+	} `json:"carried"`
 }
 
 type verificationMissing struct {
@@ -165,10 +167,36 @@ func TestTheVerificationRouteDecidesAPullRequestForTheIssueThatLinksIt(t *testin
 	}
 }
 
+// TestTheVerificationRouteAnswersNotFoundForALinkedPullRequestReadThroughAnotherRepository links
+// acme/gadgets#5, whose head row names no issue, from the rig's issue: decided for that issue while
+// the row was read in its own repository, the pull request is no issue's once the row was read
+// through another repository (read_via), as the issue's stored heads leave such a row out
+// (delivery.HeadsAttributedTo), so the route answers 404 and reads no decision.
+func TestTheVerificationRouteAnswersNotFoundForALinkedPullRequestReadThroughAnotherRepository(t *testing.T) {
+	t.Parallel()
+	const linked = "acme/gadgets"
+	r := newVerificationRig(t, gateCheck, linked)
+	store := api.ServerDepsForTest(r.served).Store
+	apitest.WriteHead(t, store, linked, 5, apitest.HeadCommit, "open", "")
+	if _, err := store.Pool.Exec(t.Context(),
+		`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, r.issue, "https://github.com/"+linked+"/pull/5"); err != nil {
+		t.Fatal(err)
+	}
+	if response := verificationRequest(t, r.handler, "alice", linked, 5); response.Code != http.StatusOK {
+		t.Fatalf("precondition: the decision of %s#5 read in its own repository = HTTP %d %s; want 200", linked, response.Code, response.Body.String())
+	}
+	if _, err := store.Pool.Exec(t.Context(), `update pull_request_heads set read_via = $1 where repo = $2 and number = 5`, r.repo, linked); err != nil {
+		t.Fatal(err)
+	}
+	if response := verificationRequest(t, r.handler, "alice", linked, 5); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
+		t.Fatalf("the decision of %s#5 read through %s = HTTP %d %s; want 404 NOT_FOUND", linked, r.repo, response.Code, response.Body.String())
+	}
+}
+
 // TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink reads verification_pr_issue: the issue
-// of the pull request's head row first, of the row that delivery.HeadWinsItsSpellings picks among
-// its case spellings, then the least issue key of another repository that links the pull request,
-// and null where neither names one.
+// of the pull request's one head row, under any case spelling of its repository, first, then the
+// least issue key of another repository that links the pull request where that row was read in its
+// own repository, and null where neither names one.
 func TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink(t *testing.T) {
 	t.Parallel()
 	const linked = "acme/gadgets"
@@ -218,16 +246,17 @@ func TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink(t *testing.T) {
 	link(other, linked, 6)
 	require("a link and no head row", linked, 6, other)
 	require("neither a head row nor a link", linked, 7, "null")
-
-	head("Acme/Gadgets", 8, apitest.HeadCommit, other)
-	head(linked, 8, apitest.NewHeadCommit, r.issue)
-	var winner string
-	if err := pool.QueryRow(ctx, `select h.issue_key from pull_request_heads h
-		where lower(h.repo) = $1 and h.number = 8 and `+delivery.HeadWinsItsSpellings, linked).Scan(&winner); err != nil {
+	head(linked, 9, apitest.HeadCommit, "")
+	link(r.issue, linked, 9)
+	require("a link to a head row read in its own repository", linked, 9, r.issue)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = $1 where repo = $2 and number = 9`, r.repo, linked); err != nil {
 		t.Fatal(err)
 	}
+	require("a link to a head row read through another repository", linked, 9, "null")
+
+	head("Acme/Gadgets", 8, apitest.HeadCommit, other)
 	for _, repo := range []string{linked, "Acme/Gadgets", "ACME/GADGETS"} {
-		require("two case spellings of one pull request", repo, 8, winner)
+		require("a head row read under a case spelling of its repository", repo, 8, other)
 	}
 }
 
@@ -324,7 +353,7 @@ func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *
 	r.Pass(t, "k1", apitest.HeadCommit)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	want := []string{
-		"c1 at " + apitest.HeadCommit + " by ci job go-checks",
+		"c1 at " + apitest.HeadCommit + " by ci job go-checks: run go-checks (ci-run:81) in " + r.repo + ", App github-actions",
 		"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)",
 	}
 	decided := func(when string) {
@@ -348,6 +377,49 @@ func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *
 		t.Fatalf("leave #71 and #72 merged at no time Dispatch holds: %v", err)
 	}
 	decided("#70 merged beside #71 and #72, merged at no time Dispatch holds")
+}
+
+// TestTheVerificationRouteNamesEachRunOfAMappedCICheck maps c1's job to two jobs, both passed at
+// #70's head: the counted result names both runs, its own id, the repository of the commit it read
+// and its App, and no URL, as the check's CI answer names none for two runs.
+func TestTheVerificationRouteNamesEachRunOfAMappedCICheck(t *testing.T) {
+	t.Parallel()
+	const job, unit, race = "test / test", "go / unit", "go / race"
+	r := newVerificationRig(t, apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+job+`"`))
+	apitest.StoreCIChecksMap(t, api.ServerDepsForTest(r.served).Store, r.repo, apitest.CiMapCommit, nil, nil, map[string][]string{job: {unit, race}})
+	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(62, unit, "success"), apitest.CompletedRun(61, race, "success"))
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	want := []string{"c1 at " + apitest.HeadCommit + " by ci job " + job + ": run " + unit + " + " + race + " (ci-run:62+61) in " + r.repo + ", App github-actions"}
+	if got := answer.counted("check"); !slices.Equal(got, want) || answer.Counted[0].Detail != "pass" {
+		t.Fatalf("the decision of #70 with c1 mapped to two passing jobs counted %+v; want %q with the detail pass", answer.Counted, want)
+	}
+}
+
+// TestTheVerificationRouteNamesTheRepositoryOfACIPassFromAnotherRepository: c1 names a CI job that
+// did not run at acme/widgets#70's head, where an agent's pass answers it, and that passed at the
+// same commit for the issue's acme/gadgets#9. The CI result counted at #70 names its run, its id
+// and acme/gadgets, and no URL, as the check's CI answer at #70 is not that result.
+func TestTheVerificationRouteNamesTheRepositoryOfACIPassFromAnotherRepository(t *testing.T) {
+	t.Parallel()
+	const block, job = "c1", "runme"
+	r := newVerificationRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
+	r.github.record.Webhook("acme/widgets", apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
+	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		t.Fatalf("record the agent's result: %d %s", response.Code, response.Body.String())
+	}
+	r.headIn(t, "acme/gadgets", 9, "legion/GATE-1", apitest.HeadCommit, nil)
+	r.github.record.Webhook("acme/gadgets", apitest.HeadCommit, job, 31, "completed", "success", apitest.CiRunCompletedAt)
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	index := slices.IndexFunc(answer.Counted, func(record verificationCounted) bool {
+		return record.Kind == "check" && strings.Contains(record.Source, "(ci-run:31)")
+	})
+	if index < 0 {
+		t.Fatalf("the decision of #70 counted %+v; want the CI result ci-run:31 of acme/gadgets among them", answer.Counted)
+	}
+	if got := answer.Counted[index]; got.ID != block || !strings.HasPrefix(got.Source, "ci job "+job+": run "+job+" (ci-run:31) in acme/gadgets") || got.Detail != "pass" {
+		t.Fatalf("the decision of #70 counted the CI result %+v; want it to name run %s, ci-run:31 and acme/gadgets, with no URL", got, job)
+	}
 }
 
 // TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim gives #70, whose

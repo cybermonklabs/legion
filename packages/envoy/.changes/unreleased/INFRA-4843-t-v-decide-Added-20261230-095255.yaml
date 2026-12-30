@@ -4,8 +4,12 @@ body: |-
   verification's decision for a pull request at its stored head, with the source of each record it
   counted and each item it found missing. The setting `DISPATCH_VERIFICATION` is off by default:
   only `on` serves the route, `off` or unset answers `404 FEATURE_OFF`, and any other value refuses
-  startup. The SQL function `verification_pr_issue(repo, number)` gives a pull request's issue: its
-  stored head row's, else the least issue key of another repository that links it.
+  startup. Under a task plan the decision reads the task evidence the merge gate reads: each testing
+  or review task's report at the head, and an acceptance task's report. A pull request is Legion
+  where its issue's Legion branch, a daemon record, or a task attempt's launch or report names it.
+  The SQL function `verification_pr_issue(repo, number)` gives a pull request's issue: its stored
+  head row's, else the least issue key of another repository that links it, where the head row was
+  not read through another repository.
 time: 2026-12-30T09:52:55Z
 custom:
   Issue: INFRA-4843

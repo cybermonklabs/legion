@@ -28,7 +28,12 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	if err != nil {
 		return false, err
 	}
-	return hasProvenDaemonRun(runs, repo, number), nil
+	return LegionPROf(runs, issueKey, repo, number, headBranch), nil
+}
+
+// LegionPROf is IsLegionPR over runs, one read of the issue's step records (IssueSteps).
+func LegionPROf(runs []StepRead, issueKey, repo string, number int, headBranch string) bool {
+	return IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
 }
 
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
@@ -62,13 +67,24 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	if err != nil {
 		return Step{}, false, err
 	}
-	legion := IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
+	legion := LegionPROf(runs, issueKey, repo, number, headBranch)
 	var plan *Plan
 	if legion {
 		plan, err = NewestPlan(ctx, q, issueKey)
-		if err != nil || plan == nil {
+		if err != nil {
 			return Step{}, false, err
 		}
+	}
+	step, found := AcceptanceOf(runs, legion, plan, repo, number)
+	return step, found, nil
+}
+
+// AcceptanceOf returns, among runs (one read of the issue's step records), the newest acceptance
+// of the kind the pull request requires: on a Legion pull request (legion) the daemon's newest run
+// of plan's generation, and none where plan is nil; on any other the assignee's newest.
+func AcceptanceOf(runs []StepRead, legion bool, plan *Plan, repo string, number int) (Step, bool) {
+	if legion && plan == nil {
+		return Step{}, false
 	}
 	var newest *Step
 	for i := range runs {
@@ -87,9 +103,9 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	}
 	// An unproven newest daemon run must not uncover an older acceptance.
 	if newest == nil || legion && !newest.MadeBy.Proven {
-		return Step{}, false, nil
+		return Step{}, false
 	}
-	return *newest, true, nil
+	return *newest, true
 }
 
 // The assignee supplies EndedAt; only Dispatch's write time orders these records.

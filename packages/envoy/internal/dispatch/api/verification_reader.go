@@ -16,8 +16,8 @@ import (
 )
 
 // VerificationReader reads the records verification.Decide decides from. It reads the checks with
-// the merge gate's own rules at the head, with no carry of a manual check's pass, and makes no
-// conflict worker read and no write.
+// the merge gate's own rules at the head, with no carry of a manual check's pass, reads the task
+// workflow as the merge gate reads it, and makes no conflict worker read and no write.
 type VerificationReader struct {
 	gate *GateReader
 }
@@ -25,11 +25,6 @@ type VerificationReader struct {
 // NewVerificationReader reads through deps.
 func NewVerificationReader(deps core.Deps) *VerificationReader {
 	return &VerificationReader{gate: NewGateReader(deps, nil)}
-}
-
-// LegionPR reports whether pr is a Legion pull request of the issue (workflowstore.IsLegionPR).
-func (v *VerificationReader) LegionPR(ctx context.Context, issueKey string, pr verification.PR) (bool, error) {
-	return workflowstore.IsLegionPR(ctx, v.gate.s.Deps.Store.Pool, issueKey, pr.Repo, pr.Number, pr.HeadRef)
 }
 
 // DesignGateOpen applies the merge bot's design gate rule (mergebot.DesignGateOpen) to the stored
@@ -86,6 +81,9 @@ func orNoHead(sha string) string {
 	return sha
 }
 
+// standingResults names each result a check's pass stands on. A CI result names its own runs, its
+// id, the repository of the commit it read and its App; the check's CI answer gives its URL only
+// where that answer is this result.
 func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 	var standing []verification.CheckResult
 	for _, id := range block.PassStands.Results {
@@ -97,9 +95,9 @@ func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 		item := verification.CheckResult{ID: result.ID, Commit: result.CommitSHA, Detail: string(result.Verdict)}
 		switch {
 		case strings.HasPrefix(result.ID, core.CiResultIDPrefix):
-			item.Source = "ci job " + block.CICheck
-			if block.CI != nil {
-				item.Detail = strings.TrimSpace(fmt.Sprintf("%s run %v %s", item.Detail, block.CI.Run, block.CI.URL))
+			item.Source = ciResultSource(block, result)
+			if block.CI != nil && block.CI.Result == result.ID && block.CI.URL != "" {
+				item.Detail += " " + block.CI.URL
 			}
 		case result.Session != "":
 			item.Source = "session " + result.Session + " (" + result.Role + ")"
@@ -112,6 +110,23 @@ func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 		standing = append(standing, item)
 	}
 	return standing
+}
+
+func ciResultSource(block displaymodel.CheckBlock, result displaymodel.CheckResult) string {
+	source := "ci job " + block.CICheck + ": run " + result.Run + " (" + result.ID + ")"
+	repo := ""
+	if result.CommitRepo != nil {
+		repo = *result.CommitRepo
+	} else if block.CI != nil && block.CI.Result == result.ID {
+		repo = block.CI.Repo
+	}
+	if repo != "" {
+		source += " in " + repo
+	}
+	if result.Actor.ID != "" {
+		source += ", App " + result.Actor.ID
+	}
+	return source
 }
 
 // Plan answers the issue's newest plan.
@@ -129,7 +144,9 @@ func (v *VerificationReader) Attestations(ctx context.Context, issueKey string) 
 	return workflowstore.IssueAttestations(ctx, v.gate.s.Deps.Store.Pool, issueKey)
 }
 
-// Acceptance answers the newest acceptance of the kind pr requires, by its stored head branch.
-func (v *VerificationReader) Acceptance(ctx context.Context, issueKey string, pr verification.PR) (workflowstore.Step, bool, error) {
-	return workflowstore.AcceptanceForPR(ctx, v.gate.s.Deps.Store.Pool, issueKey, pr.Repo, pr.Number, pr.HeadRef)
+// TaskWorkflow answers the issue's task workflow from the snapshot the merge gate reads
+// (readIssueWorkflow).
+func (v *VerificationReader) TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error) {
+	snapshot, err := v.gate.s.readIssueWorkflow(ctx, issueKey)
+	return snapshot.TaskWorkflow, err
 }
