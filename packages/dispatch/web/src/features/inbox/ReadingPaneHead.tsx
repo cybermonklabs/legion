@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { ApprovalGateLine, InboxRow } from "../../api/types";
+import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
@@ -8,6 +8,31 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { type RequestDocument, RequestDocumentList } from "./ApprovalRequestReview";
 import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
+
+type DrawnLine = Pick<ApprovalGateLine, "artifact_id" | "step"> & {
+  readonly approval: ArtifactApproval | null | "reading";
+};
+
+const STATE_ROOM: ArtifactApproval = {
+  carries_version: null,
+  latest_version: 0,
+  state: "awaiting",
+};
+
+function documentLine(
+  afterDocument: string | undefined,
+  documents: readonly RequestDocument[] | undefined,
+  gate: readonly ApprovalGateLine[] | undefined
+): DrawnLine | undefined {
+  const only = documents?.length === 1 ? documents[0] : undefined;
+  if (afterDocument === undefined || only === undefined) return undefined;
+  if (only.state === "failed") return undefined;
+  if (gate?.some((line) => line.artifact_id === afterDocument)) return undefined;
+  return {
+    approval: only.artifact === undefined ? "reading" : (only.artifact.approval ?? null),
+    artifact_id: afterDocument,
+  };
+}
 
 export function ApprovalLines({
   afterDocument,
@@ -22,11 +47,15 @@ export function ApprovalLines({
     documents === undefined || documents.length === 0 ? null : (
       <RequestDocumentList documents={documents} />
     );
-  if (gate === undefined || gate.length === 0) {
+  const own = documentLine(afterDocument, documents, gate);
+  const lines: readonly DrawnLine[] = own === undefined ? (gate ?? []) : [...(gate ?? []), own];
+  if (lines.length === 0) {
     return looseRow(after, "flex w-full min-w-0");
   }
   const at =
-    afterDocument === undefined ? -1 : gate.findIndex((line) => line.artifact_id === afterDocument);
+    afterDocument === undefined
+      ? -1
+      : lines.findIndex((line) => line.artifact_id === afterDocument);
   return (
     <>
       <ul
@@ -34,24 +63,32 @@ export function ApprovalLines({
         className="flex w-full min-w-0 flex-col gap-1"
         data-inbox-approval-lines=""
       >
-        {gate.map((line, index) => {
+        {lines.map((line, index) => {
           const step = gateStepLabel(line.step);
-          const state = line.approval?.state ?? "draft";
           return (
             <li
               className="flex min-w-0 flex-wrap items-center gap-2"
               data-inbox-approval-line={line.step ?? ""}
-              key={line.step ?? "primary"}
+              key={line.step ?? (line === own ? "document" : "primary")}
             >
               {step === undefined ? null : (
                 <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
               )}
-              <span
-                className={approvalPillClassName(state)}
-                data-inbox-approval-state={gateLineState(state)}
-              >
-                {gateLineWords(line.approval)}
-              </span>
+              {line.approval === "reading" ? (
+                <span
+                  aria-hidden="true"
+                  className={`${approvalPillClassName(STATE_ROOM.state)} invisible`}
+                >
+                  {gateLineWords(STATE_ROOM)}
+                </span>
+              ) : (
+                <span
+                  className={approvalPillClassName(line.approval?.state ?? "draft")}
+                  data-inbox-approval-state={gateLineState(line.approval?.state ?? "draft")}
+                >
+                  {gateLineWords(line.approval)}
+                </span>
+              )}
               {index === at ? after : null}
             </li>
           );

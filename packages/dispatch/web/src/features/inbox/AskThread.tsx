@@ -61,6 +61,7 @@ import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
+import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -85,6 +86,7 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
+import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
@@ -94,6 +96,7 @@ const AskReply = memo(function AskReply({
   markRef,
   owner,
   threadOn,
+  unread = false,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
@@ -101,6 +104,7 @@ const AskReply = memo(function AskReply({
   markRef?: DwellRef;
   owner?: DocumentOwner;
   threadOn?: OpenAskOwner | null;
+  unread?: boolean;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
   const tooltips = useTooltips();
@@ -128,6 +132,7 @@ const AskReply = memo(function AskReply({
           data-quote-skip=""
         >
           <AskAvatar actor={comment.author} />
+          {unread ? <UnreadDot /> : null}
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
@@ -272,11 +277,13 @@ export function replyRefusal(reply: {
 export function AskReplyComposer({
   ask,
   quoteKey,
+  reaches,
   takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
   quoteKey?: MutationKey;
+  reaches?: { readonly thread: AskRead | undefined };
   takeQuoteFocus?: () => boolean;
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
@@ -399,11 +406,11 @@ export function AskReplyComposer({
     >
       {question.reads}
       <AskAnswerArea
-        actions={({ reasonId, refusedPress }) => (
-          <>
+        actions={({ reasonId, refusedPress }) => {
+          const reply = (
             <RefusableButton
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
-              className="self-start"
+              className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
               look="secondary-compact"
               onRefusedPress={refusedPress.reply}
@@ -413,9 +420,21 @@ export function AskReplyComposer({
             >
               Reply
             </RefusableButton>
-            {replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null}
-          </>
-        )}
+          );
+          const sent = replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null;
+          return reaches === undefined ? (
+            <>
+              {reply}
+              {sent}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+              <AskReaches ask={ask} thread={reaches.thread} />
+              {sent}
+              {reply}
+            </div>
+          );
+        }}
         draft={draft.text}
         field={(props) => (
           <MentionField
@@ -528,6 +547,7 @@ export function AskThread({
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
             threadOn={threadOn}
+            unread={unread?.has(comment.id) === true}
           />
         ))}
       </ul>
@@ -548,6 +568,7 @@ export function AskThread({
               key={comment.id}
               owner={owner}
               threadOn={threadOn}
+              unread={unread?.has(comment.id) === true}
             />
           ))}
         </ul>
@@ -556,7 +577,12 @@ export function AskThread({
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : takesReply(ask) ? (
-    <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
+    <AskReplyComposer
+      ask={ask}
+      quoteKey={quote?.key}
+      reaches={framed ? { thread: thread.data } : undefined}
+      uploadOwner={uploadOwner}
+    />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );

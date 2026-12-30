@@ -22,6 +22,7 @@ import type {
   AskRead,
   Comment,
   DisplayTree,
+  IssueDetails,
   MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
@@ -91,10 +92,12 @@ const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total:
 function doneReads({
   answers,
   dismissed = [],
+  issue,
   marks = NO_MARKS,
 }: {
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
+  issue?: (key: string) => Promise<IssueDetails>;
   marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
@@ -104,7 +107,9 @@ function doneReads({
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
       : spyOn(api, "listMyAgreements").mockResolvedValue(marks)
   );
-  restores.push(mockIssueReads());
+  restores.push(
+    issue === undefined ? mockIssueReads() : spyOn(api, "getIssue").mockImplementation(issue)
+  );
   const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
   restores.push(listMyAnswers);
   return listMyAnswers;
@@ -822,46 +827,124 @@ test("an answered item in Done draws the card's own head and no head above the c
   }
 });
 
-test.each([
-  ["no issue read is cached", false],
-  ["the issue read is cached", true],
-] as const)(
-  "an answered item in Done names its issue from the answers row alone and reads no issue when %s",
-  async (_, cached) => {
+const CORE_1_READ = {
+  assignee: null,
+  closed_at: null,
+  key: "CORE-1",
+  priority: 1,
+  priority_from: null,
+  resolved_priority: null,
+  status: "in_progress",
+  title: "Release train",
+} as unknown as IssueDetails;
+
+const DONE_SURFACES = [
+  ["the reading column", true],
+  ["the drawer", false],
+] as const;
+
+function answeredHead(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[data-answer-card="ask-1"] [data-ask-card-head]');
+}
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done reads its issue and draws its priority and status in the head, in %s",
+  async (_, pane) => {
     const widthWas = widenToReadingPane();
-    doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+    const issueReads: string[] = [];
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: async (key) => {
+        issueReads.push(key);
+        return CORE_1_READ;
+      },
+    });
     restores.push(
       spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
     );
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    if (cached) {
-      client.setQueryData(["issue", "CORE-1"], {
-        closed_at: null,
-        key: "CORE-1",
-        priority: 1,
-        priority_from: null,
-        resolved_priority: null,
-        status: "in_progress",
-        title: "Release train",
-      });
-    }
-    const { unmount } = renderInbox("/?show=done", { client });
+    const { unmount } = renderInbox("/?show=done", { pane });
     try {
-      const pane = await screen.findByTestId("inbox-pane");
       const head = await waitFor(() => {
-        const found = pane.querySelector<HTMLElement>(
-          '[data-answer-card="ask-1"] [data-ask-card-head]'
-        );
+        const found = answeredHead();
         if (found === null) throw new Error("no answered card head");
         return found;
       });
-      await waitFor(() =>
-        expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent(
-          "Release train"
-        )
-      );
+      expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent("Release train");
+      expect(head.querySelector("[data-ask-head-priority]")).toHaveTextContent("P1");
+      expect(head.querySelector('[data-status-glyph="in_progress"]')).not.toBeNull();
+      expect(issueReads).toContain("CORE-1");
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done starts its ask and issue reads together and holds its skeleton until both land, in %s",
+  async (_, pane) => {
+    const widthWas = widenToReadingPane();
+    const issue = Promise.withResolvers<IssueDetails>();
+    const ask = Promise.withResolvers<AskRead>();
+    const issueReads: string[] = [];
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: (key) => {
+        issueReads.push(key);
+        return issue.promise;
+      },
+    });
+    restores.push(spyOn(api, "getAsk").mockReturnValue(ask.promise));
+    const { unmount } = renderInbox("/?show=done", { pane });
+    try {
+      await waitFor(() => expect(api.getAsk).toHaveBeenCalled());
+      await waitFor(() => expect(issueReads).toContain("CORE-1"));
+      await act(async () => {
+        ask.resolve(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+        await afterFrameAndTasks();
+      });
+      expect(screen.getByRole("status", { name: "Loading the ask" })).toBeTruthy();
+      expect(document.querySelector('[data-answer-card="ask-1"] [data-ask-body]')).toBeNull();
+      await act(async () => {
+        issue.resolve(CORE_1_READ);
+        await afterFrameAndTasks();
+      });
+      const head = await waitFor(() => {
+        const found = answeredHead();
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      expect(head.querySelector("[data-ask-head-priority]")).toHaveTextContent("P1");
+      expect(screen.queryByRole("status", { name: "Loading the ask" })).toBeNull();
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test.each(DONE_SURFACES)(
+  "an answered item in Done whose issue read fails draws its card without priority and status, in %s",
+  async (_, pane) => {
+    const widthWas = widenToReadingPane();
+    doneReads({
+      answers: () => answersPage([answerEntry({ event_id: 101 })]),
+      issue: async () => {
+        throw new ApiError(503, { error: "The issue read was refused." });
+      },
+    });
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const { unmount } = renderInbox("/?show=done", { pane });
+    try {
+      const head = await waitFor(() => {
+        const found = answeredHead();
+        if (found === null) throw new Error("no answered card head");
+        return found;
+      });
+      expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveTextContent("Release train");
       await afterFrameAndTasks();
-      expect(api.getIssue).not.toHaveBeenCalled();
       expect(head.querySelector("[data-ask-head-priority]")).toBeNull();
       expect(head.querySelector("[data-status-glyph]")).toBeNull();
     } finally {

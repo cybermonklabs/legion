@@ -1115,6 +1115,100 @@ test("the card lists the request's documents on a row of their own when no appro
   }
 });
 
+const AWAITING_LEAD = { carries_version: null, latest_version: 4, state: "awaiting" } as const;
+
+const UNGATED_ONE_DOCUMENT = [
+  ["an issue document no gate line names", () => approvalAsk(EARLIER_APPROVAL), () => document()],
+  [
+    "an issue document whose gate line names another document",
+    () => withGate(approvalAsk(EARLIER_APPROVAL), [VERIFICATION_GATE_LINE]),
+    () => document(),
+  ],
+  [
+    "a project document",
+    () => documentApprovalAsk("artifact-1", DESIGN_NOTES_NAMED, IN_DESIGN_NOTES),
+    () => document({ issue_key: null, name: "Design notes", primary: false, slug: "design-notes" }),
+  ],
+] as const;
+
+for (const [shape, row, lead] of UNGATED_ONE_DOCUMENT) {
+  test(`an approval of ${shape} draws the document's state right after the question, on the line that lists it`, async () => {
+    const { view } = renderPane({
+      ask: row(),
+      seed: (client) =>
+        seedDocument(
+          client,
+          { ...lead(), approval: AWAITING_LEAD, versions: [version(4)] },
+          {
+            3: "# Earlier spec\n",
+            4: "# Spec\n",
+          }
+        ),
+    });
+    try {
+      const pane = await settledApprovalCard();
+      const state = await waitFor(() => {
+        const drawn = approvalLine("")?.querySelector("[data-inbox-approval-state]");
+        if (drawn == null) throw new Error("the card draws no state for its document");
+        return drawn;
+      });
+      expect(state).toHaveAttribute("data-inbox-approval-state", "awaiting");
+      expect(state).toHaveTextContent("Awaiting approval");
+      expect<HTMLElement | null>(requestDocumentsHost()).toBe(approvalLine(""));
+      const question = pane.querySelector("[data-ask-question]");
+      if (question === null) throw new Error("the card draws no question");
+      const drawnDocument = within(approvalItem()).getByLabelText("Document version 4");
+      expect({
+        afterQuestion: question.compareDocumentPosition(state) & Node.DOCUMENT_POSITION_FOLLOWING,
+        beforeDocument:
+          state.compareDocumentPosition(drawnDocument) & Node.DOCUMENT_POSITION_FOLLOWING,
+      }).toEqual({
+        afterQuestion: Node.DOCUMENT_POSITION_FOLLOWING,
+        beforeDocument: Node.DOCUMENT_POSITION_FOLLOWING,
+      });
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("an approval of one document no gate line names keeps its state's room on the document's line while the document is read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => {
+      client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
+      client.setQueryData(["artifact", "artifact-1", "version", 4], versionText(4, "# Spec"));
+    },
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    const line = approvalLine("");
+    if (line === null) throw new Error("the card keeps no line for its document's state");
+    expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
+    const room = line.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
+    if (room === null) throw new Error("the line keeps no room for the state");
+    expect(room.className).toContain("rounded-full");
+    expect(room.className).toContain("invisible");
+    expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
+
+    await act(async () => read.resolve(phoneSpec("awaiting")));
+
+    const state = await waitFor(() => {
+      const drawn = line.querySelector("[data-inbox-approval-state]");
+      if (drawn === null) throw new Error("the line draws no state once the document is read");
+      return drawn;
+    });
+    expect(state).toHaveTextContent("Awaiting approval");
+    expect(approvalLine("")).toBe(line);
+    expect(line.querySelector(':scope > [aria-hidden="true"]')).toBeNull();
+  } finally {
+    view.unmount();
+    read.resolve(phoneSpec("awaiting"));
+  }
+});
+
 test("on a phone the card holds its Approve, and its item draws no approval state, until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);

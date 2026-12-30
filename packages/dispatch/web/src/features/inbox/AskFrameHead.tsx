@@ -49,7 +49,6 @@ export interface AskCardHead {
     | { marked: boolean; onMark: (id: string, range: boolean) => void }
     | Extract<HeadMark, { kind: "thread" }>;
   ordinal?: AskOrdinal;
-  readsIssue?: false;
   replied?: { agentName: string };
 }
 
@@ -122,13 +121,12 @@ export function AskFrameHead({
   const documentName = ask.document?.name ?? projectDocument?.name;
   const hasRowPriority = "priority" in ask || "resolved_priority" in ask;
   const rowStatus = head.issue?.status ?? ask.issue?.status ?? undefined;
-  const readKey = head.readsIssue === false ? undefined : (issueKey ?? undefined);
   const needsIssue =
-    readKey !== undefined &&
+    issueKey !== null &&
     ((head.priority === undefined && !hasRowPriority) ||
       (head.issue?.title === undefined && ask.issue?.title === undefined) ||
       rowStatus === undefined);
-  const issue = useQuery({ ...issueQuery(readKey), enabled: needsIssue }).data;
+  const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? ask.issue?.title ?? issue?.title;
   const issueStatus = rowStatus ?? issue?.status;
   const issueClosed = issue === undefined ? issueStatus === "done" : issue.closed_at !== null;

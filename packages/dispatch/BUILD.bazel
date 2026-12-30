@@ -9,7 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -830,6 +830,8 @@ _HOST_BROWSER_TOOLS = [
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
+_ENGINE_ALONE_SPEC = "e2e/heavy-bodies.e2e.ts"
+
 _STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
 
 _ALL_BROWSER_SPECS = glob(
@@ -1287,7 +1289,10 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
+    data = _SEALED_BROWSER_DATA + [
+        _ENGINE_ALONE_SPEC,
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     overlay = API_GENERATED,
@@ -1320,7 +1325,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE,
     overlay = API_GENERATED,
@@ -2033,6 +2038,24 @@ test_suite(
         1,
         _LAYOUT_SHARDS + 1,
     )],
+)
+
+e2e_population(
+    name = "e2e_population",
+    discovery = ["e2e_cross_build_roster"],
+    on_demand = {},
+    specs = glob(["e2e/**/*.e2e.ts"]),
+)
+
+bun_test(
+    name = "spec_targets_test",
+    size = "small",
+    srcs = ["e2e/spec-targets.test.ts"],
+    bun_args = ["e2e/spec-targets.test.ts"],
+    data = [":e2e_population"],
+    install = False,
+    script = None,
+    tools = ["tar"],
 )
 
 filegroup(

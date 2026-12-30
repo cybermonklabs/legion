@@ -8,7 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { InboxRow } from "../../api/types";
+import type { Artifact, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
@@ -195,6 +195,87 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+function approvalRow(): InboxRow {
+  return issueAsk({
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+    question: "Approve spec.md at version 4?",
+  });
+}
+
+function specAt(state: "approved" | "awaiting"): Artifact {
+  return {
+    approval:
+      state === "approved"
+        ? { carries_version: null, latest_version: 4, state, version: 4 }
+        : { carries_version: null, latest_version: 4, state },
+    created_at: "2026-09-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  };
+}
+
+test("an approval card in the drawer offers Approve and Request changes while its document awaits approval", async () => {
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("awaiting"));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    expect(await within(card).findByRole("radio", { name: "Request changes" })).toBeDefined();
+    expect(within(card).getByRole("radio", { name: "Approve" })).toBeDefined();
+  } finally {
+    view.unmount();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an approval card in the drawer offers neither Approve nor Request changes once every document of its request is approved, as the reading column does", async () => {
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(within(card).queryByRole("button", { name: "Request changes" })).toBeNull();
+  } finally {
+    view.unmount();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
