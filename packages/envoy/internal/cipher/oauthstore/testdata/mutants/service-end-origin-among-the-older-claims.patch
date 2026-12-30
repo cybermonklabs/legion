@@ -1,0 +1,14 @@
+# service-end-origin-among-the-older-claims: the store writes a token's origin among the claims that an older release reads.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAnOlderReleaseReadsATokenOfThisOne
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -604,7 +604,7 @@
+ 		return err
+ 	}
+ 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
+-		values ($1, $2, $3, jsonb_set($4, '{session,origin}', $7), $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer, origin)
++		values ($1, $2, $3, jsonb_set($4, '{session,extra,origin}', $7), $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer, origin)
+ 	if err != nil {
+ 		return fmt.Errorf("store access token: %w", err)
+ 	}
