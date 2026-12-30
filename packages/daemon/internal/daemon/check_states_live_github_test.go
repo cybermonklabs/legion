@@ -425,6 +425,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 			"reset": time.Now().Add(time.Hour).Unix()}
 		return http.StatusOK, map[string]any{"resources": map[string]any{"core": core}, "rate": core}
 	}
+	if statesCIResultsListing.MatchString(path + "/runs") {
+		return http.StatusOK, map[string]any{"state": "active"}
+	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
 	}
