@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { Coverage } from "../../../shared/contract";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import {
   sessionSkillsSchema,
   skillSubagentsSchema,
@@ -793,7 +793,7 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
 };
 
 type GetSkillRoute = (
-  path: string,
+  path: ApiRoute,
   session: string,
   params?: Record<string, string>
 ) => Promise<Response>;
@@ -925,7 +925,7 @@ async function withSkillRoutes(
         ...params,
       });
       return handle(
-        new Request(`http://activity.test${apiRoutes.timeline}/${path}?${query}`, {
+        new Request(`http://activity.test${path}?${query}`, {
           headers: { "Tailscale-User-Login": "fixture@example.com" },
         })
       );
@@ -936,8 +936,14 @@ async function withSkillRoutes(
 }
 
 test.each([
-  ["skill-subagents", "missing", { experiment: "trial" }, 409, "skill_transcript_absent"],
-  ["skills", "missing-everywhere", {}, 404, "session_not_in_scope"],
+  [
+    apiRoutes.timelineSkillSubagents,
+    "missing",
+    { experiment: "trial" },
+    409,
+    "skill_transcript_absent",
+  ],
+  [apiRoutes.timelineSkills, "missing-everywhere", {}, 404, "session_not_in_scope"],
 ] as const)(
   "Skills checks the replica before returning the %s absence",
   async (path, session, params, status, code) => {
@@ -976,7 +982,7 @@ test.each([
 
 test("Skills distinguishes a committed transcript with no calls from an unavailable transcript", async () => {
   await withSkillRoutes(async (get) => {
-    const silent = await get("skills", "silent");
+    const silent = await get(apiRoutes.timelineSkills, "silent");
     expect(silent.status).toBe(200);
     expect(await silent.json()).toMatchObject({
       sessions: [{ callsObserved: 0, reads: [], earlierReads: [], offered: null }],
@@ -985,7 +991,11 @@ test("Skills distinguishes a committed transcript with no calls from an unavaila
       ["missing", "skill transcript absent", undefined],
       ["loading", "skill transcript loading", "window"],
     ] as const) {
-      const response = await get("skills", session, period ? { period } : undefined);
+      const response = await get(
+        apiRoutes.timelineSkills,
+        session,
+        period ? { period } : undefined
+      );
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.sessions).toMatchObject([
@@ -1026,7 +1036,7 @@ test.each([
   ).find(({ source }) => source === "transcripts");
   expect(coverage).toMatchObject({ host: target.host, through: null });
   await withSkillRoutes(async (get) => {
-    const response = await get("skills", "missing");
+    const response = await get(apiRoutes.timelineSkills, "missing");
     expect(response.status).toBe(200);
     const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
     expect(sessions[0]).toMatchObject({ callsObserved: null, offered: null });
@@ -1038,7 +1048,7 @@ test.each([
       })
     );
 
-    const changed = await get("skills", "invalidated");
+    const changed = await get(apiRoutes.timelineSkills, "invalidated");
     expect(changed.status).toBe(200);
     const reset = sessionSkillsSchema.parse(await changed.json());
     expect(reset.sessions[0]).toMatchObject({ callsObserved: null, offered: null, reads: [] });
@@ -1056,7 +1066,7 @@ test("Skills reports an unknown count for a first import held without a certifie
   const detail = "The fixture's first import is held.";
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skills", "silent");
+      const response = await get(apiRoutes.timelineSkills, "silent");
       expect(response.status).toBe(200);
       const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
       expect(sessions[0]).toMatchObject({ callsObserved: null, offered: null });
@@ -1076,7 +1086,7 @@ test("Skills reports an unknown count for a first import held without a certifie
 test("Skills distinguishes unknown host coverage from a pending session", async () => {
   await withSkillRoutes(
     async (get) => {
-      const quiet = await get("skills", "silent");
+      const quiet = await get(apiRoutes.timelineSkills, "silent");
       expect(quiet.status).toBe(200);
       const { receipt: quietReceipt, sessions: quietSessions } = sessionSkillsSchema.parse(
         await quiet.json()
@@ -1091,7 +1101,7 @@ test("Skills distinguishes unknown host coverage from a pending session", async 
         })
       );
 
-      const response = await get("skills", "loading", { period: "window" });
+      const response = await get(apiRoutes.timelineSkills, "loading", { period: "window" });
       expect(response.status).toBe(200);
       const { receipt, sessions } = sessionSkillsSchema.parse(await response.json());
       expect(sessions[0].callsObserved).toBeNull();
@@ -1116,7 +1126,7 @@ test("Skills distinguishes unknown host coverage from a pending session", async 
 test("Skills keeps the committed count when the pinned hold belongs to a different host", async () => {
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skills", "silent");
+      const response = await get(apiRoutes.timelineSkills, "silent");
       expect(response.status).toBe(200);
       const { sessions } = sessionSkillsSchema.parse(await response.json());
       expect(sessions[0].callsObserved).toBe(0);
@@ -1139,7 +1149,7 @@ test("Skills keeps the committed count when the pinned hold belongs to a differe
 test("Skills child lists report a pinned hold when the mapped parent's transcript is missing", async () => {
   const scope = { experiment: "trial" };
   await withSkillRoutes(async (get) => {
-    const response = await get("skill-subagents", "missing", scope);
+    const response = await get(apiRoutes.timelineSkillSubagents, "missing", scope);
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "skill_transcript_absent" } });
   });
@@ -1147,8 +1157,8 @@ test("Skills child lists report a pinned hold when the mapped parent's transcrip
   const detail = "The fixture import is held while the parent is remapped.";
   await withSkillRoutes(
     async (get) => {
-      const empty = await get("skill-subagents", "missing", scope);
-      const populated = await get("skill-subagents", "missing-with-child", scope);
+      const empty = await get(apiRoutes.timelineSkillSubagents, "missing", scope);
+      const populated = await get(apiRoutes.timelineSkillSubagents, "missing-with-child", scope);
       expect(empty.status).toBe(409);
       expect(populated.status).toBe(200);
       const list = skillSubagentsSchema.parse(await populated.json());
@@ -1175,7 +1185,11 @@ test.each([undefined, "window", "before"])(
   "an undated call leaves the count unknown for period %s",
   async (period) => {
     await withSkillRoutes(async (get) => {
-      const response = await get("skills", "undated-call", period ? { period } : undefined);
+      const response = await get(
+        apiRoutes.timelineSkills,
+        "undated-call",
+        period ? { period } : undefined
+      );
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.sessions[0].callsObserved).toBeNull();
@@ -1198,7 +1212,7 @@ test.each([undefined, "window", "before"])(
 test("Skills gives reset and invalidation evidence a reason distinct from a missing transcript", async () => {
   await withSkillRoutes(async (get) => {
     for (const session of ["reset", "invalidated"]) {
-      const response = await get("skills", session);
+      const response = await get(apiRoutes.timelineSkills, session);
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         receipt: {
@@ -1218,7 +1232,7 @@ test("Skills gives reset and invalidation evidence a reason distinct from a miss
 
 test("the Skills response requires exactly one typed reason for an unknown count", async () => {
   await withSkillRoutes(async (get) => {
-    const response = await get("skills", "missing");
+    const response = await get(apiRoutes.timelineSkills, "missing");
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(sessionSkillsSchema.safeParse(body).success).toBe(true);
@@ -1246,7 +1260,7 @@ test("the Skills response requires exactly one typed reason for an unknown count
 
 test("Skills keeps the selected session's evidence independent of parent and workflow membership", async () => {
   await withSkillRoutes(async (get) => {
-    const loaded = await get("skills", "worker");
+    const loaded = await get(apiRoutes.timelineSkills, "worker");
     expect(loaded.status).toBe(200);
     expect(await loaded.json()).toMatchObject({
       sessions: [{ callsObserved: 2, reads: [{ name: "example", state: "loaded" }] }],
@@ -1255,18 +1269,18 @@ test("Skills keeps the selected session's evidence independent of parent and wor
       ["mapped-child", "tester"],
       ["unmapped-child", "reviewer"],
     ] as const) {
-      const response = await get("skills", session, { parent: "missing" });
+      const response = await get(apiRoutes.timelineSkills, session, { parent: "missing" });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         sessions: [{ sessionId: session, workerRole, callsObserved: null }],
       });
     }
-    const visit = await get("skills", "visit-only");
+    const visit = await get(apiRoutes.timelineSkills, "visit-only");
     expect(visit.status).toBe(200);
     expect(await visit.json()).toMatchObject({
       sessions: [{ sessionId: "visit-only", workerRole: "reviewer", callsObserved: 0 }],
     });
-    const wrong = await get("skills", "unmapped-child", { parent: "silent" });
+    const wrong = await get(apiRoutes.timelineSkills, "unmapped-child", { parent: "silent" });
     expect(wrong.status).toBe(404);
     expect(await wrong.json()).toMatchObject({ error: { code: "session_not_in_scope" } });
   });
@@ -1274,7 +1288,7 @@ test("Skills keeps the selected session's evidence independent of parent and wor
 
 test("Skill subagent pagination distinguishes issue links, a known empty transcript page and unknown transcript metadata", async () => {
   await withSkillRoutes(async (get) => {
-    const linked = await get("skill-subagents", "missing");
+    const linked = await get(apiRoutes.timelineSkillSubagents, "missing");
     expect(linked.status).toBe(200);
     expect(await linked.json()).toMatchObject({
       subagents: [
@@ -1285,7 +1299,7 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
       next: null,
     });
     const experiment = { experiment: "trial" };
-    const parent = await get("skill-subagents", "experiment-parent", experiment);
+    const parent = await get(apiRoutes.timelineSkillSubagents, "experiment-parent", experiment);
     expect(parent.status).toBe(200);
     expect(await parent.json()).toMatchObject({
       subagents: [{ sessionId: "experiment-child", role: "runner" }],
@@ -1297,13 +1311,13 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
         ]),
       },
     });
-    const child = await get("skill-subagents", "experiment-child", {
+    const child = await get(apiRoutes.timelineSkillSubagents, "experiment-child", {
       ...experiment,
       parent: "experiment-parent",
     });
     expect(child.status).toBe(200);
     expect(await child.json()).toMatchObject({ subagents: [], total: 0, next: null });
-    const loadingParent = await get("skill-subagents", "loading", experiment);
+    const loadingParent = await get(apiRoutes.timelineSkillSubagents, "loading", experiment);
     expect(loadingParent.status).toBe(200);
     expect(await loadingParent.json()).toMatchObject({
       subagents: [{ sessionId: "retained-child", role: "runner" }],
@@ -1320,7 +1334,7 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
       ["loading-empty", "skill_transcript_loading"],
       ["only-loading-parent", "skill_subagents_loading"],
     ] as const) {
-      const response = await get("skill-subagents", session, experiment);
+      const response = await get(apiRoutes.timelineSkillSubagents, session, experiment);
       expect(response.status).toBe(409);
       const { error } = await response.json();
       expect(error).toMatchObject({
@@ -1333,7 +1347,7 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
 
 test("an empty issue-map page keeps the total of all its child rows", async () => {
   await withSkillRoutes(async (get) => {
-    const response = await get("skill-subagents", "missing", { offset: "20" });
+    const response = await get(apiRoutes.timelineSkillSubagents, "missing", { offset: "20" });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ subagents: [], total: 2, next: null });
   });
@@ -1341,7 +1355,7 @@ test("an empty issue-map page keeps the total of all its child rows", async () =
 
 test("both Skills routes distinguish a pending child of a verified experiment parent", async () => {
   await withSkillRoutes(async (get) => {
-    for (const route of ["skills", "skill-subagents"]) {
+    for (const route of [apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents]) {
       const response = await get(route, "pending-child", {
         experiment: "trial",
         parent: "experiment-parent",
@@ -1361,7 +1375,9 @@ test("an empty child list refuses when the experiment host has a held load", asy
   const detail = "The fixture host has an in-flight load.";
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skill-subagents", "quiet-experiment", { experiment: "trial" });
+      const response = await get(apiRoutes.timelineSkillSubagents, "quiet-experiment", {
+        experiment: "trial",
+      });
       expect(response.status).toBe(409);
       const body = await response.json();
       expect(body.error.code).toBe("skill_subagents_loading");
@@ -1377,7 +1393,7 @@ test("a workflow-only host keeps its stored hold reason in an empty child list",
   const detail = "The fixture import is held by a pending batch.";
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skill-subagents", "visit-held", { host });
+      const response = await get(apiRoutes.timelineSkillSubagents, "visit-held", { host });
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
         error: { code: "skill_subagents_loading", message: detail },
@@ -1392,7 +1408,7 @@ test("Skills reports import lag on the host of a workflow-only session", async (
   const through = target.to - 1;
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skills", "visit-held", { host });
+      const response = await get(apiRoutes.timelineSkills, "visit-held", { host });
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.sessions[0].callsObserved).toBe(0);
@@ -1430,7 +1446,7 @@ test.each([
   await withSkillRoutes(
     async (get) => {
       const params = scope === "experiment" ? { experiment: "trial" } : undefined;
-      const response = await get("skill-subagents", session, params);
+      const response = await get(apiRoutes.timelineSkillSubagents, session, params);
       expect(response.status).toBe(409);
       const body = await response.json();
       expect(body.error.code).toBe("skill_subagents_loading");
@@ -1453,7 +1469,9 @@ test("finite host lag adds detail to an empty child list with a missing parent t
   const through = target.to - 1;
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skill-subagents", "missing", { experiment: "trial" });
+      const response = await get(apiRoutes.timelineSkillSubagents, "missing", {
+        experiment: "trial",
+      });
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({
         error: {
@@ -1488,7 +1506,7 @@ test.each([
     const params = scope === "experiment" ? { experiment: "trial" } : undefined;
     await withSkillRoutes(
       async (get) => {
-        const response = await get("skill-subagents", parent, params);
+        const response = await get(apiRoutes.timelineSkillSubagents, parent, params);
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body).toMatchObject({
@@ -1511,7 +1529,10 @@ test.each([
             ]),
           },
         });
-        const child = await get("skills", body.subagents.at(-1).sessionId, { ...params, parent });
+        const child = await get(apiRoutes.timelineSkills, body.subagents.at(-1).sessionId, {
+          ...params,
+          parent,
+        });
         expect(child.status).toBe(200);
       },
       {
@@ -1532,7 +1553,7 @@ test("an idle host's earlier import boundary still leaves its child list incompl
   const params = { experiment: "trial" };
   await withSkillRoutes(
     async (get) => {
-      const parent = await get("skills", "quiet-experiment", params);
+      const parent = await get(apiRoutes.timelineSkills, "quiet-experiment", params);
       expect(parent.status).toBe(200);
       expect(await parent.json()).toMatchObject({
         receipt: {
@@ -1546,7 +1567,7 @@ test("an idle host's earlier import boundary still leaves its child list incompl
           ]),
         },
       });
-      const children = await get("skill-subagents", "quiet-experiment", params);
+      const children = await get(apiRoutes.timelineSkillSubagents, "quiet-experiment", params);
       expect(children.status).toBe(409);
       expect(await children.json()).toMatchObject({
         error: {
@@ -1569,7 +1590,9 @@ test("an idle host's earlier import boundary still leaves its child list incompl
 
 test("an empty list is measured when the host boundary reaches the window end", async () => {
   await withSkillRoutes(async (get) => {
-    const response = await get("skill-subagents", "quiet-experiment", { experiment: "trial" });
+    const response = await get(apiRoutes.timelineSkillSubagents, "quiet-experiment", {
+      experiment: "trial",
+    });
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body).toMatchObject({ subagents: [], total: 0, next: null });
@@ -1579,15 +1602,15 @@ test("an empty list is measured when the host boundary reaches the window end", 
   });
 });
 
-test.each(["skills", "skill-subagents"])(
+test.each([apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents])(
   "%s opens listed descendants through their experiment ancestry",
   async (route) => {
     await withSkillRoutes(async (get) => {
       const experiment = { experiment: "trial" };
-      const children = await get("skill-subagents", "tree-root", experiment);
+      const children = await get(apiRoutes.timelineSkillSubagents, "tree-root", experiment);
       expect(children.status).toBe(200);
       const [child] = (await children.json()).subagents;
-      const grandchildren = await get("skill-subagents", child.sessionId, {
+      const grandchildren = await get(apiRoutes.timelineSkillSubagents, child.sessionId, {
         ...experiment,
         parent: "tree-root",
       });
@@ -1597,7 +1620,7 @@ test.each(["skills", "skill-subagents"])(
       const response = await get(route, grandchild.sessionId, grandchildSelection);
       expect(response.status).toBe(200);
       const greatGrandchildren = await get(
-        "skill-subagents",
+        apiRoutes.timelineSkillSubagents,
         grandchild.sessionId,
         grandchildSelection
       );
@@ -1608,7 +1631,7 @@ test.each(["skills", "skill-subagents"])(
         parent: grandchild.sessionId,
       });
       expect(great.status).toBe(200);
-      if (route === "skills") {
+      if (route === apiRoutes.timelineSkills) {
         expect(await response.json()).toMatchObject({
           sessions: [{ sessionId: grandchild.sessionId, workerRole: grandchild.role }],
         });
@@ -1623,17 +1646,17 @@ test.each(["skills", "skill-subagents"])(
 test("a descendant opened through its parent keeps the child total across pages", async () => {
   await withSkillRoutes(async (get) => {
     const experiment = { experiment: "trial" };
-    const childList = await get("skill-subagents", "tree-root", experiment);
+    const childList = await get(apiRoutes.timelineSkillSubagents, "tree-root", experiment);
     expect(childList.status).toBe(200);
     const [child] = (await childList.json()).subagents;
-    const grandchildList = await get("skill-subagents", child.sessionId, {
+    const grandchildList = await get(apiRoutes.timelineSkillSubagents, child.sessionId, {
       ...experiment,
       parent: "tree-root",
     });
     expect(grandchildList.status).toBe(200);
     const [grandchild] = (await grandchildList.json()).subagents;
     const selection = { ...experiment, parent: child.sessionId };
-    const first = await get("skill-subagents", grandchild.sessionId, selection);
+    const first = await get(apiRoutes.timelineSkillSubagents, grandchild.sessionId, selection);
     expect(first.status).toBe(200);
     const firstPage = await first.json();
     expect(firstPage).toMatchObject({
@@ -1641,7 +1664,7 @@ test("a descendant opened through its parent keeps the child total across pages"
       total: greatGrandchildren.length,
       next: 20,
     });
-    const last = await get("skill-subagents", grandchild.sessionId, {
+    const last = await get(apiRoutes.timelineSkillSubagents, grandchild.sessionId, {
       ...selection,
       offset: String(firstPage.next),
     });
@@ -1654,16 +1677,18 @@ test("a descendant opened through its parent keeps the child total across pages"
   });
 });
 
-test.each(["skills", "skill-subagents"])(
+test.each([apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents])(
   "%s opens a descendant through the selected issue's retained links",
   async (route) => {
     await withSkillRoutes(async (get) => {
-      const list = await get("skill-subagents", "unmapped-child", { parent: "missing" });
+      const list = await get(apiRoutes.timelineSkillSubagents, "unmapped-child", {
+        parent: "missing",
+      });
       expect(list.status).toBe(200);
       const [descendant] = (await list.json()).subagents;
       const response = await get(route, descendant.sessionId, { parent: "unmapped-child" });
       expect(response.status).toBe(200);
-      if (route === "skills")
+      if (route === apiRoutes.timelineSkills)
         expect(await response.json()).toMatchObject({
           sessions: [{ sessionId: descendant.sessionId, workerRole: descendant.role }],
         });
@@ -1671,11 +1696,11 @@ test.each(["skills", "skill-subagents"])(
   }
 );
 
-test.each(["skills", "skill-subagents"])(
+test.each([apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents])(
   "%s opens a child from a verified workflow session's list",
   async (route) => {
     await withSkillRoutes(async (get) => {
-      const list = await get("skill-subagents", "visit-only");
+      const list = await get(apiRoutes.timelineSkillSubagents, "visit-only");
       expect(list.status).toBe(200);
       const [child] = (await list.json()).subagents;
       const wrongHost = await get(route, child.sessionId, {
@@ -1686,7 +1711,7 @@ test.each(["skills", "skill-subagents"])(
       expect(await wrongHost.json()).toMatchObject({ error: { code: "session_not_in_scope" } });
       const response = await get(route, child.sessionId, { parent: "visit-only" });
       expect(response.status).toBe(200);
-      if (route === "skills") {
+      if (route === apiRoutes.timelineSkills) {
         expect(await response.json()).toMatchObject({
           sessions: [{ sessionId: child.sessionId, workerRole: child.role, callsObserved: 0 }],
         });
@@ -1697,7 +1722,7 @@ test.each(["skills", "skill-subagents"])(
   }
 );
 
-test.each(["skills", "skill-subagents"])(
+test.each([apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents])(
   "%s refuses a direct experiment request on the wrong host before reading the store",
   async (route) => {
     await withSkillRoutes(
@@ -1725,7 +1750,7 @@ test.each(["skills", "skill-subagents"])(
 test("experiment ancestry only verifies retained links on the selected host", async () => {
   await withSkillRoutes(async (get) => {
     const experiment = { experiment: "trial" };
-    for (const route of ["skills", "skill-subagents"]) {
+    for (const route of [apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents]) {
       for (const [session, parent, host] of [
         ["tree-grandchild", "tree-root", target.host],
         ["tree-grandchild", "tree-child", "other-host"],
@@ -1749,7 +1774,7 @@ test("experiment ancestry only verifies retained links on the selected host", as
 test("a generation change during a parent read refuses descendant evidence", async () => {
   await withSkillRoutes(
     async (get) => {
-      const response = await get("skills", "tree-grandchild", {
+      const response = await get(apiRoutes.timelineSkills, "tree-grandchild", {
         experiment: "trial",
         parent: "tree-child",
       });

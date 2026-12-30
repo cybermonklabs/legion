@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { migrate } from "../../model/schema";
@@ -320,7 +321,7 @@ async function readItem(model: Model, ids: string[]) {
   const query = new URLSearchParams(window);
   for (const id of ids) query.append("experiment", id);
   const response = await runner.run(
-    new Request(`http://activity.test/api/experiment?${query}`),
+    new Request(`http://activity.test${apiRoutes.experiment}?${query}`),
     "tester",
     new AbortController().signal
   );

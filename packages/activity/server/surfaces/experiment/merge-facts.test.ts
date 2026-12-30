@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { routeRunner } from "../../http";
 import { migrate, openModel, surfacePreparation, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
@@ -1511,7 +1512,7 @@ describe("the merge facts step, through a recording store", () => {
           const dependencies: Pick<SurfaceDependencies, "model"> = { model: opened };
           return routeRunner(routes(dependencies as SurfaceDependencies)).run(
             new Request(
-              `http://activity/api/experiment?experiment=${experiment}&from=2026-12-26T12:00:00.000Z&to=2026-12-27T00:00:00.000Z`
+              `http://activity${apiRoutes.experiment}?experiment=${experiment}&from=2026-12-26T12:00:00.000Z&to=2026-12-27T00:00:00.000Z`
             ),
             "test",
             new AbortController().signal

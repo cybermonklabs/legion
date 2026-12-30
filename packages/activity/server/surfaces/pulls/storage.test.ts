@@ -1099,7 +1099,7 @@ describe("the surface step contract", () => {
       writer.db.run("UPDATE pulls_newest_cut SET window_from = NULL, window_to = NULL");
       const unscoped = new URLSearchParams({ root: "DEMO-1", ...savedWindow });
       const response = await writer.fetch(
-        new Request(`http://localhost/api/pulls?${unscoped}`, {
+        new Request(`http://localhost${apiRoutes.pulls}?${unscoped}`, {
           headers: { "Tailscale-User-Login": "fixture@example.com" },
         })
       );

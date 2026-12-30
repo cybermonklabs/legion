@@ -504,7 +504,7 @@ async function listPage(writer: PullsWriter, extra: Record<string, string> = {})
     ...extra,
   });
   const response = await writer.fetch(
-    new Request(`http://localhost/api/pulls?${query}`, {
+    new Request(`http://localhost${apiRoutes.pulls}?${query}`, {
       headers: { "Tailscale-User-Login": "fixture@example.com" },
     })
   );

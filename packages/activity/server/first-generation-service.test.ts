@@ -4,7 +4,6 @@ import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
 import { apiRoutes } from "../shared/routes";
 import { summarySchema } from "../shared/timeline";
-import { healthPath } from "./http";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -55,7 +54,7 @@ async function get(path: string) {
   const response = await fetch(new URL(path, service.url), { headers: caller });
   return { status: response.status, body: (await response.json()) as unknown };
 }
-const health = () => get(healthPath);
+const health = () => get(apiRoutes.health);
 const read = () => get(`${apiRoutes.timelineSummary}?hours=24`);
 const detail = (body: unknown) => String((body as { detail?: unknown } | null)?.detail);
 const state = (body: unknown) => (body as { state?: unknown } | null)?.state;

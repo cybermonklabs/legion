@@ -1,31 +1,95 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import ts from "typescript";
 import * as markers from "./page-markers";
 
-// The marker module (and the routes module it re-exports) is the one place that writes each page
-// marker and each API path. A copy elsewhere can drift from it while every test still passes, so
-// this test reads the package's code and fails on a literal that copies an exported value.
-
 const root = resolve(import.meta.dir, "..");
-/** The modules that define the values, which alone may write them. */
 const definitions = ["shared/page-markers.ts", "shared/routes.ts"];
-const skippedFolders = new Set([
-  "node_modules",
-  "preview",
-  ".preview-bundle",
-  "dist",
-  ".codegraph",
+const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
+const codeFile = /\.(?:[cm]?[jt]sx?|html)$/;
+const rootConfigFile = /^[^/]+\.(?:json|toml)$/;
+const isCode = (path: string) => codeFile.test(path) || rootConfigFile.test(path);
+
+const commonWords = new Map<string, string>([
+  ["first", "a read role, which TypeScript checks as a ReadRole, and a word of prose"],
+  ["ahead", "a read role, which TypeScript checks as a ReadRole, and a word of prose"],
+  ["window", "a read role, the selection's window and the browser's global"],
+  ["custom", "a read role and the custom window option, and a word of prose"],
+  ["press", "a read role, which TypeScript checks as a ReadRole, and a word of prose"],
+  ["refresh", "a read role, the read model's refresh and a word of prose"],
+  ["experiment", "a page name, a selection parameter and a surface"],
+  ["timeline", "a page name, a surface and a word of prose"],
+  ["overview", "a page name, a surface and a word of prose"],
+  ["from", "a custom window input, the window's query parameter and a word of prose"],
+  ["to", "a custom window input, the window's query parameter and a word of prose"],
+  ["experiments", "the Pulls empty marker's value and the contract's scope kind"],
+  ["coverage", "the coverage class, the receipt's coverage field and a word of prose"],
+  ["loading", "the loading class, a loading state and a word of prose"],
+  ["fold", "the Timeline fold class and a word of prose"],
 ]);
-const codeFile = /\.(?:ts|tsx|js|mjs)$/;
+const sharedWords: { path: string; text: string; reason: string }[] = [
+  {
+    path: "web/src/app.tsx",
+    text: "experiments",
+    reason: "the scope type option, which names the contract's scope kind",
+  },
+  {
+    path: "web/src/surfaces/overview/checkin.tsx",
+    text: "experiments",
+    reason: "the check-in section's own data-checkin value",
+  },
+  { path: "web/src/surfaces/overview/index.tsx", text: "overview", reason: "the page's CSS class" },
+  { path: "web/src/surfaces/overview/page.tsx", text: "overview", reason: "the page's CSS class" },
+  { path: "web/src/surfaces/timeline/index.tsx", text: "timeline", reason: "the page's CSS class" },
+];
+const stopWords = new Set(["a", "an", "and", "for", "in", "is", "of", "on", "or", "the", "to"]);
+
+function entries(directory: string): { folders: string[]; files: string[] } {
+  const folders: string[] = [];
+  const files: string[] = [];
+  for (const entry of readdirSync(join(root, directory), { withFileTypes: true })) {
+    const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
+    const kind = entry.isSymbolicLink()
+      ? statSync(join(root, path), { throwIfNoEntry: false })
+      : entry;
+    if (kind?.isDirectory()) {
+      if (entry.name !== "node_modules" && !outputs.has(path)) folders.push(path);
+    } else if (kind?.isFile()) {
+      files.push(path);
+    }
+  }
+  return { folders: folders.sort(), files: files.sort() };
+}
+
+function rowsOfTree(): [string, number, string[]][] {
+  const rows: [string, number, string[]][] = [];
+  const visit = (directory: string) => {
+    const { folders, files } = entries(directory);
+    const code = files.filter((path) => isCode(path) && !definitions.includes(path));
+    if (code.length > 0) rows.push([directory, code.length, code]);
+    for (const folder of folders) visit(folder);
+  };
+  visit(".");
+  return rows;
+}
+
+function everyCodeFile(): string[] {
+  const found: string[] = [];
+  const pending = ["."];
+  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+    const { folders, files } = entries(directory);
+    pending.push(...folders);
+    found.push(...files.filter(isCode));
+  }
+  return found.sort();
+}
 
 interface Value {
   name: string;
   value: string;
 }
 
-/** Every string that the marker module exports, in its values, objects and lists, by export name. */
 function exportedValues(): Value[] {
   const values: Value[] = [];
   const collect = (name: string, value: unknown) => {
@@ -41,20 +105,72 @@ function exportedValues(): Value[] {
 interface Literal {
   text: string;
   line: number;
-  /** The literal is the value of a JSX `className`, whose words are class names. */
-  className: boolean;
+  joined?: boolean;
+  afterSubstitution?: boolean;
+  attribute?: boolean;
+  classes?: boolean;
 }
 
-/** The string literals and template parts of a file's code, without comments, JSX text and module names. */
-function literals(path: string, source: string): Literal[] {
-  const kind = path.endsWith("x")
-    ? ts.ScriptKind.TSX
-    : path.endsWith(".ts")
-      ? ts.ScriptKind.TS
-      : ts.ScriptKind.JS;
+interface FileStrings {
+  literals: Literal[];
+  built: { name: string; line: number }[];
+}
+
+const scriptKinds: Record<string, ts.ScriptKind> = {
+  ts: ts.ScriptKind.TS,
+  mts: ts.ScriptKind.TS,
+  cts: ts.ScriptKind.TS,
+  tsx: ts.ScriptKind.TSX,
+  js: ts.ScriptKind.JS,
+  mjs: ts.ScriptKind.JS,
+  cjs: ts.ScriptKind.JS,
+  jsx: ts.ScriptKind.JSX,
+};
+
+type Place = Pick<Literal, "attribute" | "classes">;
+
+function scriptStrings(path: string, source: string, firstLine = 1): FileStrings {
+  const extension = path.slice(path.lastIndexOf(".") + 1);
+  const kind = scriptKinds[extension] ?? ts.ScriptKind.JS;
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind);
-  const found: Literal[] = [];
-  const visit = (node: ts.Node) => {
+  const lineOf = (node: ts.Node) =>
+    file.getLineAndCharacterOfPosition(node.getStart(file)).line + firstLine;
+  const routeName = (node: ts.Expression): string | undefined =>
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === "apiRoutes"
+      ? `apiRoutes.${node.name.text}`
+      : undefined;
+  const aliases = new Map<string, string>();
+  const collectAliases = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const name = routeName(node.initializer);
+      if (name) aliases.set(node.name.text, name);
+    }
+    ts.forEachChild(node, collectAliases);
+  };
+  collectAliases(file);
+  const route = (node: ts.Expression) =>
+    routeName(node) ?? (ts.isIdentifier(node) ? aliases.get(node.text) : undefined);
+  const strings: FileStrings = { literals: [], built: [] };
+  const push = (node: ts.Node, text: string, place: Place, joined = false) =>
+    strings.literals.push({
+      text,
+      line: lineOf(node),
+      joined,
+      afterSubstitution: ts.isTemplateMiddle(node) || ts.isTemplateTail(node),
+      ...place,
+    });
+  const comparisons = new Set([
+    ts.SyntaxKind.EqualsEqualsEqualsToken,
+    ts.SyntaxKind.ExclamationEqualsEqualsToken,
+    ts.SyntaxKind.EqualsEqualsToken,
+    ts.SyntaxKind.ExclamationEqualsToken,
+  ]);
+  const named = (node: ts.Node, name: string) =>
+    (ts.isPropertyAccessExpression(node) || ts.isJsxAttribute(node)) &&
+    node.name.getText(file) === name;
+  const visit = (node: ts.Node, place: Place) => {
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier !== undefined
@@ -62,154 +178,304 @@ function literals(path: string, source: string): Literal[] {
       return;
     }
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) return;
-    if (
-      ts.isStringLiteral(node) ||
-      ts.isNoSubstitutionTemplateLiteral(node) ||
-      ts.isTemplateHead(node) ||
-      ts.isTemplateMiddle(node) ||
-      ts.isTemplateTail(node)
-    ) {
-      const parent = node.parent;
-      found.push({
-        text: node.text,
-        line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
-        className: ts.isJsxAttribute(parent) && parent.name.getText(file) === "className",
-      });
+    if (ts.isFunctionLike(node)) {
+      ts.forEachChild(node, (child) => visit(child, {}));
+      return;
     }
-    ts.forEachChild(node, visit);
+    if (ts.isJsxAttribute(node)) {
+      push(node.name, node.name.getText(file), {});
+      if (node.initializer)
+        visit(node.initializer, { attribute: true, classes: named(node, "className") });
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      named(node.expression.expression, "classList")
+    ) {
+      visit(node.expression, place);
+      for (const argument of node.arguments) visit(argument, { classes: true });
+      return;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      named(node.left, "className")
+    ) {
+      visit(node.left, place);
+      visit(node.right, { classes: true });
+      return;
+    }
+    if (ts.isBinaryExpression(node) && comparisons.has(node.operatorToken.kind)) {
+      ts.forEachChild(node, (child) => visit(child, {}));
+      return;
+    }
+    if (ts.isConditionalExpression(node)) {
+      visit(node.condition, {});
+      visit(node.whenTrue, place);
+      visit(node.whenFalse, place);
+      return;
+    }
+    if (ts.isTemplateSpan(node)) {
+      const name = route(node.expression);
+      const literal = node.literal;
+      const suffix =
+        literal.text.startsWith("/") || (ts.isTemplateMiddle(literal) && !literal.text);
+      if (name && suffix) strings.built.push({ name, line: lineOf(node) });
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const name = route(node.left);
+      const right = node.right;
+      if (name && (!ts.isStringLiteralLike(right) || right.text.startsWith("/")))
+        strings.built.push({ name, line: lineOf(node) });
+    }
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const parent = node.parent;
+      const joined =
+        ts.isBinaryExpression(parent) &&
+        parent.left === node &&
+        parent.operatorToken.kind === ts.SyntaxKind.PlusToken;
+      push(node, node.text, place, joined);
+    } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) {
+      push(node, node.text, place, true);
+    } else if (ts.isTemplateTail(node)) {
+      push(node, node.text, place);
+    }
+    ts.forEachChild(node, (child) => visit(child, place));
   };
-  visit(file);
-  return found;
+  visit(file, {});
+  return strings;
 }
 
-/**
- * The rule for one exported value. A path (`/api/...`) or a value with any character beside
- * lowercase letters and digits is a copy wherever a literal holds it whole: not as part of a longer
- * name or path. A plain word, such as `loading`, is too common to find in text, so it is a copy
- * only where it names the same class: a `.word` selector, or a word of a JSX `className`, for a
- * value exported as a class.
- */
-function rule({ name, value }: Value): (literal: Literal) => boolean {
+function htmlStrings(source: string): FileStrings {
+  const strings: FileStrings = { literals: [], built: [] };
+  const lineAt = (index: number) => source.slice(0, index).split("\n").length;
+  const blank = (text: string) => text.replace(/[^\n]/g, " ");
+  let markup = source.replace(/<!--[\s\S]*?-->/g, blank);
+  for (const script of markup.matchAll(/(<script\b[^>]*>)([\s\S]*?)<\/script>/gi)) {
+    const start = (script.index ?? 0) + (script[1]?.length ?? 0);
+    const inner = scriptStrings("inline.js", script[2] ?? "", lineAt(start));
+    strings.literals.push(...inner.literals);
+    strings.built.push(...inner.built);
+  }
+  markup = markup.replace(
+    /(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+    (_, open, _name, inner, close) => open + blank(inner) + close
+  );
+  for (const tag of markup.matchAll(/<[a-zA-Z][^\s/>]*([^>]*)>/g)) {
+    const line = lineAt(tag.index ?? 0);
+    const attributes = (tag[1] ?? "").matchAll(
+      /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+    );
+    for (const attribute of attributes) {
+      const name = attribute[1] ?? "";
+      strings.literals.push({ text: name, line });
+      const value = attribute[2] ?? attribute[3] ?? attribute[4];
+      if (value !== undefined)
+        strings.literals.push({ text: value, line, attribute: true, classes: name === "class" });
+    }
+  }
+  return strings;
+}
+
+function quotedStrings(source: string): FileStrings {
+  const literals: Literal[] = [];
+  source.split("\n").forEach((line, index) => {
+    for (const quoted of line.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'/g)) {
+      const text = quoted[0].startsWith('"') ? JSON.parse(quoted[0]) : quoted[0].slice(1, -1);
+      literals.push({ text, line: index + 1 });
+    }
+  });
+  return { literals, built: [] };
+}
+
+function stringsOf(path: string, source: string): FileStrings {
+  if (path.endsWith(".html")) return htmlStrings(source);
+  if (/\.(?:json|toml)$/.test(path)) return quotedStrings(source);
+  return scriptStrings(path, source);
+}
+
+function prose(text: string): boolean {
+  const words = text.trim().split(/\s+/);
+  return (
+    words.length >= 3 &&
+    (/^[A-Z][a-z]/.test(text.trim()) ||
+      /[.,;:!?](?:\s|$)/.test(text) ||
+      words.some((word) => stopWords.has(word.toLowerCase())))
+  );
+}
+
+function copies(value: string): (literal: Literal) => boolean {
+  const escaped = RegExp.escape(value);
   if (value.startsWith("/")) {
-    const pattern = new RegExp(`(?<![\\w./-])${RegExp.escape(value)}(?![\\w./-])`);
-    return ({ text }) => pattern.test(text);
+    const start = String.raw`(?:(?<![\w./\\-])|(?<=[a-z][a-z\d+.-]*:\/\/[\w.-]+(?::\d+)?))`;
+    const whole = new RegExp(`${start}${escaped}(?![\\w./\\\\-])`);
+    const prefix = new RegExp(`${start}${escaped}/$`);
+    return ({ text, joined }) => whole.test(text) || (joined === true && prefix.test(text));
   }
-  if (/[^a-z0-9]/.test(value)) {
-    const pattern = new RegExp(`(?<![\\w-])${RegExp.escape(value)}(?![\\w-])`);
-    return ({ text }) => pattern.test(text);
+  const token = new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`);
+  if (commonWords.has(value)) {
+    const attributeSelector = new RegExp(`\\[[\\w-]+=(["']?)${escaped}\\1\\]`);
+    const classSelector = new RegExp(`(?:^|(?<=[\\s>+~,(]))\\.${escaped}(?![\\w-])`);
+    const innerClassSelector = new RegExp(`(?<=[\\s>+~,(])\\.${escaped}(?![\\w-])`);
+    return ({ text, attribute, classes, afterSubstitution }) =>
+      attributeSelector.test(text) ||
+      (afterSubstitution ? innerClassSelector : classSelector).test(text) ||
+      (attribute === true && text === value) ||
+      (classes === true && /^[\w\s-]*$/.test(text) && token.test(text));
   }
-  if (!/Class$/.test(name)) return () => false;
-  const selector = new RegExp(`(?<![\\w-])\\.${RegExp.escape(value)}(?![\\w-])`);
-  return ({ text, className }) =>
-    selector.test(text) || (className && text.split(/\s+/).includes(value));
+  return ({ text }) => !prose(text) && token.test(text);
 }
 
 const values = exportedValues();
-const rules = values.map((value) => ({ ...value, copies: rule(value) }));
+const rules = values.map((value) => ({ ...value, copies: copies(value.value) }));
 
-/** Each literal of `source` that copies an exported value, as `path:line`, the literal and the export. */
-function copiesIn(path: string, source: string): string[] {
+function findingsOf(path: string, { literals, built }: FileStrings): string[] {
   const findings: string[] = [];
-  for (const literal of literals(path, source)) {
-    for (const { name, copies } of rules) {
-      if (copies(literal))
+  const shared = new Set(
+    sharedWords.filter((entry) => entry.path === path).map(({ text }) => text)
+  );
+  for (const literal of literals) {
+    for (const { name, value, copies } of rules) {
+      if (copies(literal) && !(commonWords.has(value) && shared.has(literal.text)))
         findings.push(`${path}:${literal.line} ${JSON.stringify(literal.text)} copies ${name}`);
     }
   }
+  for (const { name, line } of built) findings.push(`${path}:${line} builds a path from ${name}`);
   return findings;
 }
 
-/** The code files under `folder`, from the package's root, without the folders of other rows. */
-function codeFiles(folder: string): string[] {
-  const files: string[] = [];
-  const walk = (directory: string) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (!skippedFolders.has(entry.name) && !folders.includes(relative(root, path))) walk(path);
-      } else if (codeFile.test(entry.name)) {
-        files.push(relative(root, path));
-      }
-    }
-  };
-  walk(join(root, folder));
-  return files.sort();
-}
+const copiesIn = (path: string, source: string) => findingsOf(path, stringsOf(path, source));
 
-// The package's code by folder, so each row reads a part of it: the web code and its tests, the
-// server's code and tests, the browser tests, and the speed and calibration tools. The server's
-// larger folders, each surface among them, have rows of their own, which their parent's row leaves
-// out, so each row stays well inside the deadline that a test row has.
-const surfaceFolders = readdirSync(join(root, "server/surfaces"), { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && !skippedFolders.has(entry.name))
-  .map((entry) => `server/surfaces/${entry.name}`)
-  .sort();
-const folders = [
-  "web/src",
-  "web/test",
-  "server",
-  "server/model",
-  "server/sources",
-  ...surfaceFolders,
-  "shared",
-  "perf",
-  "e2e",
-  "scripts",
-];
+const names = (findings: string[]) => findings.map((finding) => finding.split(" ").at(-1));
+const rows = rowsOfTree();
 
 test("the marker module exports the values this test looks for", () => {
-  // An empty set would pass every row below.
   expect(values.length).toBeGreaterThan(50);
   expect(values.filter(({ value }) => value.startsWith("/api/")).length).toBeGreaterThan(20);
 });
 
-test.each(folders)("no code in %s copies a value of the marker module", (folder) => {
-  const files = codeFiles(folder).filter((path) => !definitions.includes(path));
-  // A folder with no file read is no pass: the walk could not see the code.
-  expect(files.length).toBeGreaterThan(0);
-  const findings = files.flatMap((path) => copiesIn(path, readFileSync(join(root, path), "utf8")));
-  expect(findings).toEqual([]);
+test.each(rows)("no code in %s (%i files) copies a marker or route value", (_, count, files) => {
+  const read = files.map((path) => ({
+    path,
+    strings: stringsOf(path, readFileSync(join(root, path), "utf8")),
+  }));
+  expect([read.length, read.length > 0]).toEqual([count, true]);
+  expect(read.reduce((sum, { strings }) => sum + strings.literals.length, 0)).toBeGreaterThan(0);
+  expect(read.flatMap(({ path, strings }) => findingsOf(path, strings))).toEqual([]);
 });
 
-test("the test reads every test file of the package, each in one row", () => {
-  const read = folders.flatMap(codeFiles);
-  const tests = read.filter((path) => /\.test\.tsx?$/.test(path));
-  const browserTests = codeFiles("e2e").filter((path) => path.endsWith(".e2e.ts"));
-  expect([tests.length > 100, browserTests.length > 0]).toEqual([true, true]);
+test("the rows read every code file of the package but the definitions, each in one row", () => {
+  const read = rows.flatMap(([, , files]) => files);
   expect(read.length).toBe(new Set(read).size);
+  const every = everyCodeFile();
+  expect([...read, ...definitions].sort()).toEqual(every);
+  const count = (pattern: RegExp) => every.filter((path) => pattern.test(path)).length;
+  expect([
+    count(/\.test\.tsx?$/) > 100,
+    count(/^e2e\/.*\.e2e\.ts$/) > 0,
+    count(/\.html$/) > 0,
+    count(/^package\.json$/),
+  ]).toEqual([true, true, true, 1]);
 });
 
-// Fails if the rules miss a copied marker or route, or flag a common word or a longer name that
-// only starts with a value. The planted code is built from the exports, so this file holds no copy.
-test("a planted copy is found, and the words and names around it are not", () => {
-  const { apiRoutes, loadingClass, pendingAttribute, timelineFoldClass } = markers;
-  const planted = [
+test("a copied route or marker is found in each kind of code file and each kind of string", () => {
+  const { apiRoutes, customWindowOption, loadingClass, pendingAttribute, timelineFoldClass } =
+    markers;
+  const script = [
     `const pending = document.querySelector('[${pendingAttribute}]');`,
     `const read = await fetch(\`${apiRoutes.timelineRoles}?\${query}\`);`,
+    `const url = "http://localhost${apiRoutes.timelineSummary}?hours=24";`,
+    `const port = \`http://127.0.0.1:\${port}${apiRoutes.timeline}\`;`,
     `const view = <p className="${loadingClass} wide">Loading</p>;`,
+    `const expression = <p className={"${loadingClass} wide"}>Loading</p>;`,
+    `const called = <button className={cx("${timelineFoldClass}", open && "open")} />;`,
+    `const name = <div ${pendingAttribute}={target} />;`,
+    `const option = <option value="${customWindowOption}">Custom dates</option>;`,
+    `row.classList.add("${timelineFoldClass}");`,
     `const fold = "main .${timelineFoldClass}";`,
   ].join("\n");
-  expect(copiesIn("planted.tsx", planted).map((finding) => finding.split(" ").at(-1))).toEqual([
+  expect(names(copiesIn("planted.tsx", script))).toEqual([
     "pendingAttribute",
     "apiRoutes.timelineRoles",
+    "apiRoutes.timelineSummary",
+    "apiRoutes.timeline",
+    "loadingClass",
     "loadingClass",
     "timelineFoldClass",
+    "pendingAttribute",
+    "customWindowOption",
+    "readRoles",
+    "timelineFoldClass",
+    "timelineFoldClass",
   ]);
-  const quiet = [
-    `const state = useState("${loadingClass}");`,
-    `const other = "${pendingAttribute}-later";`,
-    `const nested = "${apiRoutes.timelineRoles}/extra";`,
-    `// A comment may name ${apiRoutes.timeline} and [${pendingAttribute}].`,
-    'import { pendingAttribute } from "../shared/page-markers";',
-  ].join("\n");
-  expect(copiesIn("quiet.tsx", quiet)).toEqual([]);
+  const html = `<div class="${loadingClass}"></div>\n<script>fetch("${apiRoutes.timeline}")</script>`;
+  expect(names(copiesIn("planted.html", html))).toEqual(["apiRoutes.timeline", "loadingClass"]);
+  for (const path of ["planted.cjs", "planted.mjs", "planted.jsx", "planted.mts", "planted.cts"])
+    expect(names(copiesIn(path, `module.exports = "${apiRoutes.pulls}";`))).toEqual([
+      "apiRoutes.pulls",
+    ]);
+  expect(names(copiesIn("package.json", `{ "proxy": "${apiRoutes.guide}" }`))).toEqual([
+    "apiRoutes.guide",
+  ]);
 });
 
-// Fails if the definitions are not exempt: they hold every value, so a scan of them finds copies,
-// and the walk reaches them, so only the exemption keeps the `shared` row above passing.
+test("a path built from a route's path and a suffix is found", () => {
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
+  const built = [
+    "const a = `${apiRoutes.changeEffect}/merge?${query}`;",
+    "const endpoint = apiRoutes.changeEffect;",
+    "const b = `${endpoint}/cases`;",
+    "const c = `http://localhost${apiRoutes.overviewCheckin}${route}?${params}`;",
+    'const d = apiRoutes.timeline + "/" + route;',
+    "const e = `http://localhost/api/${path}`;",
+  ].join("\n");
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
+  expect(names(copiesIn("built.ts", built))).toEqual([
+    "apiRoutes.guide",
+    "apiRoutes.changeEffect",
+    "apiRoutes.changeEffect",
+    "apiRoutes.overviewCheckin",
+    "apiRoutes.timeline",
+  ]);
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the row is source text that writes a template.
+  const whole = "const f = `http://localhost${apiRoutes.timeline}?${query}`;";
+  expect(copiesIn("whole.ts", whole)).toEqual([]);
+});
+
+test("prose, longer names, comments, module names and common words elsewhere are quiet", () => {
+  const { apiRoutes, customWindowOption, loadingClass, pendingAttribute, readHeader } = markers;
+  const quiet = [
+    `const state = useState("${loadingClass}");`,
+    `const label = <p aria-label="Loading the ${customWindowOption} window">x</p>;`,
+    `const other = "${pendingAttribute}-later";`,
+    `const nested = "${[apiRoutes.timelineRoles, "extra"].join("/")}";`,
+    `const sentence = "The ${readHeader} header carries the read's role.";`,
+    `const title = "sends ${readHeader} on a read, and no other header";`,
+    `// A comment may name ${apiRoutes.timeline} and [${pendingAttribute}].`,
+    'import { pendingAttribute } from "../shared/page-markers";',
+    `const sql = \`SELECT \${alias}.${markers.timelineFoldClass} FROM rows\`;`,
+    `const input = <input placeholder={kind === "${customWindowOption}" ? "a" : "b"} />;`,
+    `const escaped = "${apiRoutes.timeline.replaceAll("/", "\\\\/")}\\\\/";`,
+  ].join("\n");
+  expect(copiesIn("quiet.tsx", quiet)).toEqual([]);
+  expect(copiesIn("header.ts", `headers.get("${readHeader}");`)).toHaveLength(1);
+});
+
+test("each reviewed shared word is a common word that the file still holds as a copy", () => {
+  for (const { path, text, reason } of sharedWords) {
+    expect([commonWords.has(text), reason.length > 0]).toEqual([true, true]);
+    const { literals } = stringsOf(path, readFileSync(join(root, path), "utf8"));
+    const held = literals.filter((literal) =>
+      rules.some(({ value, copies }) => value === text && copies(literal))
+    );
+    expect(held.length).toBeGreaterThan(0);
+  }
+});
+
 test("the modules that define the values are exempt, and would be found otherwise", () => {
   for (const path of definitions) {
     expect(copiesIn(path, readFileSync(join(root, path), "utf8")).length).toBeGreaterThan(0);
   }
-  expect(folders.flatMap(codeFiles)).toEqual(expect.arrayContaining(definitions));
+  expect(everyCodeFile()).toEqual(expect.arrayContaining(definitions));
 });

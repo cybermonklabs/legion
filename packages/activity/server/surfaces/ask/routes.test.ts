@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
 import { errorSchema } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
 import { issueTimelineReplayVisibility } from "../../model/issue-timeline";
@@ -17,7 +18,7 @@ import { answer, failureCode, type RunMessage, runJob } from "./job";
 import { createQuery, runQuery } from "./query";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
-const base = "http://localhost/api/ask";
+const base = `http://localhost${apiRoutes.ask}`;
 const selection = "root=DEMO-1&related=NEXT-2&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z";
 const window = { from: "2025-02-13T00:00:00.000Z", to: "2025-02-14T00:00:00.000Z" };
 const alice = "alice@example.com";

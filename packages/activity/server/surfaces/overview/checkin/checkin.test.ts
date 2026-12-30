@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { openModel, type SurfacePreparation } from "../../../model";
 import { type Checkin, checkinPageSchema, checkinSchema } from "./contract";
 import {
@@ -282,7 +283,7 @@ test("a change page continues once, and a continuation repeats the first page's 
       observedAt: iso(250),
     };
     const firstPage = (changes: Record<string, string> = {}) =>
-      f.get("", new URLSearchParams({ ...base, ...changes }));
+      f.get(apiRoutes.overviewCheckin, new URLSearchParams({ ...base, ...changes }));
     const response = await firstPage();
     expect(response.status).toBe(200);
     const first = checkinSchema.parse(await response.json());
@@ -294,7 +295,7 @@ test("a change page continues once, and a continuation repeats the first page's 
       for (const [name, value] of Object.entries(changes))
         if (value === null) params.delete(name);
         else params.set(name, value);
-      return f.get("/page", params);
+      return f.get(apiRoutes.overviewCheckinPage, params);
     };
     const continued = await next();
     expect(continued.status).toBe(200);
@@ -343,7 +344,7 @@ test("an experiment selection has no issue-record figures, says why for each, an
       )
       .run(epoch + 150, epoch + 150);
     const params = new URLSearchParams({ experiment: "case-one", ...bounds });
-    const response = await f.get("", params);
+    const response = await f.get(apiRoutes.overviewCheckin, params);
     expect(response.status).toBe(200);
     const checkin = checkinSchema.parse(await response.json());
     expect(checkin.checkpoint.kind).toBe("window_start");
@@ -357,7 +358,7 @@ test("an experiment selection has no issue-record figures, says why for each, an
     );
     params.set("section", "changes");
     params.set("cursor", "not-a-cursor");
-    expect(await failure(await f.get("/page", params))).toEqual({
+    expect(await failure(await f.get(apiRoutes.overviewCheckinPage, params))).toEqual({
       status: 400,
       code: "invalid_cursor",
     });

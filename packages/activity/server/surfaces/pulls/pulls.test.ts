@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { pullsCoverageSources } from "./contract";
 import {
   detailOf,
@@ -39,30 +40,32 @@ test("the review event: native time selects, the observation cutoff admits", asy
     },
     async ({ generation, get }) => {
       const params = { ...window, ...pullParams(generation) };
-      const early = await detailOf(await get("pulls/detail", { ...params, observedAt: window.to }));
+      const early = await detailOf(
+        await get(apiRoutes.pullsDetail, { ...params, observedAt: window.to })
+      );
       expect(early.events).toEqual([]);
       expect(early.pull.counts.reviews).toBeNull();
       const boundary = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:39.826Z" })
+        await get(apiRoutes.pullsDetail, { ...params, observedAt: "2026-12-23T16:10:39.826Z" })
       );
       expect(boundary.events).toEqual([]);
       expect(boundary.pull.counts.reviews).toBeNull();
       const received = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:39.827Z" })
+        await get(apiRoutes.pullsDetail, { ...params, observedAt: "2026-12-23T16:10:39.827Z" })
       );
       expect(received.events.map(({ id }) => id).sort()).toEqual(["decision:7301", "review:7301"]);
       const late = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T21:03:51.187Z" })
+        await get(apiRoutes.pullsDetail, { ...params, observedAt: "2026-12-23T21:03:51.187Z" })
       );
       expect(late.events.map(({ id }) => id).sort()).toEqual(["decision:7301", "review:7301"]);
       expect(late.pull).toMatchObject({
         decision: "approved",
         counts: { reviews: 1, decisions: 1 },
       });
-      const list = await listOf(await get("pulls", { ...window, observedAt: window.to }));
+      const list = await listOf(await get(apiRoutes.pulls, { ...window, observedAt: window.to }));
       expect(list.rows[0]?.counts.reviews).toBeNull();
       const outside = await listOf(
-        await get("pulls", { from: "2026-12-23T16:10:36.000Z", to: window.to })
+        await get(apiRoutes.pulls, { from: "2026-12-23T16:10:36.000Z", to: window.to })
       );
       expect(outside.rows[0]?.counts.reviews).toBe(0);
     }
@@ -92,11 +95,17 @@ test("counts include partial hours at both window edges and exclude the window e
     },
     async ({ get }) => {
       const across = await listOf(
-        await get("pulls", { from: "2026-12-23T16:30:00.000Z", to: "2026-12-23T19:15:00.000Z" })
+        await get(apiRoutes.pulls, {
+          from: "2026-12-23T16:30:00.000Z",
+          to: "2026-12-23T19:15:00.000Z",
+        })
       );
       expect(across.rows[0]?.counts.reviews).toBe(5);
       const inside = await listOf(
-        await get("pulls", { from: "2026-12-23T16:29:00.000Z", to: "2026-12-23T16:30:00.001Z" })
+        await get(apiRoutes.pulls, {
+          from: "2026-12-23T16:29:00.000Z",
+          to: "2026-12-23T16:30:00.001Z",
+        })
       );
       expect(inside.rows[0]?.counts.reviews).toBe(2);
     }
@@ -138,20 +147,20 @@ test("an earlier cutoff counts the version visible then, not the current one", a
       ],
     },
     async ({ generation, get }) => {
-      const before = await listOf(await get("pulls", { observedAt: between }));
+      const before = await listOf(await get(apiRoutes.pulls, { observedAt: between }));
       expect(before.rows[0]).toMatchObject({
         decision: "approved",
         counts: { attempts: 0, requests: 1 },
         changesRequested: 0,
       });
-      const now = await listOf(await get("pulls"));
+      const now = await listOf(await get(apiRoutes.pulls));
       expect(now.rows[0]).toMatchObject({
         decision: "changes_requested",
         counts: { attempts: 1, requests: 0 },
         changesRequested: 1,
       });
       const replaced = await listOf(
-        await get("pulls", { observedAt: new Date(started).toISOString() })
+        await get(apiRoutes.pulls, { observedAt: new Date(started).toISOString() })
       );
       expect(replaced.rows[0]).toMatchObject({
         decision: "changes_requested",
@@ -159,7 +168,7 @@ test("an earlier cutoff counts the version visible then, not the current one", a
         changesRequested: 1,
       });
       const atReplacement = await detailOf(
-        await get("pulls/detail", {
+        await get(apiRoutes.pullsDetail, {
           ...pullParams(generation),
           observedAt: new Date(started).toISOString(),
         })
@@ -170,7 +179,7 @@ test("an earlier cutoff counts the version visible then, not the current one", a
           .map(({ kind, outcome }) => [kind, outcome])
       ).toEqual([["attempt", "in_progress"]]);
       const detail = await detailOf(
-        await get("pulls/detail", { ...pullParams(generation), observedAt: between })
+        await get(apiRoutes.pullsDetail, { ...pullParams(generation), observedAt: between })
       );
       expect(detail.events.map(({ id, kind }) => `${kind}:${id}`).sort()).toEqual([
         "decision:decision:1",
@@ -238,10 +247,10 @@ test("a version received before the cutoff's hour counts until its replacement a
     },
     async ({ get }) => {
       const observedAt = "2026-12-23T18:01:00.000Z";
-      const rolling = await listOf(await get("pulls", { observedAt }));
+      const rolling = await listOf(await get(apiRoutes.pulls, { observedAt }));
       expect(rolling.rows[0]?.counts).toMatchObject({ attempts: 1, requests: 2 });
       const partialHours = { from: "2026-12-23T17:15:00.000Z", to: "2026-12-23T18:45:00.000Z" };
-      const partial = await listOf(await get("pulls", { ...partialHours, observedAt }));
+      const partial = await listOf(await get(apiRoutes.pulls, { ...partialHours, observedAt }));
       expect(partial.rows[0]?.counts).toMatchObject({ attempts: 1, requests: 2 });
     }
   );
@@ -272,7 +281,7 @@ test("an exact read at the cutoff drops the version that its replacement superse
     },
     async ({ get }) => {
       const counts = async (observedAt: string) =>
-        (await listOf(await get("pulls", { observedAt }))).rows[0]?.counts;
+        (await listOf(await get(apiRoutes.pulls, { observedAt }))).rows[0]?.counts;
       expect(await counts("2026-12-23T18:02:00.000Z")).toMatchObject({
         attempts: 1,
         requests: 0,
@@ -293,7 +302,7 @@ test("a unit with no record is unknown, not zero", async () => {
       events: [{ id: "attempt:9:1", kind: "attempt", native, received: native + 1 }],
     },
     async ({ get }) => {
-      const list = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      const list = await listOf(await get(apiRoutes.pulls, { sort: "name", order: "asc" }));
       expect(list.rows.map(({ number, counts }) => [number, counts])).toEqual([
         [
           42,
@@ -345,13 +354,13 @@ test("a dismissal counts only as unresolved and leaves the current decision unkn
       ],
     },
     async ({ generation, get }) => {
-      const now = await listOf(await get("pulls"));
+      const now = await listOf(await get(apiRoutes.pulls));
       expect(now.rows[0]).toMatchObject({
         decision: "unknown",
         counts: { reviews: 1, decisions: 1, unresolved: 1 },
       });
       const at = (observedAt: string) =>
-        get("pulls/detail", { ...pullParams(generation), observedAt }).then(detailOf);
+        get(apiRoutes.pullsDetail, { ...pullParams(generation), observedAt }).then(detailOf);
       expect((await at("2026-12-23T14:00:00.000Z")).pull.decision).toBeNull();
       const before = await at("2026-12-23T16:00:00.000Z");
       expect(before.pull).toMatchObject({
@@ -404,7 +413,7 @@ test("a dismissal cancels only the review it names, so a live decision of anothe
       const decisions = async (observedAt?: string) =>
         (
           await listOf(
-            await get("pulls", {
+            await get(apiRoutes.pulls, {
               sort: "name",
               order: "asc",
               ...(observedAt ? { observedAt } : {}),
@@ -472,7 +481,7 @@ test("an attempt or job the store kept only after it started is unknown before t
     },
     async ({ generation, get }) => {
       const units = async (observedAt?: string) => {
-        const { rows } = await listOf(await get("pulls", observedAt ? { observedAt } : {}));
+        const { rows } = await listOf(await get(apiRoutes.pulls, observedAt ? { observedAt } : {}));
         const { attempts, requests, jobs } = rows[0]?.counts ?? {};
         return { attempts, requests, jobs, failedJobs: rows[0]?.failedJobs };
       };
@@ -493,7 +502,7 @@ test("an attempt or job the store kept only after it started is unknown before t
         failedJobs: 0,
       });
       const attemptsCoverage = async (observedAt: string) =>
-        (await listOf(await get("pulls", { observedAt }))).receipt.coverage.find(
+        (await listOf(await get(apiRoutes.pulls, { observedAt }))).receipt.coverage.find(
           ({ source }) => source === pullsCoverageSources.attempts
         );
       expect(await attemptsCoverage("2026-12-23T18:20:00.000Z")).toMatchObject({
@@ -505,7 +514,7 @@ test("an attempt or job the store kept only after it started is unknown before t
         through: "2026-12-23T17:30:00.000Z",
       });
       const detail = await detailOf(
-        await get("pulls/detail", {
+        await get(apiRoutes.pullsDetail, {
           ...pullParams(generation),
           observedAt: "2026-12-23T18:20:00.000Z",
         })
@@ -586,7 +595,11 @@ test("a job and an attempt created in the window that started after the cutoff m
       const units = async (observedAt?: string) =>
         (
           await listOf(
-            await get("pulls", { ...window, sort: "name", ...(observedAt ? { observedAt } : {}) })
+            await get(apiRoutes.pulls, {
+              ...window,
+              sort: "name",
+              ...(observedAt ? { observedAt } : {}),
+            })
           )
         ).rows.map(({ number, counts: { attempts, requests, jobs }, failedJobs }) => ({
           number,
@@ -606,7 +619,11 @@ test("a job and an attempt created in the window that started after the cutoff m
         { number, ...known },
       ]);
       const detail = await detailOf(
-        await get("pulls/detail", { ...window, ...pullParams(generation), observedAt: window.to })
+        await get(apiRoutes.pullsDetail, {
+          ...window,
+          ...pullParams(generation),
+          observedAt: window.to,
+        })
       );
       expect(
         detail.events.map(({ id, kind, outcome, at, receivedAt }) => ({
@@ -685,7 +702,12 @@ test("a job created before the window that started in it by the cutoff makes Job
       const jobs = async (to: string) =>
         (
           await listOf(
-            await get("pulls", { from: "2026-12-23T04:20:51.000Z", to, observedAt, sort: "name" })
+            await get(apiRoutes.pulls, {
+              from: "2026-12-23T04:20:51.000Z",
+              to,
+              observedAt,
+              sort: "name",
+            })
           )
         ).rows.map(({ number, counts, failedJobs }) => [number, counts.jobs, failedJobs]);
       expect(await jobs(observedAt)).toEqual([
@@ -701,7 +723,7 @@ test("a job created before the window that started in it by the cutoff makes Job
       const listed = async (from: string) =>
         (
           await detailOf(
-            await get("pulls/detail", {
+            await get(apiRoutes.pullsDetail, {
               ...pullParams(generation),
               from,
               to: observedAt,
@@ -742,7 +764,7 @@ test("each source reads through its newest receipt at the cutoff, at every cutof
     },
     async ({ get }) => {
       const reviews = async (params: Record<string, string>) =>
-        (await listOf(await get("pulls", params))).receipt.coverage.find(
+        (await listOf(await get(apiRoutes.pulls, params))).receipt.coverage.find(
           ({ source }) => source === pullsCoverageSources.reviews
         );
       expect(await reviews({})).toMatchObject({
@@ -795,10 +817,10 @@ test("failed jobs are the failure and timed_out job conclusions, of the seven th
       })),
     },
     async ({ generation, get }) => {
-      const list = await listOf(await get("pulls"));
+      const list = await listOf(await get(apiRoutes.pulls));
       expect(list.rows[0]).toMatchObject({ counts: { jobs: 7 }, failedJobs: 2 });
       const findings = await detailOf(
-        await get("pulls/detail", { ...pullParams(generation), view: "findings" })
+        await get(apiRoutes.pullsDetail, { ...pullParams(generation), view: "findings" })
       );
       expect(findings.events.map(({ id }) => id)).toEqual(["job:timed_out", "job:failure"]);
     }
@@ -818,13 +840,17 @@ test("pull state follows the newest update, and census evidence is not historica
       ],
     },
     async ({ get }) => {
-      const now = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      const now = await listOf(await get(apiRoutes.pulls, { sort: "name", order: "asc" }));
       expect(now.rows.map(({ number, state }) => [number, state])).toEqual([
         [2, "open"],
         [number, "merged"],
       ]);
       const before = await listOf(
-        await get("pulls", { sort: "name", order: "asc", observedAt: "2026-12-23T12:00:30.000Z" })
+        await get(apiRoutes.pulls, {
+          sort: "name",
+          order: "asc",
+          observedAt: "2026-12-23T12:00:30.000Z",
+        })
       );
       expect(before.rows.map(({ number, state, title }) => [number, state, title])).toEqual([
         [2, "closed", null],
@@ -859,9 +885,11 @@ test("pull state follows the newest native update, not the newest receipt", asyn
       ],
     },
     async ({ get }) => {
-      const now = await listOf(await get("pulls"));
+      const now = await listOf(await get(apiRoutes.pulls));
       expect(now.rows[0]).toMatchObject({ state: "closed", updatedAt: "2026-12-23T11:00:00.000Z" });
-      const before = await listOf(await get("pulls", { observedAt: "2026-12-23T12:00:30.000Z" }));
+      const before = await listOf(
+        await get(apiRoutes.pulls, { observedAt: "2026-12-23T12:00:30.000Z" })
+      );
       expect(before.rows[0]).toMatchObject({
         state: "closed",
         updatedAt: "2026-12-23T11:00:00.000Z",
@@ -880,12 +908,12 @@ test("search folds Unicode case and does not match the issue list's JSON text", 
       ],
     },
     async ({ get }) => {
-      const unicode = await listOf(await get("pulls", { q: "ÄUSSERE".toLowerCase() }));
+      const unicode = await listOf(await get(apiRoutes.pulls, { q: "ÄUSSERE".toLowerCase() }));
       expect(unicode.total).toBe(0);
-      const folded = await listOf(await get("pulls", { q: "ÄUßERE" }));
+      const folded = await listOf(await get(apiRoutes.pulls, { q: "ÄUßERE" }));
       expect(folded.rows.map(({ number }) => number)).toEqual([2]);
-      expect((await listOf(await get("pulls", { q: '"' }))).total).toBe(0);
-      expect((await listOf(await get("pulls", { q: "starling-7502" }))).total).toBe(2);
+      expect((await listOf(await get(apiRoutes.pulls, { q: '"' }))).total).toBe(0);
+      expect((await listOf(await get(apiRoutes.pulls, { q: "starling-7502" }))).total).toBe(2);
     }
   );
 });
@@ -893,22 +921,24 @@ test("search folds Unicode case and does not match the issue list's JSON text", 
 test("pages continue with the shared cursor and refuse another filter, cutoff or generation", async () => {
   const credits = Array.from({ length: 53 }, (_, i) => ({ number: i + 1 }));
   await fixture({ credits }, async ({ get, republish }) => {
-    const first = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+    const first = await listOf(await get(apiRoutes.pulls, { sort: "name", order: "asc" }));
     expect(first.total).toBe(53);
     expect(first.rows.map((row) => row.number)).toEqual(
       Array.from({ length: 50 }, (_, i) => i + 1)
     );
     assert(first.next, "The first list page must have a continuation.");
     const params = { sort: "name", order: "asc", cursor: first.next };
-    const second = await listOf(await get("pulls", params));
+    const second = await listOf(await get(apiRoutes.pulls, params));
     expect(second.rows.map((row) => row.number)).toEqual([51, 52, 53]);
     expect(second.next).toBeNull();
-    expect((await get("pulls", { ...params, q: "different" })).status).toBe(400);
-    expect((await get("pulls", { ...params, cursor: "not-a-continuation" })).status).toBe(400);
+    expect((await get(apiRoutes.pulls, { ...params, q: "different" })).status).toBe(400);
+    expect((await get(apiRoutes.pulls, { ...params, cursor: "not-a-continuation" })).status).toBe(
+      400
+    );
     const otherCutoff = { ...params, observedAt: "2026-12-23T12:00:00.000Z" };
-    expect(await refusal(await get("pulls", otherCutoff))).toEqual([400, "invalid_cursor"]);
+    expect(await refusal(await get(apiRoutes.pulls, otherCutoff))).toEqual([400, "invalid_cursor"]);
     await republish();
-    expect((await get("pulls", params)).status).toBe(409);
+    expect((await get(apiRoutes.pulls, params)).status).toBe(409);
   });
 });
 
@@ -929,7 +959,7 @@ test("a unit counts from when its link to the pull request is visible, not from 
     },
     async ({ get }) => {
       const jobs = async (observedAt: string) => {
-        const [row] = (await listOf(await get("pulls", { observedAt }))).rows;
+        const [row] = (await listOf(await get(apiRoutes.pulls, { observedAt }))).rows;
         return [row?.counts.jobs, row?.failedJobs];
       };
       expect(await jobs("2026-12-23T10:15:00.000Z")).toEqual([null, null]);
@@ -957,7 +987,7 @@ test("record says whether a credited pull request is loaded and has a GitHub rec
       const records = async (observedAt?: string) =>
         (
           await listOf(
-            await get("pulls", {
+            await get(apiRoutes.pulls, {
               sort: "name",
               order: "asc",
               ...(observedAt ? { observedAt } : {}),
@@ -976,7 +1006,7 @@ test("record says whether a credited pull request is loaded and has a GitHub rec
         [44, "loaded"],
         [number, "none"],
       ]);
-      const detail = await detailOf(await get("pulls/detail", pullParams(generation)));
+      const detail = await detailOf(await get(apiRoutes.pullsDetail, pullParams(generation)));
       expect(detail.pull.record).toBe("loaded");
     }
   );
@@ -990,11 +1020,15 @@ test("behind counts the selection's credited pull requests a refresh has not rea
     },
     async ({ db, generation, get }) => {
       const listed = async (params: Record<string, string> = {}) => {
-        const list = await listOf(await get("pulls", { sort: "name", order: "asc", ...params }));
+        const list = await listOf(
+          await get(apiRoutes.pulls, { sort: "name", order: "asc", ...params })
+        );
         return { behind: list.behind, rows: list.rows.map((row) => [row.number, row.behind]) };
       };
       const opened = async (pull: number) =>
-        detailOf(await get("pulls/detail", { ...pullParams(generation), number: String(pull) }));
+        detailOf(
+          await get(apiRoutes.pullsDetail, { ...pullParams(generation), number: String(pull) })
+        );
       expect(await listed()).toEqual({
         behind: null,
         rows: [
@@ -1052,28 +1086,28 @@ test("credit coverage is partial while a credited pull request in the selection 
       unloaded: [42, 43],
     },
     async ({ generation, get }) => {
-      const credit = async (path: string, params: Record<string, string>) =>
-        (path === "pulls"
+      const credit = async (path: ApiRoute, params: Record<string, string>) =>
+        (path === apiRoutes.pulls
           ? await listOf(await get(path, params))
           : await detailOf(await get(path, params))
         ).receipt.coverage.find(({ source }) => source === pullsCoverageSources.credit);
-      const list = await listOf(await get("pulls", { sort: "name", order: "asc" }));
+      const list = await listOf(await get(apiRoutes.pulls, { sort: "name", order: "asc" }));
       expect(list.rows.map((row) => [row.number, row.counts.reviews])).toEqual([
         [42, null],
         [number, 1],
       ]);
-      const root = await credit("pulls", {});
+      const root = await credit(apiRoutes.pulls, {});
       expect(root?.state).toBe("partial");
       expect(root?.detail).toContain("1 of 2");
-      expect((await credit("pulls", { state: "open" }))?.state).toBe("partial");
-      const maple = await credit("pulls", { project: "MAPLE" });
+      expect((await credit(apiRoutes.pulls, { state: "open" }))?.state).toBe("partial");
+      const maple = await credit(apiRoutes.pulls, { project: "MAPLE" });
       expect(maple?.state).toBe("partial");
       expect(maple?.detail).toContain("1 of 1");
-      expect((await credit("pulls/detail", pullParams(generation)))?.state).toBe("complete");
+      expect((await credit(apiRoutes.pullsDetail, pullParams(generation)))?.state).toBe("complete");
     }
   );
   await fixture({ credits: [{}, { number: 42 }] }, async ({ get }) => {
-    const list = await listOf(await get("pulls"));
+    const list = await listOf(await get(apiRoutes.pulls));
     expect(
       list.receipt.coverage.find(({ source }) => source === pullsCoverageSources.credit)?.state
     ).toBe("complete");
@@ -1084,18 +1118,22 @@ test("scope decides which pull requests a caller can list or open", async () => 
   await fixture(
     { credits: [{}, { number: 42, issue: "MAPLE-399", project: "MAPLE" }] },
     async ({ generation, get }) => {
-      const wrong = await listOf(await get("pulls", { root: "STARLING-7501" }));
+      const wrong = await listOf(await get(apiRoutes.pulls, { root: "STARLING-7501" }));
       expect(wrong.total).toBe(0);
       expect(
-        (await get("pulls/detail", { root: "STARLING-7501", ...pullParams(generation) })).status
+        (await get(apiRoutes.pullsDetail, { root: "STARLING-7501", ...pullParams(generation) }))
+          .status
       ).toBe(404);
       const outside = { ...pullParams(generation), number: "42" };
-      expect(await refusal(await get("pulls/detail", outside))).toEqual([404, "pull_not_found"]);
-      const project = await listOf(await get("pulls", { project: "MAPLE" }));
+      expect(await refusal(await get(apiRoutes.pullsDetail, outside))).toEqual([
+        404,
+        "pull_not_found",
+      ]);
+      const project = await listOf(await get(apiRoutes.pulls, { project: "MAPLE" }));
       expect(project.rows.map(({ number }) => number)).toEqual([42]);
-      const ancestor = await listOf(await get("pulls", { root: "STARLING-55" }));
+      const ancestor = await listOf(await get(apiRoutes.pulls, { root: "STARLING-55" }));
       expect(ancestor.rows.map(({ number }) => number)).toEqual([number]);
-      const later = await get("pulls", { observedAt: "2026-12-23T21:03:51.188Z" });
+      const later = await get(apiRoutes.pulls, { observedAt: "2026-12-23T21:03:51.188Z" });
       expect(later.status).toBe(400);
     }
   );

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -137,8 +138,8 @@ test("isolates experiment rows, expands their roles and checks session membershi
       refresh()
     );
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, params: string) =>
-      handle(new Request(`http://activity.test/api/${path}?${window}&${params}`, { headers }));
+    const get = (path: ApiRoute, params: string) =>
+      handle(new Request(`http://activity.test${path}?${window}&${params}`, { headers }));
     const work = {
       timeByState: { model: 2_000 },
       timeByPart: {
@@ -152,7 +153,7 @@ test("isolates experiment rows, expands their roles and checks session membershi
       },
       partialWorkSessions: 1,
     };
-    const page = await get("timeline", "experiment=case-one");
+    const page = await get(apiRoutes.timeline, "experiment=case-one");
     expect(page.status).toBe(200);
     const indexed = await page.json();
     expect(indexed).toMatchObject({
@@ -164,15 +165,15 @@ test("isolates experiment rows, expands their roles and checks session membershi
     expect(model.hasTimelineIndexes(generation.id)).toBe(true);
     model.db.run("DELETE FROM timeline_index_generation");
     expect(model.hasTimelineIndexes(generation.id)).toBe(false);
-    expect(await (await get("timeline", "experiment=case-one")).json()).toEqual(indexed);
+    expect(await (await get(apiRoutes.timeline, "experiment=case-one")).json()).toEqual(indexed);
     const selected = `experiment=case-one&experimentId=case-one&generation=${generation.id}`;
-    const roles = await get("timeline/roles", selected);
+    const roles = await get(apiRoutes.timelineRoles, selected);
     expect(roles.status).toBe(200);
     expect(await roles.json()).toMatchObject({
       roles: { rows: [{ role: "worker", sessions: 1, ...work }], next: null },
       total: 1,
     });
-    const sessions = await get("timeline/sessions", `${selected}&role=worker`);
+    const sessions = await get(apiRoutes.timelineSessions, `${selected}&role=worker`);
     expect(sessions.status).toBe(200);
     expect(await sessions.json()).toMatchObject({
       sessions: {
@@ -182,19 +183,24 @@ test("isolates experiment rows, expands their roles and checks session membershi
       },
     });
     const transcript = await get(
-      "timeline/transcript",
+      apiRoutes.timelineTranscript,
       `${selected}&host=experiment-host&session=same`
     );
     expect(transcript.status).toBe(200);
     expect(await transcript.json()).toMatchObject({ entries: { rows: [{ text: "Evidence" }] } });
     expect(
-      (await get("timeline/transcript", `${selected}&host=different-host&session=same`)).status
+      (await get(apiRoutes.timelineTranscript, `${selected}&host=different-host&session=same`))
+        .status
     ).toBe(404);
     expect(
-      (await get("timeline/roles", `experiment=case-one&issue=DEMO-1&generation=${generation.id}`))
-        .status
+      (
+        await get(
+          apiRoutes.timelineRoles,
+          `experiment=case-one&issue=DEMO-1&generation=${generation.id}`
+        )
+      ).status
     ).toBe(400);
-    expect(await (await get("timeline", "experiment=no-match")).json()).toMatchObject({
+    expect(await (await get(apiRoutes.timeline, "experiment=no-match")).json()).toMatchObject({
       receipt: {
         scope: { kind: "experiments", ids: ["no-match"] },
         coverage: expect.arrayContaining([
@@ -210,12 +216,12 @@ test("isolates experiment rows, expands their roles and checks session membershi
       experiments: { rows: [] },
     });
     const boundary = "experiment=boundary";
-    expect(await (await get("timeline", boundary)).json()).toMatchObject({
+    expect(await (await get(apiRoutes.timeline, boundary)).json()).toMatchObject({
       totals: { experiments: 1, sessions: 3 },
       experiments: { rows: [{ id: "boundary", sessions: 3 }] },
     });
     const boundaryPage = await get(
-      "timeline/sessions",
+      apiRoutes.timelineSessions,
       `${boundary}&experimentId=boundary&generation=${generation.id}&role=(not+recorded)`
     );
     expect(
@@ -223,7 +229,7 @@ test("isolates experiment rows, expands their roles and checks session membershi
         ({ sessionId }: { sessionId: string }) => sessionId
       )
     ).toEqual(["old-without-end", "starts-at-start", "stale-end"]);
-    expect(await (await get("timeline", "scope=all")).json()).toMatchObject({
+    expect(await (await get(apiRoutes.timeline, "scope=all")).json()).toMatchObject({
       totals: { issues: 1, sessions: 1 },
     });
   } finally {

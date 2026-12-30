@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { rolesSchema, timelineSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { migrate, openModel } from "../../model";
@@ -142,8 +143,8 @@ test("issue roles partition the row’s own work in three windows and disclose s
   try {
     const generation = await model.refresh(sources, cut, AbortSignal.timeout(4000), refresh());
     const handle = createHandler(routes({ model, sources }));
-    async function get(path: string, query: Record<string, string>) {
-      const target = new URL(`http://localhost/api/timeline${path}`);
+    async function get(path: ApiRoute, query: Record<string, string>) {
+      const target = new URL(`http://localhost${path}`);
       target.search = new URLSearchParams({ root: "DEMO-1", ...query }).toString();
       const response = await handle(
         new Request(target, { headers: { "Tailscale-User-Login": "test@example.com" } })
@@ -152,7 +153,7 @@ test("issue roles partition the row’s own work in three windows and disclose s
       return response.json();
     }
     for (const { query, work, claim } of windows) {
-      const timeline = timelineSchema.parse(await get("", query));
+      const timeline = timelineSchema.parse(await get(apiRoutes.timeline, query));
       expect(timeline.issues.rows.map(({ key }) => key).sort()).toEqual(issues);
       const earlierClaim = query.hours === "168" ? 10 * minute : 0;
       const want = [
@@ -172,7 +173,7 @@ test("issue roles partition the row’s own work in three windows and disclose s
       ];
       for (const [index, key] of issues.entries()) {
         const roles = rolesSchema.parse(
-          await get("/roles", { ...query, issue: key, generation: generation.id })
+          await get(apiRoutes.timelineRoles, { ...query, issue: key, generation: generation.id })
         );
         expect(roles.issueHours).toEqual(want[index]);
         assert.ok(roles.issueHours);
@@ -187,7 +188,11 @@ test("issue roles partition the row’s own work in three windows and disclose s
     }
     model.db.run("DELETE FROM timeline_work_generation");
     const roles = rolesSchema.parse(
-      await get("/roles", { hours: "24", issue: "DEMO-1", generation: generation.id })
+      await get(apiRoutes.timelineRoles, {
+        hours: "24",
+        issue: "DEMO-1",
+        generation: generation.id,
+      })
     );
     expect(roles.issueHours).toEqual({
       own: measured(4 * hour, 2),
@@ -195,13 +200,21 @@ test("issue roles partition the row’s own work in three windows and disclose s
       sharedSessionMs: 2 * hour,
     });
     const week = rolesSchema.parse(
-      await get("/roles", { hours: "168", issue: "DEMO-1", generation: generation.id })
+      await get(apiRoutes.timelineRoles, {
+        hours: "168",
+        issue: "DEMO-1",
+        generation: generation.id,
+      })
     );
     expect(week.issueHours?.sharedSessionMs).toBe(6 * hour);
 
     model.db.run("DELETE FROM session_work_coverage WHERE host = 'one' AND session_id = 'child'");
     const partial = rolesSchema.parse(
-      await get("/roles", { hours: "24", issue: "DEMO-1", generation: generation.id })
+      await get(apiRoutes.timelineRoles, {
+        hours: "24",
+        issue: "DEMO-1",
+        generation: generation.id,
+      })
     );
     expect(partial.issueHours).toEqual({
       own: measured(4 * hour, 2),
@@ -211,7 +224,11 @@ test("issue roles partition the row’s own work in three windows and disclose s
 
     model.db.run("UPDATE work_hours SET state = 'parked' WHERE host = 'two' AND state = 'model'");
     const waiting = rolesSchema.parse(
-      await get("/roles", { hours: "24", issue: "DEMO-5", generation: generation.id })
+      await get(apiRoutes.timelineRoles, {
+        hours: "24",
+        issue: "DEMO-5",
+        generation: generation.id,
+      })
     );
     expect(waiting.issueHours).toEqual({
       own: measured(0, 0),

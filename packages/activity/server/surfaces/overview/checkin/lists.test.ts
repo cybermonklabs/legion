@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import type { OpenPull } from "../../pulls/holds";
 import {
   type Checkin,
@@ -343,7 +344,9 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
       since: iso(30),
       observedAt: iso(250),
     };
-    const first = checkinSchema.parse(await (await f.get("", new URLSearchParams(base))).json());
+    const first = checkinSchema.parse(
+      await (await f.get(apiRoutes.overviewCheckin, new URLSearchParams(base))).json()
+    );
     const drafts = first.notMerged?.groups.find(({ reason }) => reason === "draft");
     const cursor = drafts?.next ?? expect.unreachable();
     const rest = (changes: Record<string, string | null> = {}) => {
@@ -356,7 +359,7 @@ test("Show all reads the rest of one Not merged group, and its cursor binds the 
       for (const [name, value] of Object.entries(changes))
         if (value === null) params.delete(name);
         else params.set(name, value);
-      return f.get("/page", params);
+      return f.get(apiRoutes.overviewCheckinPage, params);
     };
     const response = await rest();
     expect(response.status).toBe(200);
@@ -486,10 +489,14 @@ test("the issue rows give each issue its merges, order by merges then newest mer
       for (const key of roots.slice(1)) query.append("related", key);
       return query;
     };
-    const response = checkinSchema.parse(await (await f.get("", params({}))).json());
+    const response = checkinSchema.parse(
+      await (await f.get(apiRoutes.overviewCheckin, params({}))).json()
+    );
     const cursor = response.doneByIssue?.next ?? expect.unreachable();
     const page = checkinPageSchema.parse(
-      await (await f.get("/page", params({ section: "doneByIssue", cursor }))).json()
+      await (
+        await f.get(apiRoutes.overviewCheckinPage, params({ section: "doneByIssue", cursor }))
+      ).json()
     );
     if (page.section !== "doneByIssue") expect.unreachable();
     // The two pages together are the whole list, in order; the boundary above fixes the split.
@@ -501,9 +508,9 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     });
     const invalidCursor = { status: 400, code: "invalid_cursor" };
     const other = params({ section: "notMerged", reason: "draft", cursor });
-    expect(await failure(await f.get("/page", other))).toEqual(invalidCursor);
+    expect(await failure(await f.get(apiRoutes.overviewCheckinPage, other))).toEqual(invalidCursor);
     const later = params({ section: "doneByIssue", cursor, since: iso(31) });
-    expect(await failure(await f.get("/page", later))).toEqual(invalidCursor);
+    expect(await failure(await f.get(apiRoutes.overviewCheckinPage, later))).toEqual(invalidCursor);
   } finally {
     f.close();
   }
@@ -653,7 +660,9 @@ test("a cursor of one Not merged group is refused on another group, even where t
     // Both groups must hold a row at the cursor's rank, so that only the group binding can refuse it.
     for (const number of [28, 29, 30])
       f.open.push(openRow(number, { hold: pullsHold("check", number) }));
-    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    const first = checkinSchema.parse(
+      await (await f.get(apiRoutes.overviewCheckin, groupQuery())).json()
+    );
     const groups = first.notMerged?.groups ?? expect.unreachable();
     const drafts = groups.find(({ reason }) => reason === "draft") ?? expect.unreachable();
     const checks = groups.find(({ reason }) => reason === "failing_check") ?? expect.unreachable();
@@ -662,14 +671,14 @@ test("a cursor of one Not merged group is refused on another group, even where t
     expect(checks.count).toBeGreaterThan(drafts.rows.length - 1);
     const other = groupQuery({ section: "notMerged", reason: "failing_check", cursor });
     f.calls.length = 0;
-    expect(await failure(await f.get("/page", other))).toEqual({
+    expect(await failure(await f.get(apiRoutes.overviewCheckinPage, other))).toEqual({
       status: 400,
       code: "invalid_cursor",
     });
     // The group is in the cursor's own key, so the refusal comes before any pull request is read.
     expect(f.calls).toEqual([]);
     const own = groupQuery({ section: "notMerged", reason: "draft", cursor });
-    expect((await f.get("/page", own)).status).toBe(200);
+    expect((await f.get(apiRoutes.overviewCheckinPage, own)).status).toBe(200);
     expect(f.calls).toHaveLength(1);
   } finally {
     f.close();
@@ -679,12 +688,17 @@ test("a cursor of one Not merged group is refused on another group, even where t
 test("a cursor whose rank no longer holds its key is refused, so a changed list never drops or repeats rows", async () => {
   const f = await reasonFixture();
   try {
-    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    const first = checkinSchema.parse(
+      await (await f.get(apiRoutes.overviewCheckin, groupQuery())).json()
+    );
     const drafts =
       first.notMerged?.groups.find(({ reason }) => reason === "draft") ?? expect.unreachable();
     const cursor = drafts.next ?? expect.unreachable();
     const rest = () =>
-      f.get("/page", groupQuery({ section: "notMerged", reason: "draft", cursor }));
+      f.get(
+        apiRoutes.overviewCheckinPage,
+        groupQuery({ section: "notMerged", reason: "draft", cursor })
+      );
     expect((await rest()).status).toBe(200);
     // One more draft before the cursor's rank: the group, selection, checkpoint and cutoffs are unchanged.
     f.open.unshift(openRow(6, { draft: true }));
@@ -702,7 +716,9 @@ test("a cursor binds the pull request read's own cutoff, which two reads can dif
       epoch + 100,
     ]);
     const read = async (observedAt: string) =>
-      checkinSchema.parse(await (await f.get("", groupQuery({ observedAt }))).json());
+      checkinSchema.parse(
+        await (await f.get(apiRoutes.overviewCheckin, groupQuery({ observedAt }))).json()
+      );
     const earlier = await read(iso(250));
     const later = await read(iso(300));
     expect([earlier.observedAt, later.observedAt]).toEqual([iso(100), iso(100)]);
@@ -711,7 +727,10 @@ test("a cursor binds the pull request read's own cutoff, which two reads can dif
       earlier.notMerged?.groups.find(({ reason }) => reason === "draft")?.next ??
       expect.unreachable();
     const page = (observedAt: string) =>
-      f.get("/page", groupQuery({ section: "notMerged", reason: "draft", cursor, observedAt }));
+      f.get(
+        apiRoutes.overviewCheckinPage,
+        groupQuery({ section: "notMerged", reason: "draft", cursor, observedAt })
+      );
     expect((await page(iso(250))).status).toBe(200);
     expect(await failure(await page(iso(300)))).toEqual({
       status: 400,
@@ -753,7 +772,9 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
     })
   );
   try {
-    const first = checkinSchema.parse(await (await f.get("", groupQuery())).json());
+    const first = checkinSchema.parse(
+      await (await f.get(apiRoutes.overviewCheckin, groupQuery())).json()
+    );
     expect(first.doneByIssue?.rows[0]?.pulls[0]?.creditAtMerge).toBe("MAPLE-3002");
     const cursor =
       first.notMerged?.groups.find(({ reason }) => reason === "draft")?.next ??
@@ -761,7 +782,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
     // The credit at merge is the only thing these reads take from the Dispatch records.
     f.db.run("DROP TABLE checkin_dispatch");
     const page = await f.get(
-      "/page",
+      apiRoutes.overviewCheckinPage,
       groupQuery({ section: "notMerged", reason: "draft", cursor })
     );
     expect(page.status).toBe(200);
@@ -769,7 +790,7 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
     if (rows.section !== "notMerged") expect.unreachable();
     expect(rows.page.rows.length).toBeGreaterThan(0);
     // The control: a read that shows the merges still reads them, so it cannot answer now.
-    expect((await f.get("", groupQuery())).status).toBe(500);
+    expect((await f.get(apiRoutes.overviewCheckin, groupQuery())).status).toBe(500);
   } finally {
     f.close();
   }

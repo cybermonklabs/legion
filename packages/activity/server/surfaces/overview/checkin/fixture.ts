@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { errorSchema, type Selection } from "../../../../shared/contract";
+import type { apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel, type RefreshStep, type SurfacePreparation } from "../../../model";
 import { withSelection } from "../../../selection";
@@ -178,9 +179,12 @@ export async function fixture(
           hours
         )
       ),
-    get: (route: "" | "/page", params: URLSearchParams) =>
+    get: (
+      route: typeof apiRoutes.overviewCheckin | typeof apiRoutes.overviewCheckinPage,
+      params: URLSearchParams
+    ) =>
       handle(
-        new Request(`http://localhost/api/overview/checkin${route}?${params}`, {
+        new Request(`http://localhost${route}?${params}`, {
           headers: { "Tailscale-User-Login": caller },
         })
       ),

@@ -1,10 +1,8 @@
-/**
- * The path of each route of the Activity API. The server registers each route at its path here
- * (`defineRoute({ path: apiRoutes.<name> })`), and the pages, the browser tests and the speed tools
- * read it from here, through `page-markers.ts`, so no copy of a path can drift from the route. The
- * module holds plain values: the pages' code imports it, and it imports nothing of the server.
- */
 export const apiRoutes = {
+  guide: "/api",
+  openapi: "/api/openapi.json",
+  preview: "/api/preview",
+  health: "/healthz",
   overview: "/api/overview",
   overviewCheckin: "/api/overview/checkin",
   overviewCheckinPage: "/api/overview/checkin/page",
@@ -33,5 +31,4 @@ export const apiRoutes = {
   changeEffectMerge: "/api/change-effect/merge",
 } as const;
 
-/** The name of a route of the Activity API. */
-export type ApiRoute = keyof typeof apiRoutes;
+export type ApiRoute = (typeof apiRoutes)[keyof typeof apiRoutes];

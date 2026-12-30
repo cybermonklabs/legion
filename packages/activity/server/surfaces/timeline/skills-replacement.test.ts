@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { errorSchema, type Receipt } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import {
   sessionSkillsSchema,
   skillSubagentsSchema,
@@ -86,19 +87,25 @@ const childrenReplaced = "skill subagents replaced";
 const childConflict = "skill_subagents_replaced";
 const workflowReplaced = "workflow skill sessions replaced";
 const missingChild = "absent-fixture-child";
-const detailRoutes = ["skills", "skill-subagents"] as const;
+const detailRoutes = [apiRoutes.timelineSkills, apiRoutes.timelineSkillSubagents] as const;
 
 function skills(session: string, selector: Selector = {}): Request {
   const scope = selector.experiment ? inExperiment : inIssue;
-  return { route: "skills", selector: { ...scope, session, ...selector } };
+  return { route: apiRoutes.timelineSkills, selector: { ...scope, session, ...selector } };
 }
 
 function children(session: string, selector: Selector = {}): Request {
-  return { route: "skill-subagents", selector: { ...inExperiment, session, ...selector } };
+  return {
+    route: apiRoutes.timelineSkillSubagents,
+    selector: { ...inExperiment, session, ...selector },
+  };
 }
 
 function issueChildren(session: string, selector: Selector = {}): Request {
-  return { route: "skill-subagents", selector: { ...inIssue, session, ...selector } };
+  return {
+    route: apiRoutes.timelineSkillSubagents,
+    selector: { ...inIssue, session, ...selector },
+  };
 }
 
 function open(
@@ -111,7 +118,10 @@ function open(
 }
 
 function workflow(issue: string, selector: Selector = {}): Request {
-  return { route: "workflow-skill-sessions", selector: { project: "DEMO", issue, ...selector } };
+  return {
+    route: apiRoutes.timelineWorkflowSkillSessions,
+    selector: { project: "DEMO", issue, ...selector },
+  };
 }
 
 function success<T>(
@@ -462,7 +472,10 @@ const scenarios: Scenario[] = [
         [moved, absent, conflict, end, chain, foreign, clean, pending, reset, resetAbsent]
       ) {
         if (phase === "retained") {
-          const parse = route === "skills" ? sessionSkillsSchema.parse : skillSubagentsSchema.parse;
+          const parse =
+            route === apiRoutes.timelineSkills
+              ? sessionSkillsSchema.parse
+              : skillSubagentsSchema.parse;
           assert.equal(moved.status, 200, `${moved.path}: ${moved.text}`);
           expect(parse(moved.body).receipt.generation).toBe(generation);
           refusal(absent, 404, "session_not_in_scope");
@@ -498,7 +511,7 @@ const scenarios: Scenario[] = [
         for (const response of [conflict, edge, tombstone, foreign, chain])
           refusal(response, 404, "session_not_in_scope");
         refusal(scope, 404, "issue_not_in_scope");
-        if (route === "skills") {
+        if (route === apiRoutes.timelineSkills) {
           success(stable, generation, sessionSkillsSchema.parse);
         } else {
           const { receipt } = page(stable, generation, ["stable-issue-grandchild"], 1);
@@ -522,7 +535,10 @@ const scenarios: Scenario[] = [
         { route, selector: { ...inIssue, issue: emptyVisitIssue, session: "workflow-at-to" } },
       ],
       check(phase, generation, [moved, kept, foreign, otherIssue, direct, edge]) {
-        const parse = route === "skills" ? sessionSkillsSchema.parse : skillSubagentsSchema.parse;
+        const parse =
+          route === apiRoutes.timelineSkills
+            ? sessionSkillsSchema.parse
+            : skillSubagentsSchema.parse;
         assert.equal(kept.status, 200, `${kept.path}: ${kept.text}`);
         expect(parse(kept.body).receipt.generation).toBe(generation);
         for (const response of [foreign, otherIssue, edge])

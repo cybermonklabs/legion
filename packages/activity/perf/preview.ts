@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { previewPath } from "../server/http";
+import { apiRoutes } from "../shared/page-markers";
 import { timelineSchema } from "../shared/timeline";
 import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
 import {
@@ -226,10 +226,10 @@ if (import.meta.main) {
       }
     );
     await withServer(artifact, fixture, async (base, now) => {
-      for (const path of [previewPath, timelineRead(largeQuery), timelineFirstRead.path])
+      for (const path of [apiRoutes.preview, timelineRead(largeQuery), timelineFirstRead.path])
         await assertDenied(base, now, path);
       for (const identity of [caller, "fixture-caller:other_42"]) {
-        const { response, body } = await request(now, new URL(previewPath, base), identity);
+        const { response, body } = await request(now, new URL(apiRoutes.preview, base), identity);
         assert.equal(response.status, 200);
         assert.equal(response.headers.get("cache-control"), "no-store");
         verifyPreviewReceipt(JSON.parse(body.toString()), revision, identity);

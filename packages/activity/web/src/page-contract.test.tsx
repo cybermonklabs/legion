@@ -186,9 +186,6 @@ afterEach(() => {
   reads.length = 0;
   history.replaceState(null, "", "/");
 });
-afterAll(() => {
-  globalThis.fetch = nativeFetch;
-});
 
 function open(surface: SurfaceDescriptor, selection: Selection) {
   const client = activityQueryClient();

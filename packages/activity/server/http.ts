@@ -9,6 +9,7 @@ import {
   type Window,
 } from "../shared/contract";
 import { revisionHeader } from "../shared/page-markers";
+import { apiRoutes } from "../shared/routes";
 import type { FirstRead } from "../web/src/surface";
 
 /** Checks the first-read export that the server uses to preload a page's data. */
@@ -172,11 +173,6 @@ export type WorkerHealth =
 /** Read worker readiness and the identity of the service start reporting it. */
 export type Health = WorkerHealth & { started: string };
 
-/** The readiness path. A probe sends no caller, so it answers before the caller check. */
-export const healthPath = "/healthz";
-
-/** The authenticated endpoint for build and process identity. */
-export const previewPath = "/api/preview";
 const previewSchema = z.strictObject({
   revision: z.string().min(1),
   caller: z.string().min(1),
@@ -233,7 +229,7 @@ export function warmingHandler(
     const path = new URL(request.url).pathname;
     const progress = Math.min(1, Math.max(0, options.progress()));
     const failing = options.unavailable?.();
-    if (path === healthPath)
+    if (path === apiRoutes.health)
       return Response.json(
         failing
           ? { state: "unavailable", detail: failing, started }
@@ -258,9 +254,9 @@ export function warmingHandler(
     progress: number,
     failing: string | undefined
   ): Promise<Response> {
-    if (request.method === "GET" && path === previewPath)
+    if (request.method === "GET" && path === apiRoutes.preview)
       return Response.json(previewReceipt(revision, caller, started), { headers: jsonHeaders });
-    if (request.method === "GET" && path === "/api" && options.guide)
+    if (request.method === "GET" && path === apiRoutes.guide && options.guide)
       return new Response(options.guide, {
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
       });
@@ -304,7 +300,7 @@ function routeOperation(route: Route): RouteOperation {
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
-        ...(route.path === previewPath || route.usesSelection === false
+        ...(route.path === apiRoutes.preview || route.usesSelection === false
           ? []
           : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
         ...(route.parameters ?? []),
@@ -354,8 +350,7 @@ function openApi(operations: readonly RouteOperation[]) {
     info: {
       title: "Legion Activity API",
       version: "1",
-      description:
-        "Read GET /api for the agent guide: how to select work, read receipts and coverage, and ask questions.",
+      description: `Read GET ${apiRoutes.guide} for the agent guide: how to select work, read receipts and coverage, and ask questions.`,
     },
     paths,
   };
@@ -454,7 +449,7 @@ export function createHandler(
   const started = options.started ?? crypto.randomUUID();
   const preview = routeRunner([
     defineRoute({
-      path: previewPath,
+      path: apiRoutes.preview,
       summary:
         "Read the packaged revision, authenticated caller, start identity, and one-minute load.",
       schema: previewSchema,
@@ -471,7 +466,7 @@ export function createHandler(
   for (const runner of [preview, ...surfaces]) {
     for (const { method, path } of runner.operations) {
       const address = `${method} ${path}`;
-      if (!path.startsWith("/api/") || runners.has(address) || path === "/api/openapi.json") {
+      if (!path.startsWith("/api/") || runners.has(address) || path === apiRoutes.openapi) {
         throw new Error(`Invalid or duplicate activity route: ${address}`);
       }
       runners.set(address, runner);
@@ -481,7 +476,7 @@ export function createHandler(
   const deadlineMs = options.deadlineMs ?? 4_000;
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
-    if (path === healthPath) {
+    if (path === apiRoutes.health) {
       const health: Health = { ...(options.health?.() ?? { state: "ready" }), started };
       // A degraded service still serves, so the probe keeps it in rotation; a warming or
       // unavailable one does not.
@@ -505,12 +500,12 @@ export function createHandler(
   };
 
   async function serve(request: Request, path: string, caller: string): Promise<Response> {
-    if (request.method === "GET" && path === "/api" && options.guide) {
+    if (request.method === "GET" && path === apiRoutes.guide && options.guide) {
       return new Response(options.guide, {
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
       });
     }
-    if (request.method === "GET" && path === "/api/openapi.json") {
+    if (request.method === "GET" && path === apiRoutes.openapi) {
       return Response.json(document, { headers: jsonHeaders });
     }
     const runner = runners.get(`${request.method} ${path}`);

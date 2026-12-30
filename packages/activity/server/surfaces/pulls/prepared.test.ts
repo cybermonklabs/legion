@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { pullsCoverageSources, pullsListSchema } from "./contract";
 import { routes } from "./index";
 import { replayStates } from "./sql-fixture";
@@ -31,7 +32,7 @@ test("every credited pull request is listed while a fill has not loaded it, with
       to: new Date(cut.to).toISOString(),
     });
     const response = await writer.fetch(
-      new Request(`http://localhost/api/pulls?${query}`, {
+      new Request(`http://localhost${apiRoutes.pulls}?${query}`, {
         headers: { "Tailscale-User-Login": "fixture@example.com" },
       })
     );

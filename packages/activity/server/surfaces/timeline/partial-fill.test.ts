@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { timelinePageSchema, timelineSchema } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel, openReadModel, type ReadModel, surfacePreparation } from "../../model";
@@ -179,7 +180,7 @@ const checkpointOf = (db: Database) =>
 
 async function timeline(handle: (request: Request) => Promise<Response>, query: string) {
   const response = await handle(
-    new Request(`http://localhost/api/timeline?${query}`, { headers: header })
+    new Request(`http://localhost${apiRoutes.timeline}?${query}`, { headers: header })
   );
   expect(response.status).toBe(200);
   return timelineSchema.parse(await response.json());
@@ -364,7 +365,7 @@ test("a Timeline page continued after a part landed is read again", async () => 
     const published = await model.refresh(sources(), cut, signal, steps);
     const handle = createHandler(routes({ model, sources: sources() }));
     const response = await handle(
-      new Request(`http://localhost/api/timeline?${window}`, { headers: header })
+      new Request(`http://localhost${apiRoutes.timeline}?${window}`, { headers: header })
     );
     expect(response.status).toBe(200);
     const next = timelinePageSchema.parse(await response.json()).issues.next;
@@ -372,7 +373,7 @@ test("a Timeline page continued after a part landed is read again", async () => 
     const more = (cursor: string) =>
       handle(
         new Request(
-          `http://localhost/api/timeline?${window}&generation=${published.id}&cursor=${encodeURIComponent(cursor)}`,
+          `http://localhost${apiRoutes.timeline}?${window}&generation=${published.id}&cursor=${encodeURIComponent(cursor)}`,
           { headers: header }
         )
       );

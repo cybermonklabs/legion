@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiRoutes } from "../../../shared/routes";
+import type { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
@@ -595,7 +595,10 @@ const sources: Sources = {
 };
 
 export type Selector = Record<string, string>;
-export type Route = "skills" | "skill-subagents" | "workflow-skill-sessions";
+export type Route =
+  | typeof apiRoutes.timelineSkills
+  | typeof apiRoutes.timelineSkillSubagents
+  | typeof apiRoutes.timelineWorkflowSkillSessions;
 export type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 
 /** Keep one published Timeline generation while changing only its local store snapshot. */
@@ -659,7 +662,7 @@ export async function routeFixture(initialRead: ReadSql, coverage = sources.cove
           generation: generation.id,
           ...selector,
         });
-        const path = `${apiRoutes.timeline}/${route}?${query}`;
+        const path = `${route}?${query}`;
         const response = await fetch(new URL(path, activity.url), {
           headers: { "Tailscale-User-Login": "fixture@example.invalid" },
         });

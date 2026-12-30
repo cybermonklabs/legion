@@ -10,7 +10,6 @@ import { errorSchema } from "../../../../shared/contract";
 import { apiRoutes } from "../../../../shared/page-markers";
 import { ActivityReadError, untilWarmWithoutWindow } from "../../api";
 
-const endpoint = apiRoutes.changeEffect;
 export type EffectRequest = z.infer<typeof effectRequestSchema>;
 
 // Like the other surfaces, a read waits while the service warms and tries a busy or unavailable
@@ -33,19 +32,19 @@ async function read<T>(
 }
 
 export function readCases(signal: AbortSignal) {
-  return read(`${endpoint}/cases`, effectCasesSchema, { signal });
+  return read(apiRoutes.changeEffectCases, effectCasesSchema, { signal });
 }
 
 export function readMerge(repository: string, number: string, signal: AbortSignal) {
   const query = new URLSearchParams({ repository, number });
-  return read(`${endpoint}/merge?${query}`, effectMergeSchema, { signal });
+  return read(`${apiRoutes.changeEffectMerge}?${query}`, effectMergeSchema, { signal });
 }
 
 export async function readEffect(request: EffectRequest, signal: AbortSignal) {
   if ("case" in request && !effectCaseRequestSchema.safeParse(request).success) {
     throw new Error("Enter a valid historical case ID in the link.");
   }
-  return read(endpoint, effectResponseSchema, {
+  return read(apiRoutes.changeEffect, effectResponseSchema, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),

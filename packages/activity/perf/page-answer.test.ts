@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { previewPath } from "../server/http";
 import { preloadReads, preloadScript } from "../server/preload";
+import { apiRoutes } from "../shared/page-markers";
 import { activityAddress, readAddress } from "../web/src/address";
 import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
 import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
@@ -39,7 +39,7 @@ test.each([
   },
   {
     name: "a script that starts another read beside the page's",
-    inserted: preloadScript([...preloadReads(address), previewPath]),
+    inserted: preloadScript([...preloadReads(address), apiRoutes.preview]),
   },
   { name: "no script", inserted: "" },
 ])("the check refuses an answer with $name", async ({ inserted }) => {

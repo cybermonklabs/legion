@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
 import { revisionHeader } from "../shared/page-markers";
+import { apiRoutes } from "../shared/routes";
 import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
-import { createHandler, defineRoute, healthPath, previewPath, warmingHandler } from "./http";
+import { createHandler, defineRoute, warmingHandler } from "./http";
 import { createReader } from "./sources/store";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
@@ -102,7 +103,7 @@ test("reports the packaged revision and opaque edge login only to authenticated 
     guide: "# Activity",
     asset: () => new Response("<main>Activity</main>"),
   });
-  const url = new URL(previewPath, path);
+  const url = new URL(apiRoutes.preview, path);
   const unauthenticated = await handle(new Request(url));
   expect(unauthenticated.status).toBe(401);
   expect(unauthenticated.headers.get(revisionHeader)).toBeNull();
@@ -122,16 +123,16 @@ test("reports the packaged revision and opaque edge login only to authenticated 
     load1: expect.any(Number),
   });
   expect(Number.isFinite(receipt.load1)).toBe(true);
-  const openApi = await handle(new Request(new URL("/api/openapi.json", url), { headers }));
+  const openApi = await handle(new Request(new URL(apiRoutes.openapi, url), { headers }));
   const document = await openApi.json();
   const previewSchema =
-    document.paths[previewPath].get.responses["200"].content["application/json"].schema;
+    document.paths[apiRoutes.preview].get.responses["200"].content["application/json"].schema;
   expect(new Set(previewSchema.required)).toEqual(
     new Set(["revision", "caller", "started", "load1"])
   );
   for (const [pathname, status] of [
-    ["/api", 200],
-    ["/api/openapi.json", 200],
+    [apiRoutes.guide, 200],
+    [apiRoutes.openapi, 200],
     ["/timeline", 200],
     ["/api/missing", 404],
   ] as const) {
@@ -140,7 +141,9 @@ test("reports the packaged revision and opaque edge login only to authenticated 
     expect(response.headers.get(revisionHeader)).toBe("frozen-build");
   }
   for (const healthHeaders of [undefined, headers]) {
-    const health = await handle(new Request(new URL(healthPath, url), { headers: healthHeaders }));
+    const health = await handle(
+      new Request(new URL(apiRoutes.health, url), { headers: healthHeaders })
+    );
     expect(health.status).toBe(200);
     expect(health.headers.get(revisionHeader)).toBeNull();
   }
@@ -158,7 +161,7 @@ test("refuses malformed route data and documents the success shape", async () =>
   expect(invalid.status).toBe(500);
   expect(await invalid.json()).toMatchObject({ error: { code: "invalid_response" } });
   const document = await (
-    await handle(new Request("http://localhost/api/openapi.json", { headers: caller }))
+    await handle(new Request(`http://localhost${apiRoutes.openapi}`, { headers: caller }))
   ).json();
   expect(document).toMatchObject({
     paths: {
@@ -200,7 +203,7 @@ test("documents a route's request schema without consuming its body", async () =
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual(payload);
   const document = await (
-    await handle(new Request("http://localhost/api/openapi.json", { headers: caller }))
+    await handle(new Request(`http://localhost${apiRoutes.openapi}`, { headers: caller }))
   ).json();
   expect(document.paths["/api/probe"].post.requestBody).toMatchObject({
     required: true,
@@ -343,7 +346,7 @@ test("while the read model loads, data requests wait with a reason and readiness
     progress: () => 0.426,
     asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
   });
-  const healthRequest = new Request(new URL(healthPath, path));
+  const healthRequest = new Request(new URL(apiRoutes.health, path));
   const health = await handle(healthRequest);
   expect(health.headers.get(revisionHeader)).toBeNull();
   expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
@@ -366,7 +369,7 @@ test("while the read model loads, data requests wait with a reason and readiness
   const rejected = await handle(new Request(path));
   expect(rejected.status).toBe(401);
   expect(rejected.headers.get(revisionHeader)).toBeNull();
-  const preview = await handle(new Request(new URL(previewPath, path), { headers: caller }));
+  const preview = await handle(new Request(new URL(apiRoutes.preview, path), { headers: caller }));
   expect(preview.headers.get(revisionHeader)).toBe("frozen-build");
   expect(await preview.json()).toEqual({
     revision: "frozen-build",
@@ -392,7 +395,7 @@ test.each(["warming", "unavailable", "degraded"] as const)(
       started: "worker-health-start",
       health: () => ({ state, detail: "Read pool", readWorkers: { loaded: 1, expected: 3 } }),
     });
-    const reply = await handle(new Request(new URL(healthPath, path)));
+    const reply = await handle(new Request(new URL(apiRoutes.health, path)));
     expect(reply.status).toBe(state === "degraded" ? 200 : 503);
     expect(await reply.json()).toMatchObject({ state, started: "worker-health-start" });
   }
@@ -404,7 +407,7 @@ test("startup health keeps the process identity when no read worker could load",
     progress: () => 1,
     unavailable: () => "No read worker",
   });
-  const reply = await handle(new Request(new URL(healthPath, path)));
+  const reply = await handle(new Request(new URL(apiRoutes.health, path)));
   expect(reply.status).toBe(503);
   expect(await reply.json()).toMatchObject({ state: "unavailable", started: "failed-start" });
 });
@@ -416,7 +419,7 @@ test("first-generation health keeps the same start through warming, failure and 
     failure: null,
   };
   const gate = firstGenerationGate(handle, firstGenerationWatch(), () => state);
-  const request = new Request(new URL(healthPath, path));
+  const request = new Request(new URL(apiRoutes.health, path));
   const warming = await gate(request);
   state.failure = "The fixture store refused the read.";
   const unavailable = await gate(request);

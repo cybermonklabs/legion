@@ -1,7 +1,11 @@
 import { type ElementHandle, expect, type Page, test } from "@playwright/test";
-import { healthPath } from "../server/http";
 import { type Selection, selectionFrom, selectionParams } from "../shared/contract";
-import { minimapPlotClass, pendingAttribute, pressTargets } from "../shared/page-markers";
+import {
+  apiRoutes,
+  minimapPlotClass,
+  pendingAttribute,
+  pressTargets,
+} from "../shared/page-markers";
 import { activityAddress } from "../web/src/address";
 import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
 import { overviewFirstRead } from "../web/src/surfaces/overview/first-read";
@@ -97,7 +101,7 @@ for (const { name, firstRead, scope } of cases) {
         const open = await oldControl.evaluate((element) => element.closest("details")?.open);
         expect.soft(open, "the held Overview disclosure stays closed").toBe(false);
       }
-      const sentinel = new URL(healthPath, pendingAddress);
+      const sentinel = new URL(apiRoutes.health, pendingAddress);
       sentinel.searchParams.set("input-check", "");
       const [, addressAfterInput] = await Promise.all([
         page.waitForRequest(sentinel.href),

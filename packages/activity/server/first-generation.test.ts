@@ -177,7 +177,7 @@ const recordedFailure = () =>
 function service(data: () => Response = building, health: unknown = { state: "ready" }) {
   return async (request: Request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/healthz") return Response.json(health);
+    if (path === apiRoutes.health) return Response.json(health);
     if (!request.headers.has("Tailscale-User-Login"))
       return Response.json(
         { error: { code: "identity_required", message: "Sign in." } },
@@ -207,7 +207,7 @@ test("while the first data set builds, health and data reads say warming with th
   watch.observe({ kind: "refresh-operation", operation: "a stage this service does not know" });
   watch.observe({ kind: "unrelated" });
   const gate = firstGenerationGate(service(), watch, notPublished);
-  const health = await gate(new Request("http://127.0.0.1/healthz"));
+  const health = await gate(new Request(`http://127.0.0.1${apiRoutes.health}`));
   expect([health.status, health.headers.get("Retry-After")]).toEqual([503, "10"]);
   const report = (await health.json()) as { state: string; detail: string; progress: number };
   expect(report.state).toBe("warming");
@@ -217,7 +217,7 @@ test("while the first data set builds, health and data reads say warming with th
   expect(report.progress).toBeGreaterThan(0);
   expect(report.progress).toBeLessThan(1);
   const read = await gate(
-    new Request("http://127.0.0.1/api/timeline/summary?hours=24", { headers: caller })
+    new Request(`http://127.0.0.1${apiRoutes.timelineSummary}?hours=24`, { headers: caller })
   );
   expect([read.status, read.headers.get("Retry-After"), read.headers.get("Cache-Control")]).toEqual(
     [503, "10", "no-store"]
@@ -230,7 +230,7 @@ test("while the first data set builds, health and data reads say warming with th
 
 test("before the writer names a stage, warming says only that the first data set is coming", async () => {
   const gate = firstGenerationGate(service(), firstGenerationWatch(), notPublished);
-  expect(await (await gate(new Request("http://127.0.0.1/healthz"))).json()).toEqual({
+  expect(await (await gate(new Request(`http://127.0.0.1${apiRoutes.health}`))).json()).toEqual({
     state: "warming",
     progress: 0,
     detail: "Activity is preparing its first data set. This page loads when the data set is ready.",
@@ -250,9 +250,9 @@ test("a failed first refresh shows as failed, with its reason and when the next 
   const words =
     "Activity could not prepare its first data set. Activity refresh failed while reading issues. The next try starts at 07:51 UTC.";
   const answers = async (gate: (request: Request) => Promise<Response>) => {
-    const health = await gate(new Request("http://127.0.0.1/healthz"));
+    const health = await gate(new Request(`http://127.0.0.1${apiRoutes.health}`));
     const read = await gate(
-      new Request("http://127.0.0.1/api/timeline/summary?hours=24", { headers: caller })
+      new Request(`http://127.0.0.1${apiRoutes.timelineSummary}?hours=24`, { headers: caller })
     );
     return [health.status, await health.json(), read.status, await read.json()];
   };
@@ -275,7 +275,7 @@ test("a failed first refresh shows as failed, with its reason and when the next 
     service(recordedFailure),
     watch,
     failed
-  )(new Request("http://127.0.0.1/healthz"));
+  )(new Request(`http://127.0.0.1${apiRoutes.health}`));
   const report = (await retry.json()) as { state: string; detail: string };
   expect(report.state).toBe("unavailable");
   expect(report.detail).toMatch(
@@ -289,7 +289,7 @@ test("a failure the writer has not reported, or one from before the service star
     failure: "Activity refresh failed while reading issues.",
   }));
   const read = await gate(
-    new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+    new Request(`http://127.0.0.1${apiRoutes.timelineSummary}`, { headers: caller })
   );
   expect(errorSchema.parse(await read.json()).error).toEqual({
     code: "model_unavailable",
@@ -306,14 +306,14 @@ test("identity refusals and every other answer come from the service, without a 
   };
   const gate = firstGenerationGate(service(), firstGenerationWatch(), check);
   // A read without identity is refused before anything reads the read model.
-  const refused = await gate(new Request("http://127.0.0.1/api/timeline/summary"));
+  const refused = await gate(new Request(`http://127.0.0.1${apiRoutes.timelineSummary}`));
   expect([refused.status, errorSchema.parse(await refused.json()).error.code]).toEqual([
     401,
     "identity_required",
   ]);
   const busy = await gate(new Request("http://127.0.0.1/api/busy", { headers: caller }));
   expect(errorSchema.parse(await busy.json()).error.code).toBe("busy");
-  for (const path of ["/api/preview", "/timeline", "/assets/app.js"])
+  for (const path of [apiRoutes.preview, "/timeline", "/assets/app.js"])
     expect(
       await (await gate(new Request(`http://127.0.0.1${path}`, { headers: caller }))).text()
     ).toBe("served");
@@ -328,7 +328,7 @@ test("identity refusals and every other answer come from the service, without a 
     async () => Response.json(unavailable, { status: 503, headers: { "Retry-After": "1" } }),
     firstGenerationWatch(),
     check
-  )(new Request("http://127.0.0.1/healthz"));
+  )(new Request(`http://127.0.0.1${apiRoutes.health}`));
   expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
     503,
     "1",
@@ -339,7 +339,7 @@ test("identity refusals and every other answer come from the service, without a 
     async () => Response.json(degraded),
     firstGenerationWatch(),
     check
-  )(new Request("http://127.0.0.1/healthz"));
+  )(new Request(`http://127.0.0.1${apiRoutes.health}`));
   expect([serving.status, await serving.json()]).toEqual([200, degraded]);
   expect(reads).toBe(0);
 });
@@ -350,10 +350,10 @@ test("when the read model cannot be checked, the service's answer stands", async
     throw new Error("unable to open database file");
   });
   try {
-    const health = await gate(new Request("http://127.0.0.1/healthz"));
+    const health = await gate(new Request(`http://127.0.0.1${apiRoutes.health}`));
     expect([health.status, await health.json()]).toEqual([200, { state: "ready" }]);
     const read = await gate(
-      new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+      new Request(`http://127.0.0.1${apiRoutes.timelineSummary}`, { headers: caller })
     );
     expect([read.status, errorSchema.parse(await read.json()).error.code]).toEqual([
       503,
@@ -372,18 +372,18 @@ test("once a generation is published, every answer passes and the read model is 
     reads++;
     return { published, failure: null };
   });
-  expect((await (await gate(new Request("http://127.0.0.1/healthz"))).json()).state).toBe(
-    "warming"
-  );
+  expect(
+    (await (await gate(new Request(`http://127.0.0.1${apiRoutes.health}`))).json()).state
+  ).toBe("warming");
   published = true;
   // A read that the service answered just before the publication keeps its own answer, which the
   // page tries again.
   const spanning = await gate(
-    new Request("http://127.0.0.1/api/timeline/summary", { headers: caller })
+    new Request(`http://127.0.0.1${apiRoutes.timelineSummary}`, { headers: caller })
   );
   expect(errorSchema.parse(await spanning.json()).error.code).toBe("model_building");
   published = false;
-  expect(await (await gate(new Request("http://127.0.0.1/healthz"))).json()).toEqual({
+  expect(await (await gate(new Request(`http://127.0.0.1${apiRoutes.health}`))).json()).toEqual({
     state: "ready",
   });
   expect(reads).toBe(2);

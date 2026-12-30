@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../shared/routes";
 import { sessionsSchema } from "../../shared/timeline";
 import { createHandler } from "../http";
 import type { Sources } from "../sources/types";
@@ -161,7 +162,7 @@ test("a relinked member reuses its certified hours and records their measured bo
       to: new Date(150).toISOString(),
     });
     const response = await createHandler(routes({ model, sources }))(
-      new Request(`http://localhost/api/timeline/sessions?${search}`, {
+      new Request(`http://localhost${apiRoutes.timelineSessions}?${search}`, {
         headers: { "Tailscale-User-Login": "operator@example.com" },
       })
     );

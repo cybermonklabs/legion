@@ -293,6 +293,10 @@ A session's inspector starts reading the first transcript page when it opens, an
 1. Export `routes(deps)` from `server/surfaces/<name>/index.ts`.
    Source runs discover these entries by path.
    The production bundle uses the same discovery rule and imports the entries at build time.
+   Each route registers at `apiRoutes.<name>` from `shared/routes.ts`, which names every path the service serves.
+   Pages, tests, browser tests and speed tools take a path from there and never write one out.
+   A page marker, such as a class, attribute or header name, lives in `shared/page-markers.ts` in the same way.
+   `shared/marker-literals.test.ts` fails on a copied path or marker, and `server/route-table.test.ts` fails when the module and the served routes differ.
    A route pairs the response schema with its handler, so the service uses the same schema for response validation and OpenAPI.
    Declare each route's accepted query fields.
    A route that does not read the selection sets `usesSelection: false`.

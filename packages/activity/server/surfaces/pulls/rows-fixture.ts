@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import type { Coverage, Selection } from "../../../shared/contract";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { createHandler, HttpError } from "../../http";
 import type { RefreshStep } from "../../model";
 import { withSelection } from "../../selection";
@@ -238,8 +239,7 @@ type HoldsOptions = Partial<Parameters<typeof readPullHolds>[2]>;
 export interface PublishedRows {
   db: Database;
   generation: string;
-  /** GET `/api/<path>`; the selection is root STARLING-7502 over 24 hours unless `params` names one. */
-  get(path: string, params?: Record<string, string>): Promise<Response>;
+  get(path: ApiRoute, params?: Record<string, string>): Promise<Response>;
   /** `readPullHolds` at the generation cutoff unless `options` names another, in `selection`. */
   holds(options?: HoldsOptions, selection?: Selection): PullHolds;
   /** The coverage of the selection's own receipt, and `readPullHolds` in the same read. */
@@ -290,13 +290,13 @@ export async function publishRows<T>(
   try {
     const generation = await publish();
     const handler = createHandler(registry.routes({ model: writer, sources }));
-    const get = (path: string, params: Record<string, string> = {}) => {
+    const get = (path: ApiRoute, params: Record<string, string> = {}) => {
       const search = new URLSearchParams({
         ...(params.project || params.scope ? {} : { root: "STARLING-7502" }),
         ...(params.hours || params.from ? {} : { hours: "24" }),
         ...params,
       });
-      return handler(new Request(`http://localhost/api/${path}?${search}`, { headers }));
+      return handler(new Request(`http://localhost${path}?${search}`, { headers }));
     };
     const withBase = (
       options: HoldsOptions = {},
@@ -313,7 +313,7 @@ export async function publishRows<T>(
       holds: (options, selection) => withBase(options, selection)[1],
       withBase,
       async pullsCoverage(params = {}) {
-        const response = await get("pulls", params);
+        const response = await get(apiRoutes.pulls, params);
         const body: unknown = await response.json();
         assert.equal(response.status, 200, JSON.stringify(body));
         return pullsListSchema.parse(body).receipt.coverage;

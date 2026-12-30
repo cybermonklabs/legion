@@ -1,13 +1,23 @@
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { Selection } from "../shared/contract";
 import { apiRoutes } from "../shared/routes";
 import { loadFirstReads } from "./first-reads";
+import { callerHeader, createHandler } from "./http";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 
-/** The routes that the real server registry registers, each with its method: the read workers'
- * routes and the routes that the service's main process serves. */
-async function registeredRoutes(): Promise<{ path: string; method: string }[]> {
+const packageRoot = resolve(import.meta.dir, "..");
+const caller = { [callerHeader]: "reader@example.invalid" };
+const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
+
+interface Served {
+  documented: Record<string, Record<string, unknown>>;
+  status: Map<string, number>;
+}
+
+async function served(): Promise<Served> {
   const registry = registerSurfaces(await loadSurfaceModules(), () => {
     throw new Error("Reading the route table must not query the store");
   });
@@ -16,50 +26,63 @@ async function registeredRoutes(): Promise<{ path: string; method: string }[]> {
   };
   const model = registry.openWriter(":memory:");
   try {
-    const routes = [
-      ...registry.routes({
-        model,
-        sources: {
-          async *issues() {},
-          async *memberships() {},
-          async *activity() {},
-          async *intervals() {},
-          async *markers() {},
-          async coverage() {
-            return [];
+    const handle = createHandler(
+      [
+        ...registry.routes({
+          model,
+          sources: {
+            async *issues() {},
+            async *memberships() {},
+            async *activity() {},
+            async *intervals() {},
+            async *markers() {},
+            async coverage() {
+              return [];
+            },
+            async transcript() {
+              return [];
+            },
           },
-          async transcript() {
-            return [];
-          },
-        },
-      }),
-      ...registry.mainRoutes({ issueTimelineVisibility: unused, spawnSurface: unused }),
-    ];
-    return routes.map(({ path, method }) => ({ path, method: method ?? "GET" }));
+        }),
+        ...registry.mainRoutes({ issueTimelineVisibility: unused, spawnSurface: unused }),
+      ],
+      { guide: "# Activity API" }
+    );
+    const get = (path: string) =>
+      handle(new Request(new URL(path, "http://localhost"), { headers: caller }));
+    const document = await (await get(apiRoutes.openapi)).json();
+    const documented = document.paths as Served["documented"];
+    const status = new Map<string, number>();
+    for (const path of Object.values(apiRoutes))
+      if (!(path in documented)) status.set(path, (await get(path)).status);
+    return { documented, status };
   } finally {
     model.close();
   }
 }
 
-const getPaths = async () =>
-  (await registeredRoutes()).filter(({ method }) => method === "GET").map(({ path }) => path);
+const getPaths = ({ documented, status }: Served) => [
+  ...Object.keys(documented).filter((path) => "get" in (documented[path] ?? {})),
+  ...[...status].filter(([, code]) => code === 200).map(([path]) => path),
+];
 
-// Fails if a path of the shared routes module names no route that the server registers (a page,
-// test or tool would read a path the server does not serve), or if the server registers a route
-// that the module does not name (its path would be written out somewhere else).
-test("the shared API paths are the routes that the server registry registers", async () => {
-  const registered = [...new Set((await registeredRoutes()).map(({ path }) => path))].sort();
-  expect(registered.length).toBeGreaterThan(0);
-  // toStrictEqual, not toEqual: toEqual skips an undefined item, and a route that reads its path
-  // from a name the module no longer has registers the path undefined.
-  expect<string[]>(Object.values(apiRoutes).sort()).toStrictEqual(registered);
+test("each route that the handler documents is a path of the routes module", async () => {
+  const { documented } = await served();
+  const paths = Object.keys(documented);
+  expect(paths.length).toBeGreaterThan(20);
+  expect(paths.filter((path) => !Object.values<string>(apiRoutes).includes(path))).toEqual([]);
 });
 
-// Fails if a page reads a path with GET that the server serves with another method, or not at all.
-// Each page's first read is built for each kind of scope and window, so every branch of a builder
-// that sends a read is checked, with no list of addresses written per page.
-test("every page's first read is a GET route of the server registry", async () => {
-  const paths = await getPaths();
+test("each path of the routes module is a documented route or a path the handler answers", async () => {
+  const { documented, status } = await served();
+  const own = [...status.keys()];
+  expect(own.length).toBeGreaterThan(0);
+  expect([...status].filter(([, code]) => code !== 200)).toEqual([]);
+  expect([...Object.keys(documented), ...own].sort()).toEqual(Object.values(apiRoutes).sort());
+});
+
+test("every page's first read is a GET route that the handler serves", async () => {
+  const paths = getPaths(await served());
   const pages = await loadFirstReads();
   expect(pages.length).toBeGreaterThan(0);
   const scopes: Selection["scope"][] = [
@@ -82,17 +105,43 @@ test("every page's first read is a GET route of the server registry", async () =
       }))
     )
   );
-  // A builder that sent no read for any selection would check nothing.
   for (const page of pages) {
     expect(reads.some((entry) => entry.page === page.path && entry.read !== null)).toBe(true);
   }
   expect(reads.filter(({ read }) => read !== null && !paths.includes(read))).toEqual([]);
 });
 
-test("the preview deploy summary probe resolves to a GET entry in the server route table", async () => {
-  const script = await Bun.file(new URL("../deploy/activity-preview.sh", import.meta.url)).text();
-  const [, summaryUrl] = /^summary_url="([^"\r\n]+)"$/mu.exec(script) ?? [];
-  if (!summaryUrl) throw new Error("The preview deploy script has no summary_url assignment");
-  const { pathname } = new URL(summaryUrl.replace("$port", "1"));
-  expect(await getPaths()).toContain(pathname);
+function shellScripts(directory = "."): string[] {
+  return readdirSync(join(packageRoot, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
+    const kind = entry.isSymbolicLink() ? statSync(join(packageRoot, path)) : entry;
+    if (kind.isDirectory())
+      return entry.name === "node_modules" || outputs.has(path) ? [] : shellScripts(path);
+    return path.endsWith(".sh") ? [path] : [];
+  });
+}
+
+function requestedPaths(script: string): string[] {
+  const found: string[] = [];
+  for (const match of script.matchAll(/\/(?:api|healthz)(?:\/[\w.-]+)*(?![\w/-])/g)) {
+    const before = script.slice(0, match.index);
+    if (/(?:^|[\s'"=(])$/.test(before) || /[a-z]+:\/\/[^\s/'"]*$/.test(before))
+      found.push(match[0]);
+  }
+  return found;
+}
+
+test("each path that a shell script of the package requests is a GET route that the handler serves", async () => {
+  const paths = getPaths(await served());
+  const requests = shellScripts().flatMap((path) =>
+    requestedPaths(readFileSync(join(packageRoot, path), "utf8")).map((request) => ({
+      path,
+      request,
+    }))
+  );
+  expect([...new Set(requests.map(({ path }) => path))]).toEqual(
+    expect.arrayContaining(["deploy/activity-preview.sh", "deploy/activity-preview.test.sh"])
+  );
+  expect(requests.length).toBeGreaterThan(3);
+  expect(requests.filter(({ request }) => !paths.includes(request))).toEqual([]);
 });

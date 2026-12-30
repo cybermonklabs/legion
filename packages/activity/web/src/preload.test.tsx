@@ -80,7 +80,6 @@ afterEach(() => {
   delete window[preloadGlobal];
 });
 afterAll(async () => {
-  globalThis.fetch = nativeFetch;
   overview.close();
   await rm(site, { recursive: true, force: true });
 });

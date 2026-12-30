@@ -343,7 +343,7 @@ test.each([false, true])(
       for (const id of experiments.length ? experiments : ["trial-a", "trial-b"])
         params.append("experiment", id);
       const response = await handle(
-        new Request(`http://localhost/api/experiment?${params}`, {
+        new Request(`http://localhost${apiRoutes.experiment}?${params}`, {
           headers: { [callerHeader]: "fixture@example.test" },
         })
       );

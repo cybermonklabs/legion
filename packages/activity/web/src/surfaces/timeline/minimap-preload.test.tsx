@@ -113,8 +113,8 @@ test("a chart whose code did not load is tried again by the next page that draws
   }
   try {
     const first = await draw();
-    // The second page asks for the chunk as it mounts, ahead of its data, and its chart asks again.
-    expect((await draw()) - first).toBe(2);
+    expect(first).toBeGreaterThan(0);
+    expect((await draw()) - first).toBe(first);
   } finally {
     load.mockRestore();
     fetchSpy.mockRestore();

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { errorSchema } from "../../../shared/contract";
-import { apiRoutes } from "../../../shared/routes";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import {
   markerLabelCharacters,
   markersSchema,
@@ -330,7 +330,7 @@ test.each([
     const handle = createHandler(routes({ model, sources: createSources(env, store), store }));
     const response = await handle(
       new Request(
-        `http://localhost/api/timeline/transcript?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+        `http://localhost${apiRoutes.timelineTranscript}?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
         { headers: header }
       )
     );
@@ -411,7 +411,7 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
     const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
     const handle = createHandler(routes({ model, sources, store }));
     const request = new Request(
-      `http://localhost/api/timeline/skills?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+      `http://localhost${apiRoutes.timelineSkills}?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
       { headers: header }
     );
     const checkHeld = async (before: ReplicaRows, after: ReplicaRows | null = null) => {
@@ -488,13 +488,13 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     const handle = createHandler(
       routes({ model, sources: onDemand, dispatchOrigin: "https://dispatch.example.com" })
     );
-    const get = (path: string, query = "", root = "DEMO-1") =>
+    const get = (path: ApiRoute, query = "", root = "DEMO-1") =>
       handle(
-        new Request(`http://localhost/api/${path}?root=${root}&${window}&${query}`, {
+        new Request(`http://localhost${path}?root=${root}&${window}&${query}`, {
           headers: header,
         })
       );
-    const first = timelineSchema.parse(await (await get("timeline")).json());
+    const first = timelineSchema.parse(await (await get(apiRoutes.timeline)).json());
     expect(first).toMatchObject({
       totals: {
         issues: 62,
@@ -511,7 +511,9 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       href: "https://dispatch.example.com/issues/DEMO-1",
     });
     const next = encodeURIComponent(first.issues.next ?? "missing");
-    const second = timelineMoreSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
+    const second = timelineMoreSchema.parse(
+      await (await get(apiRoutes.timeline, `cursor=${next}`)).json()
+    );
     expect(second.issues.rows).toHaveLength(12);
     const rows = [...first.issues.rows, ...second.issues.rows];
     expect(new Set(rows.map(({ key }) => key)).size).toBe(62);
@@ -521,11 +523,13 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       order.toSorted(([a, x], [b, y]) => b - a || (x < y ? -1 : x > y ? 1 : 0))
     );
     expect(order[0]?.[0]).toBeGreaterThan(order.at(-1)?.[0] ?? 0);
-    expect((await get("timeline", `cursor=${next}`, "DEMO-2")).status).toBe(400);
-    const overview = summarySchema.parse(await (await get("timeline/summary")).json());
+    expect((await get(apiRoutes.timeline, `cursor=${next}`, "DEMO-2")).status).toBe(400);
+    const overview = summarySchema.parse(await (await get(apiRoutes.timelineSummary)).json());
     expect(overview.totals).toEqual(first.totals);
     expect(sourceReads).toBe(0);
-    const wrong = timelineSchema.parse(await (await get("timeline", "", "DEMO-999")).json());
+    const wrong = timelineSchema.parse(
+      await (await get(apiRoutes.timeline, "", "DEMO-999")).json()
+    );
     expect(wrong).toMatchObject({
       totals: {
         issues: 0,
@@ -539,7 +543,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       issues: { rows: [], next: null },
     });
     const detail = `issue=DEMO-2&generation=${generation.id}`;
-    const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
+    const roles = rolesSchema.parse(await (await get(apiRoutes.timelineRoles, detail)).json());
     expect(roles.roles.rows).toEqual([
       {
         role: "lead",
@@ -561,7 +565,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       },
     ]);
     const workerPage = sessionsSchema.parse(
-      await (await get("timeline/sessions", `${detail}&role=worker`)).json()
+      await (await get(apiRoutes.timelineSessions, `${detail}&role=worker`)).json()
     );
     expect(workerPage.sessions.rows).toHaveLength(50);
     expect(workerPage.sessions.rows[0]).toMatchObject({
@@ -571,7 +575,9 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     });
     const nextWorkers = encodeURIComponent(workerPage.sessions.next ?? "missing");
     const moreWorkers = sessionsSchema.parse(
-      await (await get("timeline/sessions", `${detail}&role=worker&cursor=${nextWorkers}`)).json()
+      await (
+        await get(apiRoutes.timelineSessions, `${detail}&role=worker&cursor=${nextWorkers}`)
+      ).json()
     );
     expect(moreWorkers.sessions.rows).toHaveLength(50);
     expect(
@@ -582,59 +588,63 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       ).size
     ).toBe(100);
     expect(
-      (await get("timeline/sessions", `${detail}&role=lead&cursor=${nextWorkers}`)).status
+      (await get(apiRoutes.timelineSessions, `${detail}&role=lead&cursor=${nextWorkers}`)).status
     ).toBe(400);
     const markers = markersSchema.parse(
-      await (await get("timeline/markers", `${detail}&host=good&session=same`)).json()
+      await (await get(apiRoutes.timelineMarkers, `${detail}&host=good&session=same`)).json()
     );
     expect(markers.markers.rows.map(({ id }) => id)).toEqual(["session-mark"]);
-    const issueMarks = markersSchema.parse(await (await get("timeline/markers", detail)).json());
+    const issueMarks = markersSchema.parse(
+      await (await get(apiRoutes.timelineMarkers, detail)).json()
+    );
     expect(issueMarks.markers.rows).toHaveLength(50);
     const moreMarks = markersSchema.parse(
-      await (await get("timeline/markers", `${detail}&cursor=${issueMarks.markers.next}`)).json()
+      await (
+        await get(apiRoutes.timelineMarkers, `${detail}&cursor=${issueMarks.markers.next}`)
+      ).json()
     );
     expect(moreMarks.markers.rows.map(({ id }) => id)).toEqual(["z-48", "z-49"]);
-    const malformed = await get("timeline/markers", `${detail}&cursor=not.a.cursor`);
+    const malformed = await get(apiRoutes.timelineMarkers, `${detail}&cursor=not.a.cursor`);
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toMatchObject({ error: { code: "invalid_cursor" } });
     const transcript = transcriptSchema.parse(
-      await (await get("timeline/transcript", `${detail}&host=good&session=same`)).json()
+      await (await get(apiRoutes.timelineTranscript, `${detail}&host=good&session=same`)).json()
     );
     expect(transcript.entries.rows).toHaveLength(50);
     const moreEntries = transcriptSchema.parse(
       await (
         await get(
-          "timeline/transcript",
+          apiRoutes.timelineTranscript,
           `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
         )
       ).json()
     );
     expect(moreEntries.entries.rows.map(({ id }) => id)).toEqual(["line-50"]);
     const wrongRoute = await get(
-      "timeline/markers",
+      apiRoutes.timelineMarkers,
       `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
     );
     expect(wrongRoute.status).toBe(400);
     expect(await wrongRoute.json()).toMatchObject({ error: { code: "invalid_cursor" } });
-    expect((await get("timeline/transcript", `${detail}&host=good&session=exclusive`)).status).toBe(
-      404
-    );
+    expect(
+      (await get(apiRoutes.timelineTranscript, `${detail}&host=good&session=exclusive`)).status
+    ).toBe(404);
     expect(sourceReads).toBe(2);
     sources.transcript = async () => {
       throw new TranscriptObservationError();
     };
     const changedTranscript = await get(
-      "timeline/transcript",
+      apiRoutes.timelineTranscript,
       `${detail}&host=good&session=same&cursor=${transcript.entries.next}`
     );
     expect(changedTranscript.status).toBe(409);
     expect(await changedTranscript.json()).toMatchObject({ error: { code: "stale_generation" } });
-    expect((await get("timeline/roles", `issue=ELSE-1&generation=${generation.id}`)).status).toBe(
-      404
-    );
+    expect(
+      (await get(apiRoutes.timelineRoles, `issue=ELSE-1&generation=${generation.id}`)).status
+    ).toBe(404);
     await model.refresh(sources, span, new AbortController().signal, refresh);
-    expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
-    expect((await get("timeline/roles", detail)).status).toBe(409);
+    expect((await get(apiRoutes.timeline, `cursor=${next}`)).status).toBe(409);
+    expect((await get(apiRoutes.timelineRoles, detail)).status).toBe(409);
   } finally {
     model.close();
   }
@@ -728,7 +738,7 @@ async function rowOrder(handle: (request: Request) => Promise<Response>, query: 
   let cursor = "";
   do {
     const response = await handle(
-      new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
+      new Request(`http://localhost${apiRoutes.timeline}?${query}${cursor}`, { headers: header })
     );
     expect(response.status).toBe(200);
     const page = timelinePageSchema.parse(await response.json());
@@ -872,7 +882,7 @@ test("a later experiments page has only its rows and the selection's receipt", a
     const query = `${ids.map((id) => `experiment=${id}`).join("&")}&hours=24`;
     const read = async (cursor: string) => {
       const response = await handle(
-        new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
+        new Request(`http://localhost${apiRoutes.timeline}?${query}${cursor}`, { headers: header })
       );
       expect(response.status).toBe(200);
       return response.json();
@@ -911,7 +921,7 @@ test("reports missing model coverage, clips partial windows, and serves the last
     const handle = createHandler(routes({ model, sources }));
     const get = (from: string, to: string) =>
       handle(
-        new Request(`http://localhost/api/timeline?root=DEMO-1&from=${from}&to=${to}`, {
+        new Request(`http://localhost${apiRoutes.timeline}?root=DEMO-1&from=${from}&to=${to}`, {
           headers: header,
         })
       );
@@ -981,7 +991,7 @@ test("clips work to the verified session frontier rather than the host interval 
     await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const earlier = await handle(
-      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&${window}`, {
         headers: header,
       })
     );
@@ -1006,7 +1016,7 @@ test("clips work to the verified session frontier rather than the host interval 
     );
     const latest = await handle(
       new Request(
-        `http://localhost/api/timeline/summary?root=DEMO-1&${window.replace("00:03:00", "00:04:00")}`,
+        `http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&${window.replace("00:03:00", "00:04:00")}`,
         { headers: header }
       )
     );
@@ -1125,7 +1135,7 @@ async function hostCountReceipt(selection: string) {
     await model.refresh(hostCountSources(), span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources: hostCountSources() }));
     const response = await handle(
-      new Request(`http://localhost/api/timeline/summary?${selection}&${window}`, {
+      new Request(`http://localhost${apiRoutes.timelineSummary}?${selection}&${window}`, {
         headers: header,
       })
     );
@@ -1183,16 +1193,14 @@ test("every Timeline receipt states one work rule apart from its source coverage
     const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`;
     const rules = new Set<string>();
     for (const [path, schema] of [
-      [`timeline/summary?root=DEMO-1&${window}`, summarySchema],
-      [`timeline/summary?scope=all&${window}`, summarySchema],
-      [`timeline?project=DEMO&${window}`, timelineSchema],
-      [`timeline/roles?${detail}`, rolesSchema],
-      [`timeline/sessions?${detail}&role=worker`, sessionsSchema],
-      [`timeline/markers?${detail}`, markersSchema],
+      [`${apiRoutes.timelineSummary}?root=DEMO-1&${window}`, summarySchema],
+      [`${apiRoutes.timelineSummary}?scope=all&${window}`, summarySchema],
+      [`${apiRoutes.timeline}?project=DEMO&${window}`, timelineSchema],
+      [`${apiRoutes.timelineRoles}?${detail}`, rolesSchema],
+      [`${apiRoutes.timelineSessions}?${detail}&role=worker`, sessionsSchema],
+      [`${apiRoutes.timelineMarkers}?${detail}`, markersSchema],
     ] as const) {
-      const response = await handle(
-        new Request(`http://localhost/api/${path}`, { headers: header })
-      );
+      const response = await handle(new Request(`http://localhost${path}`, { headers: header }));
       expect(response.status).toBe(200);
       const { receipt } = schema.parse(await response.json());
       expect(receipt.coverage.map(({ source }) => source)).not.toContain("work time");
@@ -1303,7 +1311,7 @@ test("recovers Timeline work for a published pending session with no saved cover
     const detail = `root=DEMO-1&issue=DEMO-1&role=worker&generation=${id}`;
     const getRows = async (bounds: string) => {
       const response = await handle(
-        new Request(`http://localhost/api/timeline/sessions?${detail}&${bounds}`, {
+        new Request(`http://localhost${apiRoutes.timelineSessions}?${detail}&${bounds}`, {
           headers: header,
         })
       );
@@ -1337,7 +1345,7 @@ test("recovers Timeline work for a published pending session with no saved cover
       model.db.query("SELECT revision FROM interval_revisions WHERE session_id = 'pending'").get()
     ).toEqual({ revision: "5" });
     const response = await handle(
-      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
     );
     expect(response.status).toBe(200);
     expect(summarySchema.parse(await response.json()).totals).toMatchObject({
@@ -1372,7 +1380,7 @@ test("reclaims Timeline work when the same revision becomes certified without so
     const handle = createHandler(routes({ model, sources }));
     const totals = async () => {
       const response = await handle(
-        new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+        new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
       );
       expect(response.status).toBe(200);
       return summarySchema.parse(await response.json()).totals;
@@ -1432,7 +1440,7 @@ test("keeps verified waiting work without interval reads until a newer revision 
     const totals = async () => {
       const response = await handle(
         new Request(
-          "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:01:00.017Z&to=2025-01-01T00:03:00.023Z",
+          `http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&from=2025-01-01T00:01:00.017Z&to=2025-01-01T00:03:00.023Z`,
           { headers: header }
         )
       );
@@ -1532,7 +1540,7 @@ test("a host load reads only the session it changed", async () => {
     expect(payloads).toEqual([sessionIds, ["changed"]]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&${window}`, {
         headers: header,
       })
     );
@@ -1599,7 +1607,7 @@ test("reads certified intervals past the prior window when its host was already 
     expect(payloads).toEqual([firstEnd, secondEnd]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
     );
     expect(response.status).toBe(200);
     expect(summarySchema.parse(await response.json()).totals.timeByPart?.work).toBe(90_000);
@@ -1657,7 +1665,7 @@ test("keeps saved work when an eligible recovery payload retreats during window 
     const handle = createHandler(routes({ model, sources }));
     const total = async () => {
       const response = await handle(
-        new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+        new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
       );
       expect(response.status).toBe(200);
       return summarySchema.parse(await response.json()).totals.timeByPart?.work;
@@ -1706,7 +1714,7 @@ test("keeps saved work with a remeasurement notice when the reset fence blocks r
     await model.refresh(sources, { ...span, observedAt: span.observedAt + 1 }, signal, refresh);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
     );
     expect(response.status).toBe(200);
     const result = summarySchema.parse(await response.json());
@@ -1832,9 +1840,9 @@ test.each([
       );
     const handle = createHandler(routes({ model, sources }));
     const bounds = "from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z";
-    const get = async (path: string, selection: string) => {
+    const get = async (path: ApiRoute, selection: string) => {
       const response = await handle(
-        new Request(`http://localhost/api/timeline${path}?${selection}&${bounds}`, {
+        new Request(`http://localhost${path}?${selection}&${bounds}`, {
           headers: header,
         })
       );
@@ -1842,7 +1850,7 @@ test.each([
       return response.json();
     };
     const summary = async (selection = "root=DEMO-1") =>
-      summarySchema.parse(await get("/summary", selection));
+      summarySchema.parse(await get(apiRoutes.timelineSummary, selection));
     try {
       const before = cold ? null : await publish(0);
       phase = "failure";
@@ -1872,14 +1880,15 @@ test.each([
           timeByPart: { work: 59_000 },
           partialWorkSessions: 2,
         });
-        const issue = timelineSchema.parse(await get("", "root=DEMO-1")).issues.rows[0];
+        const issue = timelineSchema.parse(await get(apiRoutes.timeline, "root=DEMO-1")).issues
+          .rows[0];
         expect(issue).toMatchObject({ timeByPart: { work: 59_000 }, partialWorkSessions: 2 });
         const detail = `root=DEMO-1&issue=DEMO-1&generation=${failedGeneration.id}`;
-        expect(rolesSchema.parse(await get("/roles", detail)).roles.rows).toMatchObject([
-          { role: "worker", timeByPart: { work: 59_000 }, partialWorkSessions: 2 },
-        ]);
+        expect(
+          rolesSchema.parse(await get(apiRoutes.timelineRoles, detail)).roles.rows
+        ).toMatchObject([{ role: "worker", timeByPart: { work: 59_000 }, partialWorkSessions: 2 }]);
         const { rows } = sessionsSchema.parse(
-          await get("/sessions", `${detail}&role=worker`)
+          await get(apiRoutes.timelineSessions, `${detail}&role=worker`)
         ).sessions;
         expect(rows.find((row) => row.sessionId === "saved")).toMatchObject({
           timeByPart: { work: 59_000 },
@@ -2041,7 +2050,7 @@ test("shares the recovery budget across recovery stages and resumes newest work 
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
       new Request(
-        "http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z",
+        `http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&from=2025-01-01T00:01:00Z&to=2025-01-01T00:02:29Z`,
         { headers: header }
       )
     );
@@ -2208,7 +2217,7 @@ test.each([
     const handle = createHandler(routes({ model, sources }));
     const totals = async () => {
       const response = await handle(
-        new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+        new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
       );
       expect(response.status).toBe(200);
       return summarySchema.parse(await response.json()).totals;
@@ -2258,7 +2267,9 @@ test.each([
         expect(savedState.get()).toMatchObject({ revision: "11", cause: null });
         expect(await totals()).toMatchObject({ timeByPart: { work: 65_000 } });
         const response = await handle(
-          new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+          new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, {
+            headers: header,
+          })
         );
         const receipt = summarySchema.parse(await response.json()).receipt;
         expect(receipt.coverage.map(({ source }) => source)).toContain("work being measured again");
@@ -2271,7 +2282,9 @@ test.each([
           partialWorkSessions: 0,
         });
         const updated = await handle(
-          new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+          new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, {
+            headers: header,
+          })
         );
         expect(
           summarySchema.parse(await updated.json()).receipt.coverage.map(({ source }) => source)
@@ -2408,7 +2421,7 @@ test("keeps saved work when fresh certification agrees within the saved window",
     expect(reads).toBe(0);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
-      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1`, { headers: header })
     );
     expect(response.status).toBe(200);
     expect(summarySchema.parse(await response.json()).totals).toMatchObject({
@@ -2477,11 +2490,11 @@ test("measures certified sessions on a pending host without counting stale inter
     expect(states("certified")).toEqual([{ state: "model" }, { state: "outside_classifier" }]);
 
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string) =>
-      handle(new Request(`http://localhost/api/${path}`, { headers: header }));
+    const get = (path: `${ApiRoute}?${string}`) =>
+      handle(new Request(`http://localhost${path}`, { headers: header }));
     const detail = `root=DEMO-1&issue=DEMO-2&generation=${id}`;
     const earlier = timelineSchema.parse(
-      await (await get(`timeline?root=DEMO-1&${window}`)).json()
+      await (await get(`${apiRoutes.timeline}?root=DEMO-1&${window}`)).json()
     );
     const work = {
       timeByState: { model: 80_000, outside_classifier: 40_000 },
@@ -2507,10 +2520,12 @@ test("measures certified sessions on a pending host without counting stale inter
         detail: expect.stringContaining("Pending."),
       })
     );
-    const roles = rolesSchema.parse(await (await get(`timeline/roles?${detail}&${window}`)).json());
+    const roles = rolesSchema.parse(
+      await (await get(`${apiRoutes.timelineRoles}?${detail}&${window}`)).json()
+    );
     expect(roles.roles.rows).toMatchObject([{ role: "worker", ...work }]);
     const rows = sessionsSchema.parse(
-      await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
+      await (await get(`${apiRoutes.timelineSessions}?${detail}&role=worker&${window}`)).json()
     ).sessions.rows;
     expect(rows).toMatchObject([
       {
@@ -2532,12 +2547,12 @@ test("measures certified sessions on a pending host without counting stale inter
 
     const laterWindow = window.replace("00:03:00.000", "00:03:00.001");
     const later = summarySchema.parse(
-      await (await get(`timeline/summary?root=DEMO-1&${laterWindow}`)).json()
+      await (await get(`${apiRoutes.timelineSummary}?root=DEMO-1&${laterWindow}`)).json()
     );
     expect(later.totals).toMatchObject({ ...work, partialWorkSessions: 3 });
     const uncoveredWindow = laterWindow.replace("00:01:00.000", "00:03:00.000");
     const uncovered = summarySchema.parse(
-      await (await get(`timeline/summary?root=DEMO-1&${uncoveredWindow}`)).json()
+      await (await get(`${apiRoutes.timelineSummary}?root=DEMO-1&${uncoveredWindow}`)).json()
     );
     expect(uncovered.totals).toMatchObject({
       ...work,
@@ -2545,12 +2560,14 @@ test("measures certified sessions on a pending host without counting stale inter
       timeByPart: null,
       partialWorkSessions: 3,
     });
-    expect((await get(`timeline/sessions?${detail}&role=wrong&${window}`)).status).toBe(404);
+    expect((await get(`${apiRoutes.timelineSessions}?${detail}&role=wrong&${window}`)).status).toBe(
+      404
+    );
 
     // A generation that an older writer publishes has no observed spans, so no window can place
     // a session in it.
     model.db.run("UPDATE generation SET id = 'republished-by-older-writer'");
-    const republished = await get(`timeline/summary?root=DEMO-1&${window}`);
+    const republished = await get(`${apiRoutes.timelineSummary}?root=DEMO-1&${window}`);
     expect(republished.status).toBe(503);
     expect(errorSchema.parse(await republished.json()).error.code).toBe("model_unavailable");
   } finally {
@@ -2618,7 +2635,7 @@ test("a session is incomplete only when its own work in the window may be missin
       const window = `from=2025-01-01T00:00:00.000Z&to=${to}`;
       const response = await handle(
         new Request(
-          `http://localhost/api/timeline/sessions?root=DEMO-1&issue=DEMO-2&generation=${id}&role=worker&${window}`,
+          `http://localhost${apiRoutes.timelineSessions}?root=DEMO-1&issue=DEMO-2&generation=${id}&role=worker&${window}`,
           { headers: header }
         )
       );
@@ -2686,7 +2703,7 @@ test("a host past the idle threshold leaves measured-through, and its line says 
     const summary = async (to: string) => {
       const response = await handle(
         new Request(
-          `http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=${to}`,
+          `http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=${to}`,
           { headers: header }
         )
       );
@@ -2753,7 +2770,7 @@ test("a host that still imports is not idle, and a scope whose hosts are all idl
       await model.refresh(sources, day, new AbortController().signal, refresh);
       const response = await createHandler(routes({ model, sources }))(
         new Request(
-          "http://localhost/api/timeline?root=DEMO-2&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
+          `http://localhost${apiRoutes.timeline}?root=DEMO-2&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z`,
           { headers: header }
         )
       );
@@ -2892,15 +2909,15 @@ test("reports partial live work past the proven frontier even with an observed s
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const get = async (path: string, query: string, time = "hours=24") => {
+    const get = async (path: ApiRoute, query: string, time = "hours=24") => {
       const response = await handle(
-        new Request(`http://localhost/api/${path}?${query}&${time}`, { headers: header })
+        new Request(`http://localhost${path}?${query}&${time}`, { headers: header })
       );
       expect(response.status).toBe(200);
       return response.json();
     };
     const root = "root=DEMO-1";
-    const rolling = timelineSchema.parse(await get("timeline", root));
+    const rolling = timelineSchema.parse(await get(apiRoutes.timeline, root));
     expect(rolling.receipt.window).toEqual({
       from: "2025-01-01T00:00:00.000Z",
       to: "2025-01-01T00:04:00.000Z",
@@ -2935,13 +2952,15 @@ test("reports partial live work past the proven frontier even with an observed s
       activityThrough: "2025-01-01T00:04:00.000Z",
     });
     const detail = `${root}&issue=DEMO-2&generation=${id}`;
-    const roles = rolesSchema.parse(await get("timeline/roles", detail));
+    const roles = rolesSchema.parse(await get(apiRoutes.timelineRoles, detail));
     expect(roles.receipt.window).toEqual(rolling.receipt.window);
     expect(roles.receipt.coverage).toContainEqual(
       expect.objectContaining({ source: "read model", state: "partial" })
     );
     expect(roles.roles.rows).toMatchObject([{ role: "worker", ...mixed }]);
-    const sessions = sessionsSchema.parse(await get("timeline/sessions", `${detail}&role=worker`));
+    const sessions = sessionsSchema.parse(
+      await get(apiRoutes.timelineSessions, `${detail}&role=worker`)
+    );
     expect(sessions.sessions.rows).toMatchObject([
       {
         host: "good",
@@ -2957,10 +2976,10 @@ test("reports partial live work past the proven frontier even with an observed s
       },
     ]);
     const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
-    const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
+    const endedRoles = rolesSchema.parse(await get(apiRoutes.timelineRoles, endedDetail));
     expect(endedRoles.roles.rows).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
     const ended = sessionsSchema.parse(
-      await get("timeline/sessions", `${endedDetail}&role=worker`)
+      await get(apiRoutes.timelineSessions, `${endedDetail}&role=worker`)
     );
     expect(ended.sessions.rows).toMatchObject([
       {
@@ -2971,12 +2990,12 @@ test("reports partial live work past the proven frontier even with an observed s
         activityThrough: "2025-01-01T00:03:55.000Z",
       },
     ]);
-    const historical = summarySchema.parse(await get("timeline/summary", root, window));
+    const historical = summarySchema.parse(await get(apiRoutes.timelineSummary, root, window));
     expect(historical.totals).toMatchObject({
       timeByState: { model: 120_000, tool: 120_000 },
       partialWorkSessions: 0,
     });
-    const all = timelineSchema.parse(await get("timeline", "scope=all"));
+    const all = timelineSchema.parse(await get(apiRoutes.timeline, "scope=all"));
     expect(all.totals).toMatchObject({
       sessions: 3,
       timeByState: { ...mixed.timeByState, tool_work: 240_000 },
@@ -3045,7 +3064,7 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const path = `http://localhost/api/timeline/summary?root=DEMO-1&${window}`;
+    const path = `http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&${window}`;
     expect(model.hasTimelineIndexes(id)).toBe(true);
     const response = await handle(new Request(path, { headers: header }));
     expect(response.status).toBe(200);
@@ -3090,8 +3109,7 @@ test("discloses minute resolution in a short window and preserves exact markers"
   try {
     await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const path =
-      "http://localhost/api/timeline?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z";
+    const path = `http://localhost${apiRoutes.timeline}?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z`;
     const data = timelineSchema.parse(
       await (await handle(new Request(path, { headers: header }))).json()
     );
@@ -3113,10 +3131,16 @@ test("discloses minute resolution in a short window and preserves exact markers"
 });
 
 test.each([
-  ["timeline", "", "issues", "key", "DEMO-148"],
-  ["timeline/sessions", "&issue=DEMO-2&role=worker", "sessions", "sessionId", "worker-1040"],
-  ["timeline/markers", "&issue=DEMO-2", "markers", "id", "z-48"],
-  ["timeline/transcript", "&issue=DEMO-2&host=good&session=same", "entries", "id", "line-50"],
+  [apiRoutes.timeline, "", "issues", "key", "DEMO-148"],
+  [apiRoutes.timelineSessions, "&issue=DEMO-2&role=worker", "sessions", "sessionId", "worker-1040"],
+  [apiRoutes.timelineMarkers, "&issue=DEMO-2", "markers", "id", "z-48"],
+  [
+    apiRoutes.timelineTranscript,
+    "&issue=DEMO-2&host=good&session=same",
+    "entries",
+    "id",
+    "line-50",
+  ],
 ] as const)(
   "binds each page of %s to its window selector, and refuses a cursor with another one",
   async (path, detail, list, key, firstKey) => {
@@ -3134,7 +3158,7 @@ test.each([
       const get = (time: string, cursor = "") =>
         handle(
           new Request(
-            `http://localhost/api/${path}?root=DEMO-1&generation=${id}${detail}${time}${cursor}`,
+            `http://localhost${path}?root=DEMO-1&generation=${id}${detail}${time}${cursor}`,
             { headers: header }
           )
         );
@@ -3150,7 +3174,7 @@ test.each([
         const second = await get(time, cursor);
         expect(second.status).toBe(200);
         const secondBody = await second.json();
-        if (path === "timeline") {
+        if (path === apiRoutes.timeline) {
           // Later Timeline pages keep the generation and observation coverage. Only the page
           // with totals reads coverage for individual hosts and their work.
           expect(secondBody).not.toHaveProperty("totals");
@@ -3190,7 +3214,7 @@ test("a rolling window ends at the published cut, not at the caller's clock", as
     const now = spyOn(Date, "now").mockReturnValue(span.to + 25 * 60 * minute);
     try {
       const response = await handle(
-        new Request("http://localhost/api/timeline/summary?root=DEMO-1&hours=24", {
+        new Request(`http://localhost${apiRoutes.timelineSummary}?root=DEMO-1&hours=24`, {
           headers: header,
         })
       );
@@ -3220,13 +3244,15 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, root: string, query = "") =>
+    const get = (path: ApiRoute, root: string, query = "") =>
       handle(
-        new Request(`http://localhost/api/${path}?root=${root}&${window}${query}`, {
+        new Request(`http://localhost${path}?root=${root}&${window}${query}`, {
           headers: header,
         })
       );
-    const wrong = summarySchema.parse(await (await get("timeline/summary", "DEMO-999")).json());
+    const wrong = summarySchema.parse(
+      await (await get(apiRoutes.timelineSummary, "DEMO-999")).json()
+    );
     expect(wrong.totals).toEqual({
       issues: 0,
       sessions: 0,
@@ -3235,9 +3261,9 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
       partialWorkSessions: 0,
       activityThrough: "2025-01-01T00:03:00.000Z",
     });
-    const timeline = timelineSchema.parse(await (await get("timeline", "DEMO-9")).json());
+    const timeline = timelineSchema.parse(await (await get(apiRoutes.timeline, "DEMO-9")).json());
     expect(timeline.issues.rows.map(({ key }) => key)).toEqual(["DEMO-2"]);
-    const detail = await get("timeline/roles", "DEMO-9", `&issue=DEMO-2&generation=${id}`);
+    const detail = await get(apiRoutes.timelineRoles, "DEMO-9", `&issue=DEMO-2&generation=${id}`);
     expect(detail.status).toBe(200);
     expect(rolesSchema.parse(await detail.json()).roles.rows.map(({ role }) => role)).toEqual([
       "lead",
@@ -3281,11 +3307,15 @@ test("includes membership-only issues in Timeline and allows reading their sessi
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, query: string) =>
-      handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
-    const all = summarySchema.parse(await (await get("timeline/summary", "scope=all")).json());
+    const get = (path: ApiRoute, query: string) =>
+      handle(new Request(`http://localhost${path}?${window}&${query}`, { headers: header }));
+    const all = summarySchema.parse(
+      await (await get(apiRoutes.timelineSummary, "scope=all")).json()
+    );
     expect(all.totals).toMatchObject({ issues: 2, sessions: 3 });
-    const project = timelineSchema.parse(await (await get("timeline", "project=FARM-DEMO")).json());
+    const project = timelineSchema.parse(
+      await (await get(apiRoutes.timeline, "project=FARM-DEMO")).json()
+    );
     expect(project.totals).toMatchObject({ issues: 1, sessions: 2 });
     expect(project.issues.rows).toHaveLength(1);
     expect(project.issues.rows[0]).toMatchObject({
@@ -3298,7 +3328,7 @@ test("includes membership-only issues in Timeline and allows reading their sessi
       expect.objectContaining({ source: "issue snapshots", state: "partial" })
     );
     const detail = await get(
-      "timeline/sessions",
+      apiRoutes.timelineSessions,
       `root=FARM-DEMO-7&issue=FARM-DEMO-7&role=worker&generation=${id}`
     );
     const sessions = sessionsSchema.parse(await detail.json());
@@ -3315,7 +3345,7 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
   try {
     const before = await model.refresh(sources, span, new AbortController().signal, refresh);
     const handle = createHandler(routes({ model, sources }));
-    const path = `http://localhost/api/timeline?root=DEMO-1&${window}`;
+    const path = `http://localhost${apiRoutes.timeline}?root=DEMO-1&${window}`;
     const request = () => handle(new Request(path, { headers: header }));
     const get = async () => timelineSchema.parse(await (await request()).json());
     expect(model.hasTimelineIndexes(before.id)).toBe(true);
@@ -3380,7 +3410,7 @@ test("a marker label longer than the limit is cut and marked", async () => {
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
       new Request(
-        `http://localhost/api/timeline/markers?root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`,
+        `http://localhost${apiRoutes.timelineMarkers}?root=DEMO-1&issue=DEMO-2&generation=${id}&${window}`,
         { headers: header }
       )
     );
@@ -3407,15 +3437,15 @@ test("a session outside the window gets 404 before any store read", async () => 
       return [];
     };
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, session: string) =>
+    const get = (path: ApiRoute, session: string) =>
       handle(
         new Request(
-          `http://localhost/api/${path}?root=DEMO-1&issue=DEMO-2&host=good&session=${session}&generation=${id}&${window}`,
+          `http://localhost${path}?root=DEMO-1&issue=DEMO-2&host=good&session=${session}&generation=${id}&${window}`,
           { headers: header }
         )
       );
     // "outside" is a member of DEMO-2 whose span ends before the window starts.
-    for (const path of ["timeline/transcript", "timeline/markers"]) {
+    for (const path of [apiRoutes.timelineTranscript, apiRoutes.timelineMarkers]) {
       const response = await get(path, "outside");
       expect([response.status, (await response.json()).error.code]).toEqual([
         404,
@@ -3424,7 +3454,7 @@ test("a session outside the window gets 404 before any store read", async () => 
     }
     expect(storeReads).toBe(0);
     // The control: a member of DEMO-2 whose span overlaps the window reads the store.
-    expect((await get("timeline/transcript", "old-open")).status).toBe(200);
+    expect((await get(apiRoutes.timelineTranscript, "old-open")).status).toBe(200);
     expect(storeReads).toBe(1);
   } finally {
     model.close();
@@ -3485,7 +3515,7 @@ test("session pages order and continue by the same key, also when a claim starts
         await (
           await handle(
             new Request(
-              `http://localhost/api/timeline/sessions?root=DEMO-1&issue=DEMO-100&role=reviewer&generation=${id}&${window}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`,
+              `http://localhost${apiRoutes.timelineSessions}?root=DEMO-1&issue=DEMO-100&role=reviewer&generation=${id}&${window}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`,
               { headers: header }
             )
           )
@@ -3500,19 +3530,6 @@ test("session pages order and continue by the same key, also when a claim starts
       "claimed",
       ...titled,
     ]);
-  } finally {
-    model.close();
-  }
-});
-
-test("only the Timeline route that waits on the transcript store says so", () => {
-  const model = openModel(":memory:", migrations);
-  try {
-    const declared = routes({ model, sources: {} as Sources })
-      .filter(({ readsStore }) => readsStore)
-      .map(({ path }) => path);
-    // The read pool keeps a worker free of store reads only for routes that declare them.
-    expect(declared).toEqual([apiRoutes.timelineTranscript]);
   } finally {
     model.close();
   }

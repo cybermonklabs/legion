@@ -1,5 +1,5 @@
 import { errorSchema } from "../shared/contract";
-import { healthPath } from "./http";
+import { apiRoutes } from "../shared/routes";
 import { openReadModel, refreshOperations } from "./model";
 
 /** The writer's messages to the service: the stage a refresh starts, and a refresh that failed. */
@@ -132,7 +132,7 @@ export function firstGenerationGate(
   return async (request: Request): Promise<Response> => {
     const response = await handler(request);
     if (served) return response;
-    const health = new URL(request.url).pathname === healthPath;
+    const health = new URL(request.url).pathname === apiRoutes.health;
     // Only a 200 health answer or a 503 data answer can say ready or no generation.
     if (response.status !== (health ? 200 : 503)) return response;
     const body = (await response

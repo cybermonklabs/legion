@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import {
   rolesSchema,
   sessionsSchema,
@@ -486,16 +487,16 @@ async function published() {
   const model = openModel(":memory:", migrations);
   const generation = await model.refresh(fixture(), cut, new AbortController().signal, refresh());
   const handle = createHandler(routes({ model, sources: fixture() }));
-  const get = async (path: string, query: string) => {
+  const get = async (path: ApiRoute, query: string) => {
     const response = await handle(
-      new Request(`http://localhost/api/${path}?${query}`, { headers: header })
+      new Request(`http://localhost${path}?${query}`, { headers: header })
     );
     expect(response.status).toBe(200);
     return response.json();
   };
   // Each row of the Timeline with its roles, and each role with its sessions.
   async function read(scope: string, window: string) {
-    const timeline = timelineSchema.parse(await get("timeline", `${scope}&${window}`));
+    const timeline = timelineSchema.parse(await get(apiRoutes.timeline, `${scope}&${window}`));
     const experiments = scope.startsWith("experiment=");
     const rows = await Promise.all(
       [
@@ -503,7 +504,7 @@ async function published() {
         ...(timeline.experiments?.rows ?? []).map((r) => r.id),
       ].map(async (key) => {
         const detail = `${scope}&${window}&${experiments ? "experimentId" : "issue"}=${key}&generation=${generation.id}`;
-        const { roles, receipt } = rolesSchema.parse(await get("timeline/roles", detail));
+        const { roles, receipt } = rolesSchema.parse(await get(apiRoutes.timelineRoles, detail));
         return {
           key,
           receipt,
@@ -511,7 +512,10 @@ async function published() {
             roles.rows.map(async (role) => ({
               role,
               sessions: sessionsSchema.parse(
-                await get("timeline/sessions", `${detail}&role=${encodeURIComponent(role.role)}`)
+                await get(
+                  apiRoutes.timelineSessions,
+                  `${detail}&role=${encodeURIComponent(role.role)}`
+                )
               ).sessions.rows,
             }))
           ),
@@ -708,7 +712,9 @@ test("after an older writer's generation, the next publish prepares the numbers 
     const handle = createHandler(routes({ model, sources: fixture() }));
     const timeline = async (scope: string) => {
       const response = await handle(
-        new Request(`http://localhost/api/timeline?${scope}&${day.query}`, { headers: header })
+        new Request(`http://localhost${apiRoutes.timeline}?${scope}&${day.query}`, {
+          headers: header,
+        })
       );
       expect(response.status).toBe(200);
       return timelineSchema.parse(await response.json());
@@ -738,21 +744,21 @@ test("each Timeline read of a generation whose session spans are stale answers 5
     const { id } = await model.refresh(fixture(), cut, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources: fixture() }));
     const detail = `project=DEMO&${day.query}&generation=${id}`;
-    const reads: [string, string, number][] = [
-      ["timeline", `scope=all&${day.query}`, 200],
-      ["timeline", `project=DEMO&${day.query}`, 200],
-      ["timeline", `root=DEMO-1&related=DEMO-2&${day.query}`, 200],
-      ["timeline", `experiment=trial-legacy&experiment=trial-modern&${day.query}`, 200],
-      ["timeline/summary", `scope=all&${day.query}`, 200],
-      ["timeline/roles", `${detail}&issue=DEMO-1`, 200],
-      ["timeline/roles", `${detail}&issue=OTHER-1`, 404],
-      ["timeline/sessions", `${detail}&issue=DEMO-1&role=lead`, 200],
-      ["timeline/markers", `${detail}&issue=DEMO-1`, 200],
-      ["timeline/transcript", `${detail}&issue=DEMO-1&host=${host}&session=stale`, 200],
+    const reads: [ApiRoute, string, number][] = [
+      [apiRoutes.timeline, `scope=all&${day.query}`, 200],
+      [apiRoutes.timeline, `project=DEMO&${day.query}`, 200],
+      [apiRoutes.timeline, `root=DEMO-1&related=DEMO-2&${day.query}`, 200],
+      [apiRoutes.timeline, `experiment=trial-legacy&experiment=trial-modern&${day.query}`, 200],
+      [apiRoutes.timelineSummary, `scope=all&${day.query}`, 200],
+      [apiRoutes.timelineRoles, `${detail}&issue=DEMO-1`, 200],
+      [apiRoutes.timelineRoles, `${detail}&issue=OTHER-1`, 404],
+      [apiRoutes.timelineSessions, `${detail}&issue=DEMO-1&role=lead`, 200],
+      [apiRoutes.timelineMarkers, `${detail}&issue=DEMO-1`, 200],
+      [apiRoutes.timelineTranscript, `${detail}&issue=DEMO-1&host=${host}&session=stale`, 200],
     ];
-    const answer = async (path: string, query: string) => {
+    const answer = async (path: ApiRoute, query: string) => {
       const response = await handle(
-        new Request(`http://localhost/api/${path}?${query}`, { headers: header })
+        new Request(`http://localhost${path}?${query}`, { headers: header })
       );
       return { path, query, status: response.status, body: await response.json() };
     };
@@ -906,7 +912,7 @@ async function readWorkTimeline(
     to: new Date(to).toISOString(),
   });
   const response = await createHandler(routes({ model, sources }))(
-    new Request(`http://localhost/api/timeline?${scope}&${search}`, { headers: header })
+    new Request(`http://localhost${apiRoutes.timeline}?${scope}&${search}`, { headers: header })
   );
   expect(response.status).toBe(200);
   return timelineSchema.parse(await response.json());
@@ -922,7 +928,7 @@ async function readWorkSession(model: Model, sources: Sources, from: number, to:
     to: new Date(to).toISOString(),
   });
   const response = await createHandler(routes({ model, sources }))(
-    new Request(`http://localhost/api/timeline/sessions?${search}`, { headers: header })
+    new Request(`http://localhost${apiRoutes.timelineSessions}?${search}`, { headers: header })
   );
   expect(response.status).toBe(200);
   const { sessions } = sessionsSchema.parse(await response.json());

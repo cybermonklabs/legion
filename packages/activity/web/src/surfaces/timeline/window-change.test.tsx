@@ -22,9 +22,7 @@ import {
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
-const { render, fireEvent, until, nativeFetch } = await registerDom(
-  "http://activity.test/timeline"
-);
+const { render, fireEvent, until } = await registerDom("http://activity.test/timeline");
 // React DOM and the page must load after the DOM registration.
 const { default: timeline } = await import("./index");
 
@@ -91,7 +89,7 @@ function answer(project: string, window: { from: string; to: string }): Timeline
   };
 }
 
-const page = windowPage({ render, nativeFetch }, timeline, (url) => {
+const page = windowPage({ render }, timeline, (url) => {
   const hours = url.searchParams.get("hours");
   const window = hours
     ? { from: new Date(end - Number(hours) * hour).toISOString(), to: new Date(end).toISOString() }

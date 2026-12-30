@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { effectCasesSchema, effectMergeSchema, effectResponseSchema } from "./contract";
 import type { EffectEvidence } from "./method";
 import { changeEffectRoutes, parseCases } from "./route";
 import { beforeChangeCase as historicalCase } from "./test-case";
 
-const url = "http://localhost/api/change-effect";
+const url = `http://localhost${apiRoutes.changeEffect}`;
 const emptyEvidence: EffectEvidence = {
   baseline: { total: null, failed: null, samples: [] },
   comparison: { total: null, failed: null, samples: [] },

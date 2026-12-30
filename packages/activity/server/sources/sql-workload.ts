@@ -271,9 +271,12 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     const disabledApp = createHandler(registry.routes({ model, sources: modernOnly }));
     const disabledLegacy = await disabledApp(
-      new Request(`http://localhost/api/timeline?${experimentSelection(legacyId, to - 1)}`, {
-        headers,
-      })
+      new Request(
+        `http://localhost${apiRoutes.timeline}?${experimentSelection(legacyId, to - 1)}`,
+        {
+          headers,
+        }
+      )
     );
     assert.equal(disabledLegacy.status, 200);
     const disabledTimeline = timelineSchema.parse(await disabledLegacy.json());
@@ -437,7 +440,7 @@ export async function runSqlWorkload(read: ReadSql) {
         registry.routes({ model: recoveredModel, sources: recoverySources })
       );
       const result = await recoveredApp(
-        new Request(`http://localhost/api/timeline/sessions?${staleSelection}`, { headers })
+        new Request(`http://localhost${apiRoutes.timelineSessions}?${staleSelection}`, { headers })
       );
       assert.equal(result.status, 200);
       const { rows } = sessionsSchema.parse(await result.json()).sessions;

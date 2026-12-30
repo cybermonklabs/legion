@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
+import { apiRoutes } from "../../../shared/routes";
 import { detailOf, type Event, fixture, ms, pullParams, refusal } from "./route-fixture";
 
 const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
@@ -60,7 +61,7 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
     async ({ generation, get }) => {
       const ids = async (params: Record<string, string>) =>
         (
-          await detailOf(await get("pulls/detail", { ...pullParams(generation), ...params }))
+          await detailOf(await get(apiRoutes.pullsDetail, { ...pullParams(generation), ...params }))
         ).events.map(({ id, kind }) => `${kind} ${id}`);
       expect(await ids({ view: "findings" })).toEqual([
         "job job:6",
@@ -91,7 +92,7 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
         "queue queue:b",
         "decision dismissal:1",
       ]);
-      const all = await detailOf(await get("pulls/detail", pullParams(generation)));
+      const all = await detailOf(await get(apiRoutes.pullsDetail, pullParams(generation)));
       expect(all.events.find(({ id }) => id === "queue:a")).toEqual({
         id: "queue:a",
         kind: "queue",
@@ -109,7 +110,7 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
       const marked = async (observedAt?: string) =>
         (
           await detailOf(
-            await get("pulls/detail", {
+            await get(apiRoutes.pullsDetail, {
               ...pullParams(generation),
               ...(observedAt ? { observedAt } : {}),
             })
@@ -157,20 +158,21 @@ test("the findings view pages with its own cursor, which another view refuses", 
     { events, queue: [action("queue:a", "dequeued", "CI_FAILURE", "18:10:00")] },
     async ({ generation, get }) => {
       const findings = { ...pullParams(generation), view: "findings" };
-      const first = await detailOf(await get("pulls/detail", findings));
+      const first = await detailOf(await get(apiRoutes.pullsDetail, findings));
       expect(first.events.map(({ id }) => id)).toEqual(
         Array.from({ length: 50 }, (_, i) => `job:${150 - i}`)
       );
       assert(first.next, "The first findings page must have a continuation.");
-      const second = await detailOf(await get("pulls/detail", { ...findings, cursor: first.next }));
+      const second = await detailOf(
+        await get(apiRoutes.pullsDetail, { ...findings, cursor: first.next })
+      );
       expect(second.events.map(({ id }) => id)).toEqual(["job:100", "queue:a"]);
       expect(second.next).toBeNull();
       const all = { ...pullParams(generation), cursor: first.next };
-      expect(await refusal(await get("pulls/detail", all))).toEqual([400, "invalid_cursor"]);
-      expect(await refusal(await get("pulls/detail", { ...findings, view: "failed" }))).toEqual([
-        400,
-        "invalid_parameter",
-      ]);
+      expect(await refusal(await get(apiRoutes.pullsDetail, all))).toEqual([400, "invalid_cursor"]);
+      expect(
+        await refusal(await get(apiRoutes.pullsDetail, { ...findings, view: "failed" }))
+      ).toEqual([400, "invalid_parameter"]);
     }
   );
 });
@@ -185,19 +187,22 @@ test("detail pages run through same-time events before undated receipts and refu
   }));
   events.push({ id: "check:700", kind: "unresolved", native: null, received: at + 10 });
   await fixture({ events }, async ({ generation, get }) => {
-    const first = await detailOf(await get("pulls/detail", pullParams(generation)));
+    const first = await detailOf(await get(apiRoutes.pullsDetail, pullParams(generation)));
     expect(first.events.map(({ id }) => id)).toEqual(
       Array.from({ length: 50 }, (_, i) => `review:${1000 + i}`)
     );
     assert(first.next, "The first detail page must have a continuation.");
     const second = await detailOf(
-      await get("pulls/detail", { ...pullParams(generation), cursor: first.next })
+      await get(apiRoutes.pullsDetail, { ...pullParams(generation), cursor: first.next })
     );
     expect(second.events.map(({ id }) => id)).toEqual(["review:1050", "review:1051", "check:700"]);
     expect(second.next).toBeNull();
     expect(second.pull.counts.unresolved).toBe(1);
     const observedAt = new Date(at + 5).toISOString();
     const otherCutoff = { ...pullParams(generation), cursor: first.next, observedAt };
-    expect(await refusal(await get("pulls/detail", otherCutoff))).toEqual([400, "invalid_cursor"]);
+    expect(await refusal(await get(apiRoutes.pullsDetail, otherCutoff))).toEqual([
+      400,
+      "invalid_cursor",
+    ]);
   });
 });

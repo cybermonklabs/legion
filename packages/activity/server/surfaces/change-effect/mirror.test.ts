@@ -5,6 +5,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
@@ -278,7 +279,7 @@ test(
       })
     );
     const response = await handler(
-      new Request("http://localhost/api/change-effect", {
+      new Request(`http://localhost${apiRoutes.changeEffect}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Tailscale-User-Login": "tester" },
         body: JSON.stringify({

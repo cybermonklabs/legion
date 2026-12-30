@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { rolesSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -112,7 +113,7 @@ test.each(windows)(
       });
       const getRoles = async () => {
         const response = await handle(
-          new Request(`http://activity.test/api/timeline/roles?${query}`, {
+          new Request(`http://activity.test${apiRoutes.timelineRoles}?${query}`, {
             headers: { "Tailscale-User-Login": "operator" },
           })
         );

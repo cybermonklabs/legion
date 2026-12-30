@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
@@ -64,7 +65,7 @@ async function item(model: Model, bounds: { from: string; to: string }): Promise
   );
   const params = new URLSearchParams({ experiment: "forest-exp-a", ...bounds });
   const reply = await runner.run(
-    new Request(`http://activity.test/api/experiment?${params}`),
+    new Request(`http://activity.test${apiRoutes.experiment}?${params}`),
     "tester",
     AbortSignal.timeout(5_000)
   );

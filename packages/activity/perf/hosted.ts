@@ -15,8 +15,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { callerHeader, previewPath } from "../server/http";
+import { callerHeader } from "../server/http";
 import {
+  apiRoutes,
   minimapPlotClass,
   timelineEmptyTestId,
   timelineResultTestId,
@@ -39,11 +40,11 @@ const headers: Record<string, string> = loopback
   ? { [callerHeader]: "activity-preview-probe@localhost" }
   : {};
 
-const preview = await fetch(new URL(previewPath, base), {
+const preview = await fetch(new URL(apiRoutes.preview, base), {
   headers,
   signal: AbortSignal.timeout(5_000),
 });
-assert.equal(preview.status, 200, `The preview did not answer ${previewPath}.`);
+assert.equal(preview.status, 200, `The preview did not answer ${apiRoutes.preview}.`);
 const served = (await preview.json()) as { revision?: string; caller?: string };
 assert.equal(served.revision, revision, "The preview serves another revision.");
 

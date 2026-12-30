@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel, type RefreshStep } from "../../model";
 import type { Sources } from "../../sources/types";
@@ -50,7 +51,7 @@ test("a Timeline write that was not kept does not hide issues added since: they 
     const handle = createHandler(timeline.routes({ model, sources: next }));
     const response = await handle(
       new Request(
-        `http://localhost/api/timeline?project=DEMO&from=${new Date(t).toISOString()}&to=${new Date(t + 12 * hour).toISOString()}`,
+        `http://localhost${apiRoutes.timeline}?project=DEMO&from=${new Date(t).toISOString()}&to=${new Date(t + 12 * hour).toISOString()}`,
         { headers: { "Tailscale-User-Login": "tester" } }
       )
     );

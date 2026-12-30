@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PullRow, PullsDetail, PullsList } from "../../../../server/surfaces/pulls/contract";
 import type { Selection } from "../../../../shared/contract";
@@ -13,7 +13,7 @@ import { registerDom } from "../../../test/dom";
 import { pageReceipt } from "../../../test/page-answers";
 import { readAddress } from "../../address";
 
-const { render, until, within, nativeFetch } = await registerDom(
+const { render, until, within } = await registerDom(
   "http://activity.test/pulls?experiment=exp-alpha&hours=168"
 );
 // React DOM checks for a document when it loads, so the surfaces load after the registration.
@@ -25,9 +25,6 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   reads.push(String(input));
   return new Response("{}", { status: 500 });
 }) as typeof fetch;
-afterAll(() => {
-  globalThis.fetch = nativeFetch;
-});
 
 const selection: Selection = {
   scope: { kind: "experiments", ids: ["exp-alpha"] },

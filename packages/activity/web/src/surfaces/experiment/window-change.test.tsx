@@ -30,9 +30,7 @@ import { experimentFirstRead, experimentListLimit } from "./first-read";
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
-const { fireEvent, render, until, within, nativeFetch } = await registerDom(
-  "http://activity.test/experiment"
-);
+const { fireEvent, render, until, within } = await registerDom("http://activity.test/experiment");
 // React DOM and the page must load after the DOM registration.
 const { default: experiment } = await import("./index");
 
@@ -119,7 +117,7 @@ function list(hours: number, offset: number): ExperimentList {
   };
 }
 
-const page = windowPage({ render, nativeFetch }, experiment, (url) => {
+const page = windowPage({ render }, experiment, (url) => {
   // The list read carries the paging parameters the server declares for its route.
   const { window } = selectionFrom(url.searchParams, experimentListParameters);
   const hours =

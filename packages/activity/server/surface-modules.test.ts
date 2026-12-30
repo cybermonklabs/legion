@@ -106,7 +106,9 @@ test("a conventional surface appears in the built app without editing a list", a
   };
   const signal = new AbortController().signal;
   const request = () =>
-    new Request("http://localhost/api/overview", { headers: { "Tailscale-User-Login": "tester" } });
+    new Request(`http://localhost${apiRoutes.overview}`, {
+      headers: { "Tailscale-User-Login": "tester" },
+    });
   try {
     const handle = createHandler(registry.routes({ model: writer, sources }));
     const published = await writer.refresh(
@@ -117,8 +119,7 @@ test("a conventional surface appears in the built app without editing a list", a
     expect(await (await handle(request())).json()).toEqual({ id: published.id, value: 200 });
     const timelineOnly = createHandler(timeline.routes({ model: writer, sources }));
     expect((await timelineOnly(request())).status).toBe(404);
-    const summaryUrl =
-      "http://localhost/api/timeline/summary?from=1970-01-01T00:00:00.100Z&to=1970-01-01T00:00:00.200Z";
+    const summaryUrl = `http://localhost${apiRoutes.timelineSummary}?from=1970-01-01T00:00:00.100Z&to=1970-01-01T00:00:00.200Z`;
     const summary = await handle(new Request(summaryUrl, { headers: request().headers }));
     expect(summary.status).toBe(200);
     expect(await summary.json()).toMatchObject({
@@ -130,7 +131,7 @@ test("a conventional surface appears in the built app without editing a list", a
     );
     expect(await live.json()).toEqual({ value: 17 });
     const spec = await handle(
-      new Request("http://localhost/api/openapi.json", { headers: request().headers })
+      new Request(`http://localhost${apiRoutes.openapi}`, { headers: request().headers })
     );
     expect(await spec.json()).toMatchObject({
       paths: { [apiRoutes.overview]: { get: {} }, [apiRoutes.timelineSummary]: { get: {} } },

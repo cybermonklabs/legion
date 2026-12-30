@@ -779,7 +779,7 @@ test.each(["core.034", "core.035"] as const)(
       const reader = openReadModel(path, { preload: false });
       try {
         const url = new URL(
-          "http://localhost/api/timeline/markers?issue=DEMO-1&root=DEMO-1&hours=24"
+          `http://localhost${apiRoutes.timelineMarkers}?issue=DEMO-1&root=DEMO-1&hours=24`
         );
         url.searchParams.set("generation", reader.current()?.id ?? "");
         const response = await createHandler(routes({ model: reader, sources: data }))(

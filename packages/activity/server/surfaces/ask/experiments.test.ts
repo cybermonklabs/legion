@@ -444,7 +444,7 @@ function readTranscript(deps: SurfaceDependencies, host: string, id: string) {
   search.set("host", host);
   search.set("session", id);
   return createHandler(routes(deps))(
-    new Request(`http://localhost/api/ask/transcript?${search}`, {
+    new Request(`http://localhost${apiRoutes.askTranscript}?${search}`, {
       headers: { [callerHeader]: "alice@example.com" },
     })
   );

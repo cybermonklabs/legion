@@ -45,7 +45,7 @@ test("a refresh whose setup fails shows as failed, with a fixed reason and the n
     /^Activity could not prepare its first data set\. Activity refresh failed while reading the surface settings\. The next try starts at \d\d:\d\d UTC\.$/;
   const failed = z.object({ state: z.literal("unavailable"), detail: z.string().regex(words) });
   const health = await until("health to say the refresh failed", async () => {
-    const answer = await get("/healthz");
+    const answer = await get(apiRoutes.health);
     const body = failed.safeParse(answer.body);
     return body.success && { status: answer.status, detail: body.data.detail };
   });

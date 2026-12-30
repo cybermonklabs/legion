@@ -138,6 +138,21 @@ _PERF_SCRIPTS = glob(
     exclude = _TEST_PATTERNS,
 )
 
+_OUTPUTS = [
+    "**/node_modules/**",
+    "preview/**",
+    ".preview-bundle/**",
+    "dist/**",
+    "web/dist/**",
+    ".codegraph/**",
+]
+
+# The route table checks each path that a shell script of the package requests.
+_SHELL_SCRIPTS = glob(
+    ["**/*.sh"],
+    exclude = _OUTPUTS,
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -145,8 +160,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS + [
-        "deploy/activity-preview.sh",
+    data = _TEST_DATA + _PERF_SCRIPTS + _SHELL_SCRIPTS + [
         "e2e/scenario.ts",
         "scripts/prepare-comparison-calibration.ts",
     ],
@@ -185,14 +199,10 @@ bun_test(
     size = "small",
     srcs = _MARKER_TESTS,
     bun_args = _MARKER_TESTS,
-    data = _APP + glob(
-        [
-            "e2e/**",
-            "perf/**",
-            "scripts/**",
-        ],
-        allow_empty = True,
-    ),
+    data = glob(
+        ["**/*"],
+        exclude = _OUTPUTS + ["BUILD.bazel"],
+    ) + [label for label in _CONFIG if label.startswith("//")],
 )
 
 [

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { createSources } from "../../sources";
@@ -10,7 +11,7 @@ import { overviewSchema } from "./contract";
 import { migrations, routes } from "./index";
 
 const window = { from: "2026-12-23T20:00:00Z", to: "2026-12-23T21:00:00Z" };
-const local = "http://127.0.0.1/api/overview";
+const local = `http://127.0.0.1${apiRoutes.overview}`;
 const store: StoreReader = () => {
   throw new Error("Overview must not read the source store from its HTTP handler.");
 };

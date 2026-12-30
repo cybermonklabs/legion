@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { replicaStatusUnavailable } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
@@ -374,7 +375,7 @@ test.each([
       });
       const readPage = async () => {
         const reply = await handle(
-          new Request(`http://localhost/api/experiment?${selection}`, {
+          new Request(`http://localhost${apiRoutes.experiment}?${selection}`, {
             headers: { [callerHeader]: "fixture@example.test" },
           })
         );
@@ -480,7 +481,7 @@ test.each(["before", "after", "after, then committed"] as const)(
     });
     const read = async () => {
       const result = await handle(
-        new Request(`http://localhost/api/experiment?${selection}`, {
+        new Request(`http://localhost${apiRoutes.experiment}?${selection}`, {
           headers: { [callerHeader]: "fixture@example.test" },
         })
       );

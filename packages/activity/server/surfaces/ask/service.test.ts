@@ -120,11 +120,11 @@ processRow(
       expect(limit).toBeLessThanOrEqual(90);
 
       // The real service, not a handler built in the test, must serve the agent guide at GET /api.
-      const guide = await fetch(at("/api"), { headers });
+      const guide = await fetch(at(apiRoutes.guide), { headers });
       expect(guide.headers.get("content-type")).toStartWith("text/markdown");
       expect(await guide.text()).toContain("# Activity for agents");
 
-      const preview = await timed(at("/api/preview"));
+      const preview = await timed(at(apiRoutes.preview));
       const timeline = await timed(at(`${apiRoutes.timelineSummary}?${selection}`));
       expect(preview.status).toBe(200);
       expect(timeline.status).toBe(200);
@@ -162,7 +162,7 @@ processRow("an Ask question answers while every read worker is kept stopped", as
     expect(stopWorkers()).toBeGreaterThan(0);
     const states = new Set<string>();
     const health = async () => {
-      const state = (await (await fetch(at("/healthz"))).json()).state;
+      const state = (await (await fetch(at(apiRoutes.health))).json()).state;
       states.add(state);
       return state;
     };

@@ -29,14 +29,14 @@ import { overviewFirstRead } from "./first-read";
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
 const f = await overviewFixture();
-const { render, until, fireEvent, nativeFetch } = await registerDom("http://activity.test/");
+const { render, until, fireEvent } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the page loads after the registration.
 const { default: surface } = await import("./index");
 const { App } = await import("../../app");
 const overviewPath = overviewFirstRead.read(at("DEMO-1", 24), new URLSearchParams()).path;
 // The fixture answers every read. Its Overview answer counts the window's hours as its issues, so
 // the page's `data-issue-count` names the window whose data the page shows.
-const page = windowPage({ render, nativeFetch }, surface, async (url) => {
+const page = windowPage({ render }, surface, async (url) => {
   const { status, body } = await f.get(url.pathname, {
     from: null,
     to: null,
@@ -338,7 +338,7 @@ test("a custom Overview window stays pending with its exact bounds and sends cus
 });
 
 test("applying a checkpoint tags the Overview and check-in reads as a press", async () => {
-  const selection = at("DEMO-1", 24);
+  const selection = at("DEMO-16", 24);
   const checkpoint = "2026-12-23T09:00:00.000Z";
   const originalAddress = location.href;
   history.replaceState(null, "", `${overviewFirstRead.path}?${selectionParams(selection)}`);

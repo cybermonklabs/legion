@@ -4,6 +4,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import { openModel, openReadModel, type SurfacePreparation, surfacePreparation } from "./model";
 import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
@@ -28,7 +29,7 @@ const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1"] },
   window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },
 };
-const url = new URL("http://localhost/api/timeline");
+const url = new URL(`http://localhost${apiRoutes.timeline}`);
 const position = z.string();
 
 async function fixture(fileBacked = false) {

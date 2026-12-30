@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { sourceAge } from "../../../web/src/surfaces/experiment/source-age";
 import { routeRunner } from "../../http";
 import {
@@ -129,7 +130,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const result = await runner.run(
       new Request(
-        `http://activity/api/experiment?experiment=${experiment}&from=${selected.from}&to=${selected.to}`
+        `http://activity${apiRoutes.experiment}?experiment=${experiment}&from=${selected.from}&to=${selected.to}`
       ),
       "test",
       new AbortController().signal

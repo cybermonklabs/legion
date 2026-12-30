@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { selectionFrom, selectionParams } from "../../../shared/contract";
+import { type ApiRoute, apiRoutes } from "../../../shared/routes";
 import { rolesSchema, timelineSchema } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -123,9 +124,9 @@ test("ordinary Timeline URLs use prepared density at the published cut", async (
   try {
     const generation = await model.refresh(sources, span, new AbortController().signal, refresh());
     const handle = createHandler(routes({ model, sources }));
-    const get = (path: string, params: URLSearchParams) =>
+    const get = (path: ApiRoute, params: URLSearchParams) =>
       handle(
-        new Request(`http://localhost/api/timeline${path}?${params}`, {
+        new Request(`http://localhost${path}?${params}`, {
           headers: { "Tailscale-User-Login": "operator" },
         })
       );
@@ -138,7 +139,7 @@ test("ordinary Timeline URLs use prepared density at the published cut", async (
       ["root=DEMO-1&hours=168", week],
     ] as const) {
       const params = selectionParams(selectionFrom(new URLSearchParams(query)));
-      const response = await get("", params);
+      const response = await get(apiRoutes.timeline, params);
       expect(response.status).toBe(200);
       const data = timelineSchema.parse(await response.json());
       expect(Math.max(...(data.issues.rows[0]?.buckets ?? []))).toBe(999);
@@ -149,7 +150,7 @@ test("ordinary Timeline URLs use prepared density at the published cut", async (
 
       params.set("issue", "DEMO-1");
       params.set("generation", generation.id);
-      const details = await get("/roles", params);
+      const details = await get(apiRoutes.timelineRoles, params);
       expect(details.status).toBe(200);
       expect(rolesSchema.parse(await details.json()).receipt).toMatchObject({
         generation: generation.id,
@@ -162,7 +163,7 @@ test("ordinary Timeline URLs use prepared density at the published cut", async (
     const explicit = selectionParams(
       selectionFrom(new URLSearchParams({ root: "DEMO-1", ...historical }))
     );
-    const response = await get("", explicit);
+    const response = await get(apiRoutes.timeline, explicit);
     expect(response.status).toBe(200);
     const data = timelineSchema.parse(await response.json());
     expect(data.receipt.window).toEqual(historical);

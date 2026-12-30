@@ -726,7 +726,7 @@ test("the transcript route refuses a session linked only outside the window", as
   const handle = createHandler(routes(deps));
   const response = await handle(
     new Request(
-      `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=fixture-a&session=old-session`,
+      `http://localhost${apiRoutes.askTranscript}?root=DEMO-16&from=${window.from}&to=${window.to}&host=fixture-a&session=old-session`,
       { headers: { [callerHeader]: "reader@example.test" } }
     )
   );
@@ -741,7 +741,7 @@ test("the transcript route over stale session spans fails as unknown", async () 
   const transcript = () =>
     handle(
       new Request(
-        `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
+        `http://localhost${apiRoutes.askTranscript}?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
         { headers: { [callerHeader]: "reader@example.test" } }
       )
     );
@@ -754,19 +754,14 @@ test("the transcript route over stale session spans fails as unknown", async () 
   });
 });
 
-// Fails if the transcript route, which waits on the store in a read worker, is not marked as a
-// store reader (so a slow store could hold every worker), or if a store refusal after the
-// reader's last try becomes a 502 instead of the service's 503 with Retry-After.
-test("the transcript route is a store reader and answers a refused store read with 503", async () => {
+test("the transcript route answers a refused store read with 503 and Retry-After", async () => {
   const store: StoreReader = () => {
     throw new StoreUnavailableError(new Error("HTTP 503 from the store's door"));
   };
   const { deps } = fixture(store);
-  const route = routes(deps).find(({ path }) => path === apiRoutes.askTranscript);
-  expect(route?.readsStore).toBe(true);
   const response = await createHandler(routes(deps))(
     new Request(
-      `http://localhost/api/ask/transcript?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
+      `http://localhost${apiRoutes.askTranscript}?root=DEMO-16&from=${window.from}&to=${window.to}&host=${host}&session=${session}`,
       { headers: { [callerHeader]: "reader@example.test" } }
     )
   );

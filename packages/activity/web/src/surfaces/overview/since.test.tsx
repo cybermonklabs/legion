@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fixtureQuery } from "../../../../server/surfaces/overview/claims-fixture";
 import type { Selection } from "../../../../shared/contract";
@@ -6,7 +6,7 @@ import { registerDom } from "../../../test/dom";
 import { overviewFirstRead } from "./first-read";
 
 const reads: URL[] = [];
-const { render, until, nativeFetch } = await registerDom("http://activity.test/");
+const { render, until } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the surface loads after the registration.
 const surface = (await import("./index")).default;
 // The DOM registration installs its own globals, so the stub goes in after it. It lists each read
@@ -19,9 +19,6 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
   return promise;
 }) as typeof fetch;
-afterAll(() => {
-  globalThis.fetch = nativeFetch;
-});
 
 const selection: Selection = {
   scope: { kind: "roots", roots: [fixtureQuery.root] },
