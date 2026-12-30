@@ -71,7 +71,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
 
-	drainForms(t, service, newFormsDuty())
+	service.refsFormsTick(ctx, newFormsDuty())
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")
 	if refs := refsFrom(t, database, "ask", stored.ask); len(refs) != 0 {
 		t.Fatalf("this build's index of the block's ask wrote the edges %#v, want none: the document is its question's one source", refs)
@@ -117,17 +117,6 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	}
 	exec("put the seed's cursor back at the start", storedBeforeTheRelease)
 	return stored
-}
-
-func drainForms(t *testing.T, service *Service, duty *formsDuty) {
-	t.Helper()
-	const most = 64
-	for range most {
-		if service.refsFormsTick(context.Background(), duty) == BlockIndexReconcileInterval {
-			return
-		}
-	}
-	t.Fatalf("the forms duty still has work after %d ticks", most)
 }
 
 // requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
@@ -208,14 +197,14 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 // Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
 // R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
 // batches by primary key (seedOneSource), the relay owes the live queue a message the release
-// before writes and settles during the roll, and the ticks of the forms duty index each again.
+// before writes and settles during the roll, and one tick of the forms duty indexes each again.
 // After it every source holds the one source rule's edges and no other (oneSourceEdges.head): the
 // key a block ask's question cites has one edge and one backlink, from the document; the key
 // written bare in a code span has no edge, and no block edge, in the document, the comment or the
 // message; the address written in a fenced block keeps its edges; the comment with no code marker
 // was owed nothing and keeps its edge; and every queue is empty. In the first row the seed runs to
 // its end before the message is written, so the message is owed by the relay alone; in the last
-// the duty seeds by itself, the message among the texts it reads.
+// the tick seeds by itself, the message among the texts it reads.
 //
 // The controls take one way of converging away. Without the seed, its cursor marked finished, the
 // text stored before the release is owed nothing and keeps every edge of the rule before, while the
@@ -271,7 +260,9 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			if row.drain {
-				drainForms(t, service, newFormsDuty())
+				if wait := service.refsFormsTick(ctx, newFormsDuty()); wait != BlockIndexReconcileInterval {
+					t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
+				}
 			} else {
 				for _, drain := range newFormsDuty().drains {
 					service.formsDrainPass(ctx, drain, 0, clock.Real())
