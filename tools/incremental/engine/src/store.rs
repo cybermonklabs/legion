@@ -1048,6 +1048,11 @@ impl Store {
         true
     }
 
+    /// TRIAL: the stamp that this process saw on the object with this digest once it had checked it, where it did.
+    pub fn checked_stamp(&self, digest: &str) -> Option<world::Stamp> {
+        self.checked.borrow().get(digest).map(|(stamp, _)| *stamp)
+    }
+
     /// Takes that the host has a file with the same bytes as each of these files of the outputs that are kept now, by their
     /// whole paths ([`crate::message::Ran::copies`]), in place of those that it named before.
     pub fn copies_are(&self, copies: &BTreeMap<PathBuf, PathBuf>) {
@@ -1446,6 +1451,19 @@ impl Store {
             return Ok(false);
         }
         let at = |error| Refused::of(path, error);
+        if kind == Kind::File {
+            // TRIAL: the output is put back as another name of the object, after a read that checks its bytes, unless
+            // INCREMENTAL_TRIAL_NO_CHECK is set; where no link can be made there, it is copied as before.
+            let same = std::env::var_os("INCREMENTAL_TRIAL_NO_CHECK").is_some()
+                || world::copy(&object, None).map_err(at)? == digest;
+            if !same {
+                *self.object_damaged.borrow_mut() = Some(object);
+                return Ok(false);
+            }
+            if fs::hard_link(&object, path).is_ok() {
+                return Ok(true);
+            }
+        }
         if kind != Kind::Tree {
             let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };

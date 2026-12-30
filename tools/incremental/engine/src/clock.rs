@@ -207,6 +207,11 @@ impl Said {
         matches!(self.0.get(&there.dev()), Some(Ok(time)) if changed(there) < *time)
     }
 
+    /// TRIAL: whether the last write to what has this look came before the line: its time of a modification is earlier.
+    pub fn is_modified_before(&self, there: &Metadata) -> bool {
+        matches!(self.0.get(&there.dev()), Some(Ok(time)) if (there.mtime(), there.mtime_nsec()) < *time)
+    }
+
     /// The latest of these times, where nothing of the unit at these paths can have it: then a look from that time on needs
     /// no wait to come after the unit's writes. The paths are those of the unit's outputs, of which [`Said::changed`] found
     /// none in doubt. What it may have written after them is the directory that holds each, as where it took a file away

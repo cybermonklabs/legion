@@ -2608,9 +2608,12 @@ pub fn take_in_beside(
             return Ok(Beside::Not);
         };
         let (mut file, is_written_to) = open(path)?;
-        if file.metadata()?.size() != before.size {
+        let mine = file.metadata()?;
+        if mine.size() != before.size {
             return Ok(Beside::Not);
         }
+        // TRIAL: where the output is the host's file itself, its one read is the read of both.
+        let is_itself = (mine.dev(), mine.ino()) == before.file;
         if IS_COUNTED.load(Ordering::Relaxed) {
             READ.lock().unwrap_or_else(PoisonError::into_inner).push(beside.to_owned());
         }
@@ -2627,10 +2630,12 @@ pub fn take_in_beside(
             profile::bytes(Class::Hash, size);
             hash.update(&part[..size]);
             see(&part[..size]);
-            is_same = is_same && other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size];
+            is_same = is_same
+                && (is_itself || (other.read_exact(&mut theirs[..size]).is_ok() && theirs[..size] == part[..size]));
         }
         PARTS.set((part, theirs));
-        if !(is_same && matches!(other.read(&mut [0]), Ok(0)) && Stamp::of(&other.metadata()?) == before) {
+        if !(is_same && (is_itself || matches!(other.read(&mut [0]), Ok(0))) && Stamp::of(&other.metadata()?) == before)
+        {
             return Ok(Beside::Other);
         }
         let digest = hex(hash);

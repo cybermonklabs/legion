@@ -4130,9 +4130,23 @@ impl<'a> Engine<'a> {
                 }
             }
             self.store.copies_are(&BTreeMap::new());
-            // What changed after the line came is no part of what the unit made, though the store took it.
+            // TRIAL: what changed after the line came is no part of what the unit made, though the store took it; but a file that
+            // is the object the store has just named itself, read-only, with the bytes and the time of a write of its check and a
+            // time of a write before the line, changed only by that naming.
+            let own_link = |name: &String, at: &Path| -> bool {
+                let Some(Kept::Path(_, content)) = outputs.get(name) else { return false };
+                let Some(checked) = self.store.checked_stamp(world::kind_of(content).1) else { return false };
+                let Ok(there) = fs::symlink_metadata(at) else { return false };
+                there.is_file()
+                    && said.is_modified_before(&there)
+                    && checked.holds(&world::Stamp::of(&there), there.nlink())
+            };
             let changed = |(name, output): (&String, &Output)| match output {
-                Output::Path(path) => Some((name.clone(), said.changed(&self.world.places().at(path)?)?)),
+                Output::Path(path) => {
+                    let at = self.world.places().at(path)?;
+                    let doubt = said.changed(&at)?;
+                    (doubt.kind != crate::clock::Kind::Changed || !own_link(name, &at)).then(|| (name.clone(), doubt))
+                }
                 Output::Text(_) => None,
             };
             // Whether these times are later than each write of the unit that counts.
@@ -4155,7 +4169,7 @@ impl<'a> Engine<'a> {
                     && let Some(at) = self.world.places().at(path)
                     && let Ok(there) = fs::symlink_metadata(&at)
                     && there.is_file()
-                    && said.is_before(&there)
+                    && (said.is_before(&there) || own_link(name, &at))
                 {
                     self.world.kept(&at, &there, content);
                 }
