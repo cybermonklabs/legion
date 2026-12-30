@@ -12,8 +12,6 @@ package hubfile
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path"
 	"slices"
@@ -27,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -45,10 +44,14 @@ type File struct {
 }
 
 // ConfigMapName is the name of the ConfigMap that holds authConf alone and never changes: the
-// StatefulSet's name, "-config-" and the hex SHA-256 of authConf.
-func ConfigMapName(statefulSet string, authConf []byte) string {
-	hash := sha256.Sum256(authConf)
-	return sharedName(statefulSet) + "-" + hex.EncodeToString(hash[:])
+// StatefulSet's name, "-config-" and natslayout.FileHashOf(authConf). It is the same before and after
+// natslayout.WithFileEntry writes that name into the text.
+func ConfigMapName(statefulSet string, authConf []byte) (string, error) {
+	hash, err := natslayout.FileHashOf(authConf)
+	if err != nil {
+		return "", err
+	}
+	return sharedName(statefulSet) + "-" + hash, nil
 }
 
 func sharedName(statefulSet string) string { return statefulSet + "-config" }
@@ -185,8 +188,14 @@ func (r reader) file(ctx context.Context, pod corev1.PodSpec, annotations map[st
 		}
 	}
 	auth := mounted.given[authConf][0]
-	if shared := sharedName(r.statefulSet); auth.configMap != shared && auth.configMap != ConfigMapName(r.statefulSet, []byte(auth.text)) {
-		return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)
+	if shared := sharedName(r.statefulSet); auth.configMap != shared {
+		name, err := ConfigMapName(r.statefulSet, []byte(auth.text))
+		if err != nil {
+			return File{}, fmt.Errorf("%s: %w", auth.object, err)
+		}
+		if auth.configMap != name {
+			return File{}, fmt.Errorf("%s is not named %s, and its name does not hold the hash of its %s", auth.object, shared, authConf)
+		}
 	}
 	return File{ConfigMap: auth.configMap, AuthConf: auth.text, NatsConf: mounted.given[natsConf][0].text}, nil
 }

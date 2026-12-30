@@ -81,6 +81,16 @@ func FileEntryOf(authConf []byte) (string, error) {
 	return name + " " + hash, nil
 }
 
+// FileHashOf is the hex SHA-256 of authConf without its entry, as the entry holds it. It is the same
+// with the entry and without it, so a ConfigMap's name can hold it too.
+func FileHashOf(authConf []byte) (string, error) {
+	read, err := readFileEntry(authConf)
+	if err != nil {
+		return "", err
+	}
+	return read.hash(), nil
+}
+
 // IsFileEntry is whether text has the form of an entry FileEntryKey: a ConfigMap's name, one space and
 // a hex SHA-256. It says nothing of the file that holds it, which FileEntryOf does.
 func IsFileEntry(text string) bool {

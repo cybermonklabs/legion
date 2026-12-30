@@ -250,7 +250,8 @@ func (s *stack) setAuthConf(text string) {
 
 func (s *stack) mountOwnFile(text string) string {
 	s.t.Helper()
-	name := hubfile.ConfigMapName(hubStatefulSet, []byte(text))
+	name, err := hubfile.ConfigMapName(hubStatefulSet, []byte(text))
+	require.NoError(s.t, err)
 	own := s.copyOf("configmap", hubConfigMap, name)
 	set(own, map[string]any{"auth.conf": text}, "data")
 	template := []any{"spec", "template"}

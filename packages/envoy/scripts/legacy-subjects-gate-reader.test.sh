@@ -207,12 +207,29 @@ $keys, "envoy-login-level-9223372036854775808"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
 
-echo "case: a ConfigMap's name holds the hash of its file, as infra/hubfile gives it"
+echo "case: a ConfigMap's name holds the hash of its file without the file's own entry, as infra/hubfile gives it"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-printf abc >"$work/auth.conf"
-own=example-nats-config-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-check "the file abc has the name that infra/hubfile gives it" "$own" "$(hub_file_name example-nats "$work/auth.conf")"
+own_text='server_metadata: {"envoy-login-level": "1"}'
+echo "$own_text" >"$work/auth.conf"
+own=example-nats-config-c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96
+check "one file has the name that infra/hubfile gives it" "$own" "$(hub_file_name example-nats "$work/auth.conf")"
+own_json=$(jq -Rs . <"$work/auth.conf")
+named() {
+  cat >"$work/auth.conf"
+  hub_file_name example-nats "$work/auth.conf"
+}
+entry='"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"'
+check "the entry after its level changes no name" "$own" "$(named <<<"${own_text%\}}, $entry}")"
+check "the entry before its level changes no name" "$own" "$(named <<<"server_metadata: {$entry, ${own_text#*\{}")"
+check "another level has another name" different "$([ "$(named <<<"${own_text/1/2}")" = "$own" ] || echo different)"
+for golden in authorization-first-hold.golden authorization-login-level-1.golden; do
+  want="example-nats-config-$(sha256sum <"${goldens[$golden]}" | cut -d' ' -f1)"
+  check "$golden without an entry is named by the hash of all of it" "$want" "$(named <"${goldens[$golden]}")"
+done
+check "a line of the entry alone changes no name" \
+  "example-nats-config-$(sha256sum <"${goldens[authorization-first-hold.golden]}" | cut -d' ' -f1)" \
+  "$({ cat "${goldens[authorization-first-hold.golden]}"; echo "server_metadata: {$entry}"; } | named)"
 
 mkdir "$work/configmaps"
 configmap() { jq -n "$2" >"$work/configmaps/$1.json"; }
@@ -253,8 +270,8 @@ finds() {
   fi
 }
 configmap example-nats-config '{data: {"auth.conf": "flat", "nats.conf": "n", live: "served"}}'
-configmap "$own" '{data: {"auth.conf": "abc"}}'
-configmap "${own%?}0" '{data: {"auth.conf": "abc"}}'
+configmap "$own" "{data: {\"auth.conf\": $own_json}}"
+configmap "${own%?}0" "{data: {\"auth.conf\": $own_json}}"
 configmap example-nats-alone '{data: {"nats.conf": "n"}}'
 configmap example-binary '{binaryData: {"auth.conf": "YWJj"}}'
 configmap example-empty '{data: {"auth.conf": ""}}'
@@ -266,15 +283,15 @@ the_hub="the StatefulSet example-hub/example-nats"
 echo "case: the gate finds the hub's auth.conf in what the volume config writes, as infra/hubfile does"
 check "a whole ConfigMap" "example-nats-config: flat" \
   "$(finds '[{name: "pid", emptyDir: {}}, {name: "config", configMap: {name: "example-nats-config"}}]')"
-check "a ConfigMap of its own beside an annotation" "$own: abc" \
+check "a ConfigMap of its own beside an annotation" "$own: $own_text" \
   "$(finds "[{name: \"config\", projected: {sources: [$its_own, $annotation]}}]")"
-check "another volume that mounts the old ConfigMap is no second source" "$own: abc" \
+check "another volume that mounts the old ConfigMap is no second source" "$own: $own_text" \
   "$(finds "[{name: \"other\", configMap: {name: \"example-nats-config\"}}, {name: \"config\", projected: {sources: [$its_own, $annotation]}}]")"
-check "a source that takes nats.conf alone is no second source" "$own: abc" \
+check "a source that takes nats.conf alone is no second source" "$own: $own_text" \
   "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"nats.conf\", path: \"nats.conf\"}]}}]}}]")"
-check "a file auth.conf in a directory of the volume is no second source" "$own: abc" \
+check "a file auth.conf in a directory of the volume is no second source" "$own: $own_text" \
   "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-config\", items: [{key: \"auth.conf\", path: \"old/auth.conf\"}]}}]}}]")"
-check "a whole ConfigMap without auth.conf is no second source" "$own: abc" \
+check "a whole ConfigMap without auth.conf is no second source" "$own: $own_text" \
   "$(finds "[{name: \"config\", projected: {sources: [$its_own, {configMap: {name: \"example-nats-alone\"}}]}}]")"
 check "the key that the volume writes to auth.conf, not the key of that name" "example-nats-config: served" \
   "$(finds '[{name: "config", configMap: {name: "example-nats-config", items: [{key: "live", path: "./auth.conf"}]}}]')"

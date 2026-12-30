@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -150,8 +151,13 @@ func projected(natsConf string, sources ...corev1.VolumeProjection) corev1.PodTe
 	return templateOf(map[string]string{annotation: natsConf}, corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: sources}})
 }
 
-func fileOf(text, natsConf string) hubfile.File {
-	return hubfile.File{ConfigMap: hubfile.ConfigMapName(statefulSet, []byte(text)), AuthConf: text, NatsConf: natsConf}
+func fileOf(t *testing.T, text, natsConf string) hubfile.File {
+	t.Helper()
+	name, err := hubfile.ConfigMapName(statefulSet, []byte(text))
+	require.NoError(t, err)
+	named, err := natslayout.WithFileEntry(name, []byte(text))
+	require.NoError(t, err)
+	return hubfile.File{ConfigMap: name, AuthConf: string(named), NatsConf: natsConf}
 }
 
 func (c *cluster) holds(file hubfile.File) corev1.PodTemplateSpec {
@@ -181,7 +187,7 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 func TestTheHubsFileFollowsTheRoll(t *testing.T) {
 	t.Parallel()
 	flat := hubfile.File{ConfigMap: oldPlace, AuthConf: flatText, NatsConf: oldNatsConf}
-	first, second := fileOf(oneAccount, newNatsConf), fileOf(oneAccount+"debug: false\n", newNatsConf+"trace: false\n")
+	first, second := fileOf(t, oneAccount, newNatsConf), fileOf(t, oneAccount+"debug: false\n", newNatsConf+"trace: false\n")
 	require.NotEqual(t, first.ConfigMap, second.ConfigMap)
 
 	c := newCluster(t)
@@ -227,7 +233,7 @@ func TestThePodsAreThoseOfTheDeclaredOrdinals(t *testing.T) {
 func TestAFileInADirectoryIsNotTheHubsFile(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	file := fileOf(oneAccount, newNatsConf)
+	file := fileOf(t, oneAccount, newNatsConf)
 	template := c.holds(file)
 	template.Spec.Volumes[1].Projected.Sources = append(template.Spec.Volumes[1].Projected.Sources,
 		fromConfigMap(oldPlace, corev1.KeyToPath{Key: "auth.conf", Path: "old/auth.conf"}, corev1.KeyToPath{Key: "nats.conf", Path: "old/nats.conf"}))
@@ -392,17 +398,25 @@ func TestAHubThatCannotBeReadAgainIsNotPassedOver(t *testing.T) {
 	require.ErrorContains(t, err, hubPath+" is not here")
 }
 
-// The legacy-subjects gate gives the same name to the same text, and its test holds the same line.
-func TestANameHoldsTheHashOfTheText(t *testing.T) {
+// The legacy-subjects gate gives the same name to the same text, and its test holds the same line. The
+// name can stand in the file's own entry, because the hash leaves the entry out.
+func TestANameHoldsTheHashOfTheTextWithoutItsEntry(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "example-nats-config-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hubfile.ConfigMapName(statefulSet, []byte("abc")))
+	file := fileOf(t, `server_metadata: {"envoy-login-level": "1"}`+"\n", newNatsConf)
+	require.Equal(t, "example-nats-config-c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96", file.ConfigMap)
+	again, err := hubfile.ConfigMapName(statefulSet, []byte(file.AuthConf))
+	require.NoError(t, err)
+	require.Equal(t, file.ConfigMap, again)
+	entry, err := natslayout.FileEntryOf([]byte(file.AuthConf))
+	require.NoError(t, err)
+	require.Equal(t, file.ConfigMap+" c4b0bd5314c975eec30478c1bcade516fafcf57d3a02c44ad460185fc3b1aa96", entry)
 }
 
 // What does not name one whole file is refused by the object that is wrong, for the template and for a
 // pod alike.
 func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 	t.Parallel()
-	file := fileOf(oneAccount, newNatsConf)
+	file := fileOf(t, oneAccount, newNatsConf)
 	auth, nats := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}, fromAnnotation("nats.conf", annotationField)
 	named := namespace + "/" + file.ConfigMap
 	for name, row := range map[string]struct {
@@ -486,6 +500,11 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 			c.configMap(file.ConfigMap, map[string]string{"auth.conf": strings.Replace(file.AuthConf, "EXAMPLE_A", "EXAMPLE_B", 1)})
 			return template
 		}, []string{"hash", named}},
+		"a text that is no file of a hub": {func(c *cluster) corev1.PodTemplateSpec {
+			template := c.holds(file)
+			c.configMap(file.ConfigMap, map[string]string{"auth.conf": "include ./EXAMPLE_FILE\n"})
+			return template
+		}, []string{named, "line 1"}},
 		"a name of another StatefulSet": {func(c *cluster) corev1.PodTemplateSpec {
 			c.configMap("example-other-config", map[string]string{"auth.conf": flatText, "nats.conf": oldNatsConf})
 			return projected(newNatsConf, fromConfigMap("example-other-config"))
