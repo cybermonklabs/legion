@@ -195,6 +195,11 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			deleted(r)
 			r["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other", "current": true}}}
 		}},
+		{Name: "member_with_no_raft_node", Change: func(r map[string]any) {
+			deleted(r)
+			r["config"].(map[string]any)["num_replicas"] = 3
+			r["cluster"] = map[string]any{"leader": "starting"}
+		}},
 		{Name: "wrong_response_type", Change: func(r map[string]any) { deleted(r); r["type"] = "io.nats.jetstream.api.v1.stream_msg_get_response" }},
 		{Name: "api_error_with_state", Change: func(r map[string]any) {
 			deleted(r)
