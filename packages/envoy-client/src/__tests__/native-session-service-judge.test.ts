@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import {
+  A,
   B,
   bench,
   HOUR,
@@ -9,13 +10,31 @@ import {
   SESSION,
   START,
 } from "../../test/native/session-mail/bench";
-import { coversList } from "../../test/native/session-mail/service-order-gaps";
-import { counted, isBaseLost } from "../../test/native/session-mail/service-order-reader";
+import { Ledger } from "../../test/native/session-mail/ledger";
+import {
+  type CleanOrder,
+  findsFault,
+  findsNothing,
+} from "../../test/native/session-mail/service-order-judged";
+import { coversList } from "../../test/native/session-mail/service-order-lists";
+import { isBaseLost } from "../../test/native/session-mail/service-order-reader";
+import {
+  add,
+  beat,
+  checkpoint,
+  grow,
+  list,
+  mail,
+  message,
+  remove,
+  restore,
+  second,
+  time,
+} from "../../test/native/session-mail/service-order-words";
 import type { Moment } from "../../test/native/session-mail/types";
 
 const OTHER = "f".repeat(32);
 
-/** @internal Each row says what happens after the sign-in, and which list the call names. `empty` is the moment before it. */
 const BASES: {
   name: string;
   isLost: boolean;
@@ -108,21 +127,33 @@ test.each(BASES)("the judge says whether a base is lost that $name", async ({ is
   const empty = all.service.moment();
   const base = await play(all, await all.program.signIn(), empty);
   const moment = all.service.moment();
-  expect(isBaseLost(moment, base, all.clock.now(), counted(moment))).toBe(isLost);
+  expect(isBaseLost(moment, base, all.clock.now())).toBe(isLost);
 });
 
 const GAPS: {
   name: string;
   covers: boolean;
   gap: SessionMailPageGap;
-  recovered?: boolean;
+  known?: number[];
   fanoutAt?: number;
 }[] = [
   { name: "an unknown start 72 hours before", covers: true, gap: openLost(0) },
   { name: "an unknown start later than that", covers: false, gap: openLost(1) },
   { name: "a known start without a recovery", covers: false, gap: lost(0) },
-  { name: "a known start after a recovery", covers: true, gap: lost(0), recovered: true },
-  { name: "a start after this call", covers: false, gap: lost(1), recovered: true },
+  { name: "a known start after a recovery", covers: true, gap: lost(0), known: [START] },
+  { name: "a start after the recovery's", covers: false, gap: lost(1), known: [START] },
+  {
+    name: "an unknown start by the time of a recovery",
+    covers: true,
+    gap: openLost(72 * HOUR),
+    known: [START],
+  },
+  {
+    name: "an unknown start after the time of a recovery",
+    covers: false,
+    gap: openLost(72 * HOUR + 1),
+    known: [START],
+  },
   { name: "the time of fan-out's gap", covers: true, gap: lost(-5), fanoutAt: START - 5 },
   { name: "a time after fan-out's gap", covers: false, gap: lost(-4), fanoutAt: START - 5 },
   {
@@ -133,6 +164,80 @@ const GAPS: {
 ];
 
 test.each(GAPS)("the judge says whether a gap tells a lost list with $name", (row) => {
-  const { covers, gap, recovered = false, fanoutAt } = row;
-  expect(coversList(gap, START, recovered, fanoutAt)).toBe(covers);
+  const { covers, gap, known = [], fanoutAt } = row;
+  expect(coversList(gap, START, { known, fanoutAt })).toBe(covers);
+});
+
+const confirmed = [list(), list(), checkpoint(1), add(B), beat(), checkpoint(2)];
+const wentBack = [
+  ...confirmed,
+  list(),
+  { kind: "fanout-held" } as const,
+  list(),
+  restore(2, ["log"]),
+  grow(8),
+  { kind: "fanout-reads" } as const,
+  remove(B),
+];
+
+test.each<CleanOrder>([
+  {
+    name: "a topic was taken off it",
+    events: [
+      ...confirmed,
+      { kind: "deny-topic", topic: A } as const,
+      list(),
+      restore(2, ["log", "records"]),
+      grow(8),
+      beat(),
+      message(36),
+      restore(1, ["log", "records", "fanout"], ["log"]),
+      mail(),
+    ],
+  },
+  {
+    name: "it went back into the log",
+    events: [...wentBack, message(39), restore(1, ["log", "records"], ["log"]), remove(A)],
+  },
+])(
+  "one gap tells a gap of fan-out and the end of the log with the list, after $name",
+  findsNothing
+);
+
+test("a confirmed list is told as lost whose number another list has had for 72 hours", async () => {
+  const events = [
+    ...confirmed.slice(0, 5),
+    second,
+    restore(0, ["log"], ["log"]),
+    add(B),
+    restore(1, ["log", "records", "fanout"]),
+    time(6),
+    mail(1),
+    time(66),
+    list(),
+  ];
+  await findsNothing({ events });
+});
+
+afterEach(() => mock.restore());
+
+test("the judge reports one gap for two losses that begins with the later one", async () => {
+  const { noteFound } = Ledger.prototype;
+  const events = [
+    ...wentBack,
+    restore(1, ["log", "records"], ["log"]),
+    time(1),
+    message(39),
+    mail(),
+  ];
+  const plant = () =>
+    spyOn(Ledger.prototype, "noteFound").mockImplementation(function (this: Ledger, session, all) {
+      const since = Math.max(...all.map((loss) => loss.since));
+      return noteFound.call(
+        this,
+        session,
+        all.map((loss) => ({ ...loss, since }))
+      );
+    });
+  await findsFault({ check: "confirmed-loss", events, plant });
 });

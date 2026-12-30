@@ -1,9 +1,12 @@
 import type { SessionListBase, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import { HOUR, SESSION } from "./bench";
-import type { Moment, StoredList } from "./types";
+import type { Moment, SessionRecord, StoredList } from "./types";
 
 /** @internal How long a list, a message and the session's record live. */
 export const RETAIN_MS = 72 * HOUR;
+
+/** @internal A `base` that lies further above the log's last number than this can count as null. */
+const MOST_AHEAD = 1_000_000n;
 
 /** @internal What fan-out has read, worked out from the order's events and not from the place that the service keeps. */
 export interface Reader {
@@ -15,10 +18,12 @@ export function listsIn({ log }: Moment): StoredList[] {
   return log.entries.flatMap((read) => (read.kind === "list" ? [read.entry] : []));
 }
 
-export function unreadLists({ read }: Reader, moment: Moment): StoredList[] {
-  return listsIn(moment).filter(
-    ({ log_seq }) => read.log_id !== moment.log.id || log_seq > read.log_seq
-  );
+export function isUnread({ log_seq }: StoredList, { read }: Reader, { log }: Moment): boolean {
+  return read.log_id !== log.id || log_seq > read.log_seq;
+}
+
+export function unreadLists(reader: Reader, moment: Moment): StoredList[] {
+  return listsIn(moment).filter((list) => isUnread(list, reader, moment));
 }
 
 /** @internal The time of the list's last writing that fan-out has seen or that the log holds. A log that comes back older, under
@@ -40,7 +45,6 @@ export function readOn(reader: Reader, moment: Moment): Reader {
   };
 }
 
-/** @internal Up to which number the present log still holds what `read` has passed, also over the log's new identities. */
 function sharedTo({ log }: Moment, { log_id, log_seq }: Reader["read"]): bigint {
   if (log_id === log.id) return log_seq;
   const left = log.returns.findIndex(({ before }) => before === log_id);
@@ -66,42 +70,106 @@ export function readAnew(
   return { read, ...(kept === undefined ? {} : { row: kept }) };
 }
 
+/** @internal The lost number on the session's record, under the log's present identity. Its gap has told every number up to `above` that
+ * fan-out's row names, and the program's list that ends it tells what passed by from `since` on. */
+export function lostNumber(
+  moment: Moment,
+  now: number
+): { readonly above: bigint; readonly since: number } | undefined {
+  const { above, log_id, since } = recordOf(moment, now)?.whole_wanted ?? {};
+  return log_id === moment.log.id && above !== undefined && since !== undefined
+    ? { above, since }
+    : undefined;
+}
+
 export function gapsIn({ records }: Moment): Map<string, SessionMailPageGap> {
   return new Map((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => [gap.gap_id, gap]));
 }
 
-/** @internal The newer of the log's list and the records' copy. Under another identity of the records the copy counts beside no list of
- * the log. */
-export function newer(
+function newer(
+  { log, records }: Moment,
   logged: StoredList | undefined,
-  copy: StoredList | undefined,
-  records_id: string
+  copy: StoredList | undefined
 ): StoredList | undefined {
   if (logged === undefined || copy === undefined) return logged ?? copy;
-  return copy.writtenRecords !== records_id || logged.count > copy.count ? logged : copy;
+  const isBack =
+    logged.write_id === copy.write_id &&
+    logged.writtenLog === log.id &&
+    (copy.list.log_id !== log.id || logged.log_seq > copy.log_seq);
+  return isBack || copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
 }
 
-/** @internal The list that counts, also one that has ended by its age where no `now` is given. */
-export function counted({ log, records }: Moment, now?: number): StoredList | undefined {
-  const [logged, copy] = [log, records].map(({ lists }) => {
-    const list = lists.get(SESSION);
-    const isEnded = list !== undefined && now !== undefined && now - list.writtenAt >= RETAIN_MS;
-    return isEnded ? undefined : list;
-  });
-  return newer(logged, copy, records.id);
+const unended = <T extends { readonly writtenAt: number }>(value: T | undefined, now: number) =>
+  value === undefined || now - value.writtenAt >= RETAIN_MS ? undefined : value;
+
+function standing({ log, records }: Moment, now: number) {
+  return [log, records].map(({ lists }) => unended(lists.get(SESSION), now));
 }
 
-/** @internal The list of this `base` is lost. It counts as a number of the present log under its own identity, where the log's last new
+/** @internal The list that counts at this time. */
+export function counted(moment: Moment, now: number): StoredList | undefined {
+  const [logged, copy] = standing(moment, now);
+  return newer(moment, logged, copy);
+}
+
+/** @internal The session's record, as long as it has not ended by its age. */
+export function recordOf({ records }: Moment, now: number): SessionRecord | undefined {
+  return unended(records.sessions.get(SESSION), now);
+}
+
+const isSameEntry = (a: StoredList | undefined, b: StoredList) =>
+  a?.write_id === b.write_id && a.log_seq === b.log_seq;
+
+/** @internal The list that a step has put into the log. */
+export function wentIn(before: Moment, after: Moment): StoredList | undefined {
+  const [old, list] = [before, after].map(({ log }) => log.lists.get(SESSION));
+  return list === undefined || isSameEntry(old, list) ? undefined : list;
+}
+
+/** @internal What the stores show of the list in force. The log lacks it where only a log before this one had it (`isGone`), or where
+ * fan-out has passed it and its row names another one (`isPassed`), unless that row stands above every list (`isAbove`). */
+export function inForce(moment: Moment, reader: Reader, now: number) {
+  const { log } = moment;
+  const [logged, copy] = standing(moment, now);
+  const current = newer(moment, logged, copy);
+  const isHere = (list: StoredList | undefined): list is StoredList => list?.list.log_id === log.id;
+  const row = isHere(reader.row) ? reader.row : undefined;
+  const isAbove =
+    row !== undefined &&
+    ![logged, current].some((list) => isHere(list) && list.log_seq >= row.log_seq);
+  const stands = current !== undefined && isSameEntry(logged, current);
+  const isGone = current !== undefined && !stands && !isHere(current);
+  const isPassed =
+    current !== undefined &&
+    !isGone &&
+    !isAbove &&
+    reader.read.log_id === log.id &&
+    reader.read.log_seq >= current.log_seq &&
+    !isSameEntry(row, current);
+  return { logged, copy, current, row, isHere, isAbove, stands, isGone, isPassed };
+}
+
+/** @internal The list by which fan-out, which reads the log in its order, comes to the number `log_seq`. */
+export function listAt(moment: Moment, reader: Reader, log_seq: bigint): StoredList | undefined {
+  return (
+    unreadLists(reader, moment)
+      .filter((list) => list.log_seq < log_seq)
+      .at(-1) ?? reader.row
+  );
+}
+
+/** @internal No store has the list of this `base` any more. It counts as a number of the present log under its own identity, where the log's last new
  * identity has kept it, or where the log still has its list there. Then it is held against the list in force, if that one has the
  * present identity or the same one as the `base`. Else, and below the list in force, the log has to have it. A number that the log
  * has let go by its age proves nothing there. */
-export function isBaseLost(
+export function isBaseMissing(
   moment: Moment,
-  base: SessionListBase,
-  now: number,
-  current: StoredList | undefined
-): boolean {
+  base: SessionListBase | undefined,
+  now: number
+): base is SessionListBase {
+  if (base === undefined) return false;
   const { log } = moment;
+  const current = counted(moment, now);
   const ended = log.writes.filter(({ at }) => now - at >= RETAIN_MS).at(-1)?.through ?? 0n;
   const isReadable = base.list_seq > ended;
   const stands =
@@ -121,4 +189,13 @@ export function isBaseLost(
   if (isOfLog && inForce !== undefined && base.list_seq >= inForce.list_seq)
     return base.list_seq > inForce.list_seq || base.write !== inForce.write;
   return !stands && (isReadable || (isOfLog && inForce === undefined));
+}
+
+/** @internal `isBaseMissing`, but for a number so high that it can count as null: no loss explains that one. */
+export function isBaseLost(
+  moment: Moment,
+  base: SessionListBase | undefined,
+  now: number
+): base is SessionListBase {
+  return isBaseMissing(moment, base, now) && base.list_seq <= moment.log.last + MOST_AHEAD;
 }
