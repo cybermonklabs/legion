@@ -15,9 +15,11 @@ import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
 import { api } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AuthenticatedUser,
   BroadcastExclusion,
   BroadcastRead,
   Message,
@@ -101,6 +103,9 @@ function renderBroadcast(
   listed: Agent[] = agents,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
+  const alice: AuthenticatedUser = { event_head: "0", kind: "user", login: "alice" };
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(alice);
+  queryClient.setQueryData(whoAmIQuery().queryKey, alice);
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
@@ -136,6 +141,7 @@ function renderBroadcast(
       createMessageDelivery.mockRestore();
       listAgents.mockRestore();
       getBroadcast.mockRestore();
+      whoAmI.mockRestore();
     },
     view,
   };
@@ -196,26 +202,34 @@ test("opening a broadcast marks the recipient's answers read by id, and only the
   }
 });
 
-test("a broadcast page keeps the server exclusion reason as written", async () => {
-  const serverExcluded = [
-    {
-      reason: "does not advertise btw",
-      session_id: "reviewer-session",
-      title: "Reviewer",
-    },
-  ] satisfies BroadcastExclusion[];
-  const page = renderBroadcast(broadcast([attempt({ state: "sent" })]), {
-    excluded: serverExcluded,
-  });
+const reviewerLeftOut = {
+  excluded: [
+    { reason: "does not advertise btw", session_id: "reviewer-session", title: "Reviewer" },
+  ],
+} satisfies { excluded: BroadcastExclusion[] };
 
+const leftOutLine = (_: string, element: Element | null) =>
+  element?.textContent === "Excluded: Reviewer (does not advertise btw). Nothing was sent to them.";
+
+test("a broadcast page keeps the server exclusion reason as written", async () => {
+  const page = renderBroadcast(broadcast([attempt({ state: "sent" })]), reviewerLeftOut);
   try {
-    expect(
-      await screen.findByText(
-        (_, element) =>
-          element?.textContent ===
-          "Excluded: Reviewer (does not advertise btw). Nothing was sent to them."
-      )
-    ).toBeTruthy();
+    expect(await screen.findByText(leftOutLine)).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast page does not tell another person whom its sender's broadcast left out", async () => {
+  const sentByCarol = {
+    ...broadcast([attempt({ state: "sent" })]),
+    author: { id: "carol", kind: "user" },
+  } satisfies BroadcastRead;
+  const page = renderBroadcast(sentByCarol, reviewerLeftOut);
+  try {
+    await screen.findByRole("heading", { name: "Broadcast to 1 agent" });
+    expect(screen.queryByText(leftOutLine)).toBeNull();
   } finally {
     page.view.unmount();
     page.restore();

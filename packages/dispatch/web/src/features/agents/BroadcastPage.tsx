@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { readFailed, usePageRead } from "../../api/page-error";
-import { broadcastQuery } from "../../api/queries";
+import { broadcastQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type {
   Agent,
@@ -193,7 +193,8 @@ function BroadcastRecipientRow({
 
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
-  const excluded = exclusionsFromState(useNavigationState());
+  const toldToSender = exclusionsFromState(useNavigationState());
+  const viewer = useQuery(whoAmIQuery()).data?.login;
   const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
   const read = usePageRead(broadcastQuery(id).queryKey, broadcast);
@@ -212,6 +213,8 @@ export function BroadcastPage(): ReactNode {
   const sent = broadcast.data;
   const recipients = sent.recipients ?? [];
   const broadcastMode = deliveryMode(sent.delivery) ?? "steer";
+  const sentByViewer = sent.author.kind === "user" && sent.author.id === viewer;
+  const excluded = sentByViewer ? toldToSender : [];
   return (
     <section aria-label="Broadcast">
       <header className={`mb-5 border-b pb-4 ${borderDefault}`}>

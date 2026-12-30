@@ -50,6 +50,7 @@ import {
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
+import type { TableAction } from "./issues-table-action-storage";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
@@ -138,6 +139,7 @@ function table(
     agents,
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     full,
+    login = "alice",
     open,
     whole,
     inMain = false,
@@ -146,6 +148,7 @@ function table(
     agents?: Promise<Agent[]>;
     client?: QueryClient;
     full?: Promise<IssueSummary[]>;
+    login?: string;
     open?: Promise<IssueSummary[]>;
     whole?: Promise<IssueSummary[]>;
     inMain?: boolean;
@@ -193,7 +196,7 @@ function table(
   );
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
-    login: "alice",
+    login,
     kind: "user",
   });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
@@ -205,7 +208,7 @@ function table(
         : (descriptor?.get?.call(this) ?? 0);
     },
   });
-  client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
+  client.setQueryData(["whoami"], { event_head: "0", login, kind: "user" });
   const list = page ?? <IssuesTable listing={{ project: "CORE" }} {...props} />;
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
@@ -587,27 +590,22 @@ test("a stopped epic creation retries its committed request under the same key",
 // If this test fails because it is brittle, delete it.
 test("dismissing an interrupted action preserves layout and sends none of its future steps", async () => {
   const user = userEvent.setup();
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      sizing: { title: 360 },
-      action: {
-        id: "unfinished",
-        kind: "startNext",
-        project: "CORE",
-        keys: ["CORE-1"],
-        writes: {},
-      },
-    })
-  );
+  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ sizing: { title: 360 } }));
+  interruptedBy({
+    id: "unfinished",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-1"],
+    writes: {},
+  });
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
   table([issue("CORE-1")]);
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  expect(interruptedAction()).toBeUndefined();
   const saved = JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}");
-  expect(saved.action).toBeUndefined();
   expect(saved.sizing.title).toBe(360);
   expect(send).not.toHaveBeenCalled();
 });
@@ -2500,12 +2498,13 @@ test("picking Done draws no header filter count until the closed issues are read
 
 test("a retried Move reports in the ordinary wording while an action waits to be finished", async () => {
   const user = userEvent.setup();
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: { id: "waiting", kind: "startNext", project: "CORE", keys: ["CORE-2"], writes: {} },
-    })
-  );
+  interruptedBy({
+    id: "waiting",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-2"],
+    writes: {},
+  });
   let refused = false;
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     if (!refused) {
@@ -2546,20 +2545,15 @@ test("a resumed merge posts no second reason when the source already holds it", 
     send.mockRestore();
     messages.mockRestore();
   });
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "merging",
-        kind: "merge",
-        project: "CORE",
-        keys: [],
-        source: "CORE-1",
-        target: "CORE-2",
-        writes: {},
-      },
-    })
-  );
+  interruptedBy({
+    id: "merging",
+    kind: "merge",
+    project: "CORE",
+    keys: [],
+    source: "CORE-1",
+    target: "CORE-2",
+    writes: {},
+  });
   table([
     issue("CORE-1", { labels: ["epic"], title: "Source" }),
     issue("CORE-2", { labels: ["epic"], title: "Target" }),
@@ -2612,11 +2606,7 @@ test("a resumed merge whose discarded reason never landed posts it before closin
     writesOf(client).discard(refused.id);
   });
   refuseReason = false;
-  await waitFor(() =>
-    expect(
-      JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action?.writes.reason
-    ).toBeUndefined()
-  );
+  await waitFor(() => expect(interruptedAction()?.writes.reason).toBeUndefined());
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
@@ -3204,18 +3194,13 @@ test.each(["Finish", "Dismiss"])(
   "the interrupted action's %s hands its focus to the toolbar's View menu, not the search box",
   async (press) => {
     const user = userEvent.setup();
-    localStorage.setItem(
-      "dispatch.project-table.CORE",
-      JSON.stringify({
-        action: {
-          id: "unfinished",
-          kind: "startNext",
-          project: "CORE",
-          keys: ["CORE-1"],
-          writes: {},
-        },
-      })
-    );
+    interruptedBy({
+      id: "unfinished",
+      kind: "startNext",
+      project: "CORE",
+      keys: ["CORE-1"],
+      writes: {},
+    });
     const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
     restores.push(() => send.mockRestore());
     table([issue("CORE-1")], "", { inMain: true });
@@ -3247,21 +3232,16 @@ test.each([
     send.mockRestore();
     messages.mockRestore();
   });
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "merging",
-        kind: "merge",
-        project: "CORE",
-        keys: [],
-        source: "CORE-1",
-        target: "CORE-2",
-        reasonBody: "Merged into CORE-2 (“Payments”) from the issues table.",
-        writes: {},
-      },
-    })
-  );
+  interruptedBy({
+    id: "merging",
+    kind: "merge",
+    project: "CORE",
+    keys: [],
+    source: "CORE-1",
+    target: "CORE-2",
+    reasonBody: "Merged into CORE-2 (“Payments”) from the issues table.",
+    writes: {},
+  });
   table([
     issue("CORE-1", { labels: ["epic"], title: "Source" }),
     issue("CORE-2", { labels: ["epic"], title: "Payments", ...change }),
@@ -3327,19 +3307,14 @@ test("an action record older than a day is gone, and a new action may begin", as
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1") as never);
   restores.push(() => send.mockRestore());
-  localStorage.setItem(
-    "dispatch.project-table.CORE",
-    JSON.stringify({
-      action: {
-        id: "yesterday",
-        kind: "startNext",
-        project: "CORE",
-        keys: ["CORE-1"],
-        startedAt: Date.now() - 25 * 60 * 60 * 1000,
-        writes: {},
-      },
-    })
-  );
+  interruptedBy({
+    id: "yesterday",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-1"],
+    startedAt: Date.now() - 25 * 60 * 60 * 1000,
+    writes: {},
+  });
   table([
     issue("CORE-1", { labels: ["legion"], rank: "b" }),
     issue("CORE-2", { labels: ["legion"], rank: "a" }),
@@ -4152,8 +4127,14 @@ function mergeRows(status: string): IssueSummary[] {
   ];
 }
 
+const ALICES_ACTION = "dispatch.project-table.CORE:alice";
+
 function interruptedBy(action: object) {
-  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action }));
+  localStorage.setItem(ALICES_ACTION, JSON.stringify({ action }));
+}
+
+function interruptedAction(): TableAction | undefined {
+  return JSON.parse(localStorage.getItem(ALICES_ACTION) ?? "{}").action;
 }
 
 async function pressFinish(user: UserEvent) {
@@ -4301,6 +4282,87 @@ function refusedWrites(client: QueryClient): string[] {
     .rows()
     .flatMap((write) => (write.status === "refused" ? [write.label] : []));
 }
+
+test.each([
+  {
+    begin: async (user: UserEvent) => {
+      for (const key of ["CORE-2", "CORE-3"]) {
+        await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
+      }
+      await user.click(
+        within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+      );
+    },
+    kind: "Start next",
+    rows: () => [
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+      issue("CORE-3", { labels: ["legion"], rank: "C" }),
+    ],
+    steps: [
+      ["PATCH", "CORE-3", { rank: { before: "CORE-1" } }],
+      ["PATCH", "CORE-2", { rank: { before: "CORE-3" } }],
+    ],
+  },
+  {
+    begin: async (user: UserEvent) => {
+      await mergeInto(user, "CORE-1", "Target");
+      const asked = await screen.findByRole("dialog", { name: "Merge this epic?" });
+      await user.click(within(asked).getByRole("button", { name: "Merge" }));
+    },
+    kind: "Merge",
+    rows: () => mergeRows("in_progress"),
+    steps: [
+      ["PATCH", "CORE-3", { parent: "CORE-2" }],
+      ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+      ["PATCH", "CORE-1", { status: "done" }],
+    ],
+  },
+] satisfies {
+  begin: (user: UserEvent) => Promise<void>;
+  kind: string;
+  rows: () => IssueSummary[];
+  steps: EpicWrite[];
+}[])(
+  "an interrupted $kind is neither shown to another person nor in the way of their own, and stays for the person who began it",
+  async ({ begin, rows, steps }) => {
+    const user = userEvent.setup();
+    const search = "?group=epic";
+    const unanswered = answerIssuePatches().mockReturnValue(Promise.withResolvers<never>().promise);
+    const alices = table(rows(), search);
+    await begin(user);
+    await waitFor(() => expect(unanswered).toHaveBeenCalledTimes(1));
+    alices.view.unmount();
+    alices.client.clear();
+    window.sessionStorage.clear();
+
+    const bobsRows = rows();
+    const bobSent = answerOnRows(bobsRows);
+    const bobs = table(bobsRows, search, { login: "bob" });
+    await screen.findByRole("table", { name: "Project issues table" });
+    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+    await begin(user);
+    await waitFor(() => expect(bobSent).toEqual(steps));
+    expect(screen.queryByRole("alert")).toBeNull();
+    bobs.view.unmount();
+    bobs.client.clear();
+
+    const alicesRows = rows();
+    const aliceSent = answerOnRows(alicesRows);
+    table(alicesRows, search);
+    await pressFinish(user);
+    await noticeOnceDone("Finished the interrupted action.");
+    expect(aliceSent).toEqual(steps);
+    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  }
+);
+
+test("an action record that names no person is shown to nobody", async () => {
+  localStorage.setItem("dispatch.project-table.CORE", JSON.stringify({ action: mergeBegun }));
+  table(mergeRows("in_progress"));
+  await screen.findByRole("row", { name: "CORE-3 Work CORE-3" });
+  expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+});
 
 test("Finish of a merge whose close of its source was refused closes the source only once an issue added under it since has moved", async () => {
   const user = userEvent.setup();

@@ -9,6 +9,7 @@ import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -28,6 +29,7 @@ import { keptWrites } from "./__tests__/kept-sends-harness";
 import { recordedEditors, writeAtEnd } from "./__tests__/recorded-editors";
 import {
   answerAgentStates,
+  answerAskHandOns,
   answerIssuePatches,
   answerPriorityPatches,
   PRIORITY_TITLE_CHANGED,
@@ -51,6 +53,14 @@ import { createEditor } from "./features/doc/editor";
 import type { DocumentRuntimeValue } from "./features/doc/runtime";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { DRAFT_KEPT_UNITS } from "./features/inbox/draft-store";
+import { mockAskReads, mockCommentThreadReads } from "./features/inbox/inbox-fixture";
+import {
+  handOnFromMenu,
+  inboxIssue,
+  mockIssueReads,
+  mockPeople,
+  widenToReadingPane,
+} from "./features/inbox/inbox-page-fixture";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { useIssueComponents } from "./features/issue/useIssueComponents";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
@@ -59,6 +69,7 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { issue, specArtifact } from "./features/margin/margin-fixture";
 import { priorityPath } from "./features/priorities/priority-routes";
 import { issuePageOf } from "./features/project/issue-page-fixture";
+import { ProjectsSection } from "./features/settings/ProjectsSection";
 import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import {
   OTHER_TABS_ANSWER_MS,
@@ -639,6 +650,37 @@ test("another person sees nothing of the issue while a save of the person before
   }
 });
 
+test("another person sees no question of the person before in the Inbox while that person's hand-on of it is out", async () => {
+  const narrow = widenToReadingPane();
+  const { app, end, signIn } = renderAppForAlice();
+  const question = "Does Alice ship it?";
+  const asked = inboxIssue("ask-alice", "CORE-1", question);
+  const bobsInbox = Promise.withResolvers<never>();
+  const inbox = spyOn(api, "getInbox").mockImplementation(() =>
+    signedInLogin(app.queryClient) === "alice" ? Promise.resolve([asked]) : bobsInbox.promise
+  );
+  const reads = [mockAskReads([asked]), mockCommentThreadReads([]), mockIssueReads(), mockPeople()];
+  const handOns = answerAskHandOns().mockReturnValue(Promise.withResolvers<never>().promise);
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await handOnFromMenu(userEvent.setup(), pane, "bob");
+    await waitFor(() => expect(handOns).toHaveBeenCalledTimes(1));
+    const made = inbox.mock.calls.length;
+
+    signIn("bob");
+    await screen.findByText(wholeText("Signed in as bob"));
+    await waitFor(() => expect(inbox.mock.calls.length).toBeGreaterThan(made));
+    await afterFrameAndTasks();
+    expect(screen.queryAllByText(question)).toEqual([]);
+    expect(JSON.stringify(app.queryClient.getQueriesData({}))).not.toContain(question);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+    for (const read of reads) read.mockRestore();
+    narrow();
+  }
+});
+
 test("another person's page holds nothing that a read of the person before answers after the change", async () => {
   const { app, end, signIn } = await issueReadByAlice();
   const answer = Promise.withResolvers<HandoffBodies>();
@@ -1208,6 +1250,72 @@ for (const when of [
       end();
       base.mockRestore();
       uploads.mockRestore();
+    }
+  });
+}
+
+for (const when of [
+  "another person signs in",
+  "the session ends and another person signs in",
+] as const) {
+  test(`a setting's save that waits for the one before is not sent once ${when}, nor by its Retry`, async () => {
+    const { app, end, signIn } = renderAppForAlice();
+    const alices = app.queryClient;
+    const user = userEvent.setup();
+    spyOn(api, "listProjects").mockResolvedValue([
+      {
+        created_at: "2026-09-01T00:00:00Z",
+        gated_steps: [],
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
+      },
+    ]);
+    const defaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
+    const saves = spyOn(api, "putProjectDefaultRepository").mockReturnValue(
+      Promise.withResolvers<never>().promise
+    );
+    const view = render(
+      <QueryClientProvider client={alices}>
+        <ProjectsSection />
+      </QueryClientProvider>
+    );
+    const settings = within(view.container);
+    const sent = () => saves.mock.calls.map(([, { repo }]) => repo);
+    const refusals = () => settings.queryAllByRole("button", { name: "Retry" });
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const box = await settings.findByRole("textbox", { name: "Default repository of CORE" });
+      for (const repo of ["alice/one", "alice/two"]) {
+        await user.clear(box);
+        await user.type(box, repo);
+        await user.click(
+          settings.getByRole("button", { name: "Save the default repository of CORE" })
+        );
+      }
+      expect(sent()).toEqual(["alice/one"]);
+      if (when.startsWith("the session")) {
+        signIn(undefined);
+        await screen.findByRole("link", { name: "Sign in with Google" });
+      }
+      signIn("bob");
+      await screen.findByText(wholeText("Signed in as bob"));
+
+      await waitFor(() => expect(sent().length > 1 || refusals().length > 0).toBe(true));
+      expect(sent()).toEqual(["alice/one"]);
+      const [retry] = refusals();
+      if (retry === undefined) throw new Error("the stopped save offers no Retry");
+      await user.click(retry);
+      await afterFrameAndTasks();
+      expect(sent()).toEqual(["alice/one"]);
+      expect(writesOf(alices).rows()).toEqual([]);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      end();
+      defaults.mockRestore();
+      saves.mockRestore();
     }
   });
 }

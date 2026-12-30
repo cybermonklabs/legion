@@ -250,7 +250,7 @@ test("the Agents page and the project List keep the keyboard focus when a press 
     await expect(clear).toHaveCount(0);
     await after(`Agents page at ${at}`, "Enter on Clear selection");
 
-    const tableRecord = "dispatch.project-table.CORE";
+    const tableRecord = "dispatch.project-table.CORE:alice";
     const interruptedNotice = async (id: string) => {
       await page.goto("/projects/CORE/issues");
       await page.evaluate(

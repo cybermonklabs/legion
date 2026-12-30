@@ -17,6 +17,7 @@ import {
   createMessage,
   createPriority,
   createProject,
+  devSignInPath,
   getIssue,
   listIssueMessages,
   listIssues,
@@ -1710,10 +1711,7 @@ test("a stopped committed epic retries one key and reload finishes only its rema
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("reload mid Start next finishes the recorded order without repeating its completed rank @phone", async ({
-  browser,
-}) => {
+async function seedQueue() {
   await createProject({ key: "CORE", name: "Core" });
   const rows = [];
   for (const title of [
@@ -1728,6 +1726,19 @@ test("reload mid Start next finishes the recorded order without repeating its co
   }
   const [anchor, first, middle, last] = rows;
   if (!anchor || !first || !middle || !last) throw new Error("Queue fixtures are missing");
+  return { anchor, first, last, middle };
+}
+
+const queueCell = (page: Page, issue: Pick<Issue, "key" | "title">, place: number) =>
+  page
+    .getByRole("row", { name: `${issue.key} ${issue.title}`, exact: true })
+    .getByRole("cell", { name: `#${place}`, exact: true });
+
+// If this test fails because it is brittle, delete it.
+test("reload mid Start next finishes the recorded order without repeating its completed rank @phone", async ({
+  browser,
+}) => {
+  const { anchor, first, last, middle } = await seedQueue();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -1764,14 +1775,61 @@ test("reload mid Start next finishes the recorded order without repeating its co
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
     await expect(interrupted).toHaveCount(0);
     for (const [index, issue] of [first, middle, last, anchor].entries())
-      await expect(
-        page
-          .getByRole("row", { name: `${issue.key} ${issue.title}`, exact: true })
-          .getByRole("cell", { name: `#${index + 1}`, exact: true })
-      ).toBeVisible();
+      await expect(queueCell(page, issue, index + 1)).toBeVisible();
     expect(distinctKeys(completed)).toEqual([expect.any(String)]);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a Start next cut off by another person's sign-in from a second tab, one of their own, and the first person's return to finish hers.
+test("a Start next cut off when bob signs in from another tab is not shown to him, and alice finishes it once she is back", async ({
+  browser,
+}) => {
+  const { anchor, first, last, middle } = await seedQueue();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    let held = false;
+    await page.route(`**/api/v1/issues/${middle.key}`, async (route) => {
+      if (held || route.request().method() !== "PATCH") return route.fallback();
+      held = true;
+    });
+    await page.goto("/projects/CORE/issues");
+    const startNext = async (...issues: { key: string }[]) => {
+      for (const { key } of issues)
+        await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).check();
+      await page
+        .getByRole("toolbar")
+        .getByRole("button", { name: "Start next", exact: true })
+        .click();
+    };
+    await startNext(first, middle, last);
+    await expect.poll(() => held).toBe(true);
+
+    const other = await context.newPage();
+    const signInFromAnotherTab = async (login: string) => {
+      const reloaded = page.waitForEvent("load");
+      await other.goto(devSignInPath(login));
+      await reloaded;
+      await expect(page.getByText(`Signed in as ${login}`)).toBeVisible();
+    };
+    const interrupted = page.getByRole("region", { name: "Interrupted table action" });
+    await signInFromAnotherTab("bob");
+    await expect(queueCell(page, anchor, 2)).toBeVisible();
+    await expect(interrupted, "bob is offered the rest of alice's Start next").toHaveCount(0);
+    await startNext(first);
+    await expect(queueCell(page, first, 1)).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+
+    await signInFromAnotherTab("alice");
+    await expect(interrupted, "alice lost her interrupted Start next").toContainText("Start next");
+    await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
+    await expect(interrupted).toHaveCount(0);
+    for (const [index, issue] of [first, middle, last, anchor].entries())
+      await expect(queueCell(page, issue, index + 1)).toBeVisible();
   } finally {
     await context.close();
   }

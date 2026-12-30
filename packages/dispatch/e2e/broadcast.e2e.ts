@@ -17,6 +17,7 @@ import {
 import {
   createAgentMessage,
   createBroadcast,
+  devSignInPath,
   getBroadcast,
   listBroadcasts,
   replyToMessageDelivery,
@@ -348,6 +349,52 @@ test("a session that goes away before the send is excluded by the server and nam
     await expect(waiting.getByText("Asking Tester (BTW)")).toBeVisible();
     await expect(waiting.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("broadcast-waited.png"), fullPage: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a real send, a reload, another person's sign-in in a second tab and the reload it causes.
+test("the agents a broadcast left out stay named to its sender through a reload, and are not named to another person who signs in from another tab", async ({
+  browser,
+}) => {
+  await setLiveSessions([planner, observer]);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/agents");
+    for (const title of ["Planner", "Observer"]) {
+      await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+    }
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
+    const send = composer.getByRole("button", { name: "Send to 2" });
+    await expect(send).toBeEnabled();
+    await setSessionRecord(observer.session_id, "absent");
+    await send.click();
+    await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
+
+    const view = page.getByRole("region", { name: "Broadcast" });
+    const sent = view.getByRole("heading", { name: "Broadcast to 1 agent" });
+    const leftOut = view.getByText(EXCLUDED_AS_NOT_LIVE);
+    await expect(leftOut, "the sender is not told whom the send left out").toBeVisible();
+    await page.reload();
+    await expect(leftOut, "a reload loses the sender's line").toBeVisible();
+
+    const reloaded = page.waitForEvent("load");
+    const other = await alice.newPage();
+    await other.goto(devSignInPath("bob"));
+    await reloaded;
+    await expect(page.getByText("Signed in as bob")).toBeVisible();
+    await expect(sent).toBeVisible();
+    await expect(leftOut, "bob reads whom alice's send left out").toHaveCount(0);
+
+    await view.getByRole("link", { name: "← All broadcasts" }).click();
+    await expect(page.getByRole("region", { name: "Broadcasts" })).toBeVisible();
+    await page.goBack();
+    await expect(sent).toBeVisible();
+    await expect(leftOut, "Back brings alice's line to bob").toHaveCount(0);
   } finally {
     await alice.close();
   }
