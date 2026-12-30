@@ -748,7 +748,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 				`, d.id).Scan(&stored); err != nil {
 					t.Fatalf("read %s's latest version: %v", d.name, err)
 				}
-				markdown, blocks, hasState, err := reader.indexedRead(ctx, d.id)
+				markdown, blocks, _, hasState, err := reader.indexedRead(ctx, d.id)
 				if !outcome.is(markdown, blocks, hasState, err, stored) {
 					t.Fatalf("a read of %s answers %q with %d blocks and stored state %t (%v), want %s: this case proves nothing of that read",
 						d.name, markdown, len(blocks), hasState, err, outcome.name)

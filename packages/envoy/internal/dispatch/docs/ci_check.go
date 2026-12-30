@@ -137,9 +137,13 @@ func (e *ErrInvalidCICheck) Error() string {
 }
 
 func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
+	return checkBlockNodesSparse(pmdoc.WholeDocument(tree))
+}
+
+func checkBlockNodesSparse(tree *pmdoc.SparseDocument) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	seen := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	tree.WalkRead(func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
@@ -186,6 +190,10 @@ type introducedCICheck struct {
 }
 
 func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
+	return introducedCIChecksSparse(nodes, pmdoc.WholeDocument(prior))
+}
+
+func introducedCIChecksSparse(nodes []*pmdoc.Node, prior *pmdoc.SparseDocument) []introducedCICheck {
 	var introduced []introducedCICheck
 	var held map[string]CheckAttributes
 	for _, node := range nodes {
@@ -195,7 +203,7 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 			continue
 		}
 		if held == nil {
-			held = heldCheckAttributes(prior)
+			held = heldCheckAttributesSparse(prior)
 		}
 		before, ok := held[block.BlockID]
 		if ok && before.ruled() == check.ruled() {
@@ -207,8 +215,12 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 }
 
 func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
+	return heldCheckAttributesSparse(pmdoc.WholeDocument(prior))
+}
+
+func heldCheckAttributesSparse(prior *pmdoc.SparseDocument) map[string]CheckAttributes {
 	held := map[string]CheckAttributes{}
-	for _, before := range checkBlockNodes(prior) {
+	for _, before := range checkBlockNodesSparse(prior) {
 		earlier := CheckBlockOf(before)
 		held[earlier.BlockID] = CheckAttributesOfBlock(earlier)
 	}

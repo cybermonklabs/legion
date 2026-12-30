@@ -153,7 +153,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	if s.census.held {
 		own := r.b.Bytes()[start:]
-		s.census.render(old, index, carryUnitOf(index, written, r, unsafe.String(unsafe.SliceData(own), len(own))))
+		s.census.render(old, index, carryUnitOf(index, written, node, r, unsafe.String(unsafe.SliceData(own), len(own))))
 	}
 	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})

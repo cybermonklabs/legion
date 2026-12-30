@@ -192,7 +192,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			markdown, err := renderTree(batch.tree)
+			markdown, err := renderTree(batchDocument(t, batch))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +201,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			}
 			if test.plain != "" {
 				held := false
-				pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+				pmdoc.Walk(batchDocument(t, batch), func(node *pmdoc.Node) bool {
 					held = held || node.Type == "paragraph" && pmdoc.TextContent(node) == test.plain
 					return true
 				})
@@ -213,7 +213,7 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 				return
 			}
 			var labels []string
-			pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+			pmdoc.Walk(batchDocument(t, batch), func(node *pmdoc.Node) bool {
 				if node.Type == "paragraph" && pmdoc.TextContent(node) == test.referring {
 					for _, child := range node.Children {
 						if child.Type == "footnote_reference" {
@@ -516,7 +516,7 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			markdown, err := renderTree(batch.tree)
+			markdown, err := renderTree(batchDocument(t, batch))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -524,7 +524,7 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 				t.Errorf("the document reads\n%q\nwant\n%q", markdown, test.want)
 			}
 			var footnotes []string
-			pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+			pmdoc.Walk(batchDocument(t, batch), func(node *pmdoc.Node) bool {
 				if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_reference" {
 					footnotes = append(footnotes, footnote.Label.Value())
 				}

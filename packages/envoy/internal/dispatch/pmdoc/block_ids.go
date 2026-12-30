@@ -8,9 +8,11 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const BlockIDAttr = "blockId"
+const BlockIDAttr = text.BlockIDAttr
 
 var blockIDGenerator = struct {
 	sync.RWMutex
@@ -76,7 +78,7 @@ func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
 		return nil
 	}
 	out := node
-	if id := blockIDToStamp(node, seen, mintBlockID); id != "" {
+	if id, replace := claimBlockID(node, seen, mintBlockID); replace {
 		copied := *node
 		copied.Attrs = copied.Attrs.withID(id)
 		out = &copied
@@ -101,6 +103,10 @@ func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)
+	return repeatedBlockID(held, written, named)
+}
+
+func repeatedBlockID(held, written map[string]int, named *Node) error {
 	var repeated error
 	walkBlockIDs(named, func(id string) bool {
 		if written[id] > 1 && written[id] > held[id] {
@@ -160,10 +166,27 @@ func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
 	return ensureBlockIDs(tree, mint)
 }
 
-func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
-	seen := make(map[string]struct{})
+type blockIDClaims interface {
+	claim(string) bool
+}
+
+type blockIDSet map[string]struct{}
+
+func (s blockIDSet) claim(id string) bool {
+	if _, duplicate := s[id]; duplicate {
+		return false
+	}
+	s[id] = struct{}{}
+	return true
+}
+
+func ensureBlockIDs(tree *Node, mint func() string) int {
+	return ensureBlockIDsSeen(tree, blockIDSet{}, mint)
+}
+
+func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
 	Walk(tree, func(node *Node) bool {
-		if id := blockIDToStamp(node, seen, mint); id != "" {
+		if id, replace := claimBlockID(node, seen, mint); replace {
 			node.Attrs = node.Attrs.withID(id)
 			stamped++
 		}
@@ -172,21 +195,16 @@ func ensureBlockIDs(tree *Node, mint func() string) (stamped int) {
 	return stamped
 }
 
-func blockIDToStamp(node *Node, seen map[string]struct{}, mint func() string) string {
-	if node.Type == "doc" || isInlineNodeType(node.Type) {
-		return ""
+func claimBlockID(node *Node, seen blockIDClaims, mint func() string) (string, bool) {
+	if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
+		return "", false
 	}
-	if id, ok := storedBlockID(node); ok {
-		if _, duplicate := seen[id]; !duplicate {
-			seen[id] = struct{}{}
-			return ""
-		}
+	if id, ok := storedBlockID(node); ok && seen.claim(id) {
+		return id, false
 	}
 	for {
-		id := mint()
-		if _, duplicate := seen[id]; !duplicate && id != "" {
-			seen[id] = struct{}{}
-			return id
+		if id := mint(); id != "" && seen.claim(id) {
+			return id, true
 		}
 	}
 }
