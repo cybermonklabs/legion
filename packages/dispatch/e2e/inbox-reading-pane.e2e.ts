@@ -993,7 +993,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
 });
 
 // SLOW(>=2s): a question asked through the server, then drawn once in the column.
-test("no press square of Assign to me in the column head covers the link beside it", async ({
+test("a finger presses Assign to me in the column head over 44 px of height, and no part of the link above it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1002,7 +1002,7 @@ test("no press square of Assign to me in the column head covers the link beside 
     title: "The release train leaves with its three cars once the signed build is ready",
   });
   const ask = await createAsk(issue.key, { question: "Which release path?" }, session);
-  await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(issue.key)}`);
+  await sql(`UPDATE issues SET assignee = '', priority = 1 WHERE key = ${sqlLiteral(issue.key)}`);
   const context = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1440 },
@@ -1013,30 +1013,28 @@ test("no press square of Assign to me in the column head covers the link beside 
     const head = await askControls(page, ask.id);
     const assign = head.getByRole("button", { exact: true, name: `Assign ${issue.key} to me` });
     await expect(assign).toBeInViewport({ ratio: 1 });
-    const button = await assign.boundingBox();
-    if (button === null) throw new Error("Assign to me is not drawn");
-    const link = head.getByRole("link", { name: issue.title });
-    const press = {
-      bottom: button.y + button.height / 2 + Math.max(44, button.height) / 2,
-      left: button.x + button.width / 2 - Math.max(44, button.width) / 2,
-      right: button.x + button.width / 2 + Math.max(44, button.width) / 2,
-      top: button.y + button.height / 2 - Math.max(44, button.height) / 2,
-    };
-    const read = await link.evaluate((node, square) => {
+    const reach = await assign.evaluate((node) => {
       const box = node.getBoundingClientRect();
-      let elsewhere = 0;
+      const x = Math.round(box.left + box.width / 2);
+      let top = Math.round(box.top + box.height / 2);
+      let bottom = top;
+      while (node.contains(document.elementFromPoint(x, top - 1))) top -= 1;
+      while (node.contains(document.elementFromPoint(x, bottom))) bottom += 1;
+      return bottom - top;
+    });
+    expect(reach, "the height Assign to me takes").toBeGreaterThanOrEqual(44);
+    const link = head.getByRole("link", { name: issue.title });
+    const elsewhere = await link.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      let points = 0;
       for (let x = Math.ceil(box.left); x < box.right; x += 2) {
         for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
-          if (!node.contains(document.elementFromPoint(x, y))) elsewhere += 1;
+          if (!node.contains(document.elementFromPoint(x, y))) points += 1;
         }
       }
-      return {
-        elsewhere,
-        onTheLine: square.top < box.bottom && box.top < square.bottom,
-        overTheLink: square.left < box.right && box.left < square.right,
-      };
-    }, press);
-    expect(read).toEqual({ elsewhere: 0, onTheLine: true, overTheLink: false });
+      return points;
+    });
+    expect(elsewhere, "the link's points that another control takes").toBe(0);
   } finally {
     await context.close();
   }
