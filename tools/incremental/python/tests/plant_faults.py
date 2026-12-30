@@ -459,7 +459,7 @@ FAULTS = {
     "a library at the place of a closed one is taken for that one": (
         "if (pass->is_closed && libraries[i].name",
         "if (0 && libraries[i].name",
-        "comes_to_the_place_of_another",
+        "not_said_of_the_next_one",
     ),
     "a library that was loaded anew at its old place has its old tables": (
         "(!one->slot || *(void **)one->slot == one->ours)",
@@ -469,7 +469,7 @@ FAULTS = {
     "what the host says is installed counts as the project's": (
         "if ((!inside || !strncmp(place, places, size)) && !strncmp(path, place, strlen(place))) return 1;",
         ";",
-        "leaves_no_note",
+        "installed_library_leaves_no_note",
     ),
     "a fork by C code in which Python runs is silent": (
         "    is_unknown_fork = 1;",
