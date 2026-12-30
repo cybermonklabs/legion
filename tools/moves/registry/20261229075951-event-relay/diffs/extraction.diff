@@ -47,23 +47,11 @@ index 8ee952dec65eff3750d752d594f834589d100424..de3a5a51c39cccadf3cd213a718b8728
  ["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300
  ["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]	300
  ["TestEveryCommentWriteMovesTheCommentListsValidator"]	300
-diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/no_database_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/no_database_test.tsv
-index 9c36a3a202bf93e7b94b97f3a7ab92f42629d88a..fa096abae8b3d3e96f3ad1f8d997b65ab7abf5f2 100644
---- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/no_database_test.tsv
-+++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/no_database_test.tsv
-@@ -13,7 +13,6 @@
- ["TestCommentPartiesOfNamesThePersonByKind"]	300
- ["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]	300
- ["TestEachSocketsAgeFallsInItsWindow"]	300
--["TestEventGapRereadCadence"]	300
- ["TestKnownSessionsLongestIDIsTheLongestAReferenceNames"]	300
- ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
- ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index 9955a1387c25906147c09ea9d21942719d94d63b..1c9cfaf95476f175aeeb5d72d256bcd969f9a130 100644
+index f3bec966602a71f51e3d32877e708763e48486ec..0fbb31e60b0825fcfbc87200a73094e5ec709032 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
-@@ -13647,7 +13647,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -13630,7 +13630,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropEndsTheSubscriptionAsDropped"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropEndsTheSubscriptionAsDropped"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]]
@@ -71,7 +59,7 @@ index 9955a1387c25906147c09ea9d21942719d94d63b..1c9cfaf95476f175aeeb5d72d256bcd9
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]]
-@@ -13942,16 +13941,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -13925,16 +13924,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEventLogResetClearsTheRelaysHorizon"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEventLogResetClearsTheRelaysHorizon"]]
@@ -88,14 +76,6 @@ index 9955a1387c25906147c09ea9d21942719d94d63b..1c9cfaf95476f175aeeb5d72d256bcd9
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryCommentWriteMovesTheCommentListsValidator"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryCommentWriteMovesTheCommentListsValidator"]]
-@@ -14171,7 +14160,6 @@ public_target	runner	case_id	cap_seconds	from
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestCommentPartiesOfNamesThePersonByKind"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestCommentPartiesOfNamesThePersonByKind"]]
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]]
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestEachSocketsAgeFallsInItsWindow"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestEachSocketsAgeFallsInItsWindow"]]
--//packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestEventGapRereadCadence"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestEventGapRereadCadence"]]
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestKnownSessionsLongestIDIsTheLongestAReferenceNames"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestKnownSessionsLongestIDIsTheLongestAReferenceNames"]]
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]]
- //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]]
 diff --git a/docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md b/docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md
 index c7107c7aed6f66940b97502656031a9e80a6032c..9e9d1b69f8148dad35ec3f646bbb347e0dedc4f0 100644
 --- a/docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md
@@ -119,10 +99,10 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..9e9d1b69f8148dad35ec3f646bbb347e
  
  Each account names the holder, so it is in the output;
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 23df5fa24055f0f65e4a21da4b7203f5cbc48410..2977bbdfdbee948625e5f56ac256abe7b8e9dd2e 100644
+index 2a65db2d463c587e8788fe4125aa8cf12118d992..5e6d763edea44052004d8d49aeccc304988faab6 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -611,6 +611,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -647,6 +647,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
@@ -135,7 +115,7 @@ index 23df5fa24055f0f65e4a21da4b7203f5cbc48410..2977bbdfdbee948625e5f56ac256abe7
    Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
    The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
 diff --git a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
-index 2e9204532af3dd9d59f6639358ac104d804dfe7b..8027b87f5d9be4f6b7f7c8a1c3eb0434fd0309ce 100644
+index da9b23b65c30a7f45ec8c80fd1133f83e78a0086..dcbdff9962bad7ecd05b5225f01703a3001d1a29 100644
 --- a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 +++ b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 @@ -44,7 +44,6 @@ import (
@@ -146,7 +126,7 @@ index 2e9204532af3dd9d59f6639358ac104d804dfe7b..8027b87f5d9be4f6b7f7c8a1c3eb0434
  	"github.com/sjawhar/envoy/internal/dispatch/app"
  	"github.com/sjawhar/envoy/internal/dispatch/asks"
  	"github.com/sjawhar/envoy/internal/dispatch/auth"
-@@ -1181,7 +1180,7 @@ var workerTakeovers = []workerTakeover{
+@@ -1186,7 +1185,7 @@ var workerTakeovers = []workerTakeover{
  	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
  		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
  	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
@@ -231,10 +211,10 @@ index d54f3c2ea380352858dccfe8cdf3e4db0b3e006e..3ee8d7ea8e685ebee4bea7c3405e0fca
  	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
  	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 diff --git a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-index 71788d3b08545687f118374c8185c6b005657dfc..86972e5905befd3721490a4b63d65489d7000b23 100644
+index 9ccfead01a7233bc927d4f5a6272de1ced23ada3..43c0905aff60d44826da1c28edcfe5dfbe8654e2 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-@@ -632,6 +632,7 @@ go_library(
+@@ -633,6 +633,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embedqueue",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -512,7 +492,7 @@ index 11cd5defc40ba4b93a882afc96c3a4863a4f8fa0..2e97ca5fdefa105e777f9abf2fe095bc
  	KeepForRole    string
  	ListenerAnswer ResolvedMention
 diff --git a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
-index 9a4881ae12404e57d73d91f0bdc27be49470d5bc..8124d134ed8f763766d84c3f57216330ffa2a5c9 100644
+index 50d20466441ee11c69832b35bdf2cec10f1632c3..e69f49cf7d89cf4eb5733ffb45d18ce83f060318 100644
 --- a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
 @@ -751,7 +751,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
@@ -525,7 +505,7 @@ index 9a4881ae12404e57d73d91f0bdc27be49470d5bc..8124d134ed8f763766d84c3f57216330
  type ServerForTest = server
  
 diff --git a/packages/envoy/internal/dispatch/api/core/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
-index cdb1f03334f0b3308aae5a3ff06bb87004421089..33906f66a1891114613e92d2a129008a30d930a0 100644
+index d8e7e4bc1e3790e7a6e2c70cc6bde6a8c8c00401..c88029034f963839454edf4a735b3c232b428844 100644
 --- a/packages/envoy/internal/dispatch/api/core/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
 @@ -139,8 +139,6 @@ go_library(
@@ -537,7 +517,7 @@ index cdb1f03334f0b3308aae5a3ff06bb87004421089..33906f66a1891114613e92d2a129008a
          "event_trees.go",
          "event_visibility.go",
          "events.go",
-@@ -519,7 +517,6 @@ go_library(
+@@ -522,7 +520,6 @@ go_library(
          "//packages/envoy/internal/dispatch/prioritystore",
          "//packages/envoy/internal/dispatch/processes",
          "//packages/envoy/internal/dispatch/refs",
@@ -645,7 +625,7 @@ index 59a36f67db295ca4fbf8a740b42cc5766d520b30..c00f2bd10e9d4f4d4d13c28b4dd0686f
  
  var RequestSessionForTest = RequestSession
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
-index f8931c6f96be33ba7020d2892bba51e34a55f9de..516fd51be96622748ec5ddf4822ff6d2bc92a8f8 100644
+index d087ba3de27a44a48e1c75f79a45cb90cad9f299..f634af6c5847d1f483c7d898d9f443d3ae3d5329 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
 @@ -18,8 +18,6 @@ import (
@@ -684,7 +664,7 @@ index f8931c6f96be33ba7020d2892bba51e34a55f9de..516fd51be96622748ec5ddf4822ff6d2
  var EveryReaderForTest = EveryReader
  
  var ExternalURLForTest = externalURL
-@@ -1055,20 +1033,8 @@ const RelatedTermLimitForTest = relatedTermLimit
+@@ -1063,20 +1041,8 @@ const RelatedTermLimitForTest = relatedTermLimit
  
  type RelatedTermsForTest = relatedTerms
  
@@ -1081,7 +1061,7 @@ index 7c53fc47311d4b18f0855385d688d68695908f9e..95523aeb6a174720a7e49dcdafa65d16
  	}
  	f.PublishOutbox(t)
 diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
-index 29047a62f5b445505550131187be3dc8c94b416c..eac88abcc774be39b32c5c49cf307feeb6fbfa7b 100644
+index a5211916c699526444c76494c6f39db03988ea29..195779499a09652e113059c2da9731b5b62d8441 100644
 --- a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
 @@ -66,8 +66,7 @@ go_test(
@@ -2460,7 +2440,7 @@ index 0dc3dd05a6fbd6fa3f9f7819d39290fa9dd4fa66..b8f0cd35baefe3f42e03738e1b81aad1
  					gate.armed.Store(true)
  					testserver.SendEventsSubscribe(t, socket, "events", &since)
 diff --git a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-index 6975cea7ec22a3fa2c6f63b6d2b766c09db3ccfe..f61b1e73ef12382a476dfde5c460c53db0035d69 100644
+index b8b1e0dedb157ecffbb42f5d11f62d22d9562eb5..6e62fa2237345f5ff36aa4c020fc95d77cbc633a 100644
 --- a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
 @@ -168,6 +168,8 @@ go_test(
@@ -4730,7 +4710,7 @@ index cbf56427801dcee4f02bd59363131b173ecd6806..cfe193edea38d7e6261d105fbf5ba226
  	// Observations is signalled when the Legion state intake has recorded a daemon's state, a
  	// batch of its state events or a whole read, and when a Legion setting is written: the hub's
 diff --git a/packages/envoy/internal/dispatch/mergewindow/model.go b/packages/envoy/internal/dispatch/mergewindow/model.go
-index a605e855ace2f864011b0e8580fe87f1e84f92ac..304d347dcfbcf94009b9c3475b77dc7953d5169d 100644
+index 2f0e94ff72d802a27b0b18e09290bf6733d19b6a..c568463a4bfc56c770c830455a67d5924735ca93 100644
 --- a/packages/envoy/internal/dispatch/mergewindow/model.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/model.go
 @@ -37,7 +37,7 @@ const GitHubCaller = "merge_window"

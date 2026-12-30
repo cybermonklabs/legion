@@ -14,7 +14,7 @@
     "packages/envoy/internal/dispatch/events/event_stream_relay_lag_test.go"
   ],
   "patches": ["diffs/extraction.diff"],
-  "patches_base": "2ad7110ed7da38269301bca5d2e80c6860e51c52",
+  "patches_base": "51ca9cc2004ed18d97e5fa765b312effe84ed1b4",
   "reads": [
     "packages/envoy/internal/dispatch/api/core/event_marks.go",
     "packages/envoy/internal/dispatch/api/core/event_stream_relay.go",
@@ -24,7 +24,6 @@
   "writes": [
     ".dispatch/architecture/dispatch-events.md",
     "bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv",
-    "bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/no_database_test.tsv",
     "bazel/test-case-exceptions.tsv",
     "docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md",
     "packages/envoy/ARCHITECTURE.md",
