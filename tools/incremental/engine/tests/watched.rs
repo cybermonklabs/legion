@@ -1085,7 +1085,8 @@ while read -r request; do echo '{"answers": []}'; done
 kill $!
 "#;
     project.scratch.write("load.sh", load);
-    assert_eq!(project.ran(), ["one"]);
+    // Without a complete record it would run once more in this same run, since the load that left something does not hold.
+    assert_eq!(project.run()["one"], "ran: it has no record");
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
 }
