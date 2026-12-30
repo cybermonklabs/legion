@@ -1453,7 +1453,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Where that acknowledgement failed or was lost, the server delivers the message again and the session may see it by then.
   So a message that the relay which started last here waits for is owed, unless the session has answered it.
   A stop that finds such a relay ended can therefore tell the session of a message that was withheld, and so can one that was writing its record when the acknowledgement succeeded, where the withholding's own write had failed.
-  A repeat of a withholding from memory is marked by the same rule, once its own `Ack()` has returned, and the record's write lands before that.
+  A repeat of a withholding from memory is marked by the same rule, once its own `Ack()` has returned.
   A message that a relay handed out and that then left the stream is settled for the relay, so nothing counts it twice, but it is no answer (`settledRanges`).
   Three losses are not told, each of a message that the listener or the socket withheld.
   In the first two, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
