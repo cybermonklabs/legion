@@ -735,7 +735,8 @@ test("k-link-copy: y on a focused link copies its address in the Inbox's reading
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const question = drawer.locator(`[data-inbox-row="${seed.askId}"]`);
   const drawerLink = question.getByRole("link", { exact: true, name: "a page elsewhere" });
-  await drawerLink.focus();
+  await expect(drawerLink).toBeVisible();
+  await tabTo(page, drawerLink, "the external link in the Inbox drawer", 64);
   await expectCopiedLink(page, drawerLink, AWAY);
 });
 
