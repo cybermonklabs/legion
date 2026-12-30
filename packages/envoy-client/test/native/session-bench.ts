@@ -1,5 +1,6 @@
 import type {
   HeartbeatMail,
+  SessionCallRefusal,
   SessionList,
   SessionMailCopy,
   SessionMailGap,
@@ -8,6 +9,7 @@ import type {
 import type { SessionMailOptions } from "../../src/native/follows";
 import type { HostWord } from "../../src/native/host";
 import {
+  heartbeatFence,
   newSession,
   type Session,
   type SessionAct,
@@ -197,6 +199,24 @@ export const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> =
   given_again: false,
   replaces_wanted: false,
 });
+
+export const moves = (rig: Rig, mail: SessionMailPage) =>
+  reconnect(rig).answer("mail", mail).answer("mail", mail);
+
+export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+
+export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
+  rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();
+
+export const answerTo = (
+  rig: Rig,
+  { call }: { readonly call: number },
+  answer: { readonly result: unknown } | { readonly refusal: SessionCallRefusal }
+) =>
+  rig
+    .event({ kind: "answer", call, answer: { request_id: `${call}`, ...answer } } as SessionEvent)
+    .run();
 
 export function withOptions(options: SessionMailOptions): Rig {
   const rig = new Rig();

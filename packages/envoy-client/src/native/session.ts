@@ -107,7 +107,7 @@ export function openCalls(state: Session): ReadonlySet<number> {
 export function hasEnded(state: Session, now: number): boolean {
   return (
     state.end !== undefined &&
-    (now >= state.end.last || (state.end.sent && state.end.presence && state.end.answered))
+    (now >= state.end.last || (state.end.presence && state.end.answered))
   );
 }
 
@@ -135,9 +135,7 @@ export function textOf(state: Session): string {
         ? { map: [...value] }
         : value instanceof Set
           ? { set: [...value].sort() }
-          : typeof value === "number" && !Number.isFinite(value)
-            ? `${value}`
-            : value
+          : value
   );
 }
 
