@@ -55,26 +55,26 @@ const (
 	// it, and at an open head an answer that holds a status of it (StatusHandler). A context with a
 	// marker alone holds no status, and has its marker's gap alone (GapBodyOmitted).
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
-	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls; INFRA-7179
-	// spec v25), so the record reads no head whole. It touches every name of the head.
+	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls), so the record
+	// reads no head whole. It touches every name of the head.
 	GapLaneNotActive = "lane_not_active"
 	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
 	// so the record reads no head whole until the next activation. It touches every name.
 	GapLaneSuspended = "lane_suspended"
 	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
-	// the latest activation's time, or unknown (INFRA-7179 spec v26): no proof that it is the newest
-	// of its name or context, since a newer one may have come while the lane did not carry every
-	// delivery. The source time is a status's created_at, a check run's suite's created_at (never
-	// the run's started_at, which its App may set), a suite's created_at, and a workflow run
-	// attempt's run_started_at, a job's that of its own attempt. A fact of the same name or context
-	// made after supersedes it, and a complete backfill read made after the activation clears every
-	// such gap of the head (ci_lane_covers).
+	// the latest activation's time, or unknown: no proof that it is the newest of its name or
+	// context, since a newer one may have come while the lane did not carry every delivery. The
+	// source time is a status's created_at, a check run's suite's created_at (never the run's
+	// started_at, which its App may set), a suite's created_at, and a workflow run attempt's
+	// run_started_at, a job's that of its own attempt. A fact of the same name or context made after
+	// supersedes it, and a complete backfill read made after the activation clears every such gap of
+	// the head (ci_lane_covers).
 	GapBeforeActivation = "before_activation"
-	// GapHeadBeforeActivation: the head as a whole is held after the latest activation (INFRA-7179
-	// spec v26): it holds a fact made before the activation by its GitHub source time, or held one
-	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
-	// the activation. It touches every name, and only a complete backfill read made after the
-	// activation (ci_lane_covers) clears it.
+	// GapHeadBeforeActivation: the head as a whole is held after the latest activation: it holds a
+	// fact made before the activation by its GitHub source time, or held one that a newer fact
+	// replaced (ci_lane_head_holds), so deliveries of it may have been lost before the activation. It
+	// touches every name, and only a complete backfill read made after the activation
+	// (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )

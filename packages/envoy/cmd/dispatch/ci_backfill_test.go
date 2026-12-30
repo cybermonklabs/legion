@@ -797,9 +797,8 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	}
 }
 
-// The backfill publishes a listed status's id, state, context, times and texts, and no creator
-// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
-// in the body (fails).
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator,
+// though GitHub's list names one.
 func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	var status github.RepoStatus
 	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +

@@ -71,9 +71,8 @@ func countsOf(line backfillLastLine) stepCounts {
 	}
 }
 
-// The backfill step of c-one-writer (5), INFRA-7179 Verification v22: `envoy-dispatch ci-backfill`
-// on a database and a fake GitHub of its own, the lane's activations recorded through the CI intake,
-// over thirteen heads.
+// `envoy-dispatch ci-backfill` on a database and a fake GitHub of its own, the lane's activations
+// recorded through the CI intake, over thirteen heads.
 //
 //   - B1, an open head with no row, whose status list holds no status; B2, an open head with rows
 //     and one gap (a completed suite with one run of two), whose list holds a status of a context

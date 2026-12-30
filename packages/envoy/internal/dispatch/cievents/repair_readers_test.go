@@ -133,9 +133,7 @@ func statusContextAnswer(context string) string {
 
 // A status read is one GraphQL query of the context's newest status at the head, with the owner,
 // name, commit and context as its variables, answered as one status answer: that status, its state
-// lower-cased, its createdAt and texts, and no creator (INFRA-7179's spec v29 dropped it); a
-// context GitHub names none of is no status. The answer body names no creator member. Mutant: the
-// creator member kept in the answer (fails).
+// lower-cased, its createdAt and texts, and no creator; a context GitHub names none of is no status.
 func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: "ci/marked"}
 	for _, row := range []struct {

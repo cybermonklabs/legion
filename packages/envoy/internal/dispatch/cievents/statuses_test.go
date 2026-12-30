@@ -92,12 +92,9 @@ func statusesOf(head Head, context string) []cievidence.Status {
 	return statuses
 }
 
-// The newest status of each context is kept in every state, pending included, and with no creator
-// (plan D17; INFRA-7179 v29 dropped the creator): success, then a newer pending; an older failure
-// leaves pending; at an equal created_at the higher id wins; newer statuses whose sender is ghost or
-// absent replace it the same way. ci_commit_statuses has no creator column. Mutants:
-// terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
-// does not replace; fails); a delivery's sender served as the creator (fails at the first).
+// The newest status of each context is kept in every state, pending included, and with no creator:
+// success, then a newer pending; an older failure leaves pending; at an equal created_at the higher
+// id wins; newer statuses whose sender is ghost or absent replace it the same way.
 func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
