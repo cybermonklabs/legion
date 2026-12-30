@@ -1,0 +1,2 @@
+v2 problem v2 CHECK_IN_EXISTS 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_in_exists","title":"Conflict","status":409,"detail":"m","code":"CHECK_IN_EXISTS","error":"m"}
+v2 v2 CHECK_IN_EXISTS 409, v1 none	409	application/json	{}	{"code":"CHECK_IN_EXISTS","error":"m"}

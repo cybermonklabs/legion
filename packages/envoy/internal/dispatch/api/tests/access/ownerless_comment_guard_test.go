@@ -313,6 +313,9 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 //     browser's person as production takes a sign-in cookie) on a route only a bearer may call,
 //     with no Idempotency-Key and no Dispatch-Going-Run, answered the route's refusal of a
 //     browser, 403 REPLY_FORBIDDEN, exactly as an id no row has;
+//   - on a route only a person may call, the session's two tokens above, each answered the route's
+//     refusal of a session, 403 OAUTH_SCOPE_REQUIRED, exactly as an id no row has, in place of the
+//     refusals above;
 //   - on a write, the route's own credential naming in Dispatch-Going-Run a run no one recorded,
 //     refused 403 THREAD_FORBIDDEN before the run check's 404.
 //

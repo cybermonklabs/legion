@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistory,
 		Description: "Read the check-in of the comment thread that holds {id}: check_in, null where the thread has none; " +
 			"settings, the issue's prompt and interval, null where the issue has none; and reminders, each reminder Dispatch " +
-			"recorded in the thread for any of its check-ins, removed ones too, oldest first, at most 200. A check-in's " +
+			"recorded in the thread for any of its check-ins, removed ones too: the newest 200, oldest first. A check-in's " +
 			"next_due_at and mark are judged at now, Dispatch's check-in clock. Any reader of the thread may call it. 404 " +
 			"COMMENT_NOT_FOUND for an id no comment has, or a comment the caller may not read.",
 		Handler:  (&server{Server: s}).getThreadCheckIn,

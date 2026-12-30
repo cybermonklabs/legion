@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -104,7 +105,7 @@ func validCheckInInterval(hours int) error {
 }
 
 func (input checkInInput) validate() error {
-	if input.SessionID != nil && !text.IsSessionID(*input.SessionID) {
+	if input.SessionID != nil && (!text.IsSessionID(*input.SessionID) || len(*input.SessionID) > core.KnownSessionIDMax) {
 		return checkInInputError("session_id %q is no session id", *input.SessionID)
 	}
 	if input.State != nil && *input.State != model.CheckInStateActive && *input.State != model.CheckInStatePaused {
@@ -117,6 +118,22 @@ func (input checkInInput) validate() error {
 	}
 	if input.IntervalHours != nil {
 		return validCheckInInterval(*input.IntervalHours)
+	}
+	return nil
+}
+
+// requireKnownSession refuses a session_id that names no session Dispatch knows, so a typo does
+// not start a check-in that nobody gets.
+func (s *server) requireKnownSession(ctx context.Context, input checkInInput) error {
+	if input.SessionID == nil {
+		return nil
+	}
+	known, err := s.KnownSessionsOf(ctx, []string{*input.SessionID})
+	if err != nil {
+		return err
+	}
+	if len(known) == 0 {
+		return checkInInputError("session_id %q names no session Dispatch knows", *input.SessionID)
 	}
 	return nil
 }
@@ -195,11 +212,15 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[checkInInput](r)
-	if err := input.validate(); err != nil {
+	ctx := r.Context()
+	err := input.validate()
+	if err == nil {
+		err = s.requireKnownSession(ctx, input)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
 	tx, comment, err := s.checkInTx(ctx, id, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -235,6 +256,14 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, row checkins.Row, status int, changes []model.CheckInChangedPayload) {
 	ctx := r.Context()
 	events, err := s.appendCheckInChanges(ctx, tx, actor, row.IssueKey, changes...)
+	// The answer is read before the commit, so a write that committed never answers an error.
+	var views []checkInView
+	if err == nil {
+		views, err = s.checkInViews(ctx, tx, `ci.id = $1`, row.ID)
+	}
+	if err == nil && len(views) != 1 {
+		err = fmt.Errorf("read check-in %s after its write: found %d", row.ID, len(views))
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -243,14 +272,6 @@ func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx p
 		return
 	}
 	s.Publish(ctx, events...)
-	views, err := s.checkInViews(ctx, s.Deps.Store.Pool, `ci.id = $1`, row.ID)
-	if err == nil && len(views) != 1 {
-		err = fmt.Errorf("read check-in %s after its write: found %d", row.ID, len(views))
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	core.WriteJSON(w, status, views[0])
 }
 
@@ -296,10 +317,10 @@ func createCheckIn(ctx context.Context, tx pgx.Tx, issueKey, thread, login strin
 }
 
 // changeCheckIn applies the owner's change to the live check-in row. Another person's body that
-// names a session and no state is a create on a thread that has a check-in, so it is 409.
+// names a session reads as a create, which a thread that has a check-in refuses with 409.
 func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, login string, input checkInInput, now time.Time) ([]model.CheckInChangedPayload, error) {
 	if row.OwnerLogin != login {
-		if input.SessionID != nil && input.State == nil {
+		if input.SessionID != nil {
 			return nil, core.Errorf(apicode.CheckInExists, "the thread of comment %s has a check-in already, which %s owns", row.ThreadID, row.OwnerLogin)
 		}
 		return nil, core.Errorf(apicode.CheckInNotOwner, "only %s, who turned on this check-in, changes it", row.OwnerLogin)
@@ -460,41 +481,39 @@ func (s *server) getThreadCheckIn(w http.ResponseWriter, r *http.Request) {
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) || !s.requireReadCommentV2(w, r, id) {
 		return
 	}
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	comment, err := s.LoadComment(ctx, pool, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = missingCommentV2(id)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	answer := threadCheckInView{Reminders: []checkInReminderView{}}
-	if comment.IssueKey == nil {
-		core.WriteJSON(w, http.StatusOK, answer)
-		return
-	}
-	if answer.Settings, err = checkInSettingsOf(ctx, pool, *comment.IssueKey); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	root, askID, err := threadRootOf(ctx, pool, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if askID == "" && root != "" {
-		views, err := s.checkInViews(ctx, pool, `ci.thread_id = $1 and ci.state <> 'removed'`, root)
-		if err == nil && len(views) == 1 {
+	// One snapshot, so the check-in and its reminders agree with each other and with the settings.
+	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		comment, err := s.LoadComment(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return missingCommentV2(id)
+		}
+		if err != nil || comment.IssueKey == nil {
+			return err
+		}
+		if answer.Settings, err = checkInSettingsOf(ctx, tx, *comment.IssueKey); err != nil {
+			return err
+		}
+		root, askID, err := threadRootOf(ctx, tx, id)
+		if err != nil || askID != "" || root == "" {
+			return err
+		}
+		views, err := s.checkInViews(ctx, tx, `ci.thread_id = $1 and ci.state <> 'removed'`, root)
+		switch {
+		case err != nil:
+			return err
+		case len(views) > 1:
+			return fmt.Errorf("thread %s holds %d check-ins that are not removed, and check_ins_one_per_thread allows one", root, len(views))
+		case len(views) == 1:
 			answer.CheckIn = &views[0]
 		}
-		if err == nil {
-			answer.Reminders, err = checkInReminders(ctx, pool, root)
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+		answer.Reminders, err = checkInReminders(ctx, tx, root)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
@@ -586,10 +605,12 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 	return views, nil
 }
 
+// checkInReminders reads the newest maxCheckInReminders reminders of the thread, oldest first, so a
+// long-running check-in still shows its latest reminders.
 func checkInReminders(ctx context.Context, q core.Queryer, thread string) ([]checkInReminderView, error) {
 	rows, err := q.Query(ctx, `select r.id::text, r.session_id, r.due_at, r.recorded_at, r.text
 		from check_in_reminders r join check_ins ci on ci.id = r.check_in_id
-		where ci.thread_id = $1 order by r.inserted_at, r.id limit $2`, thread, maxCheckInReminders)
+		where ci.thread_id = $1 order by r.inserted_at desc, r.id desc limit $2`, thread, maxCheckInReminders)
 	if err != nil {
 		return nil, fmt.Errorf("read the reminders of thread %s: %w", thread, err)
 	}
@@ -601,6 +622,7 @@ func checkInReminders(ctx context.Context, q core.Queryer, thread string) ([]che
 	if err != nil {
 		return nil, fmt.Errorf("read the reminders of thread %s: %w", thread, err)
 	}
+	slices.Reverse(reminders)
 	sessions := make([]string, 0, len(reminders))
 	for _, one := range reminders {
 		sessions = append(sessions, one.SessionID)

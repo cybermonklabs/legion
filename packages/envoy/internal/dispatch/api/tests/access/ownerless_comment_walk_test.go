@@ -176,7 +176,7 @@ func (walk *ownerlessWalk) readEach(t *testing.T) {
 		}
 		for _, control := range walk.thread.controls {
 			word := control.marker
-			if strings.HasSuffix(step.route.Pattern, "/followers") {
+			if strings.HasSuffix(step.route.Pattern, "/followers") || strings.HasSuffix(step.route.Pattern, "/check-in") {
 				word = ""
 			}
 			for _, reader := range []struct {
@@ -211,6 +211,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		code     string
 		asAbsent bool
 		keyless  bool
+		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
@@ -231,8 +232,8 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		sends := []refusedSend{
 			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
 			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN", session: true},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode, session: true},
 			{under: "no credential", as: testserver.TourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
 			{under: "a bearer no credential matches", as: testserver.TourBearer("ownerless-guard-no-such-token"), query: query,
 				status: http.StatusUnauthorized, asAbsent: true},
@@ -241,6 +242,16 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			inactiveOn[name] = false
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
+		}
+		if step.route.Caller.Kind == core.CallerPersonForTest {
+			// A route only a person may call refuses a session's token by its caller rule, before it
+			// reads the comment, so that refusal must answer as an id no row has.
+			status, code := answerOn(step.route, apicode.OAuthScopeRequired)
+			for index := range sends {
+				if sends[index].session {
+					sends[index].status, sends[index].code, sends[index].asAbsent = status, code, true
+				}
+			}
 		}
 		if step.route.Caller.Kind == core.CallerBearerForTest {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)

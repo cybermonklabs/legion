@@ -18,6 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may not read.",
 		Handler:  (&server{Server: s}).deleteCheckIn,
 		Resource: "check-in", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkInView{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs:       v2CommentIDs(),

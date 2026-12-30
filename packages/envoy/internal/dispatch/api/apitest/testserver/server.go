@@ -204,6 +204,7 @@ type TestServerOptions struct {
 	GoingStreamPollClock   clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
+	CheckInClock           clock.Clock
 	routeRequests          *apitest.RouteRequests
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
@@ -409,6 +410,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
+	deps.CheckInClock = options.CheckInClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.Relay && options.Notices == nil
 	var notices *apitest.NoticeHub

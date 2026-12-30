@@ -138,9 +138,19 @@ func (s *UnreadableRowSeeds) AcceptedSuggestion(word string) apitest.UnreadableR
 	}
 }
 
+// CheckInComment is a new comment whose thread can take a check-in for apitest.BrokerTestSession: a
+// check-in names only a session Dispatch knows, and a person's direct message to it makes it known.
+func (s *UnreadableRowSeeds) CheckInComment(body string) apitest.UnreadableRowSeed {
+	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
+		apitest.RequireTaken(t, "message "+apitest.BrokerTestSession, s.Rig.AsPerson(t, http.MethodPost, "/api/v1/agents/"+apitest.BrokerTestSession+"/messages",
+			map[string]any{"body": "Report on " + place.Threads + " here.", "delivery": "btw"}), http.StatusCreated)
+		return s.Comment(body)(t, place)
+	}
+}
+
 func (s *UnreadableRowSeeds) CheckedInComment(body string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
-		id, _ := s.Comment(body)(t, place)
+		id, _ := s.CheckInComment(body)(t, place)
 		apitest.RequireTaken(t, "turn on a check-in on "+id, s.Rig.AsPerson(t, http.MethodPut, "/api/v2/comments/"+id+"/check-in",
 			map[string]any{"session_id": apitest.BrokerTestSession}), http.StatusCreated)
 		return id, ""
@@ -188,7 +198,7 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 			Missing: apicode.CommentNotFound, Seed: s.ResolvedComment("A remark the v2 reopen names.")},
 		{Route: "PUT /api/v2/comments/{id}/check-in", Method: http.MethodPut, Path: "/api/v2/comments/{id}/check-in",
 			Body: map[string]any{"session_id": apitest.BrokerTestSession}, RefusedBody: map[string]any{"session_id": 7},
-			Missing: apicode.CommentNotFound, Seed: s.Comment("A remark a check-in is turned on for.")},
+			Missing: apicode.CommentNotFound, Seed: s.CheckInComment("A remark a check-in is turned on for.")},
 		{Route: "DELETE /api/v2/comments/{id}/check-in", Method: http.MethodDelete, Path: "/api/v2/comments/{id}/check-in",
 			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.CommentNotFound, Seed: s.CheckedInComment("A remark whose check-in the delete names.")},
 		{Route: "PATCH /api/v1/messages/{id}", Method: http.MethodPatch, Path: "/api/v1/messages/{id}",

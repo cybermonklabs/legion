@@ -17,8 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"seed the issue's settings only when the issue has none, else the issue keeps its own, and an issue with neither takes " +
 			"the default prompt every 2 hours; the caller becomes its owner and takes part in the thread with nothing unread. " +
 			"With a check-in on the thread, only its owner changes session_id or state (200): a resume starts a new interval from " +
-			"now, an agent change keeps the interval's start. Another person's body that names session_id and no state is a second " +
-			"check-in on the thread, 409 CHECK_IN_EXISTS; any other body of theirs is 403 CHECK_IN_NOT_OWNER. prompt or " +
+			"now, an agent change keeps the interval's start. Another person's body that names session_id asks for a second " +
+			"check-in on the thread, 409 CHECK_IN_EXISTS; any other body of theirs, such as state alone, is 403 " +
+			"CHECK_IN_NOT_OWNER. session_id names a session Dispatch knows, as GET /api/v2/known-sessions answers, else 400 " +
+			"CHECK_IN_INPUT. prompt or " +
 			"interval_hours on a check-in that exists is 400 CHECK_IN_INPUT, since PUT /api/v2/issues/{key}/check-in-settings " +
 			"changes them. Each change appends one check_in.changed (created, agent, paused or resumed); a body that changes " +
 			"nothing writes nothing. 400 CHECK_IN_THREAD_KIND for an ask's thread, a document's comment or a thread with no first " +

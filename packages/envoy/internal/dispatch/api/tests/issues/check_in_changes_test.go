@@ -50,17 +50,32 @@ type checkInOfThread struct {
 	CheckIn   *checkInView     `json:"check_in"`
 	Settings  *checkInSettings `json:"settings"`
 	Reminders []struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Text string `json:"text"`
 	} `json:"reminders"`
 }
 
 type checkInFixture struct {
 	*testserver.AnswersFixture
+	clock *clocktest.Fake
 }
 
 func newCheckInFixture(t *testing.T) checkInFixture {
 	t.Helper()
-	return checkInFixture{testserver.NewAnswersFixtureWith(t, clocktest.New(checkInStart), nil)}
+	at := clocktest.New(checkInStart)
+	f := checkInFixture{testserver.NewAnswersFixtureWith(t, at, nil), at}
+	// A check-in names a session Dispatch knows, and a write of its own makes it known.
+	for _, session := range []string{apitest.AnswersSession, apitest.AnswersOther} {
+		f.Credit(t, apitest.AnswersActor(session))
+	}
+	return f
+}
+
+func (f checkInFixture) readThread(t *testing.T, thread, as string) checkInOfThread {
+	t.Helper()
+	response := f.send(t, http.MethodGet, "/api/v2/comments/"+thread+"/check-in", nil, as)
+	requireStatus(t, "read the thread's check-in", response, http.StatusOK, "")
+	return apitest.DecodeBody[checkInOfThread](t, response)
 }
 
 func (f checkInFixture) send(t *testing.T, method, target string, body map[string]any, as string) *httptest.ResponseRecorder {
@@ -173,10 +188,17 @@ func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
 	target := "/api/v2/comments/" + thread + "/check-in"
 
 	for name, body := range map[string]map[string]any{
-		"pause":        {"state": "paused"},
-		"agent change": {"session_id": apitest.AnswersOther, "state": "active"},
+		"pause":  {"state": "paused"},
+		"resume": {"state": "active"},
 	} {
 		requireStatus(t, "carol's "+name, f.send(t, http.MethodPut, target, body, "carol"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
+	}
+	for name, body := range map[string]map[string]any{
+		"agent change":            {"session_id": apitest.AnswersOther},
+		"agent change and resume": {"session_id": apitest.AnswersOther, "state": "active"},
+		"agent change and pause":  {"session_id": apitest.AnswersOther, "state": "paused"},
+	} {
+		requireStatus(t, "carol's "+name, f.send(t, http.MethodPut, target, body, "carol"), http.StatusConflict, "CHECK_IN_EXISTS")
 	}
 	requireStatus(t, "carol's delete", f.send(t, http.MethodDelete, target, nil, "carol"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
 	requireStatus(t, "carol's settings", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
@@ -194,9 +216,7 @@ func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
 			body = map[string]any{"prompt": "Say what you did.", "interval_hours": 4}
 		}
 		response := f.send(t, write.method, write.target, body, apitest.AnswersSession)
-		if response.Code != http.StatusForbidden {
-			t.Errorf("the agent's %s %s: status=%d body=%s, want 403", write.method, write.target, response.Code, response.Body.String())
-		}
+		requireStatus(t, "the agent's "+write.method+" "+write.target, response, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
 	}
 	if changes := f.changes(t); len(changes) != 1 {
 		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
@@ -217,6 +237,93 @@ func TestOnlyTheOwnerChangesACheckIn(t *testing.T) {
 	changes = f.changes(t)
 	if last := changes[len(changes)-1]; last.Change != model.CheckInChangeRemoved || last.State != model.CheckInStateRemoved {
 		t.Fatalf("the delete wrote %+v", last)
+	}
+	requireStatus(t, "bob's settings once his check-in is removed", f.send(t, http.MethodPut, "/api/v2/issues/"+f.Issue+"/check-in-settings",
+		map[string]any{"prompt": "Say what you did.", "interval_hours": 4}, "bob"), http.StatusForbidden, "CHECK_IN_NOT_OWNER")
+}
+
+func TestACheckInResumeStartsANewIntervalAndAnAgentChangeKeepsIt(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	target := "/api/v2/comments/" + thread + "/check-in"
+
+	requireStatus(t, "bob's pause", f.send(t, http.MethodPut, target, map[string]any{"state": "paused"}, "bob"), http.StatusOK, "")
+	f.clock.Advance(30 * time.Minute)
+	resumedAt := checkInStart.Add(30 * time.Minute)
+	requireStatus(t, "bob's resume", f.send(t, http.MethodPut, target, map[string]any{"state": "active"}, "bob"), http.StatusOK, "")
+	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.NextDueAt == nil || !got.NextDueAt.Equal(resumedAt.Add(2*time.Hour)) {
+		t.Fatalf("after the resume at %s the check-in reads %+v, want next_due_at two hours after the resume", resumedAt, got)
+	}
+
+	f.clock.Advance(15 * time.Minute)
+	requireStatus(t, "bob's agent change", f.send(t, http.MethodPut, target, map[string]any{"session_id": apitest.AnswersOther}, "bob"), http.StatusOK, "")
+	got := f.readThread(t, thread, "alice").CheckIn
+	if got == nil || got.SessionID != apitest.AnswersOther || got.NextDueAt == nil || !got.NextDueAt.Equal(resumedAt.Add(2*time.Hour)) {
+		t.Fatalf("after the agent change the check-in reads %+v, want %s due two hours after the resume at %s", got, apitest.AnswersOther, resumedAt)
+	}
+}
+
+func TestACheckInRefusesASessionDispatchDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	target := "/api/v2/comments/" + thread + "/check-in"
+	const stranger = "session-no-one-has-seen"
+
+	requireStatus(t, "a check-in for a session Dispatch does not know", f.send(t, http.MethodPut, target, map[string]any{"session_id": stranger}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_INPUT")
+	if got := f.readThread(t, thread, "alice"); got.CheckIn != nil {
+		t.Fatalf("the refused create left the check-in %+v", got.CheckIn)
+	}
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	requireStatus(t, "an agent change to a session Dispatch does not know", f.send(t, http.MethodPut, target, map[string]any{"session_id": stranger}, "bob"),
+		http.StatusBadRequest, "CHECK_IN_INPUT")
+	if got := f.readThread(t, thread, "alice").CheckIn; got == nil || got.SessionID != apitest.AnswersSession {
+		t.Fatalf("after the refused agent change the check-in reads %+v, want %s", got, apitest.AnswersSession)
+	}
+	if changes := f.changes(t); len(changes) != 1 {
+		t.Fatalf("the refused writes wrote check_in.changed events %+v, want the create's alone", changes)
+	}
+}
+
+func TestTheThreadsCheckInReadGivesTheNewestRemindersOldestFirst(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	const recorded = 205
+	apitest.SeedExec(t, f.Database, "record more reminders than a read answers", `
+		insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
+		select $1::uuid, $2, $3::timestamptz + make_interval(hours => n), $3::timestamptz + make_interval(hours => n),
+			clock_timestamp() + make_interval(secs => n), 'reminder ' || n, 0
+		from generate_series(0, $4::int - 1) n`, view.ID, apitest.AnswersSession, checkInStart, recorded)
+
+	reminders := f.readThread(t, thread, "alice").Reminders
+	if len(reminders) != 200 {
+		t.Fatalf("the thread read answers %d reminders of %d, want 200", len(reminders), recorded)
+	}
+	if first, last := reminders[0].Text, reminders[len(reminders)-1].Text; first != "reminder 5" || last != "reminder 204" {
+		t.Fatalf("the thread read answers reminders %q to %q, want the newest 200, reminder 5 to reminder 204", first, last)
+	}
+}
+
+func TestTheThreadsCheckInReadFailsOnTwoLiveCheckIns(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here on the hour.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	// Only a broken index lets a thread hold two live check-ins, and a read that answers none would hide it.
+	apitest.SeedExec(t, f.Database, "drop the one-per-thread index", `drop index check_ins_one_per_thread`)
+	apitest.SeedExec(t, f.Database, "a second live check-in on the thread", `
+		insert into check_ins (issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
+		select issue_key, thread_id, 'carol', $2, state, anchor_at, created_at, updated_at from check_ins where id = $1::uuid`,
+		view.ID, apitest.AnswersOther)
+
+	response := f.send(t, http.MethodGet, "/api/v2/comments/"+thread+"/check-in", nil, "alice")
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), `"check_in"`) {
+		t.Fatalf("the read of a thread with two live check-ins: status=%d body=%s, want 500 and no check-in", response.Code, response.Body.String())
 	}
 }
 

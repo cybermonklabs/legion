@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -180,6 +181,9 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
+		// A check-in read answers the check-in clock's now, so two reads of one check-in agree only on a
+		// clock that stands still.
+		CheckInClock: clocktest.New(time.Now()),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
