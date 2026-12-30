@@ -31,6 +31,10 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 	}
 	rows := []inputRow{
 		{"defaults", dispatchArgs, nil},
+		{"values in named Secrets", dispatchArgsWith(setDispatchSecretNames), nil},
+		{"generated signing key in a list", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(1)}}
+		}), nil},
 		{"broker and App", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }, nil},
 		{"verdict App", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }, nil},
 		{"GitHub link", dispatchArgsWith(setGitHubLink), nil},
