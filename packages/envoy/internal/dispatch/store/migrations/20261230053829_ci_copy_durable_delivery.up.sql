@@ -29,6 +29,9 @@ alter table ci_loss_recovery add column proved_after_receipt bigint not null def
 alter table ci_loss_recovery add column proved_after_guid text not null default '';
 alter table ci_loss_recovery add column request_retained_through bigint;
 alter table ci_loss_recovery add column request_earliest_at timestamptz;
+alter table ci_loss_recovery add column request_receipt_covered_at timestamptz;
+alter table ci_loss_recovery add column request_receipt_covered_epoch bigint not null default 0;
+alter table ci_loss_recovery add column request_receipt_window_incomplete boolean not null default false;
 
 -- The first recorded prefix or purge supplies the request bound. If a guarded replacement also
 -- recorded this range, its work row may hold the guard's watermark. The repair then takes the
@@ -36,8 +39,7 @@ alter table ci_loss_recovery add column request_earliest_at timestamptz;
 with previous_authority as (
     select distinct on (l.id) l.id, g.gap_from as earliest_at
     from ci_loss_recovery l join ci_event_gaps g using (stream_epoch, first_seq, last_seq)
-    where g.operator_purge or (not g.unmeasured and not g.durable_proved
-        and (g.reason = 'metadata_prefix' or g.reason is null))
+    where g.operator_purge or (g.reason = 'metadata_prefix' and not g.unmeasured and not g.durable_proved)
     order by l.id, g.id
 )
 update ci_loss_recovery l set request_retained_through = case when not exists (
@@ -46,14 +48,21 @@ update ci_loss_recovery l set request_retained_through = case when not exists (
     request_earliest_at = previous_authority.earliest_at
 from previous_authority where l.id = previous_authority.id;
 
--- Older watchers could save checkpoint work while an enclosing gap suppressed its own gap row.
--- Guarded replacements save an exact gap row in the same transaction as their work.
+-- Older watchers saved checkpoint work with an untyped gap, or without a gap when another row covered it.
+-- A guarded replacement saves an exact replacement gap in the same transaction.
 update ci_loss_recovery l
 set request_retained_through = l.retained_through, request_earliest_at = l.earliest_at
-where l.phase in ('waiting', 'ready') and not exists (
+where l.phase in ('waiting', 'ready') and l.request_earliest_at is null and not exists (
     select 1 from ci_event_gaps g
     where (g.stream_epoch,g.first_seq,g.last_seq) = (l.stream_epoch,l.first_seq,l.last_seq)
+        and g.reason = 'consumer_recreated'
 );
+
+-- Carry forward an already checked receipt window only when its original coverage reached the request bound.
+update ci_loss_recovery
+set request_receipt_covered_at = receipt_covered_at, request_receipt_covered_epoch = receipt_covered_epoch
+where phase = 'ready' and request_retained_through is not null and request_earliest_at >= earliest_at
+    and receipt_covered_epoch > 0 and receipt_covered_at is not null;
 
 -- The read role dispatch_reader reads the new columns, as it reads the rest of the CI lane; none
 -- holds a credential, a key or a token.
@@ -64,7 +73,8 @@ begin
     end if;
     grant select (delivered_seq, delivered_consumer_seq, delivered_at, delivered_epoch, delivered_consumer_created, held_jumps)
         on public.ci_event_positions to dispatch_reader;
-    grant select (proved_after_raw, proved_after_receipt, proved_after_guid, request_retained_through, request_earliest_at)
+    grant select (proved_after_raw, proved_after_receipt, proved_after_guid, request_retained_through, request_earliest_at,
+        request_receipt_covered_at, request_receipt_covered_epoch, request_receipt_window_incomplete)
         on public.ci_loss_recovery to dispatch_reader;
 end
 $$;

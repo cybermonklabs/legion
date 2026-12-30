@@ -24,7 +24,8 @@ var copyDeliveryColumns = []struct {
 	columns []string
 }{
 	{"ci_event_positions", []string{"delivered_seq", "delivered_consumer_seq", "delivered_at", "delivered_epoch", "delivered_consumer_created", "held_jumps"}},
-	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid", "request_retained_through", "request_earliest_at"}},
+	{"ci_loss_recovery", []string{"proved_after_raw", "proved_after_receipt", "proved_after_guid", "request_retained_through", "request_earliest_at",
+		"request_receipt_covered_at", "request_receipt_covered_epoch", "request_receipt_window_incomplete"}},
 }
 
 // copyDeliveryColumnsPresent is each column of copyDeliveryColumns the schema has, as table.column.
@@ -314,6 +315,9 @@ func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testin
 	ctx := t.Context()
 	database := openMigratedTestStore(t, laneEvidenceVersion)
 	at := laneEvidenceAt
+	execFixture(t, ctx, database, "record historical untyped gaps",
+		`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		values (1, 16, 17, $1, $3), (1, 46, 48, $2, $3)`, at(12), at(29), at(50))
 	for _, g := range []laneEvidenceRow{
 		{first: 6, last: 8, from: at(10), to: at(20), reason: "metadata_prefix"},
 		{first: 16, last: 17, from: at(10), to: at(25), reason: "consumer_recreated", unmeasured: true},
@@ -327,15 +331,19 @@ func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testin
 	execFixture(t, ctx, database, "record the prefixes and both guarded replacements",
 		`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
 		values (1, 6, 8, 20, $1, $4, 'waiting'), (1, 16, 17, 17, $2, $4, 'waiting'),
-			(1, 26, 28, 28, $3, $4, 'waiting'), (1, 36, 38, 40, $5, $6, 'waiting')`,
-		at(10), at(10), at(5), at(30), at(25), at(50))
+			(1, 26, 28, 28, $3, $4, 'waiting'), (1, 36, 38, 40, $5, $6, 'waiting'),
+			(1, 46, 48, 51, $7, $6, 'waiting')`,
+		at(10), at(10), at(5), at(30), at(25), at(50), at(31))
+	execFixture(t, ctx, database, "record that the earlier repair checked both the prefix and the guarded range",
+		`update ci_loss_recovery set phase='ready', receipt_covered_at=$1, receipt_covered_epoch=91 where first_seq in (6, 26)`,
+		at(52))
 	if err := database.MigrateThrough(ctx, copyDeliveryVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", copyDeliveryVersion, err)
 	}
 	for _, want := range []struct {
 		first, watermark int64
 		earliest         *time.Time
-	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}, {36, 40, new(at(25))}} {
+	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}, {36, 40, new(at(25))}, {46, 51, new(at(31))}} {
 		var watermark int64
 		var earliest *time.Time
 		if err := database.Pool.QueryRow(ctx, `select coalesce(request_retained_through,0), request_earliest_at
@@ -345,6 +353,21 @@ func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testin
 		if watermark != want.watermark || !sameLaneHold(earliest, want.earliest) {
 			t.Errorf("request authority for range starting at %d = %d, %s, want %d, %s",
 				want.first, watermark, laneEvidenceHoldText(earliest), want.watermark, laneEvidenceHoldText(want.earliest))
+		}
+	}
+	for _, want := range []struct {
+		first, epoch int64
+		covered      *time.Time
+	}{{6, 91, new(at(52))}, {26, 0, nil}} {
+		var epoch int64
+		var covered *time.Time
+		if err := database.Pool.QueryRow(ctx, `select request_receipt_covered_epoch, request_receipt_covered_at
+			from ci_loss_recovery where stream_epoch=1 and first_seq=$1`, want.first).Scan(&epoch, &covered); err != nil {
+			t.Fatal(err)
+		}
+		if epoch != want.epoch || !sameLaneHold(covered, want.covered) {
+			t.Errorf("request receipt coverage for range starting at %d = %d, %s; want %d, %s",
+				want.first, epoch, laneEvidenceHoldText(covered), want.epoch, laneEvidenceHoldText(want.covered))
 		}
 	}
 }
