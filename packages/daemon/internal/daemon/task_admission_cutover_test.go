@@ -80,7 +80,7 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	r.cfg.AdmissionCap = 1
 	issue, unlabelled := r.key(1), r.key(2)
 	woken := make(chan struct{}, 1)
-	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+	cutoverBoard(r, func(_ http.ResponseWriter, req *http.Request) bool {
 		if !cutoverSnapshot(req, issue) {
 			return false
 		}
@@ -90,15 +90,7 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 			default:
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
-			"open": true, "status": "todo", "labeled": true,
-			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
-		}); err != nil {
-			t.Errorf("write workflow snapshot for %s: %v", issue, err)
-		}
-		return true
+		return false
 	})
 	r.boot()
 	if taskAdmissionSlot(t.Context(), t, r, issue) {

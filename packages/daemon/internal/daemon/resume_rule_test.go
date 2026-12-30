@@ -399,7 +399,9 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	r := newBusRig(t)
 	ctx := t.Context()
 	root := r.key(1)
-	r.seedRoot(r.rootAt(root, phase.Admitted))
+	recorded := r.rootAt(root, phase.Admitted)
+	recorded.LastDispatchSeq = 6
+	r.seedRoot(recorded)
 	holdSlot(t, r.st.Pool(), root)
 	worker, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {

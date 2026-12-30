@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -324,9 +325,22 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		case "GET /api/v1/issues":
 			writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
 		case "GET /api/v1/issues/" + custodyTestIssue + "/events":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
-				"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}]`, seq, custodyTestIssue, status)
+			history := []string{"backlog"}
+			if resumed.Load() {
+				history = append(history, "todo")
+			}
+			query := r.URL.Query()
+			after, _ := strconv.ParseInt(query.Get("after"), 10, 64)
+			events := []json.RawMessage{}
+			for at, shown := range history {
+				event := int64(at + 2)
+				if query.Has("ids") && query.Get("ids") != strconv.FormatInt(event, 10) || event <= after {
+					continue
+				}
+				events = append(events, json.RawMessage(fmt.Sprintf(`{"id":%[1]d,"seq":%[1]d,"type":"issue.updated","issue_key":%[2]q,
+					"actor":{"kind":"user","id":"alice"},"payload":{"key":%[2]q,"status":%[3]q,"changed":["status"]}}`, event, custodyTestIssue, shown)))
+			}
+			writeOutsideTaskTestJSON(t, w, events)
 		case "GET /api/v2/issues/" + custodyTestIssue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: int64(seq), Open: true, Status: status, Labeled: true})
 		case "GET /api/v2/issues/" + firstReservationSource + "/workflow":
