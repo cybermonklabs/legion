@@ -3,6 +3,9 @@ import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } fro
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { refuseChanges, seedRefusedMove } from "./foot-floats";
+import { pendingWrites } from "./keyed-writes";
+import { readPresses } from "./press-areas";
 import {
   answeredPost,
   MESSAGE_REFUSED,
@@ -228,6 +231,46 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
         await pressFaults(button, ':has(> [data-testid="agent-send-error"]) :is(p, button)'),
         name
       ).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two refused changes, and a load of the sign-in page after them.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const first = await seedRefusedMove();
+  const second = await createIssue({
+    parent: first.parent ?? undefined,
+    project: "CORE",
+    title: "Another refused move",
+  });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto("/projects/CORE/issues");
+    for (const { key } of [first, second]) {
+      await refuseChanges(page, key);
+      await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
+    }
+    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    await expect(
+      pendingWrites(page).getByRole("button", { exact: true, name: "Discard" })
+    ).toHaveCount(2);
+    await context.clearCookies();
+    await page.goto("/");
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(2);
+    for (const { faults, press } of await readPresses(discards)) {
+      expect.soft(Math.min(press.height, press.width)).toBeGreaterThanOrEqual(44);
+      expect.soft(faults).toEqual([]);
     }
   } finally {
     await context.close();
