@@ -785,3 +785,189 @@ test("tree-field-names: at one window width every row shows its Status name or n
     expect.soft(names.apart, `${width} px: Fails when's words stand apart from it`).toEqual([]);
   }
 });
+
+interface StillWatch {
+  readonly changes: string[];
+  frames: number;
+  stopped: boolean;
+}
+
+/** Watches the rows `ids` on every frame: each must keep its top on screen and its words. */
+async function watchStill(page: Page, ids: readonly string[]): Promise<void> {
+  await page.evaluate((watched) => {
+    const read = () =>
+      Object.fromEntries(
+        watched.map((id) => {
+          const row = document.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
+          return [
+            id,
+            row === null
+              ? null
+              : {
+                  top: row.getBoundingClientRect().top,
+                  words: row.querySelector("[data-tree-words]")?.textContent ?? "",
+                },
+          ];
+        })
+      );
+    const base = read();
+    const watch: StillWatch = { changes: [], frames: 0, stopped: false };
+    const note = (change: string) => {
+      if (watch.changes.length < 20 && !watch.changes.includes(change)) watch.changes.push(change);
+    };
+    const frame = () => {
+      if (watch.stopped) return;
+      watch.frames += 1;
+      const now = read();
+      for (const id of watched) {
+        const was = base[id];
+        const is = now[id];
+        if (was === null || was === undefined || is === null || is === undefined) {
+          note(`${id} is not drawn`);
+          continue;
+        }
+        if (Math.abs(is.top - was.top) > 0.5) note(`${id} moved from ${was.top} to ${is.top}`);
+        if (is.words !== was.words) note(`${id}'s words changed to ${JSON.stringify(is.words)}`);
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    Object.assign(window, { treeStillWatch: watch });
+  }, ids);
+}
+
+async function expectStill(page: Page, what: string): Promise<void> {
+  const watch = await page.evaluate(() => {
+    const held = (window as unknown as { treeStillWatch?: StillWatch }).treeStillWatch;
+    if (held === undefined) return undefined;
+    held.stopped = true;
+    return { changes: held.changes, frames: held.frames };
+  });
+  expect(watch, `the watch of ${what} ran`).toBeDefined();
+  expect(watch?.frames ?? 0, `the frames the watch of ${what} read`).toBeGreaterThan(2);
+  expect(watch?.changes, `what moved or changed on ${what}`).toEqual([]);
+}
+
+async function levelsAndWords(
+  page: Page,
+  ids: readonly string[]
+): Promise<readonly (readonly [string, string])[]> {
+  return Promise.all(
+    ids.map(
+      async (id) =>
+        [
+          (await rowOf(page, id).getAttribute("aria-level")) ?? "",
+          (await rowOf(page, id).locator("[data-tree-words]").first().textContent()) ?? "",
+        ] as const
+    )
+  );
+}
+
+// SLOW(>=2s): one page load, a session's question that arrives under the reader's own, and a reload.
+test("tree-nested-question: a session's question asked under the reader's own question stands one level under it, and the unrelated posts beside it keep their places and words", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("A question under the reader's question");
+  const above = await comment(key, `dispatch://${key}`, "An unrelated post above the question.");
+  const own = await send(
+    `/api/v2/issues/${key}/asks`,
+    { options: [], question: "Which store keeps the order?", under: `dispatch://${key}` },
+    "alice"
+  );
+  expect(own.status, `the reader's own question: ${await own.clone().text()}`).toBe(201);
+  const question = ((await own.json()) as { readonly id: string }).id;
+  const after = await comment(key, `dispatch://${key}`, "An unrelated post after the question.");
+  const rows = [`comment/${above}`, `ask/${question}`, `comment/${after}`];
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, rows[2] ?? "")).toBeVisible();
+  expect(await drawnRows(page)).toEqual(rows);
+  const level = (await rowOf(page, `ask/${question}`).getAttribute("aria-level")) ?? "";
+  const before = await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]);
+
+  /** The tree holds the reader's own row still when a row arrives, and the page selects the
+      reader's newest row, the post after the question. The reader here reads the post above. */
+  await rowOf(page, rows[0] ?? "")
+    .getByText("An unrelated post above the question.")
+    .click();
+  await expect(rowOf(page, rows[0] ?? "")).toBeFocused();
+  await watchStill(page, [rows[0] ?? ""]);
+  const nested = await ask(key, `dispatch://${key}/ask/${question}`, "Kept on which disk?");
+  const nestedRow = rowOf(page, `ask/${nested}`);
+  await expect(nestedRow, "the session's question arrives with no reload").toBeVisible();
+  await expect(nestedRow).toHaveAttribute("aria-level", String(Number(level) + 1));
+  await expectStill(page, "the question's arrival");
+  const nestedOrder = [rows[0], rows[1], `ask/${nested}`, rows[2]];
+  expect(await drawnRows(page), "the new question stands under the reader's own").toEqual(
+    nestedOrder
+  );
+  expect(
+    await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]),
+    "the unrelated posts keep their levels and their words"
+  ).toEqual(before);
+
+  await page.reload();
+  await expect(nestedRow).toBeVisible();
+  expect(await drawnRows(page), "nothing moved on the reload").toEqual(nestedOrder);
+  await expect(nestedRow).toHaveAttribute("aria-level", String(Number(level) + 1));
+});
+
+// SLOW(>=2s): one page load, a reply saved beside a post, and a reload.
+test("tree-beside-still: a reply written beside a post stands at the post's level right after it, and the unrelated posts beside it keep their places and words", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("A reply beside a post");
+  const above = await comment(
+    key,
+    `dispatch://${key}`,
+    "An unrelated post above the answered one."
+  );
+  const answered = await comment(key, `dispatch://${key}`, "A post the reader answers.");
+  const after = await comment(
+    key,
+    `dispatch://${key}`,
+    "An unrelated post after the answered one."
+  );
+  const rows = [`comment/${above}`, `comment/${answered}`, `comment/${after}`];
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, rows[2] ?? "")).toBeVisible();
+  expect(await drawnRows(page)).toEqual(rows);
+  const post = rowOf(page, rows[1] ?? "");
+  const level = (await post.getAttribute("aria-level")) ?? "";
+  const before = await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]);
+
+  await post.focus();
+  await watchStill(page, [rows[0] ?? ""]);
+  await page.keyboard.press("Enter");
+  const line = page.locator("[data-tree-line]");
+  await expect(line).toHaveAttribute("aria-level", level);
+  const words = "A reply at the post's own level.";
+  await page.keyboard.type(words);
+  await page.keyboard.press("Escape");
+  await expect(line).toHaveCount(0);
+  let reply = "";
+  await expect
+    .poll(async () => {
+      const node = (await readNodes(key)).find(
+        (each) => each.kind === "comment" && !rows.includes(`comment/${each.id}`)
+      );
+      reply = node === undefined ? "" : `comment/${node.id}`;
+      return reply;
+    })
+    .not.toBe("");
+  await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+  await expect(rowOf(page, reply)).toContainText(words);
+  await expectStill(page, "the reply written beside the post");
+  const replied = [rows[0], rows[1], reply, rows[2]];
+  expect(await drawnRows(page), "the reply stands right after the post").toEqual(replied);
+  expect(
+    await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]),
+    "the unrelated posts keep their levels and their words"
+  ).toEqual(before);
+
+  await page.reload();
+  await expect(rowOf(page, reply)).toBeVisible();
+  expect(await drawnRows(page), "nothing moved on the reload").toEqual(replied);
+  await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+});
