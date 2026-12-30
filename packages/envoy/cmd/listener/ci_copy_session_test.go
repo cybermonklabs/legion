@@ -82,7 +82,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
@@ -254,7 +254,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			first := client.receive(t, 1)[0]
 			second := client.receive(t, 1)[0]
 			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {
@@ -315,7 +315,7 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 		rig.store(t, contracts.GithubSubject("acme", "widgets", "pr.9")),
 	}
 	ctx := testwait.Context(t)
-	namedPull, err := rig.consumers.Pull(ctx, named, fixedConsumerName(t, named))
+	namedPull, err := rig.consumers.Pull(ctx, named, fixedConsumerName(t, named), nil)
 	if err != nil {
 		t.Fatalf("pull the named session's consumer: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 			t.Fatalf("ack %d: %v", seq, err)
 		}
 	}
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		}
 	}
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 		{"ses_stream_named", streamSeqs},
 	} {
 		session := row.session
-		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
+		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

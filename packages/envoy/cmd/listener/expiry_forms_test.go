@@ -131,7 +131,7 @@ func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	if record := rig.readExpiry(t, expiryFollower); len(record.Open)+len(record.Owed) != 0 {
 		t.Fatalf("with its one message answered and no older mail waiting, the session's record holds the open sets %+v and owes %+v, want neither", record.Open, record.Owed)
 	}
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.ageOut(t, other)
 	rig.leave(t)
 	rig.requireNoLoss(t, "once the other session's message has left", expiryReturn{topics: []string{follow}, resume: &rig.resume})

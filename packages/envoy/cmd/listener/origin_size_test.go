@@ -628,9 +628,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 			large := message(sizedPayload(sizedCap - storedBytes(raw.Header, raw.Data) + calibration + sizedMargin))
 			deliver(rig.cfg, large)
 			another := rig.cfg
-			another.dedupeCache, another.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-			t.Cleanup(another.dedupeCache.Stop)
-			t.Cleanup(another.attemptCache.Stop)
+			another.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			deliver(wireTestRoleForwarder(t, another), large)
 			next := message(sizedPayload(calibration))
 			deliver(rig.cfg, next)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -74,6 +75,24 @@ func (d *unplaceableDeferrals) release(seq uint64) bool {
 	return marked && d.now().Before(expiry)
 }
 
+func (d *unplaceableDeferrals) consumerHoldsWaiting(since time.Time, hold time.Duration) []uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	var waiting []uint64
+	for seq, slotExpiry := range d.held {
+		markExpiry, marked := d.consumerHeld[seq]
+		if !marked || !now.Before(markExpiry) {
+			continue
+		}
+		taken := slotExpiry.Add(-d.expiry)
+		if !taken.Before(since) && now.Before(taken.Add(hold)) {
+			waiting = append(waiting, seq)
+		}
+	}
+	return waiting
+}
+
 func (d *unplaceableDeferrals) firstUnread(seq uint64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -116,56 +135,58 @@ func (cfg listenerDeliveryHandlerConfig) noRecordWait(message deliveryMessage) t
 	return min(window, window-cfg.now().Sub(message.metadata.Timestamp))
 }
 
-func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
 	if wait := cfg.noRecordWait(message); wait > 0 {
 		if cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream) {
-			sendAgentMessageBackAfter(cfg, message, item, sessionID, wait)
+			sendAgentMessageBackAfter(cfg, message, item, sessionID, attempt, wait)
 			return
 		}
 		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
 			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
 	}
-	decideNoRecordAgentMessage(cfg, message, item, sessionID)
+	decideNoRecordAgentMessage(cfg, message, item, sessionID, attempt)
 }
 
 const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
 
-func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
 	if envoyReceipt(item) {
-		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil, attempt)
 		return
 	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if took {
-			acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+			acknowledgeConsumerCopy(cfg, message, item, sessionID, nil, attempt)
 			return
 		}
 		if err != nil {
 			cfg.logger.DeliveryLog(slog.LevelWarn, consumerUnreadLine, sessionID, item.Topic, item.EventID, "consumer_unread",
 				slog.String("error", err.Error()), slog.Uint64("delivered", metadata.NumDelivered))
-			if sendBackBeforeLast(cfg, message, item, sessionID) {
+			if sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
 				return
 			}
 		}
 	}
-	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
+	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
 	if offered {
 		return
 	}
-	reportNoRecordWake(cfg, message, item, sessionID, read)
+	reportNoRecordWake(cfg, message, item, sessionID, read, attempt)
 }
 
 const consumerUnreadLine = "listener could not read how far the session's consumer has read"
 
-func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead) {
+func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead, attempt dedupe.Attempt) {
 	if cfg.edge != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: "wake_left_to_shared",
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelInfo, "edge listener left the agent wake to the shared listeners", sessionID, item.Topic, item.EventID, "wake_left_to_shared")
 			},
+			settle: settleRecord,
 		})
 		message.finalize(false)
 		return
@@ -176,48 +197,51 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
+			attempt:      attempt,
 			metricStatus: "wake_reported",
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelInfo, "listener agent wake reported", sessionID, item.Topic, item.EventID, "wake_reported")
 			},
+			settle: settleRecord,
 		})
 		message.finalize(false)
 		return
 	}
-	if sendBackBeforeLast(cfg, message, item, sessionID) {
+	if sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
 		return
 	}
 	cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
 		slog.String("error", err.Error()))
+	cfg.ledger.Keep(attempt)
 	message.answer(durableGiveUp, 0)
 }
 
-func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error) {
+func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, readErr error, attempt dedupe.Attempt) {
 	metadata := message.metadata
 	if metadata == nil || cfg.deferredUnplaceable.firstUnread(metadata.Sequence.Stream) {
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent record unread", sessionID, item.Topic, item.EventID, "record_unread",
 			slog.String("error", readErr.Error()))
 	}
-	if !sendBackBeforeLast(cfg, message, item, sessionID) {
-		decideNoRecordAgentMessage(cfg, message, item, sessionID)
+	if !sendBackBeforeLast(cfg, message, item, sessionID, attempt) {
+		decideNoRecordAgentMessage(cfg, message, item, sessionID, attempt)
 	}
 }
 
-func sendBackBeforeLast(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+func sendBackBeforeLast(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) bool {
 	if cfg.lastTry(message) {
 		return false
 	}
 	cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
-	sendAgentMessageBack(cfg, message, item, sessionID)
+	sendAgentMessageBack(cfg, message, item, sessionID, attempt)
 	return true
 }
 
-func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	sendAgentMessageBackAfter(cfg, message, item, sessionID, cfg.agentWait())
+func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt) {
+	sendAgentMessageBackAfter(cfg, message, item, sessionID, attempt, cfg.agentWait())
 }
 
-func sendAgentMessageBackAfter(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, wait time.Duration) {
-	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
+func sendAgentMessageBackAfter(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, attempt dedupe.Attempt, wait time.Duration) {
+	clearLedgerAttempt(cfg, item, attempt)
 	cfg.messagesNAKed.Inc()
 	message.retryAfter(wait)
 }

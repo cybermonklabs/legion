@@ -36,7 +36,7 @@ func newRelayScopeRig(t *testing.T, configure ...func(*sessionRelays)) *relaySco
 		apply(owner.relays)
 	}
 	addStreamSubject(t, owner.harness.client.JS(), native.NoticePrefix+">")
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 	rig := newRelaySocketReplica(t, owner.url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 	rig.owner = owner
 	return &relayScopeRig{relaySocketRig: rig, cfg: owner.harness.config}
@@ -352,7 +352,7 @@ func TestTheRelaysPauseProbeResendsAFormCopyWithItsScopeSubject(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	form := formSubject(t, "INFRA", sessionID)
 	stored, _ := rig.storeEvent(t, form)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
 	expireReceiptWait(t, fake)

@@ -111,7 +111,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	cfg := *rig.deps.delivery
 	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
 		t.Helper()

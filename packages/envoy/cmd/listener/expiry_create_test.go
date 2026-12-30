@@ -342,7 +342,7 @@ func TestALossIsToldOnceWhereTheListenerRestartsBeforeTheJudgementAfterASlowCrea
 	testwait.Returns(t, "the listener's relays to stop", func() { rig.relays.stop(testwait.Context(t)) })
 
 	started := rig.anotherListener(t)
-	started.relays.setOwned(true)
+	started.relays.setOwned(endlessTerm())
 	started.requireToldOnce(t, "by the listener that started", back, lost)
 	started.store(t, started.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])

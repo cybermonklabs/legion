@@ -258,7 +258,7 @@ func newFormsRig(t *testing.T, captured bool) *formsRig {
 	t.Helper()
 	server := startFormServer(t)
 	rig := formsRelayRig(t, server.url)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	if captured {
 		captureLanes(t, rig.harness.client.JS())
 	}
@@ -572,7 +572,7 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		copies := ownFormCopies(t, formsA)
 		seqs := server.storeAll(t, copies)
 		marker := storeMarker(t, rig, formsA)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		requireOwnCopies(t, standIn, formsA, copies, seqs)
 		standIn.noneBefore(t, marker)
 	})

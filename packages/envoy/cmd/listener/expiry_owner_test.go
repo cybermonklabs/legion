@@ -24,7 +24,7 @@ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 	silent := first.attach(t, answerReceived)
 	silent.receive(t, 2)
 	silent.close()
-	first.relays.setOwned(false)
+	first.relays.clearOwned(nil)
 	first.ageOut(t, lost)
 
 	if frame := second.attach(t, answerDone).receive(t, 1)[0]; frame.seq != next {
@@ -39,7 +39,7 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
 	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access.relays.clearOwned(nil)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
 	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -89,22 +89,22 @@ func TestMailThatAListenerWithoutExpiryRecordsHandsOverIsJudgedByTheConsumer(t *
 				}
 				return answerReceived(frame)
 			})
-			older.relays.setOwned(true)
+			older.relays.setOwned(endlessTerm())
 			standIn.receive(t, 2)
 			if row.answers {
 				awaitAcked(t, rig.consumers, rig.sessionID, second)
 			} else {
 				awaitAckState(t, rig.consumers, rig.sessionID, 1, first)
 			}
-			older.relays.setOwned(false)
-			rig.relays.setOwned(true)
+			older.relays.clearOwned(nil)
+			rig.relays.setOwned(endlessTerm())
 			answered := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: first}
 			testwait.Eventually(t, "the listener that took over to judge the record by the consumer", func() bool {
 				record, held := rig.deps.known.Get(rig.sessionID)
 				return held && !record.Expiry.Owes(answered)
 			})
 			rig.pass(t, walkedAge+presenceInterval)
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			rig.ageOut(t, second)
 			rig.leave(t)
 			back := expiryReturn{resume: &rig.resume}

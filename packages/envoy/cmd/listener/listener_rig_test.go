@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -88,10 +87,6 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
 	machineID := "dispatch-" + id.New()
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(dedupeCache.Stop)
-	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
@@ -100,8 +95,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		registry:               d.registry,
 		sessions:               d.sessions,
 		machineID:              rigMachineID,
-		dedupeCache:            dedupeCache,
-		attemptCache:           attemptCache,
+		ledger:                 testDeliveryLedger(t, d.client.Conn, machineID, "boot-pod-a"),
 		logger:                 logger,
 		messagesReceived:       met.NewCounter("rig_messages_received", "test"),
 		messagesDelivered:      met.NewCounter("rig_messages_delivered", "test"),
@@ -138,7 +132,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	for _, configure := range configureRelay {
 		configure(relays)
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	d.consumers = delivery
 	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)

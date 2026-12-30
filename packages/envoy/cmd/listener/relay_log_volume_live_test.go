@@ -228,7 +228,7 @@ func runVolumeLifecycle(t *testing.T, binary string, observe, lease bool) volume
 	if lease {
 		awaitRelaying(t, a, []bool{true})
 	} else {
-		awaitVolumeLines(t, a, "session relays follow the durable binding", map[string]any{"relaying": false}, 1)
+		awaitVolumeLines(t, a, "session relays follow the receive-term election", map[string]any{"relaying": false}, 1)
 	}
 	a.WaitForOutput(t, `"msg":"self-health recovered"`)
 	const after = "ses_volume_after_rebind"
@@ -301,7 +301,7 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
 		settled := false
 		for !settled && ctx.Err() == nil {
-			settled = len(linesIn(l.Output.String(), "session relays follow the durable binding", map[string]any{"relaying": false})) == 1 &&
+			settled = len(linesIn(l.Output.String(), "session relays follow the receive-term election", map[string]any{"relaying": false})) == 1 &&
 				len(linesIn(l.Output.String(), whole, map[string]any{"reason": reason})) == len(sessionIDs)
 			if !settled {
 				select {

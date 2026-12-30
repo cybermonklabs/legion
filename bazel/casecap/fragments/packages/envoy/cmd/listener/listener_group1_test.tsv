@@ -24,7 +24,6 @@
 ["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]	270
 ["TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered"]	270
 ["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]	270
-["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]	270
 ["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]	270
 ["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]	270
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
@@ -555,6 +554,7 @@
 ["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270
 ["TestThermoOpsListenerConfigDefaultsToLoopback"]	270
 ["TestTopicPrefix"]	270
+["TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError"]	270
 ["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]	270
 ["TestUnplaceableDeferralsStopAtTheirCap"]	270
 ["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]	270

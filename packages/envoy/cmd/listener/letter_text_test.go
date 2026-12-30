@@ -122,7 +122,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			}
 			stored.Data = marshalListenerEnvelope(t, item)
 			verdict := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, row.holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
-				keptCopyClaimOf(row.cursor, sequence), func() time.Time { return stored.Time.Add(row.at) }, func(bus.MsgKey, string) bool { return false })
+				keptCopyClaimOf(row.cursor, sequence), func() time.Time { return stored.Time.Add(row.at) })
 			if verdict.step != keptCopyDeadLetter || verdict.drop.Reason != row.reason {
 				t.Fatalf("the copy is judged %+v, want a dead letter for %s", verdict, row.reason)
 			}

@@ -197,7 +197,7 @@ func newTranscriptRedelivery(t *testing.T, in *transcriptInput, session string, 
 	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, delivery, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = math.MaxInt64
 	rig.relays.delivery.consumers.SetAckWait(transcriptAckWait)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	(&outcomeRig{relayRig: rig}).awaitStarted(t, session)
@@ -333,7 +333,7 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 				t.Fatalf("delete the stored message at %d: %v", deleted, err)
 			}
 			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, deleted-1)), true)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			redelivered, ok := transcriptRedelivered(t, in, standIn, session, left, false)
 			if !ok {
 				return

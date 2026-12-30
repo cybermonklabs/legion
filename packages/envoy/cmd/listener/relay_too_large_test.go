@@ -444,7 +444,7 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 	first := standIn.receive(t, 1)[0]
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	requireWholeRelayHandOver(t, rig, sessionID, 1)
 	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
@@ -454,7 +454,7 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 		t.Fatalf("UNKNOWN: the next relay was delivered sequence %d (delivery %d), %v; want %d as delivery 2, so the test tests nothing", msg.StreamSeq, msg.Delivered, err, first.seq)
 	}
 	frame := &relayFrame{reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t)}
-	if err := rig.relays.sendFrame(ctx, &relayRun{sessionID: sessionID}, msg, frame); err != nil {
+	if err := rig.relays.sendFrame(ctx, &relayRun{sessionID: sessionID}, msg, frame, nil); err != nil {
 		t.Fatalf("send the handed-over message: %v", err)
 	}
 	again := standIn.receive(t, 1)[0]
@@ -473,7 +473,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_too_large_unsendable"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
@@ -526,7 +526,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("publish the marker on the relay's own connection: %v", err)
 	}
 	standIn.noneBefore(t, marker)
@@ -565,7 +565,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		registerPastItsStart(t, rig, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		first, _ := rig.storeEvent(t, agent)
 		second, lastSeq := rig.storeEvent(t, agent)
 

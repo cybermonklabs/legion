@@ -436,7 +436,7 @@ func TestEachBindWithFreshSessionsWritesItsFixedDurableJudgment(t *testing.T) {
 				handle:    func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
 				refused:   func(err error) { t.Errorf("the receiver refused the fixed durable: %v", err) },
 				logger:    listenerRigLogger(t, "fixed bind with fresh sessions"), timing: testReceiveTiming(), bindings: holder,
-			})
+			}, nil)
 			receiver.Start(nil)
 			t.Cleanup(func() { receiver.Stop(testwait.Context(t)) })
 			branch, source := bindBranchNone, bindReadConsumerInfo

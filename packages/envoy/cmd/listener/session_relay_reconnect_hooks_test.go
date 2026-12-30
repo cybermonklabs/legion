@@ -37,7 +37,7 @@ func TestAMessageAnEndedListenerPulledDuringTheRestartComesAsAFirstDelivery(t *t
 		})
 		return false
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, held, late)
 	for _, frame := range frames {
@@ -57,7 +57,7 @@ func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.
 	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { return asked.Add(1) == 1 })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), held)
 	if times := asked.Load(); times != 2 {
 		t.Fatalf("the relay asked the server %d times to put the message back, want 2: the first put nothing back, so only a second brings the message before the ack wait of %s has passed", times, bus.SessionConsumerAckWait)

@@ -716,11 +716,11 @@ func (s soughtSession) withAgent(read legionEntryRead, hold *privateHold) (sough
 	return s, errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
 }
 
-func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {
+func (s soughtSession) refusal(ctx context.Context, sessions *session.SessionRegistry, sessionID string, hold *privateHold) listenerwire.NoLiveSessionRefusal {
 	if s.unseen != nil || !s.held() && hold.mayHide() {
 		return unknownSession(sessionID)
 	}
-	return noLiveSession(sessions, sessionID, s.entry, s.state)
+	return noLiveSession(ctx, sessions, sessionID, s.entry, s.state)
 }
 
 func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {

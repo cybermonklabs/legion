@@ -247,7 +247,7 @@ func (r *answerRig) stored(t *testing.T) []string {
 // notice names the oldest of them.
 func (r *answerRig) requireLaterLossTold(t *testing.T, unread ...uint64) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge+time.Hour)
 	r.ageOut(t, lost)
@@ -264,7 +264,7 @@ func (r *answerRig) startListener(t *testing.T, settings answerSettings) *answer
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
 	next := answerRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax), settings, unwalkedExpiryRigOn)
 	next.sessionID, next.resume, next.wire, next.standIn, next.role = r.sessionID, r.resume, r.wire, r.standIn, r.role
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	return next
 }
 
@@ -695,11 +695,11 @@ func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.stopListener(t)
 	seq := rig.store(t, rig.inbox())
 	ctx := testwait.Context(t)
-	crashed, err := rig.consumers.Pull(ctx, rig.sessionID, fixedConsumerName(t, rig.sessionID))
+	crashed, err := rig.consumers.Pull(ctx, rig.sessionID, fixedConsumerName(t, rig.sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s as the listener that crashes: %v", rig.sessionID, err)
 	}

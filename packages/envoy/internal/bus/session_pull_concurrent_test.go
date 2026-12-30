@@ -115,7 +115,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 		}
 	}
 
-	if returned, err := pull.Release(rowWait(t)); err != nil || returned != 1 {
+	if returned, err := pull.Release(rowWait(t), nil); err != nil || returned != 1 {
 		t.Fatalf("Release after concurrent Detach returned %d messages, %v; want the one held message and no error", returned, err)
 	}
 	again := pullSession(t, consumers, session)

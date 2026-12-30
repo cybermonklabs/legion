@@ -147,10 +147,10 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 	return true, err
 }
 
-func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
+func sessionLastHeartbeat(ctx context.Context, sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(ctx, sessions, id, entry)
 	}
 }
 
@@ -316,8 +316,6 @@ func rebuildListenerDependencies(
 	}
 	return err
 }
-
-const attemptCacheTTL = 5 * time.Minute
 
 func runSelfHealthMonitor(
 	ctx context.Context,
@@ -958,13 +956,16 @@ func main() {
 		logger.Warn("durable consumer check failed; the receive loop retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
 	}
 	var deliveryLease *lease
+	var leaseOpen *leaseBucketOpen
 	if edge == nil {
-		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
+		deliveryLease, leaseOpen = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))
 	}
+	var podLease atomic.Pointer[lease]
 	if deliveryLease != nil {
+		podLease.Store(deliveryLease)
 		client.KeepBucket(bus.ListenerStateBucket)
 	}
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
@@ -1083,8 +1084,8 @@ func main() {
 		store.WithUnreadableSubjects(unreadableSubjects),
 		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
-			if deliveryLease != nil {
-				return deliveryLease.Status().ServiceSince
+			if l := podLease.Load(); l != nil {
+				return l.Status().ServiceSince
 			}
 			return time.Time{}
 		})}
@@ -1156,6 +1157,14 @@ func main() {
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
 
+	lastSeenCtx, stopLastSeen := context.WithCancel(context.Background())
+	var lastSeenTried <-chan struct{}
+	if edge == nil {
+		lastSeenTried = startLastSeenBucket(lastSeenCtx, client, cfg.NATSReplicas, sessions, logger)
+	} else {
+		logger.Info(lastSeenNotOpenedLine, slog.String("bucket", bus.LastSeenBucket))
+	}
+
 	sessionCacheReadyCtx, sessionCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := sessions.WaitForCacheReady(sessionCacheReadyCtx); err != nil {
 		logger.Warn("session cache warm-up timed out; serving with possibly empty cache",
@@ -1203,9 +1212,7 @@ func main() {
 	hookOpenedStore(movesCtx, client, logger, "known-session store", knownConn, knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
 
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-
-	attemptCache := dedupe.New[bus.MsgKey](attemptCacheTTL)
+	ledger, joining := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
 
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
@@ -1231,6 +1238,10 @@ func main() {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
 	copiesRead := &firstReadiness{}
+	var leaseNow func() *lease
+	if edge == nil {
+		leaseNow = podLease.Load
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
@@ -1240,8 +1251,8 @@ func main() {
 		sessions:              sessions,
 		known:                 known,
 		machineID:             cfg.MachineID,
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
+		ledger:                ledger,
+		ledgerReconnected:     ledgerConnected(leaseNow),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
@@ -1314,6 +1325,7 @@ func main() {
 	serveInterestRowsHeld(met, delivery)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
 		reports.leave(1)
@@ -1375,22 +1387,23 @@ func main() {
 			private.absent)
 	}
 	parts := listenerParts{
-		server:      server,
-		profile:     profileServer,
-		client:      client,
-		lane:        lane,
-		delivery:    delivery,
-		relays:      relays,
-		sockets:     sockets,
-		caches:      caches,
-		known:       known,
-		stopPasses:  stopPasses,
-		reports:     reports,
-		records:     records,
-		rewrites:    rewrites,
-		handovers:   deliveryConfig.roleKeepDrains,
-		stopPrivate: stopPrivate,
-		privateDone: privateDone,
+		server:       server,
+		profile:      profileServer,
+		client:       client,
+		lane:         lane,
+		delivery:     delivery,
+		relays:       relays,
+		sockets:      sockets,
+		caches:       caches,
+		known:        known,
+		stopPasses:   stopPasses,
+		stopLastSeen: stopLastSeen,
+		reports:      reports,
+		records:      records,
+		rewrites:     rewrites,
+		handovers:    deliveryConfig.roleKeepDrains,
+		stopPrivate:  stopPrivate,
+		privateDone:  privateDone,
 	}
 
 	if !handOver() {
@@ -1404,13 +1417,15 @@ func main() {
 	receiver := newDurableReceiver(durableReceiverOptions{
 		client:    client,
 		consumer:  consumer,
-		lease:     deliveryLease,
 		undecided: deliveryConfig.undecided,
 		unreadCopies: func() error {
 			return copiesRead.unreadCopies(registry, sessions)
 		},
 		handle: jetStreamDeliveryHandler(deliveryConfig),
 		relays: relays,
+		consumerHolds: func(since time.Time) []uint64 {
+			return deliveryConfig.deferredUnplaceable.consumerHoldsWaiting(since, deliveryConfig.copyHold())
+		},
 		refused: func(err error) {
 			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -1418,7 +1433,7 @@ func main() {
 		logger:   logger,
 		timing:   productionReceiveConfig(),
 		bindings: bindings,
-	})
+	}, deliveryLease)
 	brokerTokenAuth.follow(movesCtx, client, logger)
 
 	ready := &listenerDeps{
@@ -1457,6 +1472,7 @@ func main() {
 	loops := &holderLoops{
 		deps:                         ready,
 		sweep:                        newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger),
+		relays:                       relays,
 		logger:                       logger,
 		machineID:                    cfg.MachineID,
 		sessionLive:                  sessionLive,
@@ -1483,6 +1499,9 @@ func main() {
 		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
 		loops.mergeState = mergeStateReady
 	}
+	if lastSeenTried != nil {
+		<-lastSeenTried
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	if deliveryLease != nil {
@@ -1490,6 +1509,9 @@ func main() {
 	}
 	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds
 	receiver.Start(loops.start)
+	if joining != nil && leaseOpen != nil {
+		startLeaseJoin(receiver, leaseOpen, client, &podLease, joining, cfg.NATSReplicas, cfg.MachineID, instance, logger)
+	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
 
@@ -1609,23 +1631,24 @@ type listenerLoops struct {
 }
 
 type listenerParts struct {
-	server      *http.Server
-	profile     *http.Server
-	client      *bus.Client
-	lane        roleLane
-	delivery    *sessionDelivery
-	relays      *sessionRelays
-	sockets     *relaySockets
-	caches      []listenerCache
-	known       *session.KnownSessions
-	stopPasses  func()
-	reports     *reportKeeper
-	records     *censusRecords
-	rewrites    *sessionRewrites
-	handovers   *roleKeepGuards
-	stopPrivate func()
-	privateDone <-chan struct{}
-	clock       clock.Clock
+	server       *http.Server
+	profile      *http.Server
+	client       *bus.Client
+	lane         roleLane
+	delivery     *sessionDelivery
+	relays       *sessionRelays
+	sockets      *relaySockets
+	caches       []listenerCache
+	known        *session.KnownSessions
+	stopPasses   func()
+	stopLastSeen func()
+	reports      *reportKeeper
+	records      *censusRecords
+	rewrites     *sessionRewrites
+	handovers    *roleKeepGuards
+	stopPrivate  func()
+	privateDone  <-chan struct{}
+	clock        clock.Clock
 }
 
 const (
@@ -1672,6 +1695,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.rewrites.stopping()
 	if parts.stopPasses != nil {
 		parts.stopPasses()
+	}
+	if parts.stopLastSeen != nil {
+		parts.stopLastSeen()
 	}
 	if parts.stopPrivate != nil {
 		parts.stopPrivate()
@@ -1725,7 +1751,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	clientCtx, endClient := clock.WithShownTimeout(clk, context.Background(), stopClientDrain)
 	defer endClient()
 	var leaseClosed <-chan struct{}
-	if l := loops.receiver.lease; l != nil {
+	l := loops.receiver.lease.Load()
+	if l == nil {
+		l = loops.receiver.joined.Load()
+	}
+	if l != nil {
 		leaseClosed = l.Disconnect()
 	}
 	if err := parts.client.Drain(stopClientDrain); err != nil {

@@ -29,7 +29,7 @@ func TestTheListenerDurableHandlesStoredHeaders(t *testing.T) {
 			refused:   func(err error) { t.Errorf("the receiver refused %s: %v", consumer, err) },
 			logger:    logging.NewWithWriter("test", io.Discard),
 			timing:    testReceiveTiming(),
-		})
+		}, nil)
 		receiver.Start(nil)
 		testwait.Until(t, "the receiver to receive its durable", func() (receiveState, bool) {
 			state := receiver.report().State

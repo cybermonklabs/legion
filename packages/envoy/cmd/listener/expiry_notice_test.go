@@ -33,7 +33,7 @@ import (
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
 	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access.relays.clearOwned(nil)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
 	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -316,7 +316,7 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 				rig.requireFrameNames(t, frame, rig.lossKeys(t, permitted)...)
 				awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 				standIn.close()
-				rig.relays.setOwned(false)
+				rig.relays.clearOwned(nil)
 			}
 			told := rig.requireLoss(t, "with PRIV forbidden", back, permitted)
 			later := lose("PRIV")
@@ -416,7 +416,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			requireFrameWithoutGap(t, frame)
 			awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 		}},
 		{"before a frame that is sent again", func(t *testing.T, access *privateRig, rig *expiryRig, lost []session.ExpiryKey) {
 			fake := clocktest.New(rig.now())
@@ -438,7 +438,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			}
 			requireFrameWithoutGap(t, resent)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -573,7 +573,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 			header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, true, kept)
 			msg.Data = bytes.Repeat([]byte("x"), int(rig.harness.client.Conn.MaxPayload())-bus.MessageBytes(&natsgo.Msg{Header: header}))
 			notice := &expiryNotice{key: session.ExpiryKey{StreamID: streamID, Sequence: 7}, confirms: true, front: row.front}
-			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
+			if err := rig.relays.publishFrame(ctx, &relayRun{sessionID: sessionID}, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice, nil); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -953,7 +953,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 				rig.store(t, rig.inbox())
 				rig.finish(t, standIn)
 			}
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			armed.Store(true)

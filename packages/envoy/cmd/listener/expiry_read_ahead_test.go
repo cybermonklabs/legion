@@ -624,7 +624,7 @@ func TestAStoppedSessionsPlaceIsReadAgainOnceItHasComeBack(t *testing.T) {
 	rig.finish(t, standIn)
 	standIn.close()
 	rig.leave(t)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	next := rig.storeProjectMail(t, "LEGION")
 	start = rig.aged(t, walkedAge)
 	rig.setClock(start)

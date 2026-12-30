@@ -90,7 +90,7 @@ func deliveryRowPaused(t *testing.T) {
 	})
 	unlocked.set(func(string) {
 		defer mark()
-		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}); err != nil {
+		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: unlockMark}, nil); err != nil {
 			t.Errorf("publish the mark of the heartbeat's lock release: %v", err)
 		}
 	})

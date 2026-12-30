@@ -282,7 +282,7 @@ func TestALateAnswerToAFrameOfAMissingConsumerSettlesNothingOnTheConsumerMadeAga
 	next := m.comeBackBeforeLook(t, 0)
 
 	ctx := testwait.Context(t)
-	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID))
+	pull, err := m.consumers.Pull(ctx, m.sessionID, fixedConsumerName(t, m.sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer made again for %s as another listener does: %v", m.sessionID, err)
 	}
@@ -370,7 +370,7 @@ func TestAConsumerMadeAndLostAgainBeforeTheNextLookIsANewLoss(t *testing.T) {
 func TestARelayThatLooksForItsConsumerEndsAtOnce(t *testing.T) {
 	for name, end := range map[string]func(*testing.T, *missingConsumer){
 		"when its session deregisters": func(t *testing.T, m *missingConsumer) { m.deregister(t, m.sessionID, "") },
-		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.setOwned(false) },
+		"when its receive term ends":   func(_ *testing.T, m *missingConsumer) { m.relays.clearOwned(nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -458,12 +458,12 @@ func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
 		stop()
 		return nil
 	})
-	ending.relays.setOwned(true)
+	ending.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the listener's stop to end its relays", stopped)
 	requireNoConsumer(t, ending.consumers, sessionID)
 
 	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	next.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
 	later, _ := next.storeEvent(t, topic)
 	requireFrames(t, standIn.receive(t, 1), unseen)

@@ -273,7 +273,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -362,7 +362,7 @@ func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
 	t.Helper()
 	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 }

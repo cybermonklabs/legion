@@ -135,7 +135,7 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 		b.hooks.beforeDeleteRepair.set(nil)
 		b.hooks.afterDeleteRepairFence.set(nil)
 	}()
-	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil) {
+	if !b.deps.consumers.deleteConsumer(ctx, b.deps, s.id, nil, nil) {
 		t.Fatalf("the second listener's delete of the consumer of %s did not reach its repair", s.id)
 	}
 	b.deps.consumers.rewrites.await(ctx)

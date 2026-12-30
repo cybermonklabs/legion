@@ -48,7 +48,7 @@ func (ClaimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.Se
 	return roleresolution.Windows{}.EntryState(entry)
 }
 
-func (ClaimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (ClaimedRole) LastSeen(context.Context, string) int64 { return time.Now().UnixMilli() }
 
 func (ClaimedRole) TTL() time.Duration { return 5 * time.Minute }
 

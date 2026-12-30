@@ -137,7 +137,7 @@ func TestOneSessionsUnreadableAccessHoldsNoOtherSessionsNotice(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
 	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access.relays.clearOwned(nil)
 	sender := func(sessionID string) func(*testing.T, string) *httptest.ResponseRecorder {
 		token := access.namedToken(sessionID, "INFRA")
 		return func(t *testing.T, body string) *httptest.ResponseRecorder {

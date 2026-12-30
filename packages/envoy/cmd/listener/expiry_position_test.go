@@ -40,7 +40,7 @@ func TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement(t *testing.T) {
 		t.Fatalf("UNKNOWN: the look at the consumer is %+v (%v), want one delivery that waits for its answer at a relay here", look, err)
 	}
 	first.close()
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.ageOut(t, lost)
 
 	probe.set(func() {
@@ -85,7 +85,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
 	write.Release()
 	rig.awaitReport(t)
 	standIn.close()
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	told := rig.requireFront(t, "at the next registration", back, gone)
 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
@@ -194,7 +194,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 		t.Errorf("the session answered the message at %d between two tries of a judgement, and its record owes %v", read, expirySequences(owed.Owed))
 	}
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	standIn.close()
 	next := rig.nextListener(t)
 	next.ageOut(t, waits)
@@ -230,7 +230,7 @@ func TestAPurgeUnderMailHandedOutTwiceCostsOneNoticeAtMost(t *testing.T) {
 			}
 			end := func(standIn *sessionStandIn) {
 				standIn.close()
-				rig.relays.setOwned(false)
+				rig.relays.clearOwned(nil)
 				testwait.Eventually(t, "the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
@@ -443,7 +443,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			rig.pass(t, 0)
 			rig.requireOwed(t, "at the next cycle", waits)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			rig.ageOut(t, waits)
 			rig.requireLoss(t, "after a message that waited through the sleep expired unread", expiryReturn{}, waits)
 		})
@@ -842,7 +842,7 @@ func endRelayFirst(t *testing.T, rig *expiryRig, _ session.ExpiryRead) {
 
 func (r *expiryRig) endRelay(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay and its judgements to end", func() bool {
 		r.relays.framesMu.Lock()
 		records := len(r.relays.records)
@@ -1398,7 +1398,7 @@ func (r *readingRig) pauses(t *testing.T) {
 
 func (r *readingRig) stopsListening(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay to end", func() bool {
 		r.relays.runs.mu.Lock()
 		defer r.relays.runs.mu.Unlock()
@@ -1414,7 +1414,7 @@ func (r *readingRig) nextListens(t *testing.T, before func(next *expiryRig)) {
 	next.setClock(r.now())
 	before(next)
 	r.expiryRig = next
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 }
 
 func (r *readingRig) changesRecord(t *testing.T, change func(expiry *session.KnownExpiry)) {

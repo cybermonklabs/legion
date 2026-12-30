@@ -37,7 +37,7 @@ func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEnt
 	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (UnclaimedRoles) LastSeen(string) int64 { return 0 }
+func (UnclaimedRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()

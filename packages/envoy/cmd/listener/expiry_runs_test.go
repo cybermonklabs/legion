@@ -131,7 +131,7 @@ func (r *listenerRun) listen(connect func(urls []string, options ...bus.ConnectO
 	})
 }
 
-func (r *listenerRun) attach() { r.rig.relays.setOwned(true) }
+func (r *listenerRun) attach() { r.rig.relays.setOwned(endlessTerm()) }
 
 func (r *listenerRun) stop() {
 	r.t.Helper()
