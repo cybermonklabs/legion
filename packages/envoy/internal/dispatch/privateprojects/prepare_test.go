@@ -240,11 +240,15 @@ func TestTheNextPassAfterARefusedKeyComesAfterTheUsualWait(t *testing.T) {
 	start(t, writer)
 	testwait.Receive(t, "the first pass's write of the key", refused.Held())
 	timers.Advance(2 * Interval)
-	refused.Release()
-	next := timers.AwaitArmed(t, "the loop's wait after the refused key", 1)
-	require.Contains(t, r.logs.String(), "message size exceeds maximum allowed", "control: NATS refused the key")
-	require.Equal(t, Interval, next[0].Sub(timers.Now()), "a pass that outlasted the usual wait and stored nothing is not followed by that wait")
 	again := proxy.Withhold("$KV.envoy_private_projects.ONE", "")
+	refused.Release()
+	testwait.Eventually(t, "the loop's wait after the refused key, or the next write of the key", func() bool {
+		return len(timers.Armed()) > 0 || again.Requests() > 0
+	})
+	require.Contains(t, r.logs.String(), "message size exceeds maximum allowed", "control: NATS refused the key")
+	require.Zero(t, again.Requests(), "a pass that outlasted the usual wait and stored nothing is followed by the next at once")
+	next := timers.Armed()
+	require.Equal(t, Interval, next[0].Sub(timers.Now()), "a pass that outlasted the usual wait and stored nothing is not followed by that wait")
 	timers.Set(next[0])
 	testwait.Receive(t, "the next pass's write of the key", again.Held())
 }
