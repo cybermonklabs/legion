@@ -60,7 +60,7 @@ index 9c36a3a202bf93e7b94b97f3a7ab92f42629d88a..fa096abae8b3d3e96f3ad1f8d997b65a
  ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
  ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index 57ff774426c5827c4f44433d844b0630c91d0c5f..4f6378b041076a3104052581699a4046a2397761 100644
+index a8e6703af2c3c02a842027129d075c938c0a2559..f8444155b38e5c91009d045a0c0a9943d75110ca 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
 @@ -13687,7 +13687,6 @@ public_target	runner	case_id	cap_seconds	from
@@ -110,7 +110,7 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..176b1262a08cd9be06c6ba7c648bf5e4
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 2f7c47a1c76b1af48bbab275911ce5bd7bd02ab8..913961545c9e2a4e71925720149c3b5f091bff8f 100644
+index a09b9c8c851092e58efca32007f79c198459170d..4b368a7f367630f340a83c557a3905d45e4e769a 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
 @@ -340,6 +340,11 @@ The three share one module, which pins their dependency versions, and one image;
