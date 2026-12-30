@@ -48,7 +48,7 @@ test("a removal keeps the pending read but masks its old child until a later rea
     pageParams: [undefined],
   });
   const held = Promise.withResolvers<IssueTreeRead>();
-  const observer = new InfiniteQueryObserver(client, {
+  const observer = new InfiniteQueryObserver<IssueTreeRead>(client, {
     getNextPageParam: (page) => page.cursor ?? undefined,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => (pageParam === "next" ? held.promise : Promise.resolve(answer)),
@@ -59,10 +59,15 @@ test("a removal keeps the pending read but masks its old child until a later rea
   const read = observer.fetchNextPage();
   try {
     removeCachedChildRow(client, {
+      actor: { id: "planner", kind: "session" },
+      created_at: "2026-09-14T08:00:00Z",
+      id: 1,
       issue_key: "CORE-2",
+      notify: true,
       payload: { ancestors: [], child_key: "CORE-3" },
+      seq: 1,
       type: "child.removed",
-    } as Extract<DispatchEvent, { type: "child.removed" }>);
+    });
     expect(cachedKeys()).toEqual([]);
     expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
 
