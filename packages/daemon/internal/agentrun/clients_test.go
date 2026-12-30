@@ -407,7 +407,9 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 
 		r.launch()
 		lines := r.view("watch").earlier()
-		text := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "in from legion: A turn of yours was interrupted") })
+		text := slices.IndexFunc(lines, func(line string) bool {
+			return strings.HasPrefix(line, "in from legion: A turn of yours was interrupted")
+		})
 		if text < 0 {
 			t.Fatalf("the client has the lines\n%s\nwant the launcher's own message with its writer", strings.Join(lines, "\n"))
 		}
@@ -461,6 +463,56 @@ func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 			t.Errorf("the end of the agent took %v, want at most a second", took)
 		}
 	})
+}
+
+func TestAClientThatReadsSlowlyHasFiveSecondsAfterTheEnd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lines int
+		gets  bool
+	}{
+		"which are enough":     {100, true},
+		"which are not enough": {2_000, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					for range tc.lines {
+						turn.Say("word")
+					}
+					return agentruntest.Outcome{}
+				}
+				slow := r.clients.dial()
+				if _, err := fmt.Fprintf(slow, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{}}`+"\n", legionacp.MethodAttach); err != nil {
+					t.Fatal(err)
+				}
+				read := make(chan string, 1)
+				go func() {
+					var got strings.Builder
+					for part := make([]byte, 1024); ; time.Sleep(100 * time.Millisecond) {
+						n, err := slow.Read(part)
+						got.Write(part[:n])
+						if err != nil {
+							read <- got.String()
+							return
+						}
+					}
+				}()
+				r.turn("m-1", "Do it.").next()
+				asked := time.Now()
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(asked); took < 2*time.Second || took > 6*time.Second {
+					t.Errorf("the end of the agent took %v, want the time of the client, and at most five seconds", took)
+				}
+				if got := strings.Contains(<-read, "_session_ended"); got != tc.gets {
+					t.Errorf("the client got the end: %t, want %t", got, tc.gets)
+				}
+			})
+		})
+	}
 }
 
 func TestAnAgentThatNoClientCanJoinStillWorks(t *testing.T) {

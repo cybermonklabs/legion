@@ -1247,6 +1247,10 @@ func TestAMessageSaysWhoWroteIt(t *testing.T) {
 		if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != "m-1" || got.Content.Text != "Do it." || got.Meta.Actor != "agent:legion" {
 			t.Fatalf("got %+v, want the message with its writer", got)
 		}
+		r.hub.Message("m-2", "", []acp.ContentBlock{acp.TextBlock("Go on.")})
+		if got := string(c.next().Params); !strings.Contains(got, "Go on.") || strings.Contains(got, "actingFor") {
+			t.Fatalf("got %s, want the message and no word about its writer", got)
+		}
 	})
 }
 
