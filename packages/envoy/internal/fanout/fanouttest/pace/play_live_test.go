@@ -35,6 +35,11 @@ import (
 
 var filledRest = flag.Duration("filled-rest", time.Second, "how long a play on filled stores rests after its filling; above two minutes the servers must read old blocks from the disk")
 
+var (
+	serverProgram  = flag.String("server-program", "", "the servers' program, in place of the one that go.mod names")
+	readsNoOldOnes = flag.Bool("reads-no-old-block", false, "the servers answer the condition of a copy to a quiet session from memory, so no copy may make them read an old block")
+)
+
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // livePlay is a short load of one message on three servers, whose replica runs in this process once before has
@@ -65,7 +70,9 @@ func newPlay(t *testing.T) *livePlay {
 	a := fanouttest.Arrangement{Name: fanouttest.Smoke, From: time.Minute, Lead: time.Second, Span: 2 * time.Second, Sets: 1, Paced: true, NoConditions: true}
 	p := &livePlay{cfg: Config{Arrangement: a, Word: "the word", Replay: listedMessage(t, a.From+time.Second), Out: t.TempDir(), Lead: "n2", Standing: 30 * time.Second, Mailboxes: EmptyMailboxes},
 		before: func(context.Context, fanouttest.ReplicaConfig) error { return nil }, looking: func(string) error { return nil }}
-	p.server = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../../..", Target: "github.com/nats-io/nats-server/v2"})
+	if p.server = *serverProgram; p.server == "" {
+		p.server = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: "../../../..", Target: "github.com/nats-io/nats-server/v2"})
+	}
 	for i := range 3 {
 		p.dirs = append(p.dirs, filepath.Join(t.TempDir(), "stores"))
 		member := fanouttest.NewMember(fanouttest.MemberConfig{Server: p.server, Host: "127.0.0.1", Word: p.cfg.Word, Dir: p.dirs[i]})
@@ -291,6 +298,9 @@ func TestARunOnFilledStoresKnowsThemAndReadsTheirOldBlocks(t *testing.T) {
 		if !r.NotPlayed || !strings.Contains(r.Ended, "nothing is played: after 4 drops") {
 			t.Fatalf("the machine keeps the old blocks in memory (%s), and the run ended with %q", over, r.Ended)
 		}
+		if *readsNoOldOnes {
+			t.Fatalf("this kernel does not drop files from memory, so the play cannot show what the servers read: %s", r.Ended)
+		}
 		t.Logf("this kernel does not drop files from memory, so nothing was played: %s", r.Ended)
 		return
 	}
@@ -307,11 +317,15 @@ func TestARunOnFilledStoresKnowsThemAndReadsTheirOldBlocks(t *testing.T) {
 	if err := json.Unmarshal(data, &judged); err != nil {
 		t.Fatal(err)
 	}
-	if f := judged.Filling; f.OldSessions != 4 || f.OldBlocks != 4 || f.OldBlocksRead == nil || (*f.OldBlocksRead == 4) != (*filledRest > 2*time.Minute) || f.After.Server != "n2" || f.Window == nil || f.Window.Seconds <= 0 || f.Newest != nil || judged.Judged.FirstRefused != 0 || judged.Judged.Copies.Unowed != 0 {
-		t.Errorf("%d sessions first quiet in the window need %d old blocks, by %+v, with %d first copies refused and %d copies not owed; want 4 that need 4, read by n2 only after a rest of over two minutes, and none", f.OldSessions, f.OldBlocks, f, judged.Judged.FirstRefused, judged.Judged.Copies.Unowed)
+	wantRead := 0
+	if *filledRest > 2*time.Minute && !*readsNoOldOnes {
+		wantRead = 4
 	}
-	if read := judged.Servers.ReadBytes; len(read) != 3 || *filledRest > 2*time.Minute && read[1] < 4*(7<<20) {
-		t.Errorf("the servers read %v bytes in the window, want those of all three, and after a rest of %s four old blocks by the leader", read, *filledRest)
+	if f := judged.Filling; f.OldSessions != 4 || f.OldBlocks != 4 || f.OldBlocksRead == nil || (*f.OldBlocksRead == 4) != (wantRead == 4) || *readsNoOldOnes && *f.OldBlocksRead != 0 || f.After.Server != "n2" || f.Window == nil || f.Window.Seconds <= 0 || f.Newest != nil || judged.Judged.FirstRefused != 0 || judged.Judged.Copies.Unowed != 0 {
+		t.Errorf("%d sessions first quiet in the window need %d old blocks, by %+v, with %d first copies refused and %d copies not owed; want 4 that need 4, of which n2 read %d, and none", f.OldSessions, f.OldBlocks, f, judged.Judged.FirstRefused, judged.Judged.Copies.Unowed, wantRead)
+	}
+	if read := judged.Servers.ReadBytes; len(read) != 3 || wantRead == 4 && read[1] < 4*(7<<20) || *readsNoOldOnes && slices.Max(read) >= 7<<20 {
+		t.Errorf("the servers read %v bytes in the window, want those of all three, and %d old blocks by the leader after a rest of %s", read, wantRead, *filledRest)
 	}
 }
 
