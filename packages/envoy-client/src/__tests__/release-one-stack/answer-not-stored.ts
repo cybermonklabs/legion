@@ -133,9 +133,23 @@ async function sessionWhoseAnswersAreHeld(
       return [{ type: "text", text: answer }];
     });
     const { id } = await directPost(session.sid, { body: question, delivery: "btw" }, asPerson);
-    await until(`${label}'s side question at the stand-in model`, () =>
-      turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
-    );
+    const seen = () => turnsOf(label, 0).some((turn) => newInputText(turn).includes(question));
+    for (const end = Date.now() + 12_000; Date.now() < end && !seen(); ) await Bun.sleep(50);
+    console.log(`DIAG asked aside ${id} seen=${seen()}`);
+    if (!seen()) {
+      const rows = await dispatch.readDatabase(async (db) => ({
+        deliveries: await db`select to_jsonb(d) as row from comment_deliveries d where comment_id = ${id}`,
+        acceptances: await db`select to_jsonb(d) as row from comment_acceptances d where comment_id = ${id}`,
+        events: await db`select type, payload from events order by seq desc limit 12`,
+      }));
+      console.log(`DIAG post ${id} rows ${JSON.stringify(rows)}`);
+      console.log(`DIAG proxy ${JSON.stringify(proxy.requests.slice(-25).map((r) => `${r.status} ${r.method} ${r.path}`))}`);
+      console.log(`DIAG turns ${JSON.stringify(turnsOf(label, 0).map((turn) => newInputText(turn).slice(-160)))}`);
+      const { home, sessions } = Reflect.get(globalThis, "diagHome");
+      const run = Bun.spawnSync(["bash", "-c", `for f in $(find ${home} ${sessions} -name '*.log' -o -name '*.jsonl' | head -12); do echo "== $f"; tail -n 60 "$f" | cut -c1-900; done; echo "== server"; for f in $(ls -t $(dirname ${dispatch.log})/process-*/*.log $(dirname $(dirname ${dispatch.log}))/process-*/*.log 2>/dev/null | head -4); do echo "== $f"; tail -n 40 "$f" | cut -c1-600; done`]);
+      console.log(`DIAG logs ${run.stdout.toString()} ${run.stderr.toString()}`);
+    }
+    await until(`${label}'s side question at the stand-in model`, seen);
     return { post: id, text: answer };
   };
   const typedCommand = async (): Promise<Answered> => {

@@ -635,6 +635,7 @@ export async function startOmpSession(
   cleanup: Cleanup
 ): Promise<OmpSession> {
   const { home, workspace, sessions } = await ompRoot(binary, `release-one-${label}-`, cleanup);
+  Reflect.set(globalThis, "diagHome", { home, sessions });
   await writeStandinProfile(home, stack.model.baseFor(label));
   const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const rpc: Rpc = spawnRpc(
