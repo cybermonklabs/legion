@@ -1,11 +1,13 @@
 package telemetry_test
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -130,7 +132,13 @@ func TestEachNewestMigrationRunsAgainOverWhatItMade(t *testing.T) {
 
 func requireMigrationsRunAgain(t *testing.T, from, before int) {
 	t.Helper()
+	began := time.Now()
+	var probe []string
+	mark := func(step time.Time, format string, args ...any) {
+		probe = append(probe, fmt.Sprintf("%8.3fs %7.3fs ", time.Since(began).Seconds(), time.Since(step).Seconds())+fmt.Sprintf(format, args...))
+	}
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	mark(began, "store started")
 	schema := store.Client(telemetrytest.Schema)
 	migrations, err := telemetry.EmbeddedSchema()
 	if err != nil {
@@ -147,26 +155,49 @@ func requireMigrationsRunAgain(t *testing.T, from, before int) {
 			break
 		}
 		if repeated == 0 {
+			step := time.Now()
 			requirePreparedStoreHolds(t, store, older)
+			mark(step, "prepared store checked")
 		}
 		repeated++
+		step := time.Now()
 		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
+		mark(step, "first send %s", migration.Name)
 		statements, err := telemetry.Statements(migration.SQL)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for index, statement := range statements {
+			step := time.Now()
 			if err := schema.Exec(t.Context(), statement); err != nil {
 				t.Fatalf("%s, statement %d of %d, sent again over what the file made: %v\n"+
 					"write it so that it can run again (IF NOT EXISTS, OR REPLACE): after one failed statement the runner sends the whole file again", migration.Name, index+1, len(statements), err)
 			}
+			head := strings.Join(strings.Fields(statement), " ")
+			mark(step, "  again %d/%d %d bytes: %.90s", index+1, len(statements), len(statement), head)
 		}
 	}
 	if repeated == 0 {
 		t.Fatalf("no migration from %d on and before %d ran again", from, before)
 	}
+	mark(began, "done")
+	t.Logf("probe (since start, step, what):\n%s", strings.Join(probe, "\n"))
+	admin := store.Client(telemetrytest.Admin)
+	if _, err := admin.Query(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Logf("flush logs: %v", err)
+	}
+	for _, query := range []string{
+		"SELECT user, query_kind, count(), sum(query_duration_ms), round(sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000), round(sum(ProfileEvents['RealTimeMicroseconds']) / 1000) FROM system.query_log WHERE type = 'QueryFinish' GROUP BY user, query_kind ORDER BY 4 DESC FORMAT TSV",
+		"SELECT formatDateTime(event_time_microseconds, '%H:%M:%S.%f'), query_duration_ms, round(ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1000), length(query), user, substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 100) FROM system.query_log WHERE type = 'QueryFinish' AND query_duration_ms >= 100 ORDER BY event_time_microseconds FORMAT TSV",
+		"SELECT * FROM system.view_refreshes FORMAT TSVWithNames",
+		"SELECT formatDateTime(event_time_microseconds, '%H:%M:%S.%f'), query_duration_ms, user, substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 100) FROM system.query_log WHERE type = 'QueryFinish' AND user != 'schema' AND query_duration_ms >= 20 ORDER BY event_time_microseconds FORMAT TSV",
+	} {
+		answer, err := admin.Query(t.Context(), query)
+		t.Logf("%s\n%s%v", query, answer, err)
+	}
+	t.Errorf("probe: this branch fails on purpose so that Bazel prints the times above")
 }
 
 func requirePreparedStoreHolds(t *testing.T, store *telemetrytest.Store, want []string) {
