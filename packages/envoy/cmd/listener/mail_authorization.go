@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -44,7 +45,14 @@ func (a *mailAuthorization) names(sessionID string) bool {
 }
 
 func (a *mailAuthorization) reads(topic string) bool {
-	return a == nil || a.deps.privateProjects.holdOf(a.request).publishRefusal(topic) == nil
+	if a == nil {
+		return true
+	}
+	if role, ok := roleframe.RoleOfTopic(topic); ok && edgeRoleRefusal(a.request, role) != nil {
+		return false
+	}
+	refused, err := a.deps.privateProjects.holdOf(a.request).topicRefused("", topic)
+	return err == nil && !refused
 }
 
 func (a *mailAuthorization) roles(held []string) []string {

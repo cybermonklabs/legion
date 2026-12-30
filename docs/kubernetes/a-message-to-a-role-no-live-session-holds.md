@@ -10,8 +10,8 @@ The Envoy listener still reports each message it holds for a role, an agent or a
 
 What Envoy keeps:
 
-- A message published to a role's topic while no live session holds the role is kept for one hour, until the `kept_until` its publish answers with, and reaches the next session that holds the role in that hour.
-  If no session takes it in that hour, Envoy drops it, and where the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
+- A message published to a role's topic while no live session holds the role is kept until the `kept_until` its publish answers with: for one hour, or for three hours where the role's project is private, and reaches the next session that holds the role in that time.
+  If no session takes it in that time, Envoy drops it, and where the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
   Until the listener's reaper frees the role claim, 5 to 10 minutes after the session stopped, such a message is answered `202`, kept with `kept_reason: holder_lapsed` and `holder_state: gone`; after that, it is answered `202` and kept with `kept_reason: unclaimed`.
   A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept: Envoy answers it `404`, since nothing could tell its sender if the copy expired.
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.

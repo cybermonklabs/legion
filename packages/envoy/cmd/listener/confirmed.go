@@ -214,7 +214,7 @@ const (
 	noSourceSessionNotKept     = "; nothing was kept, because the publish " + noSourceSessionTellsNobody
 	noSourceSessionSendNotKept = "; nothing was kept, because the send " + noSourceSessionTellsNobody
 	noSourceSessionTellsNobody = "names no source_session: " +
-		"a kept copy that no session took within its hour would expire with no notice to its sender"
+		"a kept copy that no session took in its time would expire with no notice to its sender"
 )
 
 func (s *roleSend) keepTellsNobody() bool {
@@ -528,6 +528,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string) {
 	record.writeRoleSend()
+	retention = keepForPrivateProject(d.privateProjects, role, item, retention)
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,

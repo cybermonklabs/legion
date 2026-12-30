@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -112,50 +113,75 @@ func TestASenderThatNeverRegisteredLearnsThatItsRepeatIsStored(t *testing.T) {
 func TestARepeatInASendersNameThroughAPublicRoleShowsNoMessageToItsPrivateRole(t *testing.T) {
 	t.Parallel()
 	r := newCipherMailRig(t)
-	const holder, public, member = "ses_mail_repeat_holder", "mail-repeat-held", "ses_mail_repeat_member"
-	r.registerSender(t, holder, r.mint(t, holder, true), privRole, public)
+	const holder, public, member, outsider = "ses_mail_repeat_holder", "mail-repeat-held", "ses_mail_repeat_member", "ses_mail_repeat_outsider"
+	r.registerSender(t, holder, r.mint(t, holder, true), privRole, public, publicLegionRole)
 	token := r.mintPerson(t, mailPerson, member, "INFRA", "PRIV")
 	r.registerSender(t, member, token)
-	place := func(role string) map[string]any { return map[string]any{"topic": contracts.RoleTopicPrefix + role} }
-	const words = "for PRIV's role"
+	_, edge := r.edgeBeside(t)
 	itself := r.tokenSender(t, "the sender itself", member, token)
-	for _, row := range []struct {
+	atEdge := itself
+	atEdge.name, atEdge.handler = "the sender itself at an edge listener", edge
+	lost := atEdge
+	lost.name = "the sender itself at an edge listener, after its person lost the project"
+	publicTopic, edgeTopic := contracts.RoleTopicPrefix+public, contracts.RoleSubject("INFRA", publicLegionRole)
+	const words, others = "for PRIV's role", "for the public role"
+	type repeat struct {
 		sender repeatSender
+		topic  string
+		before func()
 		shown  bool
-	}{
-		{r.sharedKeySender("the shared key in the sender's name", member), false},
-		{r.tokenSender(t, "a token of INFRA in the sender's name", member, r.mintOutsider(t, member, "INFRA")), false},
-		{itself, true},
+		reads  bool
+		key    string
+		first  listenerwire.PublishResponse
+	}
+	var repeats []repeat
+	for _, row := range []repeat{
+		{sender: r.sharedKeySender("the shared key in the sender's name", member), topic: publicTopic},
+		{sender: r.tokenSender(t, "a token of INFRA in the sender's name", member, r.mintOutsider(t, member, "INFRA")), topic: publicTopic},
+		{sender: r.tokenSender(t, "another session with a token of INFRA", outsider, r.mintOutsider(t, outsider, "INFRA")), topic: publicTopic},
+		{sender: itself, topic: publicTopic, shown: true},
+		{sender: atEdge, topic: edgeTopic, shown: true},
+		{sender: lost, topic: edgeTopic, before: sync.OnceFunc(func() { r.loseProject(t) })},
 	} {
-		for _, reads := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, reads the key-taken answer %t", row.sender.name, reads), func(t *testing.T) {
-				key := uuid.NewString()
-				first, _ := itself.send(t, publishRoute, place(privRole), key, words, true)
-				answer, raw := row.sender.send(t, publishRoute, place(public), key, "for the public role", reads)
-				if !answer.Duplicate {
-					t.Fatalf("UNKNOWN: the message to the public role answers %s, not the key that %s took, so the case tests nothing", raw, first.EventID)
-				}
-				if shown := strings.Contains(raw, privRole) && answer.PayloadSummary == words; shown != row.shown || !shown && (strings.Contains(raw, privRole) || strings.Contains(raw, words)) {
-					t.Errorf("the message to the public role answers %s, want the message to the private role in it %t", raw, row.shown)
-				}
-			})
+		for _, row.reads = range []bool{true, false} {
+			row.key = uuid.NewString()
+			row.first, _ = itself.send(t, publishRoute, map[string]any{"topic": contracts.RoleTopicPrefix + privRole}, row.key, words, true)
+			repeats = append(repeats, row)
 		}
 	}
-}
-
-func TestAKeyTakenByAMessageToAPrivateRoleNamesNoPrivateRole(t *testing.T) {
-	t.Parallel()
-	r := newCipherMailRig(t)
-	const holder, public, member, outsider = "ses_mail_repeat_holder", "mail-repeat-held", "ses_mail_repeat_member", "ses_mail_repeat_outsider"
-	r.registerSender(t, holder, r.mint(t, holder, true), privRole, public)
-	place := func(role string) map[string]any { return map[string]any{"topic": contracts.RoleTopicPrefix + role} }
-	const key = "mail-repeat-role"
-	first, _ := r.tokenSender(t, "PRIV's member", member, r.mint(t, member, true)).send(t, publishRoute, place(privRole), key, "for PRIV's role", true)
-	answer, raw := r.tokenSender(t, "a caller of INFRA", outsider, r.mintOutsider(t, outsider, "INFRA")).send(t, publishRoute, place(public), key, "for the public role", true)
-	if !answer.Duplicate || answer.EventID != first.EventID {
-		t.Fatalf("UNKNOWN: the message to the public role answers %s, not the key that %s took, so the case tests nothing", raw, first.EventID)
-	}
-	if strings.Contains(raw, privRole) || answer.Topic != contracts.RoleTopicPrefix+public {
-		t.Errorf("the message to the public role answers %s, want the public role's topic and no name of the private role", raw)
+	t.Run("the sender itself at an edge listener, to an agent", func(t *testing.T) {
+		key, place := uuid.NewString(), map[string]any{"target_session": holder}
+		first, _ := atEdge.send(t, sendRoute, place, key, words, true)
+		if again, raw := atEdge.send(t, sendRoute, place, key, others, true); !again.Duplicate || again.EventID != first.EventID || again.PayloadSummary != words {
+			t.Errorf("the key with other words answers %s, want the sender's first message, %s", raw, first.EventID)
+		}
+	})
+	for _, row := range repeats {
+		t.Run(fmt.Sprintf("%s, reads the key-taken answer %t", row.sender.name, row.reads), func(t *testing.T) {
+			if row.before != nil {
+				row.before()
+			}
+			answer, raw := row.sender.send(t, publishRoute, map[string]any{"topic": row.topic}, row.key, others, row.reads)
+			if !answer.Duplicate {
+				t.Fatalf("UNKNOWN: the message to the public role answers %s, not the key that %s took, so the case tests nothing", raw, row.first.EventID)
+			}
+			if row.shown {
+				if answer.EventID != row.first.EventID || answer.PayloadSummary != words || !strings.Contains(answer.Topic, privRole) {
+					t.Errorf("the message to the public role answers %s, want the sender's message to the private role, %s", raw, row.first.EventID)
+				}
+				return
+			}
+			if strings.Contains(raw, privRole) || strings.Contains(raw, words) || answer.Topic != row.topic {
+				t.Errorf("the message to the public role answers %s, want the topic %s and nothing of the message to the private role", raw, row.topic)
+			}
+			summary, session := others, row.sender.session
+			if row.reads {
+				summary, session = "", ""
+			}
+			if (answer.EventID == row.first.EventID) != row.reads || answer.EventID == "" || answer.PayloadSummary != summary || answer.SourceSession != session {
+				t.Errorf("the message to the public role answers %s, want the event id of the message that holds the key, %s, %t, the summary %q and the source session %q",
+					raw, row.first.EventID, row.reads, summary, session)
+			}
+		})
 	}
 }

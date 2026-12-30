@@ -40,6 +40,8 @@ const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
 const directControllerKeepWindow = 3 * time.Hour
 
+const privateProjectKeepWindow = 3 * time.Hour
+
 func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	if stored.Keep.For > 0 {
 		return stored.Keep.For
@@ -62,6 +64,17 @@ func keepForDirectController(role string, item contracts.Envelope, sender reques
 	}
 	if _, controller := bus.ControllerNoticeLane(role); controller {
 		keep.For, keep.Key = directControllerKeepWindow, item.DedupeKey
+	}
+	return keep
+}
+
+func keepForPrivateProject(private *privateProjects, role string, item contracts.Envelope, keep bus.Keep) bus.Keep {
+	project, _ := contracts.ParseRoleClaimKey(role)
+	if keep.For != 0 || item.Source == "dispatch" || private == nil || project == "" || project == contracts.NoProject {
+		return keep
+	}
+	if owned, err := private.anyPrivate([]string{project}); owned || err != nil {
+		keep.For, keep.Key = privateProjectKeepWindow, item.DedupeKey
 	}
 	return keep
 }
@@ -754,7 +767,7 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
 func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
-	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
+	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, keepForPrivateProject(cfg.private, role, item, bus.Keep{})))
 	if originCopyTooLarge(err) {
 		endLaneMessage(cfg, role, origin, item, err)
 		return true

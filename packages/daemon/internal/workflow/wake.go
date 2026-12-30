@@ -115,7 +115,7 @@ func SessionWakeTask(kind, detail string) string {
 		sent = "somebody published a message on a topic you follow (" + detail + ")"
 	}
 	return "Your session ended, and " + sent + " while no session held your role: this start is for that message. " +
-		"Your session is as you left it. Envoy keeps a role message for one hour: a message kept for your role reaches this " +
+		"Your session is as you left it. Envoy keeps a role message for one hour, or for three where the project is private: a message kept for your role reaches this " +
 		"session as an Envoy card that shows kept_at, possibly before this task."
 }
 

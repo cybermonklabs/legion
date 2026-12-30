@@ -23,7 +23,7 @@ import (
 // ErrRoleNotKept.
 func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 	const reason = "no holder for role R; nothing was kept, because the send names no source_session: " +
-		"a kept copy that no session took within its hour would expire with no notice to its sender"
+		"a kept copy that no session took in its time would expire with no notice to its sender"
 	for _, row := range []struct {
 		name, body  string
 		roleNotKept bool

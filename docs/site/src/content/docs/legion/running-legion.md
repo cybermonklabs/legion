@@ -1294,8 +1294,8 @@ What each part is for:
   ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
   interval. A long wave sustains about two thirds of the configured rate.
   Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
-  own process died, and the merger's start after an architect signs off an issue; the second holds
+  that has an Envoy message waiting, which Envoy keeps for one hour, or for three hours where the
+  project is private, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, including a start in `merging` after a CI settlement. The sign-off is
   recorded on the acceptance's step, and the task's first
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The

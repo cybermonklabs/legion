@@ -100,9 +100,9 @@ After the resume each pod is decided as at any other time: a resumed role works 
 A task, a notice or a message of the daemon to a stopped role waits as its own outbox row, which the pause holds.
 The pause keeps no message itself.
 Dispatch keeps a person's answer, and the outbox keeps the daemon's tasks and notices.
-Envoy keeps a message sent to a role topic for one hour when no live session holds the role, unless its sender asked Envoy to keep nothing (`roleKeepWindow` and `keepForNextHolder`, `packages/envoy/cmd/listener/role_keep.go`), and a role that a pause stopped is such a role.
-The kept message reaches the role's session when that session runs again inside the hour, and Envoy tells the sender's session when it drops one, where the publish named that session.
-So a role-topic message that is more than an hour old when its role comes back is gone, and no message to a stopped role starts it ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds)).
+Envoy keeps a message sent to a role topic for one hour, or for three hours where the role's project is private, when no live session holds the role, unless its sender asked Envoy to keep nothing (`roleKeepWindow`, `keepForPrivateProject` and `keepForNextHolder`, `packages/envoy/cmd/listener/role_keep.go`), and a role that a pause stopped is such a role.
+The kept message reaches the role's session when that session runs again inside that time, and Envoy tells the sender's session when it drops one, where the publish named that session.
+So a role-topic message that is older than that when its role comes back is gone, and no message to a stopped role starts it ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds)).
 
 **The resume.**
 A resume is one transaction and then the daemon's own steps (`store.Resume`, and `projectPause.Resumed` in `internal/daemon/pause.go`).

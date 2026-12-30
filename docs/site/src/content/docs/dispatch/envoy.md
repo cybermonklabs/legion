@@ -14,8 +14,8 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   GitHub continuous integration bodies and Dispatch receipts have their own streams. Role
   messages travel over core NATS and are not kept for a later subscriber, but the listener's
   forward of a role message to its current holder is kept on that holder's inbox, and a role
-  message no live session can take is kept for one hour for the next session that holds the
-  role. Envoy also keeps its own state in JetStream key-value buckets:
+  message no live session can take is kept for the next session that holds the role: for one
+  hour, or for three where the role's project is private. Envoy also keeps its own state in JetStream key-value buckets:
   which session is subscribed to what (`envoy_interests`), each session's registration and when it
   last registered (`envoy_sessions`), who holds each role (`envoy_roles`), pull request check
   results (`envoy_ci_state`), and, per machine, which listener delivers (`envoy_listener`). Shared
@@ -631,7 +631,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | Topic | What it is |
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
-| `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour, or for three hours where the role's project is private. The next live holder in that time gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
@@ -711,7 +711,7 @@ its reader and the session that a direct message was sent to. Where another sess
 received the message, the letter says so, and asks you to say in a repeat that it may repeat an
 earlier one. For a role it points to `envoy_role_get`, which names only the session that holds the
 role now. A kept message is dropped one hour after it was first
-kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
+kept, or three hours after it for a private project's role, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
 `notifications.legion.<project>.reports`, under the key `envoy.receipt.<role>.<forward id>`,
@@ -834,7 +834,10 @@ key and the keep time (below), and sends no dead letter. A daemon's message is t
 when its time ends untaken, the listener stores a dead letter on the daemon's report subject where the publish named its session, and Dispatch
 hears nothing. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
-keeps the message for one hour on the role's default lane.
+keeps the message for one hour on the role's default lane, or, where the role's project is private
+when the listener stores it, for three hours on the lane of that keep time. A listener that holds no
+list of the private projects then keeps a message to any project's role for three hours. What
+Dispatch itself sends without a `keep_for` stays at one hour.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept. When an earlier forward of
 the same request may have reached a session, the answer is `503` with code `maybe_stored` instead.
@@ -1491,7 +1494,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |
 | `ENVOY_PROXY_PORT` | An optional second port for a trusted TCP proxy. This port requires a PROXY protocol v1 or v2 TCP header and uses the peer address from that header. Only trusted proxies may reach it. The main port does not read PROXY headers. Both ports use the same authentication. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; an entry refused, an IPv4-mapped IPv6 prefix among them, refuses startup, naming its position. From a peer in them, the caller is the entry second to last of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; every entry left of it is the client's own text and chooses nothing. That address is the caller record's `peer` and the broker token check's per-address bucket. A request from such a peer without that line is answered `400`, and one without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) `401`, counted in `envoy_listener_proxy_refusals_total` by route and logged with its forwarded caller: every machine that reaches the proxy reaches the listener through it. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. A peer outside the ranges is served as before. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. |
-| `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
+| `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour, or for three hours where the role's project is private. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
 | `ENVOY_API_TOKEN` | The bearer token `/v1` callers must send. |
 | `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE` | Also accept Kubernetes service-account tokens from that issuer for that audience. Set both or neither. The listener reads the issuer's discovery document in the background and when such a token needs it, never before it starts: while the issuer cannot be read, the listener serves everything else and answers such a token `503` with `Retry-After`, so its caller tries again. A listener started then still becomes ready, so watch `/healthz`'s `oidc` field or the `envoy_listener_oidc_issuer_discovered{issuer="cluster"}` gauge, which read `false` and `0` until the issuer is read. |
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |

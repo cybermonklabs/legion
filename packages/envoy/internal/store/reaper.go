@@ -34,10 +34,11 @@ type InterestSweep struct {
 // (InterestReapAllowance); a row exactly that old is left as it is. heartbeat answers the
 // session's last heartbeat in Unix ms, or 0 where the listener knows none, and then the grace
 // counts from the row's UpdatedAt alone. A row it stops keeps the session's subscriptions
-// (keptTopics) for its next registration. The reaper deletes a row with nothing to keep, a row it
-// cannot stop because the bucket refuses it, a row not yet stopped whose later time is past the
-// session's life (StoppedInterestRetention plus InterestRefreshAge), and a stopped row whose own
-// UpdatedAt is past that life. A row exactly at that lifetime is kept.
+// (keptTopics) for its next registration, and the scope that the known-session store did not record
+// (Interest.Unrecorded). The reaper deletes a row with neither, a row it cannot stop because the
+// bucket refuses it, a row not yet stopped whose later time is past the session's life
+// (StoppedInterestRetention plus InterestRefreshAge), and a stopped row whose own UpdatedAt is
+// past that life. A row exactly at that lifetime is kept.
 //
 // A row not yet stopped whose session's heartbeat the listener does not know is stopped however
 // old its UpdatedAt is: on a listener that started after the session's entry left the session
@@ -121,9 +122,9 @@ func (r *Registry) Reap(ctx context.Context, live func(sessionID string) (bool, 
 			continue
 		}
 		var stopRefusal error
-		if !c.stopped && (!heartbeatKnown || now-basis <= lifetimeMs) && slices.ContainsFunc(item.Topics, func(topic string) bool {
+		if !c.stopped && (!heartbeatKnown || now-basis <= lifetimeMs) && (item.Unrecorded != nil || slices.ContainsFunc(item.Topics, func(topic string) bool {
 			return keepsTopic(c.sessionID, topic)
-		}) {
+		})) {
 			stamp := now
 			if heartbeatKnown {
 				stamp = basis
@@ -196,7 +197,7 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, s
 	}
 	item := read.Interest
 	item.Topics = keptTopics(sessionID, item.Topics)
-	if len(item.Topics) == 0 {
+	if len(item.Topics) == 0 && item.Unrecorded == nil {
 		return false, nil
 	}
 	item.MachineID = ""

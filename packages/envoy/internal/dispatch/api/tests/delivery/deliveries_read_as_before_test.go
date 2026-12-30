@@ -1031,7 +1031,7 @@ func (l *readAsBeforeListener) writeSend(t *testing.T, w http.ResponseWriter, r 
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
-				"a kept copy that no session took within its hour would expire with no notice to its sender",
+				"a kept copy that no session took in its time would expire with no notice to its sender",
 			"reason": "unclaimed", "code": listenerwire.CodeRoleNotKept,
 		})
 		return

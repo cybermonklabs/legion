@@ -30,7 +30,7 @@ const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 const NO_SOURCE_SESSION_NOT_KEPT =
   "; nothing was kept, because the publish names no source_session: " +
-  "a kept copy that no session took within its hour would expire with no notice to its sender";
+  "a kept copy that no session took in its time would expire with no notice to its sender";
 
 const ROLE_KEEP_WINDOW_MS = 3_600_000;
 

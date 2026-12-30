@@ -5,6 +5,10 @@ body: |-
   Stopped-follower wakes and unread-mail loss notices use the same channel access rule, and ambiguous older loss records wait until their possible private owners may be read.
   Where Dispatch's last answer about a private project of an agent's token is nine minutes old or more, the listener answers the agent's lists, its lookups that would show something of that project and its new roles there `503 private_projects_unknown`, and no longer decides them from the old answer.
   Only a caller that may see a private project can write an entry of one of its agents in the registry of Legion's agents, and only Dispatch's verified identity can stop or unsubscribe a session on the listener beside Dispatch.
+  A message that an agent or Legion's daemon sends to a private project's role that no live agent holds is kept for three hours in place of one, unless the sender asks for a keep time of its own.
+  An agent whose last registration or role claim named a private project alone, and came while the listener could not open its records of known sessions, stays hidden from callers that may not see that project once it has stopped.
+  An error of a role message whose key a message to another role already holds names neither that role nor its project.
+  An agent at an edge listener that reuses a key gets nothing of its first message once its person may no longer read that message's project.
   Deploy every listener and its rollback build with the channel and loss-record readers before enabling private-project switching.
 time: 2026-12-29T12:00:00Z
 custom:

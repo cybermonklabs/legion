@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The task of an agent that a role message starts says that Envoy keeps such a message for three hours where the project is private.
+time: 2026-12-30T09:00:00Z
+custom:
+  Issue: INFRA-9504

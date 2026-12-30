@@ -965,7 +965,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `delivered` | A role forward the stream acknowledged storing for its holder |
 | `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, or a role message was published on a subject that holds a literal `*` or `>`, which the lane ends with a WARN line |
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
-| `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
+| `kept` | A role message no live holder could take, kept for one hour, or for three where the role's project is private, for the next session to hold the role live, and dropped at the end of that time if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
 | `wake_reported` | A message on the agent subject of a session with no record, or one the listener held for the session's consumer that the consumer did not take, once the stream stored the session's wake report, both its copies where the session's project is known ("Wake subjects" below), and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
@@ -2624,7 +2624,7 @@ on that agent subject (below, where a message on a session's agent subject is de
 whose process had ended is woken. It answers `200` with the `holder` and its `holder_state`
 once the stream stored the forward, and, where it names the holder, with the forward's
 `holder_epoch`; a publish of the holder itself gets the `200` with nothing forwarded. It answers `202` when no live session holds the role and the
-listener kept the message for the role's next live holder, for one hour or for the keep time its sender asked (`keep_for`, below). The 202 carries
+listener kept the message for the role's next live holder, for one hour, for three hours where the role's project is private, or for the keep time its sender asked (`keep_for`, below). The 202 carries
 `kept: true`, `kept_reason` and `kept_until`, the end of that keep in Unix milliseconds.
 `kept_reason` is `unclaimed` when nothing claims the role, and `holder_lapsed` when the claim's
 holder is not live, which also names that holder, its `holder_state` (`unresponsive` inside the
@@ -2937,7 +2937,7 @@ the existing HTTP shutdown budget before draining the role lane or the main clie
 work has finished reports success even when its shutdown context has also ended. If handovers are
 still running at the deadline, the listener warns and continues its bounded shutdown.
 
-Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for the keep time its sender asked (`keep_for`, below). No walk forwards a copy whose
+Each copy is kept for one hour from the time the stream stored it (a takeover's copy: from its `Envoy-Keep-Since`), or for its keep time: the one its sender asked (`keep_for`, below), or three hours for a private project's role. No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
 counts it on `envoy_role_kept_expired_total`, but for a copy that it cannot decode. When the listener kept that copy and its publish
 named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
@@ -2947,10 +2947,10 @@ send Dispatch marks with its role when no session holds the role live, except on
 keep time. Dispatch answers for a copy that names a Dispatch post; for one under the source `dispatch` with only a keep time it gets a notice, which its outbox logs at ERROR and passes over. A copy kept all
 the same with no sender session, and not one Dispatch answers for, such as one published straight
 onto the role lane, one the compatibility setting kept, or one kept for a live holder that then did
-not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, at a terminal key
+not take it, ends telling no one. At the end of its keep, on a delivery-mode refusal, at a terminal key
 conflict, or when its forward is too large for the bus ("Runtime shape"), the walk logs
 an ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
-Only the hour-end drop also increments `envoy_role_kept_expired_total`. The ERROR names
+Only the drop at the end of its keep also increments `envoy_role_kept_expired_total`. The ERROR names
 `forward_unconfirmed` if a forward may have reached the holder. The walk also sends a copy's sender session a
 dead letter for a copy inside its hour whose live holder does not take the copy's delivery mode,
 or whose forward is too large for the bus, and `envoy_role_dead_letters_total` counts each. The dead letter is
@@ -3068,7 +3068,15 @@ with `keep_for` and no `role` is that `400`; one whose `role` is another project
 time is past the hour, is refused naming `keep_for` as above, since the keep time is read first;
 and one within both is refused `403` naming `role` (`refuseRoleMark`), which only Dispatch's
 principal may send. A request with no `keep_for` keeps
-the one hour on the role's default lane. When no live session holds the role and no Legion daemon
+the one hour on the role's default lane, but for a role of a private project.
+
+A message to such a role, from any source but `dispatch`, gets a keep time of three hours when the
+listener stores it, in its kept lane or in the live holder's inbox (`keepForPrivateProject`). It
+travels in the same two headers as an asked one, so a takeover and a relay that copy the unread
+frame keep it for three hours from the time the stream stored it. A listener whose copy of the
+private projects is not readable gives the three hours to each project's role, since a lost message
+is worse than one kept too long. A listener with no such copy, an edge listener, gives none, and
+keeps nothing itself. When no live session holds the role and no Legion daemon
 takes the message, the route keeps Dispatch's request though it names no `source_session` and no
 Dispatch post, and answers `202` with `kept_until` at the store time plus that keep time; a
 daemon's request is kept on the same terms as any publish that names its sender. A marked send with
@@ -3454,7 +3462,7 @@ bucket's leader (`handoverStands`), each copy held to the principal the pass sta
 registration that lands while a pass runs, through any listener, ends it before its next copy.
 
 Third, they copy more of the replaced session's messages: a role message of any role goes to that
-role's kept lane, whose walk hands it to the role's next live holder within the hour (the
+role's kept lane, whose walk hands it to the role's next live holder within its keep (the
 claimant, for each role it claims), and a message whose topic is the replaced session's own agent
 subject, in either form - a direct message to it, or a dead letter - or that is stored on one of that
 session's four per-session forms, whatever its topic, goes to the claimant's own

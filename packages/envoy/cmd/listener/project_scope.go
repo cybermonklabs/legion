@@ -431,6 +431,14 @@ type edgeTopicHold struct {
 	scopeUnknown  bool
 }
 
+func unrecordedScope(r *http.Request) *store.InterestScope {
+	if _, bound := brokerCaller(r); !bound {
+		return nil
+	}
+	projects := registeringProjects(r)
+	return &store.InterestScope{Projects: projects.Named, Refused: projects.Refused}
+}
+
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
 	caller, _ := brokerCaller(r)
 	projects, held := heldProjects(r)

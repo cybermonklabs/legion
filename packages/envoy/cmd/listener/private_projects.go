@@ -752,7 +752,15 @@ func stoppedScopes(known *session.KnownSessions, entry session.SessionEntry, rec
 	case hasEntry:
 		return []sessionScope{entryScope(entry)}, true, nil
 	case recorded:
-		return []sessionScope{recordScope(record)}, true, nil
+		scopes = []sessionScope{recordScope(record)}
+		unrecorded, err := known.UnrecordedScope(record.SessionID)
+		if err != nil {
+			return nil, false, errSessionUnjudged
+		}
+		if unrecorded != nil {
+			scopes = append(scopes, sessionScope{projects: unrecorded.Projects, refused: unrecorded.Refused, known: true})
+		}
+		return scopes, true, nil
 	}
 	return nil, false, nil
 }

@@ -65,6 +65,7 @@ type outageRig struct {
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
 	r := newCipherMailRig(t)
+	r.storesOnTheShownClock()
 	r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: mailPerson, Listed: []string{mailOutsider}})
 	agent := func(id, person string, roles []string, projects ...string) outageAgent {
 		topics := []string{}

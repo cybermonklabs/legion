@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A send or publish whose `idempotency_key` an existing message already holds says so, and no longer says that another sender wrote that message.
+time: 2026-12-30T09:00:00Z
+custom:
+  Issue: INFRA-9504

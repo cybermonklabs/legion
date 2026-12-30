@@ -944,7 +944,7 @@ func retroWakeHeld(run record.RoleRun) bool {
 func retroArchitectWakeTask(token string) string {
 	return "Your tree left the workflow, and the daemon stopped your session with it. A retro Legion runs after the close of an issue ran in your tree within the last hour, " +
 		"and somebody published a message to your role topic (" + token + ") while your session was stopped: this wake is for that message. " +
-		"Envoy keeps a role message for one hour: a message kept for your role reaches this session as an Envoy card that shows kept_at, " +
+		"Envoy keeps a role message for one hour, or for three where the project is private: a message kept for your role reaches this session as an Envoy card that shows kept_at, " +
 		"possibly before this task. A requirement a retro finds unmet is yours to put to the person as one decision; " +
 		"one that another open child of the same parent carries is pending and goes to no one."
 }

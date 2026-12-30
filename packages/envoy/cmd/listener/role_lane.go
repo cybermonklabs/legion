@@ -102,7 +102,9 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		item, keep := forward.forwarded(), bus.ForwardKeep(forward.origin, bus.Keep{})
+		item := forward.forwarded()
+		role, _ := roleframe.RoleOfTopic(item.Topic)
+		keep := bus.ForwardKeep(forward.origin, keepForPrivateProject(f.cfg.private, role, forward.item, bus.Keep{}))
 		keep.OriginDropped = originDropReport(f.cfg, originCopyLane, forward.origin)
 		wait, err := f.cfg.forwardRole(context.Background(), subject, item, forward.msgID(subject), listenerLaneForwardTimeout, keep)
 		if originCopyTooLarge(err) {

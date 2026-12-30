@@ -23,7 +23,7 @@ Use that route rather than adding a second subscriber, retrying by hand or forwa
 | `holder_lapsed` | The holder has not registered within the live window. The publish leaves the claim in place (`claim_released: false`). The daemon keeps its notice and publishes it again. If Envoy keeps your publish, it returns `202` with `kept_reason: holder_lapsed` and `kept_until`. |
 | `delivery_failed` | The stream stored no forward for the holder. The claim stays in place. |
 
-- **Released role.** A message to a released Legion role is kept for one hour and wakes the role.
+- **Released role.** A message to a released Legion role is kept for one hour, or for three hours where the project is private, and wakes the role.
   The woken session's Envoy card shows when Envoy stored the message (`kept_at`). The card can arrive before the daemon's task message.
 - **Refused send.** A `404` means Envoy kept no copy. It raises an exception on `notifications.envoy.exceptions.notifications.role.<role>`, naming `unclaimed` or `holder_lapsed`.
   No consumer acts on the exception. The daemon decides by itself whether to resend its own refused message; leave that decision to the daemon rather than resending by hand because of the exception.

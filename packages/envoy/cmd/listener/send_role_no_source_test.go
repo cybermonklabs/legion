@@ -15,7 +15,7 @@ import (
 )
 
 const noSourceSessionSendRefusal = "; nothing was kept, because the send names no source_session: " +
-	"a kept copy that no session took within its hour would expire with no notice to its sender"
+	"a kept copy that no session took in its time would expire with no notice to its sender"
 
 func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.T) {
 	t.Parallel()
@@ -81,7 +81,7 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusNotFound ||
 			refusal.Reason != "unclaimed" || strings.Contains(recorder.Body.String(), `"code"`) ||
 			!strings.HasSuffix(refusal.Error, "; nothing was kept, because the publish names no source_session: "+
-				"a kept copy that no session took within its hour would expire with no notice to its sender") {
+				"a kept copy that no session took in its time would expire with no notice to its sender") {
 			t.Fatalf("a role publish that names no source session to %s: status %d, body %s; want the 404 unclaimed it got before, with no code",
 				role, recorder.Code, recorder.Body.String())
 		}
