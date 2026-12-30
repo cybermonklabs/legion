@@ -145,8 +145,8 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	if turn := openingTurn(q); turn != nil && !level.skips {
 		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
 	}
-	if watch := watchedTurns.Load(); watch != nil && !level.skips {
-		watch.locks(q, owners)
+	if !level.skips {
+		watchLocks(q, owners)
 	}
 	keys := lockKeys(owners)
 	if level.skips {
@@ -261,9 +261,7 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
 // because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	if watchedTurns.Load() != nil {
-		b.watched = append(b.watched, owner)
-	}
+	b.locks.add(owner)
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 
