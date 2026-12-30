@@ -5,10 +5,13 @@ package launcher
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -109,12 +113,22 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 	if _, err := run.Try(ws.Clone, git, "merge-base", base, head); err == nil {
 		t.Fatal("stock Git still traversed the missing intervening commit")
 	}
+	var asked atomic.Int64
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(origin.Close)
+	originCA := filepath.Join(t.TempDir(), "origin-ca.pem")
+	if err := os.WriteFile(originCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: origin.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	f := newFleetOf(t, Config{StopGrace: 10 * time.Second, MicroVM: true}, "reviewer")
 	reviewer := f.role("reviewer")
 	for n, label := range []string{"agent-authenticated-legacy", "agent-authenticated-recorded"} {
 		env := []string{"PATH=" + filepath.Dir(git) + ":" + plan.Path, "LEGION_WORKSPACE=" + ws.Dir,
 			"LEGION_ISSUE=ACME-1", workspace.ReviewBaseEnv + "=" + base, workspace.ReviewHeadEnv + "=" + head,
-			workspace.GitBaseURLVariable + "=https://127.0.0.1:1", reviewAgentEnv + "=" + label + " " + root}
+			workspace.GitBaseURLVariable + "=" + origin.URL, workspace.GitOriginCAFileVariable + "=" + originCA, reviewAgentEnv + "=" + label + " " + root}
 		if n == 1 {
 			env = append(env, fmt.Sprintf(`%s={"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
 				workspace.ReviewComparisonEnv, base, head, ancestor))
@@ -129,8 +143,8 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 		exit := reviewer.awaitExit(generation)
 		log := f.stderr.String()[offset:]
 		if n == 0 {
-			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") {
-				t.Fatalf("legacy control exited %+v:\n%s", exit, log)
+			if exit.Code == 0 || !strings.Contains(log, "incomplete review ancestry") || asked.Load() == 0 {
+				t.Fatalf("legacy control exited %+v after %d requests to the origin:\n%s", exit, asked.Load(), log)
 			}
 		} else if exit.Code != 0 || exit.Signal != "" || strings.Contains(log, "merge-base took") {
 			t.Fatalf("recorded review exited %+v:\n%s", exit, log)
