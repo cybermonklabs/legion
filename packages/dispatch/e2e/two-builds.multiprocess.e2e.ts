@@ -545,6 +545,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/spec`,
     },
     {
+      after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
+      },
       loads: ["code-highlighting", "mermaid"],
       route: "/issues/:key/*",
       shows: (page) => [
