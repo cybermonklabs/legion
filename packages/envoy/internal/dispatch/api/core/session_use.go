@@ -65,7 +65,7 @@ func (s *Server) actThroughSession(r *http.Request, caller model.Actor, session 
 }
 
 func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) error {
-	if s.Deps.Store == nil || use.Session == "" || s.SessionRecords.recorded(use) {
+	if s.Deps.Store == nil || use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
 		return nil
 	}
 	if _, err := s.ReadyPool(); err != nil {

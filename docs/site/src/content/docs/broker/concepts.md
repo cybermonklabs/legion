@@ -81,9 +81,8 @@ token the exchange mints holds
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
 it judges a person's named token for that project; for an entry that names `public`, the token
-reaches every public project and the private projects the entry lists. That list is the broker's
-grant: at this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
+reaches every public project and the private projects the entry lists. It writes there wherever a
+token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
 The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
@@ -829,6 +828,19 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
+- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding.
+  Each grant requires an owner's approval.
+  The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, even if the client loses the response.
+  While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
+  If the response is lost, wait for the token to expire and make a new request that an owner must approve.
+  The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
+  A name whose `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` entry names the account is refused `one-live-token-mint-source` while the tag stands. Its release also reads the account's hold before it mints, so after the tag is removed it gets the same `409` answers.
+  The broker refuses an untagged secret while another secret bound to the account carries the tag.
+  It also refuses a tagged secret or profile behind the proxy.
+  A request for two names of one protected account is refused `DUPLICATE_GOOGLE_ACCOUNT` before approval.
+  A mint already in progress can temporarily refuse a release with `ACCOUNT_TOKEN_PENDING`.
+  Adding or removing the tag ends the grants of that secret and its profiles.
+  See [Google account bindings](/legion/broker/operate/#google-service-account-bindings).
 - **`admin`** is optional, and `true` is its only value; anything else is refused
   `admin-malformed`. It marks a secret whose grant is an administrator's, which the broker cannot
   read off the type, an admin console password and a personal API key both being stored strings.
@@ -1169,7 +1181,7 @@ no person owns it, it carries a `proxy` or `proxy-narrowed` tag, another profile
 name, or a profile of another name that is no alias uses the source.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
-grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
+grant, `requesters` list, `scopes` list, `admin` mark, project, project channels and `one-live-token` account, and of the
 fingerprint of each profile it serves, recorded on every request. A type secret's source names its
 type, so a type change moves the version too, and so does any change to a list, to a project tag or
 to a profile's entry, which ends that profile's grants. A secret with no list, no project tag and no
@@ -1873,8 +1885,12 @@ The broker evaluates every name
   deployment's own check. Any other
   value of `repository_scope` refuses the value, and a `selected` token with no list and no marker
   is refused. A target of such a
-  profile names its account alone: a target that names a repository is refused
-  `400 TARGET_REPOSITORIES_REFUSED` before anybody is asked. The broker hands a stored token over
+  profile names its account alone, or exactly the repositories the profile names of that account,
+  which are the stored token's own list, so the target asks for no cut: that is how a client that
+  always names a repository, such as `agent-secrets github-session`, uses a profile of one
+  repository. A target that names fewer of those repositories, or any repository of a profile that
+  names none, is refused `400 TARGET_REPOSITORIES_REFUSED`, and one that names a repository outside
+  the profile is refused `400 TARGET_REFUSED`, both before anybody is asked. The broker hands a stored token over
   only while more than 20 minutes of its own life are left, so a caller never gets a token about
   to expire: the Legion daemon serves a cached installation token until 20 minutes before its
   expiry, and a minter that stores new tokens every ten minutes, of the hour GitHub gives a token,

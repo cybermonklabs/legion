@@ -64,8 +64,9 @@ type keyFillGuard struct {
 	changed, strayed int64
 }
 
-func (l RowSecurityList) guardKeyFill(table string, compares bool) *keyFillGuard {
+func (l RowSecurityList) guardKeyFill(table string, compares bool, writes ...string) *keyFillGuard {
 	guard := &keyFillGuard{table: table, fed: l.fedBy(table), judged: map[string]map[string]string{}}
+	guard.fed[table] = slices.Concat(guard.fed[table], writes)
 	for name := range guard.fed {
 		if name != table || compares {
 			guard.judged[name] = l[name].JudgedTriggers

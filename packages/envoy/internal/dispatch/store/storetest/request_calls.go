@@ -436,6 +436,7 @@ const (
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
+	catalogueSeesNothing     = `select set_config('dispatch.viewer_sees', '', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
 	catalogueUnseenAccess    = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 
@@ -722,8 +723,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_session_content_visible($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
-			{SQL: `select public.dispatch_session_content_visible($1, $2::jsonb)`, Args: []any{"cat-token", `{"open":true,"sees":[],"person":"a"}`}},
+			{SQL: `select public.dispatch_session_content_visible('cat-session')`},
+			{Setup: []string{cataloguePrivateProject, catalogueSeesNothing}, SQL: `select public.dispatch_session_content_visible('cat-token')`},
 		},
 	},
 	"dispatch_session_failed_delivery_event_keys": {
@@ -739,13 +740,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 			`insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`,
 		},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_session_visible($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
-		},
+		Calls: ownerCalls(`select public.dispatch_session_visible('cat-session')`),
 	},
 	"dispatch_session_write_event_keys": {
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
-		Calls: ownerCalls(`select * from public.dispatch_session_write_event_keys('CAT-1', 'cat-session', 0, '{}', 10)`),
+		Calls: ownerCalls(`select * from public.dispatch_session_write_event_keys('CAT-1', 'cat-session', 0, 10)`),
 	},
 	"dispatch_status_comments": {
 		Rows:  []string{catalogueComments},
@@ -813,9 +812,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,
 			`insert into public.session_titles (session_id, title, titled_at, project_key) values ('cat-session', 'catalogue title', timestamptz '2026-01-01 00:00:00+00', 'CAT') on conflict do nothing`,
 		},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select * from public.session_title_readable($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
-		},
+		Calls: ownerCalls(`select * from public.session_title_readable('cat-session')`),
 	},
 }
 

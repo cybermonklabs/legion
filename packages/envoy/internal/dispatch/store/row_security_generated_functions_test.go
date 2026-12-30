@@ -56,6 +56,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		RowSecuritySupersessionsSQL,
 		RowSecurityDocumentRoomsSQL,
+		RowSecurityRoleHolderRevisionsSQL,
 		func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
 		func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) },

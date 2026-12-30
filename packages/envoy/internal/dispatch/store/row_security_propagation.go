@@ -372,7 +372,7 @@ func (l RowSecurityList) firstKeys(name string, passed []string) string {
 	}
 	first := fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", key)
 	if !table.TargetOnly && l.HoldsOwner(name) {
-		first = fmt.Sprintf("old.%[1]s is null and old.owner is null and (new.%[1]s is not null or new.owner is not null)", key)
+		first = fmt.Sprintf("old.%[1]s is null and old.%[2]s is null and (new.%[1]s is not null or new.%[2]s is not null)", key, table.OwnerColumn())
 	}
 	if table.TargetOnly || !table.HasTargets() {
 		return first

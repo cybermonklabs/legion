@@ -38,7 +38,9 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 		{"one text of two authors", words, []receipt{{carol, words}, {placed("the successor"), words}}, "the successor {SEEDB}"},
 		{"a receipt without the text", words, []receipt{{placed("the addressee"), ""}}, "- {*}"},
 		{"no receipt", words, nil, "- {*}"},
-		{"no error any more", "", []receipt{{placed("the addressee"), words}}, "- {}"},
+		{"no error any more", "", []receipt{{placed("the addressee"), words}}, "- {SEEDB}"},
+		{"no error any more, from the role's present holder", "", []receipt{{map[string]any{"kind": "session", "id": "the holder"}, words}}, "- {SEEDB}"},
+		{"a text that a person's replaced", words, []receipt{{placed("the addressee"), "An older text"}, {carol, words}}, "carol {SEEDB}"},
 	}
 	posts := []struct{ table, post, column, event string }{
 		{"message_deliveries", "messages", "message_id", "message.delivery"},
@@ -107,6 +109,13 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 						from `+at.table+` where `+at.column+` = $1`, id(post, index)).Scan(&got); err != nil || got != want {
 						t.Errorf("%s: the delivery in %s has the author and the projects %q (%v), want %q", row.name, at.table, got, err, want)
 					}
+					if fill.names && strings.HasSuffix(row.want, "{SEEDB}") {
+						var open int
+						if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where type = $1 and payload ->> '`+at.column+`' = $2
+							and payload ->> 'error' is not null and not coalesce('SEEDB' = any(target_project_keys), false)`, at.event, id(post, index)).Scan(&open); err != nil || open != 0 {
+							t.Errorf("%s: %d receipts in %s hold an error's text without its author's project (%v), want none", row.name, open, at.event, err)
+						}
+					}
 					if row.name != "a receipt without the text" {
 						continue
 					}
@@ -115,11 +124,73 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 						at.event, id(post, index), EveryProjectTarget).Scan(&closed); err != nil || closed != fill.names {
 						t.Errorf("the event of the delivery in %s takes the delivery's project %s: %t (%v), want %t", at.table, EveryProjectTarget, closed, err, fill.names)
 					}
+					if !fill.names {
+						continue
+					}
+					for _, reader := range []struct {
+						name, projects string
+						admitted       bool
+					}{
+						{"who sees every project", "(select array_agg(key) from public.projects)", true},
+						{"who sees all but one", "(select array_agg(key) from public.projects where key <> 'SEEDB')", false},
+					} {
+						predicate, err := RowSecurityPredicate(RowSecurityClasses, at.table, "t", RowSecurityViewer{Projects: reader.projects, Open: "true", Parties: "'{}'::text[]"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var admitted bool
+						if err := database.Pool.QueryRow(t.Context(), `select (`+predicate+`) is true from `+at.table+` t where `+at.column+` = $1`, id(post, index)).Scan(&admitted); err != nil || admitted != reader.admitted {
+							t.Errorf("a full member %s reads the delivery of an unknown author in %s: %t (%v), want %t", reader.name, at.table, admitted, err, reader.admitted)
+						}
+					}
 				}
 			}
 			if named, err := database.UnsourcedRows(t.Context()); err != nil || !slices.Equal(named, counted) {
 				t.Errorf("the fill counts %q (%v), want %q", named, err, counted)
 			}
+		})
+	}
+}
+
+// TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor: a server from before error_author writes the delivery and its
+// receipt while the triggers are there, so both have whole keys that leave out the project of the agent that wrote the text.
+func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
+	t.Parallel()
+	for _, fill := range []struct {
+		name, want string
+		receipts   bool
+	}{{"the fill", "{SEEDB}", true}, {"control: the fill without the receipts' steps", "{}", false}} {
+		t.Run(fill.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedContentProjects(t, database)
+			fillClock(t, database)
+			plant(t, database, "agent_sessions", map[string]any{"id": "the writer", "project_key": "SEEDB", "placed_by_broker": true})
+			for _, statement := range []string{
+				`insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"carol"}', 'Can this ship?', 'person:dave')`,
+				`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values ($1, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into events (type, issue_key, seq, actor, payload, notify)
+					select kind || '.delivery', case kind when 'comment' then 'KEYCASE-1' end, 1000 + row_number() over (), '{"kind":"session","id":"the writer"}',
+						jsonb_build_object(kind || '_id', $1::text, 'target', 'role:tester', 'attempt', 1, 'state', 'failed', 'error', words), false
+					from unnest(array['message', 'comment']) kind, unnest(array['No active model', null]) words`,
+			} {
+				contentExec(t, database, statement, "9f000000-0000-4000-8000-000000000001")
+			}
+			const keys = `select string_agg(concat_ws(' ', type, payload ->> 'error', target_project_keys), ', ' order by type, payload ->> 'error') from events where type like '%.delivery'`
+			held := func(with string) string {
+				return "comment.delivery No active model " + with + ", comment.delivery {}, message.delivery No active model " + with + ", message.delivery {}"
+			}
+			contentWant(t, database, keys, held("{}"))
+
+			changeRow(t, database, `delete from key_fills`)
+			steps := slices.DeleteFunc(rowSecurityKeyFills(), func(step keyFill) bool { return !fill.receipts && strings.HasSuffix(step.progress, "_error_receipts") })
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, steps); err != nil {
+				t.Fatal(err)
+			}
+			contentWant(t, database, `select (select target_project_keys::text from message_deliveries) || (select target_project_keys::text from comment_deliveries)`, "{SEEDB}{SEEDB}")
+			contentWant(t, database, keys, held(fill.want))
 		})
 	}
 }

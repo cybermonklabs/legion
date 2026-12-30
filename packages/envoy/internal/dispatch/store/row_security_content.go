@@ -9,6 +9,7 @@ import (
 var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "filter_project_keys", Type: "text[]"},
 	{Name: "filter_projects_truncated", Type: "boolean"},
+	{Name: "names_project", Type: "boolean"},
 	{Name: "maker_key", Type: "text"},
 	{Name: "maker_project_key", Type: "text"},
 }
@@ -62,7 +63,7 @@ var contentRelations = []string{
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
-	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
@@ -75,12 +76,14 @@ var contentRelations = []string{
 	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
 	"artifact_version_pass_owed", "artifact_version_pass_sweep", "dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
+	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
 	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
 	"search_items_queue", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
 	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
-	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings",
+	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings",
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
@@ -151,6 +154,11 @@ func init() {
 	messages.EveryProjectWhen, messages.EveryProjectReader = undeliveredNotice, true
 	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
 	RowSecurityClasses["messages"] = messages
+	for _, name := range slices.Sorted(maps.Keys(errorReceipts)) {
+		table := RowSecurityClasses[name]
+		table.EveryProjectReader = true
+		RowSecurityClasses[name] = table
+	}
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
 		table.Parents, table.Owner = nil, "'person:' || t.login"
@@ -291,6 +299,7 @@ func init() {
 	contentMigrationRegistry = beforeJoinedStage(beforeIssueNames(RowSecurityClasses))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
+	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]

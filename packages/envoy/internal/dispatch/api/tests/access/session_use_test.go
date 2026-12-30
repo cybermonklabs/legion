@@ -376,3 +376,26 @@ func TestARememberedSessionUseIsNotRecordedAgain(t *testing.T) {
 		t.Fatalf("the remembered named use sent %d records, want none", later)
 	}
 }
+
+func TestASessionIDThatIsTooLongIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	records := &rig.Served.SessionRecords
+	for _, session := range []struct {
+		name string
+		id   string
+		held int
+	}{{"the longest that is recorded", strings.Repeat("s", store.MaxSessionIDBytes), 1}, {"one byte more", strings.Repeat("t", store.MaxSessionIDBytes+1), 1}} {
+		if err := core.ServerRecordNamedSessionForTest(rig.Served.Server, t.Context(), model.Actor{
+			Owner: new("alice"), Credential: &model.Credential{TokenID: "personal-session-writer"},
+		}, session.id); err != nil {
+			t.Fatalf("%s: %v", session.name, err)
+		}
+		core.SessionRecordsMuForTest(records).Lock()
+		held := len(core.SessionRecordsItemsForTest(records))
+		core.SessionRecordsMuForTest(records).Unlock()
+		if held != session.held {
+			t.Errorf("after %s the server remembers %d sessions, want %d", session.name, held, session.held)
+		}
+	}
+}

@@ -550,7 +550,7 @@ func TestTheSessionWorkerKeepsToThePaceAndThePauseOfTheKeyFill(t *testing.T) {
 }
 
 func fillGraphTuples(database *Store, classes RowSecurityList, log *slog.Logger, around aroundBatch) error {
-	return database.fillKeys(context.Background(), log, classes, inBackground([]keyFill{{table: filledLast}}, database.inTurn(database.clk(), around)))
+	return database.fillKeys(context.Background(), log, classes, inBackground([]keyFill{{table: filledLast}}, database.keyFillTurn(), database.inTurn(database.clk(), around)))
 }
 
 func storeTuplesWithoutKeys(t *testing.T, database *Store, rows int) {

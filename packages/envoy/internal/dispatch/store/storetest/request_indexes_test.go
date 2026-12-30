@@ -188,7 +188,7 @@ func TestTheIndexCheckAnswersTheSameOnSeveralDatabasesAsOnOne(t *testing.T) {
 		statements = append(statements, requestStatement{sql: control.sql, place: fmt.Sprintf("control %d", index)})
 	}
 	statements = append(statements,
-		requestStatement{sql: "select public.dispatch_session_visible($1, $2::jsonb)", place: "a function that runs as its owner", args: []any{"no-such-session", `{"open":true}`}, kept: true},
+		requestStatement{sql: "select public.dispatch_session_visible($1)", place: "a function that runs as its owner", args: []any{"no-such-session"}, kept: true},
 		requestStatement{sql: "select nothing from no_such_table", place: "no plan"},
 	)
 	judged := func(clones int) (texts []string) {
@@ -843,8 +843,8 @@ func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
 	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
-		{sql: "select public.dispatch_session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
-			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
+		{sql: "select public.dispatch_session_content_visible($1), public.dispatch_search_sees_every_project()",
+			place: "prod.caller (caller.go:1)", args: []any{"absent-session"}, kept: true},
 	}, nil, ownerFunctionProofs)
 	if err != nil {
 		t.Fatal(err)
@@ -1158,7 +1158,7 @@ func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
 	}
 	send := func(ctx context.Context, request *store.Store) error {
 		ctx = store.WithOwnerRules(requestContext(ctx), sendingRoute, nil)
-		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.dispatch_session_visible($1, $2::jsonb)`, "absent-session", `{"open":true,"sees":[]}`)
+		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.dispatch_session_visible($1)`, "absent-session")
 	}
 	if sent == inAFill {
 		OpenFilled(t, Filled{Key: "a request of its Fill", Fill: func(ctx context.Context, database *store.Store) error {

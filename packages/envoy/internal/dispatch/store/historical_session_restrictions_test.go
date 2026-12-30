@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"slices"
 	"strings"
@@ -179,16 +178,12 @@ func wantTranscript(t *testing.T, database *Store, session string, outside bool)
 		{"outside", []string{"HISTP"}, outside},
 		{"inside", []string{"HISTP", "HISTQ"}, true},
 	} {
-		viewer, err := json.Marshal(map[string]any{"open": true, "private": true, "person": reader.person, "sees": reader.sees})
-		if err != nil {
-			t.Fatal(err)
-		}
 		var role string
 		var listed, row, transcript bool
 		if err := request.QueryRow(WithViewer(context.Background(), Viewer{Person: reader.person, Sees: reader.sees, Open: true}), `
-			select current_user::text, public.dispatch_session_visible($1, $2::jsonb),
-				exists (select from public.agent_sessions held where held.id = $1), public.dispatch_session_content_visible($1, $2::jsonb)`,
-			session, viewer).Scan(&role, &listed, &row, &transcript); err != nil {
+			select current_user::text, public.dispatch_session_visible($1),
+				exists (select from public.agent_sessions held where held.id = $1), public.dispatch_session_content_visible($1)`,
+			session).Scan(&role, &listed, &row, &transcript); err != nil {
 			t.Fatalf("read the session %s as %s: %v", session, reader.person, err)
 		}
 		if role != RequestRole || !listed || !row {
@@ -405,10 +400,11 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	applyHistoricalSessions(t, database)
 	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	if *historicalSessionControl == "read-reached" {
-		changeRow(t, database, `create or replace function public.dispatch_session_content_visible(session_id text, viewer jsonb) returns boolean
+		changeRow(t, database, `create or replace function public.dispatch_session_content_visible(session_id text) returns boolean
 			language sql stable security definer set search_path = pg_catalog, public, pg_temp
 			begin atomic
-				select not exists (select from public.session_reached_projects reached where reached.session_id = $1 and not ($2 -> 'sees') ? reached.project_key);
+				select not exists (select from public.session_reached_projects reached
+					where reached.session_id = $1 and reached.project_key <> all (public.dispatch_viewer_projects()));
 			end`)
 	}
 	if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "later", Person: "outside"}); err != nil {

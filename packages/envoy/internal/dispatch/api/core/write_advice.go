@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -44,11 +43,7 @@ func (e *adviceQueryError) Unwrap() error {
 
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
-var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
-}
-
-var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
+var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(store.CadenceRecordLineForms, "|"))
 
 func isCadenceRecord(body string) bool {
 	firstLine, _, _ := strings.Cut(body, "\n")
@@ -61,7 +56,7 @@ var sessionWritesSinceHumanQuery = `
 		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
 		  and (type <> 'comment.created' or not coalesce(
-			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
+			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(store.CadenceRecordLineForms) + `]), false
 		  ))
 		  and id > (
 			select coalesce(max(id), 0) from events
@@ -317,7 +312,7 @@ func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	readErr = read(tx)
 	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
 	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
@@ -332,7 +327,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {

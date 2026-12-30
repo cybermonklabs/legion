@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const openRoleMigration = 20261229080401
+const openRoleMigration = 20261229080400
 
 var changesRights = regexp.MustCompile(`(?i)\b(grant|revoke|privileges|policy|row level security)\b`)
 

@@ -117,7 +117,10 @@ func everySearchItemReadableSQL() string {
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count
-// a project's words without what the request may not read, and name the comments whose words the counts do not hold yet.
+// a project's words without those of a status comment that the request may read only in part, and name the comments whose
+// words the counts do not hold yet. The counts still hold the words of Dispatch's notices of undelivered events, which only
+// a reader of every project sees: no index of messages finds them by their author.
+//
 // The match operator is not leakproof, so a policy on the table takes its index from any search that the request runs
 // itself. The counts look a queued write up with "is true" around the condition, which keeps it a hashed lookup: a join
 // can read the hidden comments once for each queued write.

@@ -136,6 +136,7 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 func TestALockedPartitionWaitsForTheNextPass(t *testing.T) {
 	ctx := t.Context()
 	database := openTestStore(t)
+	closeTheLaterTables(t, database, "meaning_vectors", "meaning_vectors_default")
 	locked, free := vectorPartitionOfMain(t, database, "MVA"), vectorPartitionOfMain(t, database, "MVB")
 	requireUnprotected(t, database, "before the pass", locked, free)
 	reader, err := database.Pool.Begin(ctx)

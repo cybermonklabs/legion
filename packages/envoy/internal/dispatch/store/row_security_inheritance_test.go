@@ -64,7 +64,7 @@ func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
 		{nil, false, "carol", false, false},
 	} {
 		var visible bool
-		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
+		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +312,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
-		{"public.session_title_readable(text,jsonb)", "s"},
+		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
 		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
@@ -328,8 +328,8 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
-		{"public.dispatch_session_visible(text,jsonb)", "u"},
-		{"public.dispatch_session_content_visible(text,jsonb)", "u"},
+		{"public.dispatch_session_visible(text)", "u"},
+		{"public.dispatch_session_content_visible(text)", "u"},
 		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
 		{"public.session_content_visible(text,jsonb)", "u"},
 		{"public.dispatch_search_coverage_facts()", "u"},

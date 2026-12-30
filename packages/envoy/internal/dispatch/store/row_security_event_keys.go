@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+// CadenceRecordLineForms are the first lines of the comments that record a step of an agent's work and are no word to a
+// person. PostgreSQL and Go read them alike.
+//
+// A database function writes them out and takes none from its caller: PostgreSQL can test a pattern before the policy, so
+// the error of a wrong pattern would tell the words of a hidden comment.
+var CadenceRecordLineForms = []string{
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+}
+
 type eventKeyRead struct{ function, parameters, arguments, body string }
 
 func eventsWhere(condition string) string {
@@ -64,12 +73,12 @@ var eventKeyReads = []eventKeyRead{
 	{"dispatch_session_failed_delivery_event_keys", "session_id text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'session' and t.type = 'message.delivery' and t.payload->>'state' = 'failed'
      and t.actor->>'id' = session_id
      and t.created_at >= since and t.created_at <= through`)},
-	{"dispatch_session_write_event_keys", "written_on text, session_id text, after_id bigint, left_out_comments text[], most integer", "text, text, bigint, text[], integer", eventsWhere(`t.actor->>'kind' = 'session' and t.type in ('message.created', 'comment.created', 'ask.opened') and t.issue_key is not null
+	{"dispatch_session_write_event_keys", "written_on text, session_id text, after_id bigint, most integer", "text, text, bigint, integer", eventsWhere(`t.actor->>'kind' = 'session' and t.type in ('message.created', 'comment.created', 'ask.opened') and t.issue_key is not null
      and t.issue_key = written_on
      and t.actor->>'id' = session_id
      and `+ownerNamesAgentSQL("t.actor", "session_id")+`
      and t.id > after_id
-     and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(left_out_comments), false))`) + `
+     and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(array[`+QuoteLiterals(CadenceRecordLineForms)+`]), false))`) + `
    order by t.id desc
    limit most`},
 	{"dispatch_person_words_event_keys", "topic text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')

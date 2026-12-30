@@ -37,6 +37,7 @@ var propagatedKeyRuns = map[string]string{
 	"messages_scope_marks":                  comparesItsColumns,
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
+	"search_upkeep_embedding_rows":          comparesItsColumns,
 	"search_word_counts_add":                getsNoRow,
 }
 

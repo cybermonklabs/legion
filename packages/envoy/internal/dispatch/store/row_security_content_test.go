@@ -242,13 +242,70 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 	}
 }
 
+// TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction: a caller names a session and no viewer, so a wrong argument
+// shows nobody a title. A title is given where the policy of session_titles shows its row.
+func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`set local session_replication_role = replica`,
+			`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
+				('carols', null, null, 'carol', 'session:carols', '{person:carol}'), ('hidden', 'SEEDB', true, 'erin', null, null), ('open', 'SEEDA', true, 'erin', null, null)`,
+			`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
+				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`,
+		} {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []struct {
+		name                        string
+		viewer                      Viewer
+		titled, listed, transcripts []string
+	}{
+		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true},
+			[]string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true},
+			[]string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}},
+		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}, []string{"open"}, []string{}},
+		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"open"}, []string{}},
+		{"a session of no project", Viewer{Session: "carols"}, []string{}, []string{"carols"}, []string{}},
+		{"no viewer", Viewer{}, []string{}, []string{}, []string{}},
+	} {
+		readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
+			var titled, policed, listed, transcripts []string
+			if err := tx.QueryRow(t.Context(), `select
+				coalesce(array_agg(asked.id order by asked.id) filter (where (select held.title is not null from public.session_title_readable(asked.id) held)), '{}'),
+				(select coalesce(array_agg(session_id order by session_id), '{}') from public.session_titles),
+				coalesce(array_agg(asked.id order by asked.id) filter (where public.dispatch_session_visible(asked.id)), '{}'),
+				coalesce(array_agg(asked.id order by asked.id) filter (where public.dispatch_session_content_visible(asked.id)), '{}')
+				from unnest(array['carols', 'hidden', 'open']) asked(id)`).Scan(&titled, &policed, &listed, &transcripts); err != nil {
+				t.Fatalf("%s: %v", reader.name, err)
+			}
+			if !slices.Equal(titled, reader.titled) || !slices.Equal(policed, reader.titled) {
+				t.Errorf("%s gets the titles of %q, and the policy shows those of %q, want %q from both", reader.name, titled, policed, reader.titled)
+			}
+			if !slices.Equal(listed, reader.listed) || !slices.Equal(transcripts, reader.transcripts) {
+				t.Errorf("%s sees the sessions %q and the transcripts of %q, want %q and %q", reader.name, listed, transcripts, reader.listed, reader.transcripts)
+			}
+		})
+	}
+}
+
 func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, function := range []string{
-		"public.dispatch_session_visible(text,jsonb)",
-		"public.dispatch_session_content_visible(text,jsonb)",
+		"public.dispatch_session_visible(text)",
+		"public.dispatch_session_content_visible(text)",
 	} {
 		var definition string
 		var definer bool
@@ -606,7 +663,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
 		"asks answer_agreements ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
 		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
-		"legion_current legion_event_cursors legion_event_parts legion_observations legion_reads legion_settings",
+		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
 		"comments comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_thread_follows comment_watermarks messages message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
@@ -615,9 +672,9 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
 		"check_results check_result_retractions check_result_supersessions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
-		"issue_external_links issue_facts issue_filings issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
+		"issue_external_links issue_facts issue_filings issue_role_holder_revisions issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
 		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
-		"block_grammar_owed check_state_pull_scope_owed check_states_owed doc_compaction_owed doc_settlements_pending dpop_proofs going_run_grants key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs row_security_switch search_coverage_counts search_coverage_deltas search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_queue session_moves text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
+		"block_grammar_owed check_state_pull_scope_owed check_states_owed doc_compaction_owed doc_settlements_pending dpop_proofs embedding_queue going_run_grants key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs row_security_switch search_coverage_counts search_coverage_deltas search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_queue search_upkeep_counts search_upkeep_enqueues search_upkeep_issues search_upkeep_mark_texts search_upkeep_marks search_upkeep_state search_upkeep_window_ages session_moves text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
 		"session_projects session_reached_projects route_roster_session_projects",
 		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
 	}
@@ -631,7 +688,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		}
 	}
 	infrastructure := map[string]bool{}
-	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon search_text_versions_fill server_process_keyword_spec_vectors server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon search_text_versions_fill search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
 		required[name], infrastructure[name] = true, true
 	}
 	return required, infrastructure

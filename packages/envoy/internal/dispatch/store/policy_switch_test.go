@@ -135,7 +135,9 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 		want   []string
 	}{
 		{`delete from session_history_complete`, []string{young, record}},
-		{`insert into session_history_complete (complete_from) values (now())`, []string{young}},
+		{`insert into session_history_complete (complete_from) values ('2099-01-02T03:04:05Z')`,
+			[]string{young, "the record of who used each session is complete only from 2099-01-02T03:04:05Z on, a time still to come"}},
+		{`update session_history_complete set complete_from = now()`, []string{young}},
 		{`update row_security_switch set seen_at = now() - interval '25 hours'`, nil},
 	} {
 		changeRow(t, database, step.change)
@@ -240,47 +242,61 @@ func TestNothingIsHiddenWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T)
 	changeRow(t, database, `update row_security_switch set seen_at = `+begun+` - interval '1 microsecond'`, newerNamed)
 	requireHiding(t, request, "while the transaction began a microsecond later", "")
 
-	untracked, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = untracked.Rollback(context.Background()) }()
-	for _, statement := range []string{`set local track_activities = off`, `select 1`} {
-		if _, err := untracked.Exec(t.Context(), statement); err != nil {
+	fromBefore := func(at time.Time, role string) (named []string) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if role != "" {
+				if _, err := tx.Exec(t.Context(), `set local role `+role); err != nil {
+					return err
+				}
+			}
+			var err error
+			named, err = transactionsFromBefore(t.Context(), tx, at)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
+		return named
 	}
-	untrackedNamed := fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID())
-	changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
-	requireHiding(t, request, "while a transaction is open whose start PostgreSQL does not keep", untrackedNamed)
-	var opened time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select backend_start from pg_stat_activity where pid = $1`, untracked.Conn().PgConn().PID()).Scan(&opened); err != nil {
-		t.Fatal(err)
-	}
-	var fromBefore []string
-	if err := database.Pool.QueryRow(t.Context(), transactionsFromBeforeSQL, opened.Add(-time.Microsecond)).Scan(&fromBefore); err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(fromBefore, func(named string) bool { return strings.HasPrefix(named, untrackedNamed) }) {
-		t.Errorf("the transactions from before a time at which its connection was not open yet are %q, want the untracked one missing", fromBefore)
-	}
-	if err := untracked.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, untrackedBy := range []struct {
+		name       string
+		statements []string
+	}{
+		{"whose start PostgreSQL does not keep", []string{`set local track_activities = off`, `select 1`}},
+		{"whose state PostgreSQL shows without its start", []string{`set local track_activities = off`, `set local track_activities = on`, `select 1`}},
+	} {
+		untracked, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = untracked.Rollback(context.Background()) }()
+		for _, statement := range untrackedBy.statements {
+			if _, err := untracked.Exec(t.Context(), statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		untrackedNamed := fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID())
+		changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
+		requireHiding(t, request, "while a transaction is open "+untrackedBy.name, untrackedNamed)
+		var opened time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select backend_start from pg_stat_activity where pid = $1`, untracked.Conn().PgConn().PID()).Scan(&opened); err != nil {
+			t.Fatal(err)
+		}
+		earlier := fromBefore(opened.Add(-time.Microsecond), "")
+		if slices.ContainsFunc(earlier, func(named string) bool { return strings.HasPrefix(named, untrackedNamed) }) {
+			t.Errorf("the transactions from before a time at which its connection was not open yet are %q, want the one %s missing", earlier, untrackedBy.name)
+		}
+		if err := untracked.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		requireHiding(t, request, "once the transaction "+untrackedBy.name+" has ended", newerNamed)
 	}
 
-	var asRequest []string
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		var seen time.Time
-		if err := tx.QueryRow(t.Context(), `select seen_at from row_security_switch`).Scan(&seen); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(t.Context(), `set local role `+RequestRole); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), transactionsFromBeforeSQL, seen).Scan(&asRequest)
-	}); err != nil {
+	var seen time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select seen_at from row_security_switch`).Scan(&seen); err != nil {
 		t.Fatal(err)
 	}
+	asRequest := fromBefore(seen, RequestRole)
 	if !slices.ContainsFunc(asRequest, func(named string) bool {
 		return strings.HasPrefix(named, newerNamed) && strings.HasSuffix(named, "whose start cannot be read")
 	}) {

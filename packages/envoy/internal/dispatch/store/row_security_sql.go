@@ -130,7 +130,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	key := column(table.KeyColumn())
 	home := viewer.seesProject(key)
 	if classes.HoldsOwner(name) {
-		owner, parties := column("owner"), column(table.PartiesColumn())
+		owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
 		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
 	} else {
 		home += " or (" + key + " is null and (" + viewer.Open + "))"
@@ -154,6 +154,10 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 	return "((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))"
 }
 
+// searchRecordPredicate is the rule of a stored search and of the hits opened from it. A search without a project filter can
+// name items of every project that its maker saw. So it is for its maker and for a reader of every project, as each full
+// member is while nothing is private. names_project says whether it had such a filter: a number that was looked up in one
+// project is none, although that project stands in filter_project_keys.
 func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
@@ -172,11 +176,13 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 		session = "null::text"
 	}
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
+	everyProject := "(select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
+	own := maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ")"
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (not " + truncated + " or (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))) and " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
-		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and (select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[])) else " +
-		maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ") end) end"
+		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
+		own + " end) end"
 }
 
 // RowSecurityKeyCheck describes the later-release completeness check without installing it.
@@ -191,8 +197,8 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
 	expression = key + " is not null and " + key + " <> ''"
 	if classes.HoldsOwner(name) {
-		parties := pgx.Identifier{table.PartiesColumn()}.Sanitize()
-		expression = "num_nonnulls(" + key + ", owner) = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (owner is null or (owner <> '' and " + parties + " is not null))"
+		owner, parties := pgx.Identifier{table.OwnerColumn()}.Sanitize(), pgx.Identifier{table.PartiesColumn()}.Sanitize()
+		expression = "num_nonnulls(" + key + ", " + owner + ") = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (" + owner + " is null or (" + owner + " <> '' and " + parties + " is not null))"
 	}
 	if table.HasTargets() {
 		target := pgx.Identifier{table.TargetColumn()}.Sanitize()

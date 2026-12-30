@@ -14,3 +14,8 @@ const OwnerStoresPullRequestHeads OwnerRule = "store pull request heads independ
 // that session too, and its sender still waits for the answer. The route admits only a credential that proves
 // that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
 const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerAttributesTaskPulls credits the pull request that a selected plan binds to the plan's issue, and announces the
+// issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
+// those issues.
+const OwnerAttributesTaskPulls OwnerRule = "credit a selected plan's pull request and announce its merge"

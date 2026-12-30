@@ -111,8 +111,10 @@
 20261229080229_word_questions_event.up.sql
 20261229080235_issue_list_and_run_security.up.sql
 20261229080239_keys_queue_nothing.up.sql
+20261229080300_role_holder_revision_keys.up.sql
 20261229080306_doc_room_state_keys.up.sql
 20261229080307_check_result_supersession_keys.up.sql
+20261229080401_issues_open_role.up.sql
 20261229080405_search_records_policies.up.sql
 20261229080408_content_policy_artifacts.up.sql
 20261229080409_content_policy_comments.up.sql
@@ -134,7 +136,6 @@
 20261229080434_content_policy_issue_component_members.up.sql
 20261229080435_content_policy_comment_block_texts.up.sql
 20261229080436_content_policy_ask_block_texts.up.sql
-20261229080503_issues_open_role.up.sql
 20261229080510_projects_not_public.up.sql
 20261229080512_historical_session_restrictions.up.sql
 20261229080524_other_policies.up.sql

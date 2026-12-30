@@ -51,7 +51,7 @@ func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Con
 }
 
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
+	consumer, err := readEachTry(ctx, f.spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return f.stream.Consumer(ctx, name) })
 	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
 	if err != nil {
 		return nil, err

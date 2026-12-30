@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -80,6 +81,22 @@ func TestASearchRecordKeepsTheProjectItsSessionHadWhenItWasWritten(t *testing.T)
 	if rows := countRowSecurityRows(t, database, "search_records", rowSecurityExpectedKeyDifferenceSQL(rowSecurityMetadataOf(t, "search_records"))); rows != 1 {
 		t.Errorf("%d search records hold other keys than expected after one took another maker, want 1", rows)
 	}
+}
+
+func TestASearchWithoutAProjectFilterSaysSo(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	contentSearchRecordKeyCase().Seed(t, database)
+	const search = "40000000-0000-4000-8000-000000000001"
+	for _, filters := range []struct{ given, want string }{
+		{`{"projects":["ALPHA"],"project_count":1}`, `{"filter_project_keys":["ALPHA"],"names_project":true}`},
+		{`{"number_project":"ALPHA"}`, `{"filter_project_keys":["ALPHA"],"names_project":false}`},
+		{`{}`, `{"filter_project_keys":[],"names_project":false}`},
+	} {
+		changeRow(t, database, `update search_records set filters = $1::jsonb`, filters.given)
+		requireSearchKeys(t, database, search, filters.want)
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"search_records", "search_opened_hits"})
 }
 
 func TestAnUnfilledSearchRecordTakesItsSessionsProjectOfNow(t *testing.T) {
@@ -213,6 +230,66 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestASearchWithoutAProjectFilterStaysWithItsMaker: such a search can show words and items of every project that its maker
+// sees. A number that was looked up in one project is no filter.
+func TestASearchWithoutAProjectFilterStaysWithItsMaker(t *testing.T) {
+	t.Parallel()
+	database := openSearchingSessionStore(t)
+	names := map[string]string{}
+	for i, search := range []struct{ name, kind, caller, filters string }{
+		{"an agent's", "session", searchingSession, `{}`},
+		{"filtered", "user", "carol", `{"projects":["ALPHA"],"project_count":1}`},
+		{"filtered to BETA", "user", "carol", `{"projects":["BETA"],"project_count":1}`},
+		{"number alone", "user", "carol", `{"number_project":"ALPHA"}`},
+		{"unfiltered", "user", "carol", `{}`},
+	} {
+		id := fmt.Sprintf("96000000-0000-4000-8000-0000000001%02d", i)
+		names[id] = search.name
+		changeRow(t, database, insertSessionSearch, id)
+		changeRow(t, database, insertOpenedHit, id)
+		changeRow(t, database, `update search_records set caller_kind = $2, caller_id = $3, filters = $4::jsonb where id = $1`, id, search.kind, search.caller, search.filters)
+	}
+	every := []string{"an agent's", "filtered", "filtered to BETA", "number alone", "unfiltered"}
+	for _, state := range []struct {
+		visibility string
+		readers    map[string]Viewer
+		want       map[string][]string
+	}{
+		{"private", map[string]Viewer{
+			"a full member outside BETA":    {Person: "dave", Open: true, Sees: []string{"ALPHA"}},
+			"a reader of every project":     {Person: "erin", Open: true, Sees: []string{"ALPHA", "BETA"}},
+			"the maker":                     {Person: "carol", Open: true, Sees: []string{"ALPHA"}},
+			"the maker as a limited member": {Person: "carol", Sees: []string{"ALPHA"}},
+			"the agent itself":              {Session: searchingSession, Open: true, Sees: []string{"ALPHA"}},
+		}, map[string][]string{
+			"a full member outside BETA":    {"filtered"},
+			"a reader of every project":     every,
+			"the maker":                     {"filtered", "number alone", "unfiltered"},
+			"the maker as a limited member": {"filtered", "number alone"},
+			"the agent itself":              {"an agent's", "filtered"},
+		}},
+		{"public", map[string]Viewer{
+			"a full member":    {Person: "dave", Open: true},
+			"a limited member": {Person: "dave", Sees: []string{"ALPHA"}},
+		}, map[string][]string{"a full member": every, "a limited member": {}}},
+	} {
+		changeRow(t, database, `update projects set visibility = $1 where key = 'BETA'`, state.visibility)
+		for reader, viewer := range state.readers {
+			readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
+				for table, key := range map[string]string{"search_records": "id", "search_opened_hits": "search_id"} {
+					got := []string{}
+					for _, id := range readNames(t, tx, `select `+key+`::text from public.`+table) {
+						got = append(got, names[id])
+					}
+					if slices.Sort(got); !slices.Equal(got, state.want[reader]) {
+						t.Errorf("with BETA %s, %s reads %q of %s, want %q", state.visibility, reader, got, table, state.want[reader])
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -383,12 +460,12 @@ func contentSearchRecordKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `update search_opened_hits set rank = 2`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
-			want := "{ALPHA,BETA} true person:carol"
+			want := "{ALPHA,BETA} true true person:carol"
 			if phase == "moved" {
-				want = "{GAMMA} false person:dave"
+				want = "{GAMMA} false true person:dave"
 			}
 			for _, table := range []string{"search_records", "search_opened_hits"} {
-				contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || maker_key from `+table, want)
+				contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || names_project::text || ' ' || maker_key from `+table, want)
 			}
 			words := "needle words"
 			if phase == "old-write" {
