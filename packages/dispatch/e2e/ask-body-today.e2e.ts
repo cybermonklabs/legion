@@ -210,6 +210,7 @@ const SURFACES: readonly Surface[] = [
   },
   {
     changing: true,
+    framed: true,
     id: (seed) => seed.records.changed,
     name: "Done in change mode",
     question: "Which batch should run first?",
