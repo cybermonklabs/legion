@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Two reads of an issue's or a project's documents use an index. Before, each of them read every document that Dispatch holds. The first is the lookup by name or slug that an upload or a rename makes. The second is `GET /api/v1/projects/{key}/artifacts?unlinked=true`, the list of a project's documents that belong to no issue. The document found, the slug given to a new one and the list are unchanged.
+time: 2026-12-30T02:45:00Z
+custom:
+  Issue: INFRA-7170
