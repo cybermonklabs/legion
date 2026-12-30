@@ -547,6 +547,9 @@ struct Asked {
     /// The units that take over a result of one of those stores in place of a run, with the own questions of the host whose
     /// answers change by that ([`Engine::take_over`]).
     take_over: BTreeMap<String, Vec<Question>>,
+    /// The objects that no store holds, but that the host checked it can bring: a look counts them as there
+    /// ([`Store::promise`]). A run is given none.
+    promised: Vec<String>,
     /// With which the values of variables are hidden ([`World::hiding`]).
     key: Option<Key>,
     plain: Vec<String>,
@@ -611,6 +614,7 @@ fn whole(
     for other in &asked.keep_from {
         store.also_from(other)?;
     }
+    store.promise(asked.promised.iter().cloned());
     for refused in &store.refused {
         aside::tell(&format!("not used: {refused}"));
     }
@@ -768,6 +772,12 @@ fn whole(
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
 ///
+/// `promised`, to a call that runs nothing, names objects by their digest that no store of it holds (neither `store` nor one
+/// of `keep_from`), but whose bytes the host checked it can bring, from another machine say. What the call foresees put back
+/// counts each as there and whole, so that a host does not bring the bytes of a result to say what a run would do with it.
+/// Only the bytes of a file or of a program are promised: a directory needs its list in a store. A call that runs refuses
+/// them: a run puts back only what a store holds, and a unit whose object did not come runs.
+///
 /// A call that runs nothing says to a host that has the method `foresees` what the outputs hold that a run would put back:
 /// `host.foresees(unit, output, files, file)`, with the name of the output and each file and link in it by its path below
 /// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
@@ -814,7 +824,7 @@ fn whole(
 ///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -837,6 +847,7 @@ fn settle(
     loaded_since: (u64, u64),
     keep_from: Vec<PathBuf>,
     take_over: Option<Bound<PyAny>>,
+    promised: Vec<String>,
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
@@ -847,6 +858,11 @@ fn settle(
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
             "a run is not told what its start writes: it writes it before the engine is called",
+        ));
+    }
+    if does_run && !promised.is_empty() {
+        return Err(PyValueError::new_err(
+            "a run is given no promised objects: it puts back only what a store holds",
         ));
     }
     let mut writable = Vec::new();
@@ -904,6 +920,7 @@ fn settle(
             .map(|take_over| depythonize(&take_over))
             .transpose()?
             .unwrap_or_default(),
+        promised,
         key: key_of(key)?,
         plain,
         checkouts,

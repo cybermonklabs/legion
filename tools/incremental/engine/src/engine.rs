@@ -3296,6 +3296,9 @@ impl<'a> Engine<'a> {
     /// system is asked whether they can be: one that it refuses puts nothing of the unit back, and one that it leaves is
     /// not put back, with its note said once ([`Engine::is_kept_as_is`]). Where it has no word for them, a link in the place
     /// of one runs the unit ([`Engine::link_in_place`]).
+    ///
+    /// `or_promised`: an object that the store does not hold but that the host promised counts as there
+    /// ([`Store::promise`]). Only a look foresees with it; what puts back never does.
     fn placing(
         &mut self,
         unit: &str,
@@ -3303,6 +3306,7 @@ impl<'a> Engine<'a> {
         ats: &[Option<At>],
         what: Use,
         writable: &mut BTreeSet<PathBuf>,
+        or_promised: bool,
     ) -> Result<Placing> {
         self.left.remove(unit);
         if let Some(why) = self.other_maker(unit, outputs, ats) {
@@ -3336,7 +3340,8 @@ impl<'a> Engine<'a> {
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
                 return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             };
-            if !self.store.has_object(content) {
+            let held = if or_promised { self.store.has_or_promised(content) } else { self.store.has_object(content) };
+            if !held {
                 return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             }
             found.push((name, path, content, at));
@@ -3411,16 +3416,18 @@ impl<'a> Engine<'a> {
     pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
         let mut writable = self.world.foreseen_writable();
         let ats = self.ats_of(outputs);
-        let puts = match self.placing(unit, outputs, &ats, Use::PutBack, &mut writable)? {
+        // A look counts what the host promised it can bring ([`Store::promise`]): it brings nothing.
+        let puts = match self.placing(unit, outputs, &ats, Use::PutBack, &mut writable, true)? {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
             Placing::Moved(name) => return Ok(Foresight::Runs(Why::OutputLost(name))),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
             Placing::Keeps => return Ok(Foresight::Keeps),
             Placing::Puts(puts) => puts,
         };
-        // The run puts it back only where the store has it all, and runs the unit where not.
+        // The run puts it back only where the store has it all, and runs the unit where not. A look counts what the host
+        // promised to bring as had: where it does not come, the run finds it missing and runs the unit.
         for put in &puts {
-            if !self.store.can_restore(&put.content)? {
+            if !self.store.can_restore_or_promised(&put.content)? {
                 return Ok(Foresight::Runs(Why::OutputLost(put.name.clone())));
             }
         }
@@ -3701,7 +3708,8 @@ impl<'a> Engine<'a> {
         ats: &[Option<At>],
         what: Use,
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, ats, what, &mut BTreeSet::new())? {
+        // Only what a store holds is put back, never what was promised ([`Store::promise`]).
+        let puts = match self.placing(unit, outputs, ats, what, &mut BTreeSet::new(), false)? {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
             Placing::Moved(name) => {
                 self.moved_on.insert(unit.to_owned());

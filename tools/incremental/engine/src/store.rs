@@ -264,6 +264,8 @@ pub struct Store {
     stamps_in: Option<PathBuf>,
     /// Whether the records of other versions were taken in too ([`Store::meet`]).
     took_others: bool,
+    /// The objects that no store here holds, but whose bytes the host checked it can bring ([`Store::promise`]).
+    promised: HashSet<String>,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -329,6 +331,7 @@ impl Store {
             damaged: None,
             stamps_in: None,
             took_others: false,
+            promised: HashSet::new(),
         };
         store.read_all(&store.dir.clone(), None)?;
         Ok(store)
@@ -1158,6 +1161,26 @@ impl Store {
         kind == Kind::Link || self.object_of_any(digest).exists()
     }
 
+    /// Takes the digests of objects that no store here holds, but whose bytes the host checked it can bring, as from
+    /// another machine's store, for a look that does not bring them: what it foresees put back counts them as there and
+    /// whole ([`Store::has_or_promised`], [`Store::can_restore_or_promised`]). Nothing that puts an output back counts
+    /// them. Only the bytes of a file or of a program are promised: a directory is there only where its list is, as what it
+    /// holds is read from its list.
+    pub fn promise(&mut self, digests: impl IntoIterator<Item = String>) {
+        self.promised.extend(digests);
+    }
+
+    /// Whether this content is the bytes of a file or a program whose object is promised ([`Store::promise`]).
+    fn is_promised(&self, content: &str) -> bool {
+        let (kind, digest) = world::kind_of(content);
+        matches!(kind, Kind::File | Kind::Program) && self.promised.contains(digest)
+    }
+
+    /// [`Store::has_object`], where a promised object ([`Store::promise`]) counts too. Only for what a look foresees.
+    pub fn has_or_promised(&self, content: &str) -> bool {
+        self.has_object(content) || self.is_promised(content)
+    }
+
     /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
     /// place itself by the empty path: `None` where the store does not have a list of it.
     pub fn entries(&self, content: &str) -> io::Result<Option<Vec<(PathBuf, Entry)>>> {
@@ -1196,17 +1219,24 @@ impl Store {
 
     /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
     pub fn can_restore(&self, content: &str) -> Result<bool> {
-        self.has_whole(content).on(content)
+        self.has_whole(content, false).on(content)
     }
 
-    fn has_whole(&self, content: &str) -> io::Result<bool> {
+    /// [`Store::can_restore`], where a promised object ([`Store::promise`]) that no store here holds counts as there and
+    /// whole. One that a store holds is read as always: a damaged one is not made good by a promise. The list of a
+    /// directory is read as always. Only for what a look foresees: nothing is put back from a promise.
+    pub fn can_restore_or_promised(&self, content: &str) -> Result<bool> {
+        self.has_whole(content, true).on(content)
+    }
+
+    fn has_whole(&self, content: &str, or_promised: bool) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
         if kind == Kind::Link {
             return Ok(true);
         }
         let object = self.object_of_any(digest);
         if !object.exists() {
-            return Ok(false);
+            return Ok(or_promised && self.is_promised(content));
         }
         if kind != Kind::Tree {
             return Ok(world::copy(&object, None)? == digest);
@@ -1216,7 +1246,7 @@ impl Store {
             return Ok(false);
         };
         for (_, content) in entries {
-            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content))? {
+            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content), or_promised)? {
                 return Ok(false);
             }
         }
