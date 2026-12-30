@@ -24,8 +24,6 @@ import (
 const (
 	useHistories     = 16
 	useHistorySteps  = 60
-	useHistoryRows   = 4
-	useHistoryOwn    = 3
 	useHistoryEnough = 200
 )
 
@@ -37,10 +35,12 @@ type standInDispatch struct {
 	restores   int
 	through    int64
 	on, unsure bool
+
+	rowsEach, ownEach int
 }
 
 func (d *standInDispatch) copied() *standInDispatch {
-	return &standInDispatch{rows: maps.Clone(d.rows), own: maps.Clone(d.own), asked: maps.Clone(d.asked), seals: slices.Clone(d.seals), through: d.through, on: d.on}
+	return &standInDispatch{rows: maps.Clone(d.rows), own: maps.Clone(d.own), asked: maps.Clone(d.asked), seals: slices.Clone(d.seals), through: d.through, on: d.on, rowsEach: d.rowsEach, ownEach: d.ownEach}
 }
 
 func (d *standInDispatch) restoredBefore(next int64, restores int) *standInDispatch {
@@ -102,7 +102,7 @@ func (d *standInDispatch) answer(request oauthwire.NumberedUses) oauthwire.UseCo
 	}
 	a.OwnNewest = request.OwnNewest
 	for _, number := range slices.Sorted(maps.Keys(d.own)) {
-		if a.OwnNewest = max(a.OwnNewest, number); number > request.OwnNewest && len(a.OwnUses) < useHistoryOwn {
+		if a.OwnNewest = max(a.OwnNewest, number); number > request.OwnNewest && len(a.OwnUses) < d.ownEach {
 			a.OwnUses = append(a.OwnUses, d.own[number])
 		}
 	}
@@ -122,8 +122,8 @@ func (d *standInDispatch) answer(request oauthwire.NumberedUses) oauthwire.UseCo
 			a.BrokerUses = append(a.BrokerUses, d.rows[number])
 		}
 	}
-	if len(a.BrokerUses) > useHistoryRows {
-		a.BrokerUses = a.BrokerUses[:useHistoryRows]
+	if len(a.BrokerUses) > d.rowsEach {
+		a.BrokerUses = a.BrokerUses[:d.rowsEach]
 		a.Reset, a.Confirmed = true, request.After
 		return a
 	}
@@ -184,6 +184,13 @@ type useHistory struct {
 	restores int
 	last     string
 	steps    []string
+}
+
+func newUseHistory(t *testing.T, seed uint64, rowsEach, ownEach int) *useHistory {
+	t.Helper()
+	s, pool := newStore(t)
+	return &useHistory{t: t, r: rand.New(rand.NewPCG(seed, 7)), s: s, pool: pool, next: 10,
+		dispatch: &standInDispatch{rows: map[int64]oauthwire.NumberedUse{}, own: map[int64]oauthwire.OwnSessionUse{}, asked: map[int64]bool{}, rowsEach: rowsEach, ownEach: ownEach}}
 }
 
 func (h *useHistory) step(format string, args ...any) {
@@ -308,6 +315,9 @@ func (h *useHistory) exchanges() oauthwire.UseConfirmation {
 	h.try("Dispatch reads the message "+string(raw), err)
 	raw, err = json.Marshal(h.dispatch.answer(request))
 	h.try("write the answer", err)
+	if len(raw) > oauthwire.MaxUseAnswerBytes {
+		h.t.Fatalf("an answer has %d bytes, and the broker reads %d", len(raw), oauthwire.MaxUseAnswerBytes)
+	}
 	answer, err := oauthwire.DecodeUseConfirmation(raw)
 	h.try("the broker reads the answer "+string(raw), err)
 	h.try("the broker stores the answer "+string(raw), h.s.ConfirmUses(h.t.Context(), batch, answer))
@@ -362,6 +372,10 @@ func (h *useHistory) run() {
 			h.step("Dispatch's database is restored")
 		}
 	}
+}
+
+func (h *useHistory) settles() {
+	h.t.Helper()
 	for range useHistoryEnough {
 		answer := h.exchanges()
 		next, err := h.s.UseBatch(h.t.Context())
@@ -500,15 +514,14 @@ func TestBothSidesHoldTheSameRecordAfterAnyHistory(t *testing.T) {
 	for seed := range useHistories {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			t.Parallel()
-			s, pool := newStore(t)
-			h := &useHistory{t: t, r: rand.New(rand.NewPCG(uint64(seed), 7)), s: s, pool: pool, next: 10,
-				dispatch: &standInDispatch{rows: map[int64]oauthwire.NumberedUse{}, own: map[int64]oauthwire.OwnSessionUse{}, asked: map[int64]bool{}}}
+			h := newUseHistory(t, uint64(seed), 4, 3)
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Logf("the steps of seed %d:\n%s", seed, strings.Join(h.steps, "\n"))
 				}
 			})
 			h.run()
+			h.settles()
 			h.checksRows()
 			h.checksClosures()
 			h.checksWhatIsKnown()

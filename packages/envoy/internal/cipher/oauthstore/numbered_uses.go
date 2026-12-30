@@ -149,6 +149,24 @@ func (s *Store) UseConfirmed(ctx context.Context, number int64) (bool, error) {
 	return confirmed, err
 }
 
+type useList[T oauthwire.NumberedUse | oauthwire.OwnSessionUse] struct {
+	rows    []T
+	written int
+}
+
+func (l *useList[T]) take(row T) (bool, error) {
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return false, err
+	}
+	written := l.written + len(raw) + len(",")
+	if len(l.rows) != 0 && len("[")+written > oauthwire.MaxUseBytes {
+		return false, nil
+	}
+	l.rows, l.written = append(l.rows, row), written
+	return true, nil
+}
+
 // UseBatch reads the next message in one snapshot and ends its transaction before the caller sends
 // it: at most oauthwire.MaxNumberedUses uses that Dispatch has not confirmed, and the rows of
 // Dispatch's own that it asked for. While a restored record is still being filled, the message ends
@@ -170,24 +188,25 @@ func (s *Store) UseBatch(ctx context.Context) (UseBatch, error) {
 		if batch.ReplayPending {
 			batch.Request.KnewEffectiveOn, batch.Request.KnewRowRulesSince = nil, nil
 		}
-		rows, err := tx.Query(ctx, `select payload from (
- select number,payload,row_number() over (order by number) place,sum(octet_length(payload::text)) over (order by number) bytes
- from (select number,payload from oauth_token_facts where number>$1 and number<=$2 order by number limit $4) next) page
- where place=1 or bytes<=$3 order by number`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxUseBytes, oauthwire.MaxNumberedUses)
+		rows, err := tx.Query(ctx, `select payload from oauth_token_facts where number>$1 and number<=$2 order by number limit $3`, batch.Request.After, batch.Request.BrokerNewest, oauthwire.MaxNumberedUses)
 		if err != nil {
 			return err
 		}
-		uses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (oauthwire.NumberedUse, error) {
+		uses := useList[oauthwire.NumberedUse]{rows: batch.Request.Uses}
+		for taken := true; taken && rows.Next(); {
 			var use oauthwire.NumberedUse
-			err := row.Scan(&use)
-			return use, err
-		})
-		if err != nil {
+			if err := rows.Scan(&use); err != nil {
+				return err
+			}
+			if taken, err = uses.take(use); err != nil {
+				return err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		if batch.Request.Uses, err = oauthwire.WithinUseBytes(uses); err != nil {
-			return err
-		}
+		batch.Request.Uses = uses.rows
 		batch.Request.OwnUses, batch.Request.NotHeldOwn, err = ownUseProof(ctx, tx, requested, complete)
 		if err != nil {
 			return err

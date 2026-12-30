@@ -9,32 +9,28 @@ import (
 )
 
 func ownUseProof(ctx context.Context, tx pgx.Tx, numbers []int64, complete bool) (held []oauthwire.OwnSessionUse, notHeld []int64, err error) {
-	held, notHeld = []oauthwire.OwnSessionUse{}, []int64{}
-	rows, err := tx.Query(ctx, `select number,payload from (
- select n.number,o.payload,count(o.payload) over places place,sum(octet_length(o.payload::text)) over places bytes
- from (select distinct unnest($1::bigint[]) number) n left join oauth_dispatch_own_uses o on o.number=n.number
- window places as (order by n.number)) asked
- where payload is null or place=1 or bytes<=$2 order by number`, numbers, oauthwire.MaxUseBytes)
+	list := useList[oauthwire.OwnSessionUse]{rows: []oauthwire.OwnSessionUse{}}
+	notHeld = []int64{}
+	rows, err := tx.Query(ctx, `select n.number,o.payload from (select distinct unnest($1::bigint[]) number) n
+ left join oauth_dispatch_own_uses o on o.number=n.number order by n.number`, numbers)
 	if err != nil {
-		return held, notHeld, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var number int64
 		var own *oauthwire.OwnSessionUse
 		if err := rows.Scan(&number, &own); err != nil {
-			return held, notHeld, err
+			return nil, nil, err
 		}
 		switch {
 		case own != nil:
-			held = append(held, *own)
+			if _, err := list.take(*own); err != nil {
+				return nil, nil, err
+			}
 		case complete:
 			notHeld = append(notHeld, number)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return held, notHeld, err
-	}
-	held, err = oauthwire.WithinUseBytes(held)
-	return held, notHeld, err
+	return list.rows, notHeld, rows.Err()
 }

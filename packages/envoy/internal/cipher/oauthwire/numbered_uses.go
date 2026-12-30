@@ -227,9 +227,9 @@ type UseConfirmation struct {
 	SealCursor string `json:"seal_cursor"`
 	// BrokerComplete says that the broker lacks no row of its own record once it has stored this answer.
 	BrokerComplete bool `json:"broker_complete"`
-	// OwnComplete says that the broker lacks no row of its own that Dispatch holds, once the broker has
-	// stored this answer. It says nothing of the numbers in MissingOwn and can be true beside them, as it has
-	// to be before the broker says in NotHeldOwn which of them it lacks.
+	// OwnComplete says that the broker has every row of Dispatch's own that Dispatch holds, once the broker
+	// has stored this answer. It says nothing of the numbers in MissingOwn, so Dispatch sets it beside them:
+	// only after such an answer does the broker say in NotHeldOwn which of them it lacks.
 	OwnComplete bool `json:"own_complete"`
 	// SealsComplete says that no session is left to seal after this answer.
 	SealsComplete bool `json:"seals_complete"`
@@ -387,22 +387,6 @@ func checkListBytes(raw []byte, elements int) error {
 		return errors.New("session uses: a list of more than one element exceeds 4 MiB")
 	}
 	return nil
-}
-
-// WithinUseBytes returns the rows from the first one on that one list of a message can carry by
-// MaxUseBytes.
-func WithinUseBytes[T NumberedUse | OwnSessionUse](rows []T) ([]T, error) {
-	written := len("[")
-	for i, row := range rows {
-		raw, err := json.Marshal(row)
-		if err != nil {
-			return nil, err
-		}
-		if written += len(raw) + len(","); i > 0 && written > MaxUseBytes {
-			return rows[:i], nil
-		}
-	}
-	return rows, nil
 }
 
 func checkTranscriptSources(raw []byte) error {

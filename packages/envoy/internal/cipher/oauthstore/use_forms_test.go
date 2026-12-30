@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -147,6 +148,130 @@ func supportOf(kind string, first int64, session string, row map[string]string) 
 	return nil
 }
 
+type exchangeForm struct {
+	name  string
+	meets func(h *useHistory) (refused []string)
+}
+
+func exchangeForms() []exchangeForm {
+	return []exchangeForm{
+		{"a use that more rows cover than one row can name", func(h *useHistory) []string {
+			h.dispatch.on = true
+			var projects []string
+			var covering []int64
+			for number := range int64(oauthwire.MaxNumberedUses + 1) {
+				project := fmt.Sprintf("P%04d", number+1)
+				projects, covering = append(projects, project), append(covering, number+1)
+				h.dispatch.own[number+1] = oauthwire.OwnSessionUse{Number: number + 1, Kind: oauthwire.OwnUseRecord, Session: "wide", Person: new("ada@example.com"), Projects: &[]string{project}, TranscriptSources: json.RawMessage("null")}
+			}
+			h.settles()
+			var last int64
+			for _, use := range []struct {
+				projects []string
+				known    bool
+			}{{projects[:oauthwire.MaxNumberedUses], true}, {projects, false}} {
+				row := numberedUse("wide", factsIssued)
+				row.Projects = &use.projects
+				number, err := h.s.RecordUse(h.t.Context(), row)
+				h.try("record a use", err)
+				if err := guardUse(h.t, h.s, number, "wide"); use.known && err != nil || !use.known && !errors.Is(err, oauthstore.ErrUseUnconfirmed) {
+					h.t.Errorf("a credential for a use that %d rows cover: %v, want it issued %t", len(use.projects), err, use.known)
+				}
+				last = number
+			}
+			return []string{h.answerWith(func(a *oauthwire.UseConfirmation) {
+				a.BrokerUses = []oauthwire.NumberedUse{{Number: a.BrokerNewest + 1, Kind: oauthwire.IssuedWithCoverage, Session: "wide", Principals: []string{}, UseNumber: &last, CoveredBy: covering}}
+				a.BrokerNewest++
+			})}
+		}},
+		{"a row that names one which the broker still lacks", func(h *useHistory) []string {
+			numbered := func(number int64, session, principal string) oauthwire.NumberedUse {
+				use := numberedUse(session, factsIssued)
+				use.Number, use.Principal = number, &principal
+				h.dispatch.rows[number] = use
+				return use
+			}
+			for number := range int64(oauthwire.MaxNumberedUses) {
+				numbered(number+1, "old-"+strconv.FormatInt(number, 10), "account:old")
+			}
+			h.exchanges()
+			batch, err := h.s.UseBatch(h.t.Context())
+			h.try("read the next message", err)
+			newest, last := batch.Request.BrokerNewest, batch.Request.Uses[len(batch.Request.Uses)-1].Number
+			lost, required := numbered(last+100, "covered", "account:first"), numbered(newest+10, "covered", "account:second")
+			coverage := oauthwire.NumberedUse{Number: newest + 11, Kind: oauthwire.IssuedWithCoverage, Session: "covered", Principals: []string{}, UseNumber: &required.Number, CoveredBy: []int64{lost.Number}}
+			h.dispatch.rows[coverage.Number] = coverage
+			if lost.Number >= newest {
+				h.t.Fatalf("the message ends at %d of %d, so it shows that the broker lacks %d", last, newest, lost.Number)
+			}
+			return []string{h.answerWith(func(a *oauthwire.UseConfirmation) {
+				a.BrokerUses, a.BrokerNewest = []oauthwire.NumberedUse{required, coverage}, coverage.Number
+			})}
+		}},
+		{"a number that a restored Dispatch asks for and never used", func(h *useHistory) []string {
+			own := func(number int64) {
+				h.dispatch.own[number] = oauthwire.OwnSessionUse{Number: number, Kind: oauthwire.OwnUseRecord, Session: "asked", Person: new("ada@example.com"), Projects: &[]string{"ACME"}, TranscriptSources: json.RawMessage("null")}
+			}
+			own(5)
+			h.settles()
+			saved := h.dispatch.copied()
+			for _, number := range []int64{6, 8, 9, 10} {
+				own(number)
+			}
+			h.settles()
+			h.dispatch, h.last = saved.restoredBefore(10, 1), ""
+			return nil
+		}},
+		{"an answer above the size that the broker reads", func(h *useHistory) []string {
+			sources := json.RawMessage(`{"kind":"sessions","sessions":["` + strings.Repeat("s", 17<<10) + `"]}`)
+			for number := int64(1); number <= 2*oauthwire.MaxNumberedUses; number++ {
+				own := oauthwire.OwnSessionUse{Number: number, Kind: oauthwire.OwnTranscriptSources, Session: "long-" + strconv.FormatInt(number, 10), TranscriptSources: sources}
+				h.dispatch.own[number] = own
+				if number <= oauthwire.MaxNumberedUses {
+					h.dispatch.rows[number] = oauthwire.NumberedUse{Number: number, Kind: oauthwire.DispatchOwnRecord, Session: own.Session, Principals: []string{}, Own: &own, CoveredBy: []int64{}}
+				}
+			}
+			long := h.answerWith(func(*oauthwire.UseConfirmation) {})
+			if len(long) <= oauthwire.MaxUseAnswerBytes {
+				h.t.Fatalf("the answer has %d bytes, and the broker reads %d", len(long), oauthwire.MaxUseAnswerBytes)
+			}
+			h.dispatch.rowsEach, h.dispatch.ownEach = 200, 200
+			return []string{long}
+		}},
+		{"a text that PostgreSQL cannot store", func(h *useHistory) (refused []string) {
+			h.dispatch.own[1] = oauthwire.OwnSessionUse{Number: 1, Kind: oauthwire.OwnTranscriptSources, Session: "child", TranscriptSources: json.RawMessage(`{"kind":"sessions","sessions":["parent"]}`)}
+			h.dispatch.seals = []string{"named"}
+			whole := h.answerWith(func(*oauthwire.UseConfirmation) {})
+			for text, other := range map[string]string{`"child"`: `"a\u0000b"`, `"parent"`: `"\ud800"`, `"named"`: `"a\u0000b"`, `"0:1"`: `"a\u0000b"`} {
+				refused = append(refused, strings.Replace(whole, text, other, 1))
+			}
+			return refused
+		}},
+	}
+}
+
+func (h *useHistory) answerWith(change func(*oauthwire.UseConfirmation)) string {
+	h.t.Helper()
+	batch, err := h.s.UseBatch(h.t.Context())
+	h.try("read the next message", err)
+	answer := h.dispatch.copied().answer(batch.Request)
+	change(&answer)
+	return useText(answer)
+}
+
+func (h *useHistory) refuses(raw string) {
+	h.t.Helper()
+	batch, err := h.s.UseBatch(h.t.Context())
+	h.try("read the next message", err)
+	answer, err := oauthwire.DecodeUseConfirmation([]byte(raw))
+	if err == nil {
+		err = answer.ValidateFor(batch.Request)
+	}
+	if err == nil {
+		h.t.Errorf("the broker takes the answer %.600s", raw)
+	}
+}
+
 func hasEachKind(t *testing.T, forms []rowForm, kinds []string) {
 	t.Helper()
 	for _, kind := range kinds {
@@ -180,6 +305,17 @@ func TestEachFormOfARowIsRefusedOrStoredWithItsEffect(t *testing.T) {
 			testEachMember(t, form, true, func(row map[string]string, _, number int64, _ string) (brokerUses, ownUses []string) {
 				return []string{object(brokerMembers, map[string]string{"number": strconv.FormatInt(number, 10), "kind": `"dispatch_own"`, "session": row["session"], "own": object(ownMembers, row)})}, nil
 			})
+		})
+	}
+	for _, form := range exchangeForms() {
+		t.Run("the exchange: "+form.name, func(t *testing.T) {
+			t.Parallel()
+			h := newUseHistory(t, 0, oauthwire.MaxNumberedUses, oauthwire.MaxNumberedUses)
+			for _, answer := range form.meets(h) {
+				h.refuses(answer)
+			}
+			h.settles()
+			h.checksRows()
 		})
 	}
 }

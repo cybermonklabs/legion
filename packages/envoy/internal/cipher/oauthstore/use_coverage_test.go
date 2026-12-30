@@ -3,7 +3,6 @@ package oauthstore_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -59,42 +58,6 @@ func TestAnUnsettledRowOfDispatchSealsItsSessionAndGivesItNothing(t *testing.T) 
 			}
 		})
 	}
-}
-
-func TestADecoderTakesTheRecordOfAUseThatManyRowsCover(t *testing.T) {
-	t.Parallel()
-	s, _ := newStore(t)
-	person := "ada@example.com"
-	var projects []string
-	for first := range 2 {
-		var own []oauthwire.OwnSessionUse
-		for i := range oauthwire.MaxNumberedUses - 499*first {
-			number := first*oauthwire.MaxNumberedUses + i + 1
-			project := fmt.Sprintf("P%04d", number)
-			projects = append(projects, project)
-			own = append(own, oauthwire.OwnSessionUse{Number: int64(number), Kind: oauthwire.OwnUseRecord, Session: "wide", Person: &person, Projects: &[]string{project}, TranscriptSources: json.RawMessage("null")})
-		}
-		answering(func(a *oauthwire.UseConfirmation) { a.OwnUses, a.OwnNewest = own, own[len(own)-1].Number })(t, s)
-	}
-	for _, c := range []struct {
-		rows  int
-		known bool
-	}{{oauthwire.MaxNumberedUses, true}, {oauthwire.MaxNumberedUses + 1, false}} {
-		named := projects[:c.rows]
-		use := numberedUse("wide", factsIssued)
-		use.Projects = &named
-		number, err := s.RecordUse(t.Context(), use)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a, err := s.ReadUseAdmission(t.Context(), "wide", number); err != nil || a.Known != c.known || a.Project == c.known {
-			t.Errorf("a use that %d rows cover: known %t, %v; want %t", c.rows, a.Known, err, c.known)
-		}
-		if err := guardUse(t, s, number, "wide"); errors.Is(err, oauthstore.ErrUseUnconfirmed) == c.known || c.known && err != nil {
-			t.Errorf("a credential of a use that %d rows cover: %v, want it issued %t", c.rows, err, c.known)
-		}
-	}
-	sendsWholeRecord(t, s)
 }
 
 func sendsWholeRecord(t *testing.T, s *oauthstore.Store) {

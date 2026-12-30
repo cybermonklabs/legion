@@ -1215,6 +1215,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The decoder refuses a row that holds a member of another kind of row, a member that differs from a known one in its letter case alone, or an empty project.
   Such a row would be stored for good while no reader sees what it says.
   It also refuses a text that PostgreSQL cannot store and a list above 4 MiB, because an answer that fails later, in the store or at the limit of its body, comes back unchanged each time.
+  For the same reason it takes a row above a message's newest only in the answer to a message that reaches it: an issuance names earlier rows, and the broker may still lack one of them.
 
 - `session_use` in an introspection answer is what the token itself stores, not a row of the record and no proof of one.
   A caller compares it with the record by these facts.
