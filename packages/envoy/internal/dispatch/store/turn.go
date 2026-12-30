@@ -221,6 +221,10 @@ type turnWriter struct {
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	w.turn, w.started = w.queue.join(w.request), time.Now()
+	if kept, ok := ctx.Value(scopeKey{}).(*scope); ok && kept.viewer != nil {
+		prepared, err := kept.viewer(ctx)
+		ctx = WithViewerSource(ctx, func(context.Context) (*PreparedViewer, error) { return prepared, err })
+	}
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
