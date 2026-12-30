@@ -159,7 +159,9 @@ export class WishJudge {
   ): void {
     const isRemembered = call.whole && call.base !== null;
     const waits = new Set(later?.topics);
-    for (const topic of call.add) this.#waits.delete(topic);
+    for (const [topic, wait] of [...this.#waits].filter(([one]) => call.add.includes(one)))
+      if (isRemembered) this.#waits.set(topic, { ...wait, from: this.#clock });
+      else this.#waits.delete(topic);
     for (const topic of waits) {
       explained.add(topic);
       const ms = named(later?.retry_after_ms ?? 0);

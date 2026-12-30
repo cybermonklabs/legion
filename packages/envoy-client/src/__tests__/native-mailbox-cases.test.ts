@@ -247,6 +247,7 @@ test("RC5: a copy put off before the first page does not end the wait of the rec
   expect(place(state)).toBeUndefined();
   expect(isSafe(state, [], new Map(), spot(5))).toBe(false);
   expect(isSafe(state, [], new Map(), spot(0, 0, ""))).toBe(false);
+  expect(isSafe(state, [], new Map(), undefined)).toBe(false);
   expect(place(page(state, [copy(5), copy(6)], 6).state)).toEqual(spot(5));
 });
 

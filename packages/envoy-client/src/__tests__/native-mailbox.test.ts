@@ -77,6 +77,7 @@ describe("the live rule", () => {
     expect(isNext(state, live({ ...copy(1), before: 0n }), gate).kind).toBe("read");
     expect(place(state)).toBeUndefined();
     expect(isSafe(state, [], new Map(), spot(0, 0, ""))).toBe(false);
+    expect(isSafe(state, [], new Map(), undefined)).toBe(false);
   });
   test("RD2: more and even an expired service wait forbid live delivery until another page", () => {
     for (const state of [withMore(ready()), withWait(ready(), 0)]) {

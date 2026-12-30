@@ -249,6 +249,7 @@ test("rule 13: a numbered page at the own place gives that number the name of th
   const next = take(askNow(state), mailPage([], through, { log_id: "l2" })).state;
   expect(standingPlace(next)).toEqual(through);
   expect(isSafe(next, [], new Map(), standingPlace(next))).toBe(true);
+  expect(next.number).toEqual(through);
 });
 
 describe("rule 5: a place that no receipt has named yet is told apart from one that goes again", () => {
