@@ -724,11 +724,13 @@ func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
 				t.Helper()
 				requireStatus(t, rig.claimAs(t, token, passHolder, role), http.StatusOK, "the holder's claim of "+role)
 			}
+			everything := rig.holderReads(t)
 			rig.registersTaking(t, "steer")
 			claim(passRole)
 			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose copy is withdrawn")
 			first.Payload = `{"delivery":{"mode":"steer"}}`
 			rig.sendsItsOwn(t, &first, http.StatusOK)
+			everything()
 			copied := rig.stored(t, agent)[0]
 			storedLate := func(_ string, seq uint64, at time.Time) time.Time {
 				if seq == copied.Sequence {
