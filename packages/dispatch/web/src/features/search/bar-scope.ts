@@ -57,8 +57,12 @@ export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined 
       };
 }
 
-export function scopeOfProject(pathname: string, newPage = false): BarScopeName | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+export function scopeOfProject(
+  pathname: string,
+  search: string,
+  newPage = false
+): BarScopeName | undefined {
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : { lead: "the project ", name: project };
 }
@@ -69,7 +73,7 @@ export function scopeOfPage(
   documentName: string | undefined,
   newPage = false
 ): BarScopeName | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return { lead: "", name: issue.key };
@@ -81,11 +85,11 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return { lead: "", name: documentName ?? project.slug };
   }
-  return scopeOfProject(pathname);
+  return scopeOfProject(pathname, search, newPage);
 }
 
 export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 
