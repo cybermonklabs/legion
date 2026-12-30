@@ -1222,7 +1222,7 @@ func (w *keptRoleWalk) take(ctx context.Context, stored bus.StoredMessage) (kept
 		return keptCopyStopped, err
 	case outcome == recipientAllowed:
 		return w.forward(ctx, stored, judged, claim)
-	case outcome == recipientUndecided && w.cursor.at.PassedAt(stored.Sequence) < 0 && w.cfg.privacy.olderListenersMayRun():
+	case outcome == recipientUndecided && w.cfg.privacy.olderListenersMayRun():
 		return keptCopyStays, nil
 	}
 	return w.passOver(ctx, stored.Sequence, claim.forwardUnconfirmed())
