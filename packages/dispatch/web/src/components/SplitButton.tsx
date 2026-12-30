@@ -264,6 +264,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
+                      // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the drawn Shift changes only the gap before the key
                       className={`group flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
