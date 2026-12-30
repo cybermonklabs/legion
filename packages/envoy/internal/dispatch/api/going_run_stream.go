@@ -322,14 +322,14 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
-func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored []byte) bool {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return false
 	}
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		WriteJSON(w, http.StatusOK, answer)
+		s.writeRefreshed(w, r, http.StatusOK, stored, answer)
 	}
 	return false
 }
