@@ -322,6 +322,138 @@ func TestARePutMovingASessionIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
+func givesWay(answer bool, err error) legionagents.WriteOption {
+	return legionagents.WithGivesWay(func(context.Context, legionagents.Entry, legionagents.Entry) (bool, error) { return answer, err })
+}
+
+func TestAnEntryThatGivesWayLeavesNoKeyOfItsOwn(t *testing.T) {
+	const id = "ses-moved"
+	next := agent("priv", "PRIV-7", "architect", id, "2026-10-26T03:20:00Z")
+	good := agent("priv", "PRIV-8", "tester", "ses-good", "2026-10-26T03:20:00Z")
+	for name, stored := range map[string]legionagents.Entry{
+		"of another issue":  agent("infra", "INFRA-448", "tester", id, "2026-10-26T03:15:00Z"),
+		"of the same issue": agent("infra", "PRIV-7", "tester", id, "2026-10-26T03:15:00Z"),
+	} {
+		for form, write := range map[string]func(*registry) (legionagents.Entry, error){
+			"alone": func(r *registry) (legionagents.Entry, error) { return r.store.Put(ctx(t), next, givesWay(true, nil)) },
+			"in a batch": func(r *registry) (legionagents.Entry, error) {
+				entries, err := r.store.PutAll(ctx(t), []legionagents.Entry{good, next}, givesWay(true, nil))
+				if err != nil {
+					return legionagents.Entry{}, err
+				}
+				return entries[1], nil
+			},
+		} {
+			t.Run(name+", "+form, func(t *testing.T) {
+				r := openRegistry(t)
+				if _, err := r.store.Put(ctx(t), stored); err != nil {
+					t.Fatalf("put the entry that gives way: %v", err)
+				}
+				r.clock.advance(time.Hour)
+				written, err := write(r)
+				if err != nil {
+					t.Fatalf("write over the entry that gives way: %v", err)
+				}
+				want := next
+				want.RecordedAt = "2026-10-26T05:00:00Z"
+				if written != want {
+					t.Errorf("the write stored %#v, want %#v", written, want)
+				}
+				value, _ := json.Marshal(want)
+				held := map[string]string{}
+				for key, entry := range r.contents(t) {
+					if strings.HasSuffix(key, "."+id) {
+						held[key] = entry
+					}
+				}
+				if all := map[string]string{"session." + id: string(value), "issue.PRIV-7." + id: string(value), "role." + next.RoleToken + "." + id: string(value)}; !mapsEqual(held, all) {
+					t.Errorf("the bucket holds %v for the session, want %v", held, all)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEntryThatStaysRefusesTheWriteAndKeepsEveryKey(t *testing.T) {
+	r := openRegistry(t)
+	const id = "ses-kept"
+	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", id, "2026-10-26T03:15:00Z")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	before := r.contents(t)
+	next, good := agent("priv", "PRIV-7", "architect", id, "2026-10-26T03:20:00Z"), agent("priv", "PRIV-8", "tester", "ses-good", "2026-10-26T03:20:00Z")
+	unread := errors.New("the agent's record did not answer")
+	for name, row := range map[string]struct {
+		option legionagents.WriteOption
+		failed func(error) bool
+	}{
+		"it does not give way": {givesWay(false, nil), func(err error) bool {
+			var conflict *legionagents.ConflictError
+			return errors.As(err, &conflict) && conflict.Issue == "INFRA-448"
+		}},
+		"nobody can tell": {givesWay(true, unread), func(err error) bool { return errors.Is(err, unread) }},
+	} {
+		if _, err := r.store.Put(ctx(t), next, row.option); !row.failed(err) {
+			t.Errorf("%s: the write answers %v", name, err)
+		}
+		if _, err := r.store.PutAll(ctx(t), []legionagents.Entry{good, next}, row.option); !row.failed(err) {
+			t.Errorf("%s: the batch answers %v", name, err)
+		}
+		if after := r.contents(t); !mapsEqual(before, after) {
+			t.Errorf("%s: the refused writes changed the bucket: %v, then %v", name, before, after)
+		}
+	}
+}
+
+func TestAReplacementThatEndedEarlyListsTheOldEntryNowhere(t *testing.T) {
+	const id = "ses-moved"
+	uri := testnats.URL(t)
+	stored, next := agent("infra", "INFRA-448", "tester", id, "2026-10-26T03:15:00Z"), agent("priv", "PRIV-7", "architect", id, "2026-10-26T03:20:00Z")
+	ended, r := openRegistryAt(t, uri), openRegistryAt(t, uri)
+	if _, err := r.store.Put(ctx(t), stored); err != nil {
+		t.Fatalf("put the entry that gives way: %v", err)
+	}
+	ended.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue { return &failingPuts{KeyValue: kv} })
+	if _, err := ended.store.Put(ctx(t), next, givesWay(true, nil)); err == nil || !strings.Contains(err.Error(), "the write ended here") {
+		t.Fatalf("the write that ends = %v, want its failure", err)
+	}
+	r.listsUnder(t, "INFRA-448", "tester", nil)
+	if _, err := r.store.Put(ctx(t), next, givesWay(true, nil)); err != nil {
+		t.Fatalf("the retried write: %v", err)
+	}
+	if got, want := r.keys(t), []string{"issue.PRIV-7." + id, "role." + next.RoleToken + "." + id, "session." + id}; !slices.Equal(got, want) {
+		t.Errorf("after the retry the bucket holds %v, want %v", got, want)
+	}
+}
+
+func TestAnEntryStoredDuringAWriteIsAskedWhetherItGivesWay(t *testing.T) {
+	const id = "ses-raced"
+	uri := testnats.URL(t)
+	r, other := openRegistryAt(t, uri), openRegistryAt(t, uri)
+	claimed := agent("infra", "INFRA-448", "tester", id, "2026-10-26T03:15:00Z")
+	r.store.WrapBucket(func(kv natsgo.KeyValue) natsgo.KeyValue {
+		return &claimFirst{KeyValue: kv, key: "session." + id, before: func() {
+			if _, err := other.store.Put(ctx(t), claimed); err != nil {
+				t.Errorf("the other write: %v", err)
+			}
+		}}
+	})
+	next := agent("priv", "PRIV-7", "architect", id, "2026-10-26T03:20:00Z")
+	var asked []string
+	if _, err := r.store.Put(ctx(t), next, legionagents.WithGivesWay(func(_ context.Context, stored, next legionagents.Entry) (bool, error) {
+		asked = append(asked, stored.Issue+" for "+next.Issue)
+		return true, nil
+	})); err != nil {
+		t.Fatalf("write over the entry stored meanwhile: %v", err)
+	}
+	if !slices.Equal(asked, []string{"INFRA-448 for PRIV-7"}) {
+		t.Errorf("the store asked %v, want once whether INFRA-448's entry gives way to PRIV-7's", asked)
+	}
+	if got, want := r.keys(t), []string{"issue.PRIV-7." + id, "role." + next.RoleToken + "." + id, "session." + id}; !slices.Equal(got, want) {
+		t.Errorf("the bucket holds %v, want %v", got, want)
+	}
+}
+
 func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 	r := openRegistry(t)
 	valid := func() legionagents.Entry {

@@ -239,18 +239,40 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 
 const claimAttempts = 3
 
-func (s *Store) Put(ctx context.Context, entry Entry) (Entry, error) {
+type WriteOption func(*writer)
+
+// WithGivesWay asks givesWay whether a session's stored entry gives way to a write that names another
+// Legion project, issue, role or role token. Without it, or answered false, that write is a ConflictError.
+func WithGivesWay(givesWay func(ctx context.Context, stored, next Entry) (bool, error)) WriteOption {
+	return func(w *writer) { w.givesWay = givesWay }
+}
+
+type writer struct {
+	*Store
+	givesWay func(ctx context.Context, stored, next Entry) (bool, error)
+}
+
+func (s *Store) writer(opts []WriteOption) writer {
+	w := writer{Store: s, givesWay: func(context.Context, Entry, Entry) (bool, error) { return false, nil }}
+	for _, opt := range opts {
+		opt(&w)
+	}
+	return w
+}
+
+func (s *Store) Put(ctx context.Context, entry Entry, opts ...WriteOption) (Entry, error) {
 	if err := Validate(entry); err != nil {
 		return Entry{}, err
 	}
-	next, err := s.prepare(ctx, entry, nil)
+	w := s.writer(opts)
+	next, err := w.prepare(ctx, entry, nil)
 	if err != nil {
 		return Entry{}, err
 	}
-	return s.write(ctx, next)
+	return w.write(ctx, next)
 }
 
-func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
+func (s *Store) PutAll(ctx context.Context, entries []Entry, opts ...WriteOption) ([]Entry, error) {
 	if len(entries) > MaxBatch {
 		return nil, fmt.Errorf("%w: this batch holds %d", ErrTooMany, len(entries))
 	}
@@ -259,10 +281,11 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 			return nil, &BatchError{Index: i, Err: err}
 		}
 	}
+	w := s.writer(opts)
 	batch := make([]prepared, len(entries))
 	earlier := map[string]prepared{}
 	for i, entry := range entries {
-		next, err := s.prepare(ctx, entry, earlier)
+		next, err := w.prepare(ctx, entry, earlier)
 		var conflict *ConflictError
 		switch {
 		case errors.As(err, &conflict):
@@ -274,7 +297,7 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 	}
 	stored := make([]Entry, len(entries))
 	for i, next := range batch {
-		entry, err := s.write(ctx, next)
+		entry, err := w.write(ctx, next)
 		if err != nil {
 			return nil, &PartialWriteError{Written: i, Total: len(entries), Err: &BatchError{Index: i, Err: err}}
 		}
@@ -284,11 +307,12 @@ func (s *Store) PutAll(ctx context.Context, entries []Entry) ([]Entry, error) {
 }
 
 type prepared struct {
-	entry    Entry
-	revision uint64
+	entry     Entry
+	revision  uint64
+	abandoned []string
 }
 
-func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]prepared) (prepared, error) {
+func (s writer) prepare(ctx context.Context, entry Entry, earlier map[string]prepared) (prepared, error) {
 	current, found := earlier[entry.SessionID]
 	if !found {
 		recorded, revision, err := s.read(ctx, entry.SessionID)
@@ -305,18 +329,31 @@ func (s *Store) prepare(ctx context.Context, entry Entry, earlier map[string]pre
 		return prepared{entry: entry}, nil
 	}
 	if !sameSession(current.entry, entry) {
-		return prepared{}, &ConflictError{SessionID: entry.SessionID, Issue: current.entry.Issue, Role: current.entry.Role}
+		givesWay, err := s.givesWay(ctx, current.entry, entry)
+		if err != nil {
+			return prepared{}, err
+		}
+		if !givesWay {
+			return prepared{}, &ConflictError{SessionID: entry.SessionID, Issue: current.entry.Issue, Role: current.entry.Role}
+		}
+		entry.RecordedAt = s.now().UTC().Format(time.RFC3339)
+		kept := indexKeys(entry, entry.SessionID)
+		abandoned := slices.DeleteFunc(indexKeys(current.entry, entry.SessionID), func(key string) bool { return slices.Contains(kept, key) })
+		return prepared{entry: entry, revision: current.revision, abandoned: abandoned}, nil
 	}
 	entry.RecordedAt = current.entry.RecordedAt
 	return prepared{entry: entry, revision: current.revision}, nil
 }
 
-func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
+func (s writer) write(ctx context.Context, next prepared) (Entry, error) {
 	kv := s.bucket()
 	for attempt := 1; ; attempt++ {
 		value, err := json.Marshal(next.entry)
 		if err != nil {
 			return Entry{}, fmt.Errorf("encode legion agent %s: %w", next.entry.SessionID, err)
+		}
+		if err := s.deleteKeys(ctx, kv, next); err != nil {
+			return Entry{}, err
 		}
 		err = s.claim(ctx, kv, next, value)
 		if err == nil {
@@ -356,12 +393,28 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 	return nil
 }
 
-func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
-	keys := []string{rolePrefix(entry.RoleToken) + entry.SessionID}
-	if entry.Issue != "" {
-		keys = append(keys, issuePrefix(entry.Issue)+entry.SessionID)
+func (s *Store) deleteKeys(ctx context.Context, kv bus.KeyValue, next prepared) error {
+	for _, key := range next.abandoned {
+		callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+		err := kv.DeleteWithin(callCtx, key)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("delete legion agent key %s: %w", key, err)
+		}
 	}
-	for _, key := range keys {
+	return nil
+}
+
+func indexKeys(entry Entry, sessionID string) []string {
+	keys := []string{rolePrefix(entry.RoleToken) + sessionID}
+	if entry.Issue != "" {
+		keys = append(keys, issuePrefix(entry.Issue)+sessionID)
+	}
+	return keys
+}
+
+func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
+	for _, key := range indexKeys(entry, entry.SessionID) {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("write legion agent %s: %w", entry.SessionID, err)
 		}

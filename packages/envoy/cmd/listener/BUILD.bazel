@@ -951,6 +951,7 @@ go_test(
         "legion_agents_test.go",
         "legion_agents_unreadable_test.go",
         "legion_daemon_contract_test.go",
+        "legion_handoff_project_test.go",
         "legion_handoff_test.go",
         "letter_text_test.go",
         "listener_durable_names_test.go",
