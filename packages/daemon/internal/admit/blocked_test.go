@@ -324,7 +324,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 			carried := issue(t, pool, child)
 			carried.Phase = at
 			if moveAlreadyRecorded {
-				carried.DispatchStatus = "todo"
+				carried.Status, carried.DispatchStatus = "todo", "todo"
 				carried.TodoMoveSeq = carried.LastDispatchSeq
 			}
 			putIssue(t, pool, carried)
