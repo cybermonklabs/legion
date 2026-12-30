@@ -63,6 +63,8 @@ const PathAskEvery = 30 * time.Second
 // Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
 // its program gets no mail with this token, each as the broker words it and "" where it said none:
 // with a problem and no path the path is unknown, and with neither the broker told nothing of it.
+// PathPlace is how many times the path was changed until the broker read it, 0 for a session that
+// never moved, and nil where the broker did not say it.
 // ListDiffers is one or more of the words projects, access and identity, joined by one space.
 type Token struct {
 	AccessToken         string
@@ -73,6 +75,7 @@ type Token struct {
 	Scope               string
 	ApproveRequest      *ApproveRequest
 	Path                string
+	PathPlace           *int64
 	PathProblem         string
 	ListDiffers         string
 	authority           json.RawMessage
@@ -721,6 +724,7 @@ type tokenAnswer struct {
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
 	Path             string          `json:"envoy_path"`
+	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
 	ListDiffers      string          `json:"envoy_list_differs"`
 	Authority        json.RawMessage `json:"authority"`
@@ -974,6 +978,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
 		Path:         answer.Path,
+		PathPlace:    answer.PathPlace,
 		PathProblem:  answer.PathProblem,
 		ListDiffers:  answer.ListDiffers,
 		authority:    answer.Authority,

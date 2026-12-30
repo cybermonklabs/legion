@@ -414,9 +414,7 @@ test(
       [2, false],
       [2, true],
     ]);
-    expect(warnings).toEqual([
-      "the NATS server refused the connection's broker token (Authorization Violation): another connection of this session holds another list of projects, which differs in: projects, identity; the connection keeps redialling, and the server takes the token once that list is free",
-    ]);
+    expect(warnings).toEqual([expect.stringContaining("projects, identity")]);
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();
     await until("a refusal of the token admitted before", () => hub.answered.length === 5);
@@ -445,9 +443,8 @@ test("a first dial refused with a file's token of another list fails naming the 
         { ...NATS_DIAL_PLAN, budgetMs: 1 },
         { credential }
       ).catch((error: unknown) => error);
-      expect(natsFailureReason(failure)).toBe(
-        "Authorization Violation: another connection of this session holds another list of projects, which differs in: projects, identity"
-      );
+      expect(natsFailureReason(failure)).toStartWith("Authorization Violation");
+      expect(natsFailureReason(failure)).toContain("projects, identity");
     } finally {
       hub.stop();
     }

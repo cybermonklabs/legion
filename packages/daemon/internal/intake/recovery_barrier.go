@@ -22,7 +22,7 @@ func dispatchSource(selection uint64, consumers ...*jetstream.ConsumerInfo) Disp
 	}
 	parts := make([]string, len(consumers))
 	for i, info := range consumers {
-		parts[i] = fmt.Sprintf("%s@%d%q", info.Name, info.Created.UnixNano(), slices.Sorted(slices.Values(consumerFilters(info))))
+		parts[i] = fmt.Sprintf("%s@%d%q", info.Name, info.Created.UnixNano(), slices.Sorted(slices.Values(consumerFilters(info.Config))))
 	}
 	slices.Sort(parts)
 	return DispatchSource(strconv.FormatUint(selection, 10) + " " + strings.Join(parts, " "))
