@@ -48,6 +48,46 @@ function answerBox(page: Page): Locator {
     .getByRole("textbox", { exact: true, name: "Your answer" });
 }
 
+// SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.
+test("beside the list Previous item and Next item stand in its bar and step the opened item", async ({
+  browser,
+}) => {
+  await seedQuestions(3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const width of [SPLIT_WIDTH, 1180, 1279]) {
+      const named = `${width} px`;
+      await openInbox(page, width, 3);
+      const [first, second] = await drawnIds(page);
+      if (first === undefined || second === undefined) {
+        throw new Error(`${named}: the list holds no second row`);
+      }
+      await selectRow(page, first);
+      await expectOpen(page, first, `${named}: the first item`);
+      const previous = page.getByRole("button", { exact: true, name: "Previous item" });
+      const next = page.getByRole("button", { exact: true, name: "Next item" });
+      await expect(previous, `${named}: no item before the first`).toBeDisabled();
+      const bar = await boxOf(page.locator("[data-inbox-head]"), `${named}: the bar`);
+      const pane = await boxOf(inboxPane(page), `${named}: the pane`);
+      const at = await boxOf(next, `${named}: Next item`);
+      expect(at.x + at.width, `${named}: Next item ends left of the item`).toBeLessThanOrEqual(
+        pane.x
+      );
+      expect(at.y, `${named}: Next item starts in the bar`).toBeGreaterThanOrEqual(bar.y);
+      expect(at.y + at.height, `${named}: Next item ends in the bar`).toBeLessThanOrEqual(
+        bar.y + bar.height
+      );
+      await next.click();
+      await expectOpen(page, second, `${named}: after Next item`);
+      await previous.click();
+      await expectOpen(page, first, `${named}: after Previous item`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // Review Focus 3: an item the reader opened stays open when the window crosses the split width
 // either way - in the column beside the list from the split width, and in the phone layout's
 // reading view below it - and the address keeps it.
