@@ -870,6 +870,10 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 	}
 	fetchSideBySide(ctx, len(fetch), func(fetchCtx context.Context, at int) {
 		read := &reads[fetch[at]]
+		switch s.CommitPulls.Held(read.repo, read.sha, s.ResultsNow()) {
+		case delivery.CommitPullCompleted, delivery.CommitPullFailed:
+			return
+		}
 		read.pulls, read.err = s.Deps.Attributor.ReadCommitPulls(
 			fetchCtx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, read.repo, read.sha, s.ResultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil

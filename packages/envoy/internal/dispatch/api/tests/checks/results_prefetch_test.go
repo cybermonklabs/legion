@@ -6,14 +6,17 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
@@ -96,6 +99,57 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	rows := parityRows(t, pair.writer.rig.Database)
 	if len(rows) != 1 || !rows[fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, apitest.HeadCommit, issue)] {
 		t.Errorf("ordered applications left %v, want only pull request 61", rows)
+	}
+}
+
+func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the other read fails %t", fails), func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiscoveryRig(t, appKey, "PFQ")
+				rig.Upload(t, parityBeforeMergeCheck)
+				other := *rig
+				other.issue = testserver.IssueInRepository(t, rig.stack.rig.Handler, "PFO", parityRepo, "Work that names one of the commits").Key
+				other.Upload(t, parityBeforeMergeCheck)
+				commits := make([]string, core.ResultsReadConcurrencyForTest+1)
+				for index := range commits {
+					commits[index] = fmt.Sprintf("%040x", 0xc100+index)
+					rig.Record(t, commits[index], "k1", "pass", commits[index])
+				}
+				gate := newPullsGate()
+				rig.github.Holds(gate.Hold)
+				before := rig.github.Snapshot()
+				reading := rig.start(t, t.Context(), caller)
+				queued := commits
+				for range core.ResultsReadConcurrencyForTest {
+					started := testwait.Receive(t, "the read's first commits to reach GitHub", gate.arrived)
+					queued = slices.DeleteFunc(slices.Clone(queued), func(sha string) bool { return sha == started })
+				}
+				if len(queued) != 1 {
+					t.Fatalf("the read left %v unasked, want one commit", queued)
+				}
+				rig.github.Answer(pullsKey(parityRepo, queued[0]), discoveryAnswered(parityOpenPull(62, queued[0], rig.issue)))
+				other.Record(t, "the other read's pass", "k1", "pass", queued[0])
+				finishing := other.start(t, t.Context(), discoveryWriter)
+				if asked := testwait.Receive(t, "the other read's commit to reach GitHub", gate.arrived); asked != queued[0] {
+					t.Fatalf("the other read asked GitHub about %s, want %s", asked, queued[0])
+				}
+				want := fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, queued[0])
+				var answer *discoveryAnswer
+				if fails {
+					want, answer = notKnownResult, &discoveryServerError
+				}
+				gate.Answer(queued[0], answer)
+				other.Finish(t, testwait.Receive(t, "the other read to answer", finishing), discoveryWriter, "the read that finishes the queued commit")
+				gate.Release()
+				read := rig.Finish(t, testwait.Receive(t, "the read to answer", reading), caller, "the read that queued the commit")
+				wantAsked(t, rig.github.Since(before), pullsKey(parityRepo, queued[0]), 1)
+				rig.wantStands(t, read, "k1", queued[0], want)
+			})
+		})
 	}
 }
 
