@@ -19,6 +19,7 @@ import {
   useState,
 } from "react";
 
+import { REQUEST_DEADLINE_MS } from "../api/client";
 import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
@@ -88,6 +89,30 @@ function drawnAgain(control: Element, places: readonly Element[]): HTMLElement |
     if (again !== null) return again;
   }
   return null;
+}
+
+function whenDrawnAgain(control: Element, page: string, found: (again: HTMLElement) => void): void {
+  const places = placesAround(control);
+  const settled = () => {
+    if (control.isConnected || !focusLost() || window.location.pathname !== page) return true;
+    const again = drawnAgain(control, places);
+    if (again !== null) found(again);
+    return again !== null;
+  };
+  queueMicrotask(() => {
+    if (settled()) return;
+    const stop = () => {
+      watcher.disconnect();
+      window.clearTimeout(bound);
+      window.removeEventListener("pointerdown", stop, true);
+    };
+    const watcher = new MutationObserver(() => {
+      if (settled()) stop();
+    });
+    const bound = window.setTimeout(stop, REQUEST_DEADLINE_MS);
+    window.addEventListener("pointerdown", stop, true);
+    watcher.observe(document.body, { childList: true, subtree: true });
+  });
 }
 
 type Awaiting =
@@ -340,14 +365,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const trigger = triggerRef.current;
     if (!open || !menuKeys || trigger === null) return;
     const page = window.location.pathname;
-    return () => {
-      const places = placesAround(trigger);
-      queueMicrotask(() => {
-        if (trigger.isConnected || !focusLost() || window.location.pathname !== page) return;
-        const moved = drawnAgain(trigger, places);
-        if (moved !== null) followMoved.current(moved);
-      });
-    };
+    return () => whenDrawnAgain(trigger, page, (moved) => followMoved.current(moved));
   }, [menuKeys, open]);
   const changeFromPanel = (next: boolean, how: PanelDismissal) => {
     if (!givingBack.current) onOpenChange(next, how);

@@ -1961,6 +1961,7 @@ test.each(lanePicks)(
 test.each([
   ["a pick that Dispatch refuses puts it back", "refused"],
   ["another person changes it", "changed"],
+  ["another person changes it and its old lane answers first", "between"],
 ] as const)(
   "with lanes on, a card that leaves its lane under its open priority list, as %s, takes the focus to its own Priority trigger in the lane it ends in",
   async (_how, how) => {
@@ -1986,15 +1987,23 @@ test.each([
       const opened = await controlIn(how === "refused" ? "P3 lane" : "P0 lane");
       expect(opened).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveFocus();
-      if (how === "changed") {
+      if (how === "refused") {
+        await act(async () => {
+          save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+        });
+      }
+      if (how === "between") {
+        listIssues.mockResolvedValue([]);
+        await act(() => queryClient.invalidateQueries());
+        await waitFor(() => expect(opened).not.toBeInTheDocument());
+        expect(document.body).toHaveFocus();
+      }
+      if (how !== "refused") {
         listIssues.mockResolvedValue([
           { ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 },
         ]);
+        await act(() => queryClient.invalidateQueries());
       }
-      await act(async () => {
-        if (how === "changed") await queryClient.invalidateQueries();
-        else save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
-      });
       const landed = await controlIn(how === "refused" ? "P0 lane" : "P3 lane");
       expect(opened).not.toBeInTheDocument();
       await waitFor(() => expect(landed, `Focus was ${boardFocus()}`).toHaveFocus());
