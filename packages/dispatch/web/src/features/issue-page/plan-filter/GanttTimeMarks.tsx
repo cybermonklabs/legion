@@ -51,8 +51,6 @@ export function spanStyle(axis: GanttAxis, span: GanttSpan): CSSProperties {
     : { left: `${left}%`, minWidth: SHAPE_MIN_WIDTH, width };
 }
 
-/** A line one pixel wide at `at` on `axis`, held inside the column: from less than a pixel before
- *  the axis's end on, it would stand past the right edge. */
 function lineStyle(axis: GanttAxis, at: number): CSSProperties {
   return { left: `min(${placeOn(axis, at)}%, calc(100% - 1px))` };
 }
