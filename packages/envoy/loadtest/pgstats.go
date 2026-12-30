@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -67,6 +68,10 @@ type pgStatementsOut struct {
 	LockWaitSource     string               `json:"lock_wait_source"`
 	LockWaits          []pgLockWaitGroup    `json:"lock_waits"`
 	WALFsync           walFsyncReading      `json:"wal_fsync"`
+
+	IOTimed                bool              `json:"io_timed"`
+	ParallelWorkersCounted bool              `json:"parallel_workers_counted"`
+	LockMsByQueryID        map[int64]float64 `json:"lock_ms_by_queryid"`
 }
 
 type pgSizeOut struct {
@@ -84,6 +89,7 @@ type pgLockObservation struct {
 	WaiterQuery  string
 	BlockerQuery string
 	WaitMs       *float64
+	QueryID      int64
 }
 
 type pgLockSample struct {
@@ -97,6 +103,7 @@ type pgStatsDB interface {
 	extensionVersion(ctx context.Context, name string) (string, error)
 	relationColumns(ctx context.Context, relation string) ([]string, error)
 	windowStatements(ctx context.Context) ([]pgStatementReading, error)
+	statementTimings(ctx context.Context) (ioTimed, workersCounted bool, err error)
 	statementsDealloc(ctx context.Context) (int64, error)
 	lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error)
 	databaseSize(ctx context.Context) (int64, error)
@@ -159,7 +166,11 @@ order by a.attnum`, relation)
 }
 
 func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading, error) {
-	rows, err := d.conn.Query(ctx, pgStatementsWindowQuery())
+	columns, err := d.relationColumns(ctx, pgStatementsExtension)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.conn.Query(ctx, pgStatementsWindowQuery(columns))
 	if err != nil {
 		return nil, err
 	}
@@ -167,12 +178,21 @@ func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading
 	var out []pgStatementReading
 	for rows.Next() {
 		var r pgStatementReading
-		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.Query); err != nil {
+		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.IOTime, &r.ParallelWorkers, &r.Query); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		out = append(out, r.classified())
 	}
 	return out, rows.Err()
+}
+
+func (d *pgxStatsDB) statementTimings(ctx context.Context) (ioTimed, workersCounted bool, err error) {
+	columns, err := d.relationColumns(ctx, pgStatementsExtension)
+	if err != nil {
+		return false, false, err
+	}
+	err = d.conn.QueryRow(ctx, `select current_setting('track_io_timing') = 'on'`).Scan(&ioTimed)
+	return ioTimed, slices.Contains(columns, pgParallelWorkersColumn), err
 }
 
 func (d *pgxStatsDB) statementsDealloc(ctx context.Context) (int64, error) {
@@ -190,7 +210,7 @@ func (d *pgxStatsDB) lockWaits(ctx context.Context, waitstart bool) ([]pgLockObs
 	var out []pgLockObservation
 	for rows.Next() {
 		var o pgLockObservation
-		if err := rows.Scan(&o.LockType, &o.Mode, &o.Target, &o.WaiterQuery, &o.BlockerQuery, &o.WaitMs); err != nil {
+		if err := rows.Scan(&o.LockType, &o.Mode, &o.Target, &o.WaiterQuery, &o.BlockerQuery, &o.WaitMs, &o.QueryID); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -205,8 +225,9 @@ func (d *pgxStatsDB) databaseSize(ctx context.Context) (int64, error) {
 }
 
 func pgLockWaitsQuery(waitstart bool) string {
-	wait := "null::float8"
+	wait, queryID := "null::float8", "0::bigint"
 	if waitstart {
+		queryID = "coalesce(a.query_id, 0)"
 		wait = "case when w.waitstart is null then null else extract(epoch from (clock_timestamp() - w.waitstart)) * 1000 end"
 	}
 	cols := ""
@@ -243,10 +264,11 @@ select w.locktype, w.mode,
   end,
   coalesce(left(regexp_replace(a.query, '\s+', ' ', 'g'), %d), ''),
   coalesce(left(regexp_replace(b.query, '\s+', ' ', 'g'), %d), ''),
+  %s,
   %s
 from w
 left join pg_stat_activity a on a.pid = w.pid
-left join pg_stat_activity b on b.pid = w.blocker`, cols, pgLockQueryTextMax, pgLockQueryTextMax, wait)
+left join pg_stat_activity b on b.pid = w.blocker`, cols, pgLockQueryTextMax, pgLockQueryTextMax, wait, queryID)
 }
 
 func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLockWaitGroup {
@@ -307,6 +329,18 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 	return groups
 }
 
+func lockMsByQueryID(samples []pgLockSample, interval time.Duration) map[int64]float64 {
+	out := map[int64]float64{}
+	for _, s := range samples {
+		for _, w := range s.Waits {
+			if w.QueryID != 0 {
+				out[w.QueryID] += float64(interval) / float64(time.Millisecond)
+			}
+		}
+	}
+	return out
+}
+
 type pgStatementsOptions struct {
 	top         int
 	interval    time.Duration
@@ -348,6 +382,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	out.LockWaitSource = "the samples' count and span"
 	if waitstart {
 		out.LockWaitSource = "pg_locks.waitstart"
+	}
+	if out.IOTimed, out.ParallelWorkersCounted, err = db.statementTimings(setup); err != nil {
+		return out, err
 	}
 	cancel()
 
@@ -391,6 +428,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
+	out.LockMsByQueryID = lockMsByQueryID(samples, opt.interval)
 	out.WALFsync = wal.reading()
 
 	startReadings()
@@ -457,7 +495,10 @@ func runPGStatements(args []string) error {
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
-  lock_interval_s, lock_wait_source, lock_waits and wal_fsync.
+  lock_interval_s, lock_wait_source, lock_waits, wal_fsync, io_timed
+  (track_io_timing), parallel_workers_counted (PostgreSQL 18) and
+  lock_ms_by_queryid (the samples in which a statement waited for a lock, each
+  counted as one interval).
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
   rows_increase, shared_blks_read_increase and shared_blks_hit_increase.
   Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
@@ -649,14 +690,41 @@ type pgStatementReading struct {
 	SharedBlksRead int64   `json:"shared_blks_read"`
 	SharedBlksHit  int64   `json:"shared_blks_hit"`
 	Query          string  `json:"query"`
+
+	IOTime          float64 `json:"io_time"`
+	ParallelWorkers int64   `json:"parallel_workers"`
+	SearchKind      string  `json:"search_kind,omitempty"`
+}
+
+func (r pgStatementReading) classified() pgStatementReading {
+	r.SearchKind = searchKindOf(r.Query)
+	if text := []rune(r.Query); len(text) > pgStatementTextMax {
+		r.Query = string(text[:pgStatementTextMax])
+	}
+	return r
 }
 
 var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}
 
-func pgStatementsWindowQuery() string {
+const pgParallelWorkersColumn = "parallel_workers_launched"
+
+func pgStatementsWindowQuery(columns []string) string {
+	ioTime, workers := "0::float8", "0::bigint"
+	var timed []string
+	for _, c := range columns {
+		switch {
+		case strings.HasSuffix(c, "blk_read_time"), strings.HasSuffix(c, "blk_write_time"):
+			timed = append(timed, c)
+		case c == pgParallelWorkersColumn:
+			workers = "sum(" + c + ")"
+		}
+	}
+	if len(timed) > 0 {
+		ioTime = "sum(" + strings.Join(timed, " + ") + ")"
+	}
 	return "select queryid, sum(calls) as calls, sum(total_exec_time) as total_exec_time, sum(rows) as rows, " +
-		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, left(min(query), " +
-		strconv.Itoa(pgStatementTextMax) + ") as query\nfrom " + pgStatementsExtension +
+		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, " + ioTime + " as io_time, " +
+		workers + " as parallel_workers, min(query) as query\nfrom " + pgStatementsExtension +
 		"\nwhere dbid = (select oid from pg_database where datname = current_database())\ngroup by queryid"
 }
 
@@ -740,8 +808,10 @@ func sumStatementsByQueryID(rows []pgStatementReading) map[int64]pgStatementRead
 		agg.Rows += s.Rows
 		agg.SharedBlksRead += s.SharedBlksRead
 		agg.SharedBlksHit += s.SharedBlksHit
+		agg.IOTime += s.IOTime
+		agg.ParallelWorkers += s.ParallelWorkers
 		if agg.Query == "" {
-			agg.Query = s.Query
+			agg.Query, agg.SearchKind = s.Query, s.SearchKind
 		}
 		out[s.QueryID] = agg
 	}

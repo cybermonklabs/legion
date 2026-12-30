@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -451,6 +452,65 @@ func TestTheReportSaysHowListProjectsAreDrawn(t *testing.T) {
 	}
 }
 
+func judgedMixLine(t *testing.T, change func(*mixRecord)) (judgedStep, string) {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum summary
+	if err := json.Unmarshal(b, &sum); err != nil {
+		t.Fatal(err)
+	}
+	sum.Mix.MixMode = mixModeOriginal
+	change(sum.Mix)
+	writeJudgeStepJSON(t, dir, summaryFileName, sum)
+	readAssembledInput(t, dir)
+	rep, md, _ := judgeStep(t, dir)
+	for l := range strings.SplitSeq(md, "\n") {
+		if strings.HasPrefix(l, "Mix mode ") {
+			return rep, l
+		}
+	}
+	t.Fatalf("REPORT.md has no mix line:\n%s", md)
+	return rep, ""
+}
+
+// TestTheMixLineNamesTheDayTheUploadSizesAreOf: REPORT.md's mix line and report.json's run name
+// how many uploads the run's upload sizes are drawn from, the window they are dated in on the copy
+// and the reason for that day. A summary from before the reason was recorded still names the
+// window, and one that read no upload names nothing.
+func TestTheMixLineNamesTheDayTheUploadSizesAreOf(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	uploads := mixUploadCounts{Of: mixUploadsOfLastFullDay, DayFrom: from, DayTo: from.Add(24 * time.Hour), DayFiles: 417, DayBytes: 5190,
+		Why: "the last full day of the copy is 2026-11-30"}
+	window := []string{"417 uploads", "2026-12-01T06:00:00Z", "2026-12-02T06:00:00Z"}
+	rep, line := judgedMixLine(t, func(m *mixRecord) { m.Uploads = uploads })
+	if rep.Run.Uploads == nil || *rep.Run.Uploads != uploads {
+		t.Errorf("report.json's run names the uploads %+v, want %+v", rep.Run.Uploads, uploads)
+	}
+	for _, want := range append(slices.Clone(window), uploads.Why) {
+		if !strings.Contains(line, want) {
+			t.Errorf("REPORT.md's mix line does not say %q: %s", want, line)
+		}
+	}
+	old := uploads
+	old.Of, old.Why = mixUploadsOfDay, ""
+	_, line = judgedMixLine(t, func(m *mixRecord) { m.Uploads = old })
+	for _, want := range window {
+		if !strings.Contains(line, want) {
+			t.Errorf("for a summary that gives no reason, REPORT.md's mix line does not say %q: %s", want, line)
+		}
+	}
+	none := uploads
+	none.DayFiles, none.DayBytes = 0, 0
+	if rep, line := judgedMixLine(t, func(m *mixRecord) { m.Uploads = none }); rep.Run.Uploads != nil || strings.Contains(line, "upload") {
+		t.Errorf("a summary that read no upload gives report.json's %+v and the mix line %q, want neither naming a day", rep.Run.Uploads, line)
+	}
+}
+
 // TestTheMixLineNamesWhoTheRunActsAs: REPORT.md's mix line names the run's sessions' source (the
 // copy's sessions that wrote an event in census.live_sessions' copy window, how many at each
 // replica, how many replicas and the run's sessions they were cycled to) and its people's source
@@ -462,26 +522,7 @@ func TestTheMixLineNamesWhoTheRunActsAs(t *testing.T) {
 	callers := &mixCallers{Sessions: mixSessionsDrawn{From: from, To: from.Add(24 * time.Hour), PerReplica: 1234, Replicas: 10, RunSessions: 22890},
 		People: mixPeopleDrawn{Logins: 412}}
 	judged := func(callers *mixCallers) (judgedStep, string) {
-		dir := judgeInputFixture(t)
-		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var sum summary
-		if err := json.Unmarshal(b, &sum); err != nil {
-			t.Fatal(err)
-		}
-		sum.Mix.MixMode, sum.Mix.Callers = mixModeOriginal, callers
-		writeJudgeStepJSON(t, dir, summaryFileName, sum)
-		readAssembledInput(t, dir)
-		rep, md, _ := judgeStep(t, dir)
-		for l := range strings.SplitSeq(md, "\n") {
-			if strings.HasPrefix(l, "Mix mode ") {
-				return rep, l
-			}
-		}
-		t.Fatalf("REPORT.md has no mix line:\n%s", md)
-		return rep, ""
+		return judgedMixLine(t, func(m *mixRecord) { m.Callers = callers })
 	}
 	rep, line := judged(callers)
 	if !reflect.DeepEqual(rep.Run.Callers, callers) {
@@ -544,6 +585,10 @@ func TestTheReportGivesEachMixChangeOnALine(t *testing.T) {
 			[]string{"19607", mixRedrawMeasured, "255", "CHARLIE", "1530000", "6000", readAt.Format(time.RFC3339)}},
 		{mixChange{Text: "redraw GET /api/v1/asks/open max-bytes=100000", Op: mixRedrawOp, Target: "GET /api/v1/asks/open", MaxBytes: 100000,
 			Redraw: &mixRedraw{Source: mixRedrawUnmeasured, Reason: reason}}, []string{mixRedrawUnmeasured, reason}},
+		{mixChange{Text: "add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} callers=user one-project per-hour=2020", Op: "add", PerHour: 2020,
+			Source: "PATCH /api/v1/issues/{key}", Target: "PATCH /api/v1/issues/{key} board-move", Callers: "user",
+			OneProject: &mixOneProject{Project: "FIXT", Source: mixOneProjectMostCreates, Creates: 90, OpenIssues: new(41)}},
+			[]string{"2020", "user", "FIXT", "90", "41"}},
 	}
 	changes := make([]mixChange, len(cases))
 	for i, c := range cases {
@@ -579,6 +624,94 @@ func TestTheReportGivesEachMixChangeOnALine(t *testing.T) {
 	}
 	if rep, lines := judged(nil); len(rep.Run.MixChanges) != 0 || len(lines) != 0 {
 		t.Errorf("a run with no change gives report.json %q and REPORT.md %q, want neither a change", rep.Run.MixChanges, lines)
+	}
+}
+
+// TestTheReportGivesEachOneProjectLineItsOwnTimes: report.json gives each one-project line its count,
+// its p50, p95 and p99 against the writes' 500 ms and 2 s, its 5xx answers and its refusals, beside
+// the mix's entries, and names the project; REPORT.md says above its lines that the run decides
+// nothing about the load at ten times. A line that the replay sent short has no times. A summary.json
+// of a run with no such line, as an older run wrote it, has none of these.
+func TestTheReportGivesEachOneProjectLineItsOwnTimes(t *testing.T) {
+	t.Parallel()
+	const creates, moves = "POST /api/v1/issues one-project", "PATCH /api/v1/issues/{key} board-move"
+	judged := func(edit func(*summary)) (judgedStep, string) {
+		dir := judgeInputFixture(t)
+		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum summary
+		if err := json.Unmarshal(b, &sum); err != nil {
+			t.Fatal(err)
+		}
+		edit(&sum)
+		writeJudgeStepJSON(t, dir, summaryFileName, sum)
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		return rep, md
+	}
+	lined := func(sum *summary) {
+		one := &mixOneProject{Project: "FIXT", Source: mixOneProjectMostCreates, Creates: 90, OpenIssues: new(41)}
+		sum.Mix.OneProject = one
+		sum.Mix.Changes = []mixChange{{Text: "add POST /api/v1/issues like POST /api/v1/issues one-project per-hour=2570", Op: "add", PerHour: 2570, Source: "POST /api/v1/issues", Target: creates, OneProject: one},
+			{Text: "add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} one-project per-hour=2020", Op: "add", PerHour: 2020, Source: "PATCH /api/v1/issues/{key}", Target: moves, OneProject: one}}
+		sum.Mix.Entries = append(sum.Mix.Entries,
+			mixEntryRecord{Name: creates, Project: "FIXT", Method: "POST", Route: "/api/v1/issues", PerSecond: 0.7, RequestsPerDay: 500, Offered: 1285, Sent: 1285, Answered: 1285,
+				LatencyMs: stat{N: 1285, P50: 120, P95: 400, P99: 2500, Max: 2600}},
+			mixEntryRecord{Name: moves, Project: "FIXT", Method: "PATCH", Route: "/api/v1/issues/{key}", PerSecond: 0.6, RequestsPerDay: 500, Offered: 1010, Sent: 1010, Answered: 1009, FiveXX: 1,
+				LatencyMs: stat{N: 1010, P50: 90, P95: 600, P99: 1900, Max: 1950}})
+		sum.Requests.Routes = map[string]routeSummary{moves: {Codes: map[string]int{"409 RANK_CONTENDED": 3, "503 OVERLOADED": 1}}}
+	}
+	rep, md := judged(lined)
+	for _, c := range []struct {
+		id    string
+		value float64
+		state measureState
+	}{
+		{"replay." + creates + ".p50", 0.12, ""}, {"replay." + creates + ".p95", 0.4, measurePass}, {"replay." + creates + ".p99", 2.5, measureFail},
+		{"replay." + creates + ".answered", 1285, ""}, {"replay." + creates + ".refused", 0, ""},
+		{"replay." + moves + ".p50", 0.09, ""}, {"replay." + moves + ".p95", 0.6, measureFail}, {"replay." + moves + ".p99", 1.9, measurePass},
+		{"replay." + moves + ".answered", 1009, ""}, {"replay." + moves + ".5xx", 1, ""}, {"replay." + moves + ".refused", 3, ""},
+	} {
+		m := measureByID(t, rep.Measures, c.id)
+		if m.Value == nil || math.Abs(*m.Value-c.value) > 1e-9 || m.Gated != (c.state != "") || c.state != "" && m.State != c.state {
+			t.Errorf("%s is %+v, want %g and the state %q", c.id, m, c.value, c.state)
+		}
+	}
+	for _, route := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
+		measureByID(t, rep.Measures, "route."+route+".p95")
+	}
+	if m := measureByID(t, rep.Measures, measureLoadOneProject); m.State != measureUnmeasured || !m.Gated {
+		t.Errorf("the run's line is %+v, want no verdict", m)
+	}
+	if one := rep.Run.OneProject; one == nil || one.Project != "FIXT" || one.Creates != 90 || one.OpenIssues == nil || *one.OpenIssues != 41 {
+		t.Errorf("report.json's run.one_project is %+v, want FIXT", one)
+	}
+	if !strings.Contains(md, oneProjectVerdict("FIXT")) {
+		t.Error("REPORT.md does not say that the extra requests to FIXT decide nothing at ten times")
+	}
+	short, _ := judged(func(sum *summary) {
+		lined(sum)
+		sum.Mix.Entries[len(sum.Mix.Entries)-1].Sent = 500
+		sum.Mix.Unmeasured, sum.Mix.UnmeasuredEntries = true, []string{moves}
+	})
+	for _, quantile := range []string{".p50", ".p95", ".p99"} {
+		if m := measureByID(t, short.Measures, "replay."+moves+quantile); m.State != measureUnmeasured || m.Value != nil {
+			t.Errorf("of a line sent short, %s is %+v, want it unmeasured", m.ID, m)
+		}
+		if m := measureByID(t, short.Measures, "replay."+creates+quantile); m.Value == nil {
+			t.Errorf("beside a line sent short, %s is %+v, want its value", m.ID, m)
+		}
+	}
+	older, md := judged(func(*summary) {})
+	for _, m := range older.Measures {
+		if m.ID == measureLoadOneProject || m.ID == "replay."+issueReadPlanned.Name+".p95" || m.ID == "replay."+issueReadPlanned.Name+".refused" {
+			t.Errorf("a run with no one-project line reports %+v", m)
+		}
+	}
+	if older.Run.OneProject != nil || strings.Contains(md, "extra requests to the one project") {
+		t.Errorf("a run with no one-project line names the project %+v", older.Run.OneProject)
 	}
 }
 

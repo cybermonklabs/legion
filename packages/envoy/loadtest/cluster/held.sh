@@ -22,13 +22,13 @@ snapshot_end_check() {
   local ends=${OPT[snapshot-ends]:-} reason=${OPT[snapshot-ends-reason]:-} role
   if [ -n "$ends$reason" ]; then
     valid rfc3339 "$ends" && (($(date -u -d "$ends" +%s) > EPOCHSECONDS)) || die "$CMD: --snapshot-ends '$ends' is not an RFC3339 UTC time that is still to come"
-    [ -n "$reason" ] || die "$CMD: --snapshot-ends needs --snapshot-ends-reason: why a person or an agent, and not the sweep, deletes this snapshot"
-    note "$CMD: this snapshot's end is set by hand: it is to be deleted by $ends with cluster.sh snapshot --delete ($reason)"
+    [ -n "$reason" ] || die "$CMD: --snapshot-ends needs --snapshot-ends-reason: why this snapshot ends at that time and not when the sweep deletes one with no end of its own"
+    note "$CMD: this snapshot has an end of its own: the namespace's sweep deletes it at $ends ($reason)"
     return 0
   fi
   role=$(kube get role "$SNAPSHOT_SWEEP_ROLE" -o json 2>/dev/null) &&
     jq -e 'any(.rules[]?; (.apiGroups // [] | index("snapshot.storage.k8s.io")) and (.resources // [] | index("volumesnapshots")) and ((["list", "delete"] - (.verbs // [])) == []))' <<<"$role" >/dev/null ||
-    die "$CMD: the Role $SNAPSHOT_SWEEP_ROLE of $NS does not give its sweep list and delete on VolumeSnapshots, or could not be read, so nothing would end a snapshot of this copy; nothing was stopped or made. --snapshot-ends TIME --snapshot-ends-reason TEXT sets its end by hand"
+    die "$CMD: the Role $SNAPSHOT_SWEEP_ROLE of $NS does not give its sweep list and delete on VolumeSnapshots, or could not be read, so nothing would end a snapshot of this copy; nothing was stopped or made. With --snapshot-ends TIME --snapshot-ends-reason TEXT the snapshot is taken all the same, and the sweep deletes it at TIME once the Role lets it"
 }
 
 snapshot_volume() {
@@ -266,6 +266,8 @@ held_step() {
     # shellcheck disable=SC2016 # $s and $t are jq's variables
     state_set '.steps[$s] = {tries: ((.steps[$s].tries // 0) + 1), started_at: $t}' --arg s "$step" --arg t "$(utc_now)"
     note "tenfold: step $step starts, try $(state ".steps[\"$step\"].tries")"
+    isolated run_state_keep
+    ((ISOLATED_RC == 0)) || note "tenfold: step $step goes on; a Job that takes the run over would count its tries from the state kept last"
     rc=0
     LOADTEST_TENFOLD_STEP=$step held_child tenfold "${HELD_ARGS[@]}" || rc=$?
     if ((rc == 0)); then
@@ -379,7 +381,7 @@ held_command() {
 }
 
 held_window_options() {
-  local words=() i flag word mix_changed=""
+  local words=() i flag word mix_changed="" given=" "
   while IFS= read -r word; do words+=("$(base64 -d <<<"$word")"); done < <(jq -r '.[] | @base64' <<<"$LOADTEST_TENFOLD_WINDOW")
   OPT[name]=${words[0]}
   for ((i = 1; i < ${#words[@]}; i += 2)); do
@@ -387,6 +389,7 @@ held_window_options() {
     [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
       die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
+    given+="$flag "
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
       mix-change)
@@ -400,6 +403,13 @@ held_window_options() {
         ;;
       *) OPT[$flag]=${words[i + 1]} ;;
     esac
+  done
+  mix_after_judged_hour "${OPT[mix]:-}" || return 0
+  for flag in schedule schedule-start-minute background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
+    [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
+  done
+  for flag in "webhook-rates webhook-no-record" "webhook-no-record webhook-rates"; do
+    [[ $given != *" ${flag% *} "* || $given == *" ${flag#* } "* ]] || unset "OPT[${flag#* }]"
   done
 }
 
@@ -418,7 +428,7 @@ held_step_run() {
       build_start=$(copy_build_start tenfold)
       copy_migrate_image
       copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$( ((tries > 1)) && echo true || echo false)" "$snapshot" "$build_start" \
-        "$write_from" "$write_to" "$(duration_seconds "$duration")"
+        "$write_from" "$write_to" "$(($(duration_seconds "$duration") + $(replay_warmup_over)))"
       held_priorities_vacuum
       state_set '.copy_up = true'
       ;;
@@ -509,9 +519,13 @@ held_replicas() {
   note "tenfold: the copy's Dispatch runs in this window as $(dispatch_replicas | tr '\n' ' ')"
 }
 
+# The rows it cleans are those the first migrate step of a build writes, so a window on the same
+# build does without it.
 held_priorities_vacuum() {
+  [ "$(state '.dispatch_commit != null and .copy.priorities_vacuumed == .dispatch_commit')" != true ] || return 0
   [ "$(psql_at dispatch "select to_regclass('public.priority_members') is not null")" != t ] ||
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
+  state_set '.copy.priorities_vacuumed = .dispatch_commit'
 }
 
 held_copy_check() {
@@ -570,6 +584,7 @@ held_run() {
   HELD_ARGS=("$@") HELD_KEEP="" RUN_TAKEN=""
   trap held_exit EXIT
   exit_on_signal
+  [ -z "${OPT[snapshot-class]:-}" ] || snapshot_right_check
   if [ -n "${OPT[take-over]:-}" ]; then
     nats_image_check tenfold
     held_take_over "${OPT[take-over]}"
@@ -581,7 +596,6 @@ held_run() {
       steps+=(bus)
     fi
   else
-    [ -z "${OPT[snapshot-class]:-}" ] || snapshot_right_check
     up_run
     replay_mix_hooks_check
     run_state_keep
@@ -705,10 +719,10 @@ held_take_over() {
   [ -z "${OPT[github-fake-graphql-costs]:-}" ] || install -m 600 -- "${OPT[github-fake-graphql-costs]}" "$RUN_DIR/tmp/github-fake-graphql-costs.json" ||
     die "tenfold: --take-over $run: copying --github-fake-graphql-costs into $RUN_DIR/tmp failed"
   ensure_daemons
+  [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   held_postgres_private
   put_loadgen
   [ "$(state '.steps.copy.ended_at != null and .steps.copy.passed_over != true')" != true ] || held_copy_check
-  [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | select(.log_lost | not) | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
       die "tenfold: --take-over $run: reading the copy's migrate Job log $log from the runner failed"

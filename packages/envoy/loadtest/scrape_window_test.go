@@ -7,13 +7,17 @@ import (
 	"time"
 )
 
-func noWindowStart() (time.Time, bool) { return time.Time{}, false }
+func noWindowStart() (reportWindow, bool) { return reportWindow{}, false }
 
-func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing.T) {
+func knownWindow(length time.Duration) func() (reportWindow, bool) {
+	return func() (reportWindow, bool) { return reportWindow{From: winStart, To: winStart.Add(length)}, true }
+}
+
+func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeEachEdgeOfTheWindow(t *testing.T) {
 	t.Parallel()
-	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
+	s := newProcessScraper(nil, nil, knownWindow(2*judgeScrapeInterval))
 	const addr = "10.0.0.1:8080"
-	for i := range 5 {
+	for i := range 7 {
 		series := map[string]float64{}
 		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 10*(i+1))...)
 		at := winStart.Add(time.Duration(i-2) * judgeScrapeInterval)
@@ -22,22 +26,20 @@ func TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart(t *testing
 	bucket := metricKey(httpDurationMetric+"_bucket", map[string]string{"method": "GET", "route": "/api/v1/issues/{key}", "code": "2xx", "le": "+Inf"})
 	for i, s := range s.scrapes[addr] {
 		_, whole := s.Series[bucket]
-		if want := i == 2 || i == 4; whole != want {
+		if want := i == 2 || i == 4 || i == 6; whole != want {
 			t.Errorf("scrape %d (%s from the window's start) kept whole %t, want %t", i, s.At.Sub(winStart), whole, want)
 		}
 	}
-	straddled := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
-	for _, times := range [][2]time.Time{
-		{winStart.Add(-2 * time.Second), winStart.Add(-time.Second)},
-		{winStart.Add(-time.Second), winStart.Add(time.Second)},
-		{winStart.Add(2 * time.Second), winStart.Add(3 * time.Second)},
-	} {
+	straddled := newProcessScraper(nil, nil, knownWindow(10*time.Second))
+	for _, times := range [][2]int{{-2, -1}, {-1, 1}, {2, 3}, {9, 11}, {12, 13}} {
 		series := map[string]float64{}
 		httpObs(series, "GET", "/api/v1/issues/{key}", "2xx", 0.1)
-		straddled.record(addr, processScrape{At: times[0], CompletedAt: times[1], Series: series})
+		straddled.record(addr, processScrape{At: winStart.Add(time.Duration(times[0]) * time.Second), CompletedAt: winStart.Add(time.Duration(times[1]) * time.Second), Series: series})
 	}
-	if _, kept := straddled.scrapes[addr][0].Series[bucket]; !kept {
-		t.Error("a scrape that crosses the window's start displaced the last completed baseline's buckets")
+	for i, edge := range map[int]string{0: "start", 2: "end"} {
+		if _, kept := straddled.scrapes[addr][i].Series[bucket]; !kept {
+			t.Errorf("a scrape that crosses the window's %s displaced the buckets of the last one completed before it", edge)
+		}
 	}
 }
 
@@ -100,7 +102,7 @@ func TestTheScraperWritesEachPodByNameAndAPodItNeverScraped(t *testing.T) {
 func TestAnAddressTwoPodsHeldInTurnGivesEachPodItsScrapes(t *testing.T) {
 	t.Parallel()
 	const addr = "10.0.0.1:8080"
-	s := newProcessScraper(nil, nil, func() (time.Time, bool) { return winStart, true })
+	s := newProcessScraper(nil, nil, knownWindow(time.Minute))
 	s.seen[addr], s.order = true, []string{addr}
 	for i, n := range []int{10, 20, 30, 5, 15} {
 		series := map[string]float64{}

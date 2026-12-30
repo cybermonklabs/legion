@@ -475,6 +475,8 @@ type mixEditSlot struct {
 	read    bool
 	deletes int64
 	walk    *mixEditWalk
+	counted bool
+	kept    bool
 }
 
 type mixEditWalks struct {
@@ -487,6 +489,8 @@ type mixEditWalks struct {
 
 	mu    sync.Mutex
 	slots map[string]*mixEditSlot
+
+	keptBytes atomic.Int64
 
 	walked, walkedOps, fallback, refused, notLanded, unread, unchanged, documents, fallbackDocuments atomic.Int64
 }
@@ -536,14 +540,19 @@ func (ws *mixEditWalks) close() {
 	}
 }
 
-func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
+func (ws *mixEditWalks) slot(id string) *mixEditSlot {
 	ws.mu.Lock()
+	defer ws.mu.Unlock()
 	slot := ws.slots[id]
 	if slot == nil {
 		slot = &mixEditSlot{}
 		ws.slots[id] = slot
 	}
-	ws.mu.Unlock()
+	return slot
+}
+
+func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
+	slot := ws.slot(id)
 	slot.mu.Lock()
 	if !slot.read {
 		vs, deletes, err := ws.read(ctx, id)
@@ -563,10 +572,13 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 					slot.walk.align(*newest)
 				}
 			}
-			ws.documents.Add(1)
-			if slot.walk != nil && slot.walk.fallback {
-				ws.fallbackDocuments.Add(1)
+			if !slot.counted {
+				ws.documents.Add(1)
+				if slot.walk != nil && slot.walk.fallback {
+					ws.fallbackDocuments.Add(1)
+				}
 			}
+			slot.counted = true
 		}
 	}
 	return slot

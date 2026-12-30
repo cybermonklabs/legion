@@ -38,6 +38,9 @@ type report struct {
 	DBReadings         *reportDBReadings    `json:"db_readings,omitempty"`
 	UnservedSeries     *reportUnserved      `json:"unserved_series,omitempty"`
 	SharedBurst        *sharedBurstResult   `json:"shared_burst,omitempty"`
+	LoadPlan           *reportLoadPlan      `json:"load_plan,omitempty"`
+	Closes             *reportCloses        `json:"closes,omitempty"`
+	RouteCalls         *reportRouteCalls    `json:"route_calls,omitempty"`
 }
 
 type reportUnserved struct {
@@ -151,8 +154,11 @@ type reportRun struct {
 	CreateProject      string                     `json:"create_project"`
 	CreatesByProject   map[string]int64           `json:"creates_by_project"`
 	MixChanges         []string                   `json:"mix_changes"`
+	OneProject         *mixOneProject             `json:"one_project,omitempty"`
 	ListDraws          *reportListDraws           `json:"list_draws,omitempty"`
 	Callers            *mixCallers                `json:"callers,omitempty"`
+	Uploads            *mixUploadCounts           `json:"uploads,omitempty"`
+	WriteKinds         map[string][]mixWriteKind  `json:"write_kinds,omitempty"`
 	CopyRecordSHA256   string                     `json:"copy_record_sha256"`
 	Multiples          reportMultiples            `json:"multiples"`
 	FamiliesVersion    int                        `json:"families_version"`
@@ -165,6 +171,7 @@ type reportRun struct {
 type reportMultiples struct {
 	Corpus  int     `json:"corpus"`
 	Rate    float64 `json:"rate"`
+	Share   float64 `json:"share,omitempty"`
 	Session float64 `json:"session"`
 }
 
@@ -198,6 +205,8 @@ type measureComparison string
 const (
 	compareAtMost  measureComparison = "<="
 	compareAtLeast measureComparison = ">="
+	compareEqual   measureComparison = "="
+	compareWithin  measureComparison = "within 5% of"
 )
 
 type measureValueKind string

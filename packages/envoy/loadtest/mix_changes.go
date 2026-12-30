@@ -28,16 +28,22 @@ func (f *mixChangeFlags) Set(v string) error {
 
 const mixRedrawOp = "redraw"
 
+const mixChangeForms = "'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', " +
+	"'add " + mixSpecRoute + "|" + mixBoardMoveRoute + " like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>', " +
+	"'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+
 type mixChange struct {
-	Text                 string     `json:"text"`
-	Op                   string     `json:"op"`
-	Share                float64    `json:"share"`
-	Source               string     `json:"source"`
-	Target               string     `json:"target"`
-	Callers              string     `json:"callers,omitempty"`
-	MaxBytes             int        `json:"max_bytes,omitempty"`
-	MaxIssues            int        `json:"max_issues,omitempty"`
-	Redraw               *mixRedraw `json:"redraw,omitempty"`
+	Text                 string         `json:"text"`
+	Op                   string         `json:"op"`
+	Share                float64        `json:"share"`
+	PerHour              float64        `json:"per_hour,omitempty"`
+	Source               string         `json:"source"`
+	Target               string         `json:"target"`
+	Callers              string         `json:"callers,omitempty"`
+	OneProject           *mixOneProject `json:"one_project,omitempty"`
+	MaxBytes             int            `json:"max_bytes,omitempty"`
+	MaxIssues            int            `json:"max_issues,omitempty"`
+	Redraw               *mixRedraw     `json:"redraw,omitempty"`
 	method, route, query string
 }
 
@@ -68,7 +74,7 @@ func parseMixChange(text string) (mixChange, error) {
 	f := strings.Fields(text)
 	c := mixChange{Text: text}
 	fail := func(why string) (mixChange, error) {
-		return mixChange{}, fmt.Errorf("-mix-change %q: %s; give 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'", text, why)
+		return mixChange{}, fmt.Errorf("-mix-change %q: %s; give %s", text, why, mixChangeForms)
 	}
 	var rest []string
 	switch {
@@ -128,12 +134,28 @@ func parseMixChange(text string) (mixChange, error) {
 				return fail(fmt.Sprintf("share %q is not a number more than 0", v))
 			}
 			c.Share = share
+		case ok && k == "per-hour" && c.Op == "add":
+			perHour, err := strconv.ParseFloat(v, 64)
+			if err != nil || !finite(perHour) || perHour <= 0 {
+				return fail(fmt.Sprintf("per-hour %q is not a number more than 0", v))
+			}
+			c.PerHour = perHour
+		case k == "one-project" && c.Op == "add":
+			c.OneProject = &mixOneProject{Project: v, Source: mixOneProjectGiven}
+			switch {
+			case ok && v == "":
+				return fail("one-project= names no project; give one-project=<KEY>, or one-project alone for the project with the most creates")
+			case !ok:
+				c.OneProject.Source = mixOneProjectMostCreates
+			}
 		default:
-			return fail(fmt.Sprintf("%q is not callers=<kind>%s", kv, map[bool]string{true: " or share=<f>"}[c.Op == "add"]))
+			return fail(fmt.Sprintf("%q is not callers=<kind>%s", kv, map[bool]string{true: ", share=<f>, per-hour=<n> or one-project[=<KEY>]"}[c.Op == "add"]))
 		}
 	}
-	if c.Op == "add" && c.Share == 0 {
-		return fail("an add needs share=<f>")
+	if c.Op == "add" {
+		if why := c.addGap(); why != "" {
+			return fail(why)
+		}
 	}
 	if c.Op == mixRedrawOp {
 		if c.MaxBytes == 0 && c.MaxIssues == 0 {
@@ -147,6 +169,9 @@ func parseMixChange(text string) (mixChange, error) {
 		return fail(fmt.Sprintf("%s %s is no workload route of the classifier (families.go)", c.method, c.route))
 	}
 	c.Target = mixEntryName(c.method, c.route, c.query)
+	if c.OneProject != nil {
+		c.Target = mixOneProjectNames[c.Target]
+	}
 	return c, nil
 }
 
@@ -172,8 +197,11 @@ func (s *mixSetup) apply(c mixChange) error {
 	if dst == nil {
 		class := classifyRoute(c.method, c.route)
 		dst = &mixEntry{Name: c.Target, Method: c.method, Route: c.route, Query: c.query, Family: class.Family, Kind: class.Kind,
-			rates: map[string]float64{}, callerDays: map[string]float64{}, callerHours: map[string]mixHours{}, source: src.source}
+			rates: map[string]float64{}, callerDays: map[string]float64{}, callerHours: map[string]mixHours{}, source: src.source, oneProject: c.OneProject != nil}
 		s.entries = append(s.entries, dst)
+	}
+	if c.PerHour > 0 {
+		return s.applyPerHour(c, src, dst, kinds)
 	}
 	for _, kind := range kinds {
 		moved := c.Share * src.rates[kind]
@@ -357,6 +385,11 @@ func (c mixChange) reportText() string {
 	switch {
 	case c.Op == "move":
 		return fmt.Sprintf("%s: share %g of %s's requests from %s moved to %s", c.Text, c.Share, c.Source, callers, c.Target)
+	case c.PerHour > 0:
+		return fmt.Sprintf("%s: %s added at %g requests an hour from %s, shared as %s's; -share multiplies this rate and -rate-multiple does not; the project is %s",
+			c.Text, c.Target, c.PerHour, callers, c.Source, c.OneProject.text())
+	case c.OneProject != nil:
+		return fmt.Sprintf("%s: %s added at share %g of %s's requests from %s; the project is %s", c.Text, c.Target, c.Share, c.Source, callers, c.OneProject.text())
 	case c.Op == "add":
 		return fmt.Sprintf("%s: %s added at share %g of %s's requests from %s", c.Text, c.Target, c.Share, c.Source, callers)
 	case b == nil:

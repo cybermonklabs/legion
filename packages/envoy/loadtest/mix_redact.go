@@ -218,11 +218,16 @@ func (r *redactor) dropOr(placeholder func(string) string, value string) string 
 }
 
 func (r *redactor) entry(entry loggingEntry) (loggingEntry, error) {
-	fields, err := parseLineFields(entry.TextPayload)
+	fields, err := parseLineFields(entry.line())
 	if err != nil {
 		return loggingEntry{}, err
 	}
-	entry.TextPayload = renderLineFields(r.fields(fields))
+	fields = r.fields(fields)
+	if len(entry.JSONPayload) == 0 {
+		entry.TextPayload = renderLineFields(fields)
+	} else if entry.JSONPayload, err = withLineFields(entry.JSONPayload, fields); err != nil {
+		return loggingEntry{}, err
+	}
 	if _, log, ok := strings.Cut(entry.LogName, "/logs/"); ok {
 		entry.LogName = "projects/" + redactProject + "/logs/" + log
 	}
@@ -239,6 +244,24 @@ func (r *redactor) entry(entry loggingEntry) (loggingEntry, error) {
 		entry.Resource = &loggingResource{Type: entry.Resource.Type, Labels: labels}
 	}
 	return entry, nil
+}
+
+func withLineFields(payload json.RawMessage, fields []lineField) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &members); err != nil {
+		return nil, err
+	}
+	for _, field := range fields {
+		if raw := members[field.Key]; len(raw) == 0 || raw[0] != '"' {
+			continue
+		}
+		value, err := json.Marshal(field.Value)
+		if err != nil {
+			return nil, err
+		}
+		members[field.Key] = value
+	}
+	return json.Marshal(members)
 }
 
 var answerFreeText = map[string]bool{

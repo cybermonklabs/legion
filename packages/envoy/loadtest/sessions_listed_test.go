@@ -65,7 +65,7 @@ func TestARunThatRegistersFewerSessionsIsJudgedOnWhatDispatchLists(t *testing.T)
 	} {
 		sum := summary{Mix: &mixRecord{Sessions: c.sessions, Registered: 2_289}, Sessions: sessionsSummary{ActiveAtWindowEnd: new(c.active), Listed: c.listed}}
 		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Floors: floorsTenfold,
-			Load: loadFactsOf(metaFile{}, sum, mixDocument{}, winStart, winStart.Add(time.Hour))})
+			Load: loadFactsOf(metaFile{}, sum, winStart, winStart.Add(time.Hour))})
 		if hasMeasure(ms, measureLoadSessionsScheduled) {
 			t.Errorf("%s: the listener's sessions are held to the schedule of all the run's sessions", c.name)
 		}

@@ -86,6 +86,7 @@ type mixRun struct {
 	counts                 map[string]*mixEntryCounts
 	numbers                *collector[effectsNumber]
 	writes                 *collector[mixWrite]
+	closes                 *collector[mixCloseSent]
 	phaseReceipts          *phaseReceiptCollector
 	remapped               atomic.Int64
 	uploads                atomic.Int64
@@ -99,6 +100,8 @@ type mixRun struct {
 	credentials            map[string]*atomic.Int64
 	live                   *liveSockets
 	liveOpened, liveClosed atomic.Int64
+	liveHeld, docHeld      atomic.Int64
+	heldReads              atomic.Int64
 	deadline               time.Duration
 	winEnd                 int64
 	pgClock                pgClockOffset
@@ -113,7 +116,7 @@ type mixRun struct {
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
-		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{},
+		writes: newCollector[mixWrite](1 << 14), closes: newCollector[mixCloseSent](1 << 10), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{},
 		docCouplings: s.docTallies(), lg: lg}
 	if s.opt.phaseCopies > 0 {
 		mr.phaseReceipts = newPhaseReceiptCollector("run")
@@ -185,10 +188,13 @@ func (st *step) prepareMix(ctx context.Context) error {
 	if planned.liveOpens != nil {
 		liveOpens = planned.liveOpens.total
 	}
-	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live sockets opened at %.2f/s and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes), handoffs of %d of %s issues",
-		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
-		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
+	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, share %g, hour %s), %d sessions polling %.1f/s (s %g), %d live sockets opened at %.2f/s and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes; %s), handoffs of %d of %s issues",
+		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, cmp.Or(s.opt.share, 1), s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
+		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes), planned.uploadsWhy(of),
 		len(pools.handoffIssues), handoffsOf)
+	if one := planned.oneProject; one != nil {
+		st.lg.Printf("mix: the one-project lines send to %s", one.text())
+	}
 	return nil
 }
 
@@ -280,7 +286,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	mr := st.mix
 	mr.scheduleWindow(st.winStart, st.winEnd)
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
-	d := st.mixDrawer()
+	d, one := st.mixDrawer(), newOneProjectDrawer(mr.setup, mr.ids, st.nonce)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -290,8 +296,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		refills := make(chan struct{})
 		defer close(refills)
 		wg.Go(func() { mr.refillEvery(ctx, st.cfg.ep.pg, refills) })
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, mr.setup.mixRatePlan(mr.setup.drawnPerSecond(), st.start, st.winStart), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
-			load.pace.record(at, time.Now())
+		fire := func(d *mixDrawer, r *rand.Rand, at time.Time, in bool) {
 			var reqs []mixRequest
 			var held []bool
 			if mr.setup.opt.phaseCopies > 0 {
@@ -342,6 +347,15 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 					mr.send(ctx, a, req, in, load)
 				})
 			}
+		}
+		wg.Go(func() {
+			openLoop(ctx, st.cfg.rngSeed, mixOneProjectStream, mr.setup.mixRatePlan(one.total, st.start, st.winStart), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+				fire(one, r, at, in)
+			})
+		})
+		openLoop(ctx, st.cfg.rngSeed, p.requestStream, mr.setup.mixRatePlan(mr.setup.drawnPerSecond(), st.start, st.winStart), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+			load.pace.record(at, time.Now())
+			fire(d, r, at, in)
 		})
 		mr.pgClock = readPGClockOffset(ctx, st.cfg.ep.pg)
 	}()
@@ -349,7 +363,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 }
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials[req.credentialKey()]}
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials[req.credentialKey()], userAgent: mixReplayAgent}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
@@ -365,9 +379,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		return a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
 	}
 	var res callResult
-	if edit, ok := req.body.(*mixEdit); ok {
+	if held, ok := req.body.(mixHeldWrite); ok {
 		var sent bool
-		if res, sent = edit.write(ctx, call); !sent {
+		if res, sent = held.write(ctx, call); !sent {
 			return
 		}
 	} else {
@@ -416,16 +430,16 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 			mr.targetRecordMu.Unlock()
 		}
 	}
-	if up, ok := req.body.(mixUpload); ok && in {
+	if size, ok := uploadedSize(req.body); ok && in {
 		mr.uploads.Add(1)
-		mr.uploadBytes.Add(int64(up.Size))
+		mr.uploadBytes.Add(int64(size))
 	}
 	if req.conditional && res.err == nil {
 		mr.tags.observe(req.reader, req.path, req.browser, res.status, res.etag)
 	}
 	if req.marker > 0 {
 		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, wrote: res.wrote != 0,
-			project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route], sent: res.start, acked: res.end})
+			project: req.target, eventType: req.eventType(), sent: res.start, acked: res.end})
 		if in && res.status/100 == 2 && req.entry.Method == http.MethodPost && req.entry.Route == "/api/v1/issues" {
 			if project, number, ok := createdIssue(res.body); ok {
 				mr.numbers.add(effectsNumber{Project: project, Number: number})
@@ -437,6 +451,9 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	}
 	mr.remapped.Add(int64(req.remapped))
 	mr.presented(req).Add(1)
+	if req.closing != nil {
+		mr.closes.add(req.closing.sent(res))
+	}
 	load.recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
 		transport:    res.err != nil,
@@ -551,6 +568,8 @@ var mixWriteEventType = map[string]string{
 	"POST /api/v1/results/{id}/retract":          "result.retracted",
 	"PATCH /api/v1/comments/{id}":                evCommentEdited,
 	"POST /api/v1/asks/{id}/answer":              evAskAnswered,
+	"PATCH /api/v1/asks/{id}":                    "ask.edited",
+	"POST /api/v1/asks/{id}/resolve":             evAskResolved,
 
 	"POST /api/v1/issues/{key}/claim":               "",
 	"PUT /api/v1/issues/{key}/design-gates":         "",
@@ -569,6 +588,13 @@ var mixWriteEventType = map[string]string{
 	"PUT /api/v1/me/issues/{key}/state":             "",
 	"PUT /api/v1/me/threads/{id}/read":              "",
 	"POST /api/v1/me/inbox/dismiss":                 "",
+
+	"PUT /api/v2/issues/{key}/role-holder-session-set":                             "",
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": "",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                               "",
+	"DELETE /api/v1/issues/{key}/claim":                                            "",
+	"POST /api/v1/projects/{key}/delivery-rank":                                    "",
+	"POST /api/v2/rum/forward":                                                     "",
 }
 
 func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) effectsInput {
@@ -673,6 +699,7 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestL
 	mr := st.mix
 	mr.live = d.sockets
 	mr.scheduleWindow(st.winStart, st.winEnd)
+	go mr.readHeldSockets(ctx, st.winStart, st.winEnd)
 	done := make(chan struct{})
 	e := mr.setup.liveOpens
 	if e == nil || st.cfg.dashboard == dashboardSSE {
@@ -713,6 +740,16 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestL
 		})
 	}()
 	return done
+}
+
+const mixHeldEvery = 100 * time.Millisecond
+
+func (mr *mixRun) readHeldSockets(ctx context.Context, from, to time.Time) {
+	for at := from; at.Before(to) && sleepUntil(ctx, at); at = at.Add(mixHeldEvery) {
+		mr.liveHeld.Add(mr.live.open.Load())
+		mr.docHeld.Add(mr.docOpen.Load())
+		mr.heldReads.Add(1)
+	}
 }
 
 func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
@@ -850,11 +887,12 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 }
 
 type mixSocketCounts struct {
-	Registered   int   `json:"registered"`
-	Open         int64 `json:"open"`
-	Reconnected  int64 `json:"reconnected"`
-	WindowOpened int64 `json:"window_opened,omitempty"`
-	WindowClosed int64 `json:"window_closed,omitempty"`
+	Registered   int     `json:"registered"`
+	Open         int64   `json:"open"`
+	MeanOpen     float64 `json:"mean_open,omitempty"`
+	Reconnected  int64   `json:"reconnected"`
+	WindowOpened int64   `json:"window_opened,omitempty"`
+	WindowClosed int64   `json:"window_closed,omitempty"`
 }
 
 type mixMessageCounts struct {
@@ -871,10 +909,12 @@ type mixRecord struct {
 	CopySHA256        string             `json:"copy_sha256"`
 	MixHour           string             `json:"mix_hour"`
 	RateMultiple      float64            `json:"rate_multiple"`
+	Share             float64            `json:"share,omitempty"`
 	Tenfold           mixTenfold         `json:"tenfold"`
 	SessionMultiple   float64            `json:"session_multiple"`
 	CorpusMultiple    int                `json:"corpus_multiple"`
 	Changes           []mixChange        `json:"changes,omitempty"`
+	OneProject        *mixOneProject     `json:"one_project,omitempty"`
 	Only              string             `json:"only,omitempty"`
 	Entries           []mixEntryRecord   `json:"entries"`
 	AnswerSizes       []routeAnswerSize  `json:"answer_sizes"`
@@ -899,6 +939,9 @@ type mixRecord struct {
 	Schedule          *mixScheduleRecord `json:"schedule,omitempty"`
 	Documents         []mixDocReport     `json:"documents,omitempty"`
 	Callers           *mixCallers        `json:"callers,omitempty"`
+	Closes            *mixCloseRecord    `json:"closes,omitempty"`
+
+	WriteKinds map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 
 	TargetRecordFailures int64  `json:"target_record_failures,omitempty"`
 	TargetRecordError    string `json:"target_record_error,omitempty"`
@@ -955,6 +998,7 @@ func readPGClockOffset(ctx context.Context, pgURL string) pgClockOffset {
 
 type mixEntryRecord struct {
 	Name                string      `json:"name"`
+	Project             string      `json:"project,omitempty"`
 	Method              string      `json:"method"`
 	Route               string      `json:"route"`
 	Family              routeFamily `json:"family"`
@@ -979,14 +1023,19 @@ type mixEntryRecord struct {
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
 	live.WindowOpened, live.WindowClosed = mr.liveOpened.Load(), mr.liveClosed.Load()
-	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
-		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
+	docs := mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()}
+	if reads := float64(mr.heldReads.Load()); reads > 0 {
+		live.MeanOpen, docs.MeanOpen = float64(mr.liveHeld.Load())/reads, float64(mr.docHeld.Load())/reads
+	}
+	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
+		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
+		WriteKinds:  s.pools.weights.record(),
 		LiveSockets: live,
-		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
+		DocSockets:  docs,
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
@@ -1028,7 +1077,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	}
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
-		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
+		rec := mixEntryRecord{Name: e.Name, Project: s.entryProject(e), Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
 			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(),
 			MixNotModifiedShare: e.source.NotModifiedShare, MixBrowserShare: e.source.browserShare()}
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
@@ -1206,6 +1255,7 @@ type mixUploadCounts struct {
 	Sent      int64     `json:"sent"`
 	SentBytes int64     `json:"sent_bytes"`
 	Of        string    `json:"of"`
+	Why       string    `json:"why,omitempty"`
 	DayFrom   time.Time `json:"day_from"`
 	DayTo     time.Time `json:"day_to"`
 	DayFiles  int       `json:"day_files"`
@@ -1213,15 +1263,16 @@ type mixUploadCounts struct {
 }
 
 const (
-	mixUploadsOfDay  = "mix_day"
-	mixUploadsOfSeed = "seed"
+	mixUploadsOfDay         = "mix_day"
+	mixUploadsOfLastFullDay = "copy_last_full_day"
+	mixUploadsOfSeed        = "seed"
 )
 
-var mixUploadsWords = map[string]string{mixUploadsOfDay: "the mix's day", mixUploadsOfSeed: "the seed"}
+var mixUploadsWords = map[string]string{mixUploadsOfDay: "the mix's day", mixUploadsOfLastFullDay: "the copy's last full day", mixUploadsOfSeed: "the seed"}
 
 func (s *mixSetup) uploadCounts(sent, sentBytes int64) mixUploadCounts {
 	of, from, to := s.uploadWindow()
-	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Of: of, DayFrom: from, DayTo: to,
+	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Of: of, Why: s.uploadsWhy(of), DayFrom: from, DayTo: to,
 		DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)}
 }
 

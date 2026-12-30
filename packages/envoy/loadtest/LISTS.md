@@ -661,8 +661,8 @@ unresponsive session.
 ## The access-log report
 
 `loadgen accesslog` reads Dispatch's own access lines (`msg="dispatch: request"`,
-`internal/dispatch/accesslog`), the same slog text in a step's `dispatch.log` and in production's
-`textPayload`, and reports each route:
+`internal/dispatch/accesslog`), slog text in a step's `dispatch.log`, and a `jsonPayload` or a
+`textPayload` in production's log, and reports each route:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <RFC 3339>] [-to <RFC 3339>] \

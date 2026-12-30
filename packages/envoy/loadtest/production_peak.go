@@ -208,7 +208,7 @@ func countProductionBusiestHourByAccessLog(ctx context.Context, client *http.Cli
 		}
 	}
 	hour := peak.Hours[busiest].Hour
-	sched, err := captureMixSchedule(ctx, lr, view, hour)
+	sched, err := captureMixSchedule(ctx, lr, view, hour, nil, nil)
 	if err != nil {
 		return fmt.Errorf("the count of the request lines of %s, the hour of the most log entries: %w", hour.Format(productionHourLayout), err)
 	}

@@ -474,6 +474,8 @@ type windowSeries struct {
 	ScrapeEnds []scrapeEnd
 	ByScrape   []processByScrape `json:",omitempty"`
 	Served     *servedSeries     `json:",omitempty"`
+
+	RUMDisabled float64 `json:"-"`
 }
 
 type processByScrape struct {

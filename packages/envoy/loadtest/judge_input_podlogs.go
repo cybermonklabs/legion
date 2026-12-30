@@ -63,26 +63,26 @@ func (r *dbMsReading) add(line requestLine, fields []lineField) {
 	}
 }
 
-func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, *dbMsReading, *treeFillReading, error) {
+func readStepPodLogs(step string, ws, we time.Time, calls callTallies) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, *dbMsReading, *treeFillReading, map[string][]int64, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, nil, err
 	}
 	if len(logs) == 0 {
 		none := "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
-		return nil, nil, &compactionSweepReading{Unmeasured: none}, nil, nil, &treeFillReading{WindowStart: ws, WindowEnd: we, Unmeasured: none}, nil
+		return nil, nil, &compactionSweepReading{Unmeasured: none}, nil, nil, &treeFillReading{WindowStart: ws, WindowEnd: we, Unmeasured: none}, nil, nil
 	}
-	rl := requestLines{byFamily: map[routeFamily][]int64{}, windowStart: ws, windowEnd: we}
+	rl := requestLines{byFamily: map[routeFamily][]int64{}, calls: calls, windowStart: ws, windowEnd: we}
 	var unread string
 	for _, path := range logs {
 		f, err := openStepLog(path)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if unread == "" && rl.sweepUnread != "" {
 			unread = filepath.Base(path) + "'s " + rl.sweepUnread
@@ -92,7 +92,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 	slices.SortStableFunc(fill.Lines, func(a, b treeFillLine) int { return a.At.Compare(b.At) })
 	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
 	if unread != "" {
-		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, &rl.dbMs, fill, nil
+		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, &rl.dbMs, fill, rl.searchMs, nil
 	}
 	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
 	for _, p := range rl.sweeps {
@@ -101,7 +101,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 		}
 	}
 	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return p95, largest, sweep, rl.sentBatches, &rl.dbMs, fill, nil
+	return p95, largest, sweep, rl.sentBatches, &rl.dbMs, fill, rl.searchMs, nil
 }
 
 func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {

@@ -209,6 +209,8 @@ var copyRunShapes = []struct{ name, change string }{
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
 	{"--outbox-lane-window", `.outbox_lane_window = 1`},
+	{"access accounts", `.access_accounts = true | .settings_table = ["DISPATCH_ACCESS_ACCOUNTS"]`},
+	{"version pass", `.settings_table = ["DISPATCH_VERSION_PASS"]`},
 }
 
 const copyTestNamespace = "loadtest"
@@ -302,7 +304,7 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window", "access accounts", "version pass"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
@@ -310,6 +312,10 @@ var copyConditionalSettings = map[string]copyConditional{
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
 	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
 		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
+	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"access accounts"},
+		"only a run whose mix holds the membership route or an access/person route (cluster.sh up --mix or replay-mix, state.json access_accounts) gets the line, and only on a build whose envoy-dispatch settings lists it (state.json settings_table): the server answers those routes to a service account the setting names alone"},
+	"DISPATCH_VERSION_PASS": {[]string{"version pass"},
+		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json settings_table) gets the line, since a build refuses a DISPATCH_* setting it does not define; each run of such a build gets it, whatever its mix"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -563,6 +569,7 @@ const infraGCP = "packages/envoy/infra/gcp/dispatch_kube.go:"
 const (
 	whyProductions = "production's"
 	whyRunsOwn     = "the run's own, random, from the run's Secret"
+	whyRUM         = "Datadog browser RUM: unset, the page loads no RUM, and the server answers the replay's POST /api/v2/rum/forward 503 RUM_DISABLED after its sign-in, so no measurement of a load test leaves the copy (internal/dispatch/routes/rum.go)"
 	whyPodView     = "the pod view reads production's session pods: their Kubernetes series in production's Google Cloud project and their spend and model calls in production's BigQuery tables, which no copy may reach; unset, the pod routes answer an empty page (cmd/dispatch/settings_pod_view.go)"
 )
 
@@ -646,13 +653,13 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 		agentInfra + "dispatch/Pulumi.prod.yaml:6,8,22, dispatch/main.go:362-373,430-437,2119-2123,2671-2700, shared/dispatch/dispatch.go:7,84-89",
 		"", "the origins of production's tailnet and of its in-cluster callers, Legion's daemons, which call no copy; the load generator calls the copy at DISPATCH_SERVER_URL's origin, which needs no entry"},
 	"DISPATCH_RUM_APPLICATION_ID": {"an optional reference to the production RUM application-id Secret key (reference at source)", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:220-223,2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_CLIENT_TOKEN": {"an optional reference to the production RUM client-token Secret key (reference at source)", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:220-223,2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_SITE": {"us3.datadoghq.com", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_RUM_ENV": {"prod", agentInfra + "dispatch/Pulumi.prod.yaml:22, dispatch/main.go:2131-2135,2614-2636",
-		"", "Datadog browser RUM, which only a browser's page sends; the copy's callers are the load generator, no browser"},
+		"", whyRUM},
 	"DISPATCH_POD_VIEW_PROJECT":     {"production's agent-infra Google Cloud project (value at source)", podViewSource, "", whyPodView},
 	"DISPATCH_POD_VIEW_LOCATIONS":   {"the three cluster/namespace pairs production's session pods run in (value at source)", podViewSource, "", whyPodView},
 	"DISPATCH_POD_VIEW_EVICTIONS":   {"logging_googleapis_com:user_session_pod_evictions,logging_googleapis_com:user_session_pod_api_evictions,logging_googleapis_com:user_agent_pod_evictions", podViewSource, "", whyPodView},
@@ -684,11 +691,12 @@ const (
 
 var copyNewerServerSettings = map[string]unrendered{
 	"DISPATCH_OUTBOX_LANE_WINDOW": {"1", "a newer server's setting, which production sets none of; only a run given up --outbox-lane-window N sets it, on every Dispatch process (copyConditionalSettings), as its run shape sets 1, one publish at a time"},
+	"DISPATCH_VERSION_PASS":       {"off", "a newer server's setting, which production sets off on both of its Dispatch Deployments, so the copy runs no version pass either; a build that lists it gets it on every Dispatch process (copyConditionalSettings)"},
 	"ENVOY_MACHINE_ID":            {"__RUN_ID__", "the machine id a newer server takes its outbox's NATS inbox under, and an older one ignores; the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one hostname for its whole Deployment"},
 }
 
 var copyUnrenderedSettings = map[string]unrendered{
-	"DISPATCH_ACCESS_ACCOUNTS":                     {"", whyNewer},
+	"DISPATCH_ACCESS_ACCOUNTS":                     {"system:serviceaccount:__NAMESPACE__:loadgen-replay", "the replay's own service account, the caller of the mix's membership and access/person routes; production's infra/gcp render has no input for the setting (copyConditionalSettings says when the copy sets it)"},
 	"DISPATCH_ADMINS":                              {"", whyNewer},
 	"DISPATCH_APP_NAME":                            {"", whyDefault},
 	"DISPATCH_APP_SLUG":                            {"", whyDefault},
