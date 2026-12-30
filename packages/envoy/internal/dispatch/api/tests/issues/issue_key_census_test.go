@@ -877,6 +877,14 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 func openKeyWindow(t *testing.T, key string, writes []string, served *api.ServerForTest, calls ...*api.ServerForTest) *keyWindow {
 	t.Helper()
 	window := &keyWindow{database: api.ServerDepsForTest(served).Store, servers: append([]*api.ServerForTest{served}, calls...), key: newKeyNaming(key), writes: writes}
+	for _, server := range window.servers {
+		testserver.AwaitBackgroundWrites(t, server)
+	}
+	// A request that checks for near copies drains the search items queue first, so an item that an
+	// earlier case queued would count as a write of this one.
+	if err := api.ServerDrainSearchItemsBeforeSearchForTest(served, t.Context()); err != nil {
+		t.Fatalf("drain the search items queue before the window opens: %v", err)
+	}
 	window.hold = apitest.HoldKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
