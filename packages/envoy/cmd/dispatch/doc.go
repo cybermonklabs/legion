@@ -653,10 +653,8 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go, store.ExecSessionLockWait) and a prune's
-//     room lock on a connection of its own (docs/persistence.go, PruneAfter), both session-level. The
-//     step's try (store.TrySessionLock) waits for nothing. A statement of either helper that fails
-//     closes its connection, so the session's end frees any lock the server granted to it.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
 //   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
 //     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
 //     writeCompaction), both transaction-level.
