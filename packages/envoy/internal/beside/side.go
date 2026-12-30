@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -30,9 +29,6 @@ const (
 	questionMost = 5 * time.Minute
 	// faultMost is the longest reason that Dispatch takes for a failed delivery.
 	faultMost = 500
-	// outputMost is where the launcher cuts the output of a command, and commandMost when it ends one.
-	outputMost  = 8000
-	commandMost = 120 * time.Second
 
 	sideNote = "This is a side question. Answer it in one message from what you know already. Use no tools and change nothing: your work goes on elsewhere.\n\n"
 )
@@ -242,7 +238,7 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("the command did not run: %w", err)
 	}
-	var result shellResult
+	var result legionacp.ShellEnded
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("the launcher's answer to the command cannot be read: %w", err)
 	}
@@ -250,36 +246,5 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	if result.Ended == "unknown" {
 		return "", errors.New("it is not known how the command ended, and it did not run again")
 	}
-	return result.report(errand.Text), nil
-}
-
-type shellResult struct {
-	Output   string `json:"output"`
-	ExitCode *int   `json:"exitCode"`
-	Ended    string `json:"ended"`
-}
-
-// report has the form of SHELL_COMMAND_REPORT_TEXT in packages/contracts/src/agent-stream.ts, by which
-// Dispatch knows the output of a command.
-func (r shellResult) report(body string) string {
-	parts := []string{body, "The command printed nothing."}
-	if output := strings.TrimRight(r.Output, "\n"); output != "" {
-		fence := "```"
-		for strings.Contains(output, fence) {
-			fence += "`"
-		}
-		parts[1] = fence + "\n" + output + "\n" + fence
-	}
-	if utf8.RuneCountInString(r.Output) >= outputMost {
-		parts = append(parts, fmt.Sprintf("The output was cut at %d characters.", outputMost))
-	}
-	switch {
-	case r.Ended == "limit":
-		parts = append(parts, fmt.Sprintf("The command was stopped after %d ms.", commandMost.Milliseconds()))
-	case r.Ended != "exit":
-		parts = append(parts, "The command was stopped.")
-	case r.ExitCode != nil && *r.ExitCode != 0:
-		parts = append(parts, fmt.Sprintf("The command ended with exit status %d.", *r.ExitCode))
-	}
-	return strings.Join(parts, "\n\n")
+	return result.Report(errand.Text), nil
 }

@@ -1,12 +1,23 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "legionacp",
     srcs = [
         "join.go",
         "legionacp.go",
+        "shell.go",
     ],
     importpath = "github.com/sjawhar/envoy/legionacp",
     visibility = ["//visibility:public"],
     deps = ["@com_github_coder_acp_go_sdk//:acp-go-sdk"],
+)
+
+go_test(
+    name = "legionacp_test",
+    srcs = ["shell_test.go"],
+    data = ["//packages/contracts:fixtures/shell-command-reports.json"],  # keep
+    deps = [
+        ":legionacp",
+        "@com_github_stretchr_testify//require",
+    ],
 )

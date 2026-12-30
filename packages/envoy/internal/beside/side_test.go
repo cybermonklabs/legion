@@ -171,20 +171,7 @@ func TestACommandThatNoPersonConfirmsGoesInAsWords(t *testing.T) {
 	require.Contains(t, p.texts["d1"], "!git status")
 }
 
-func TestTheReportOfACommand(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		result shellResult
-		want   string
-	}{
-		{"nothing printed", shellResult{ExitCode: new(0), Ended: "exit"}, "The command printed nothing."},
-		{"a fence in the output", shellResult{Output: "```go\n", ExitCode: new(0), Ended: "exit"}, "````\n```go\n````"},
-		{"the time ran out", shellResult{Output: "a", Ended: "limit"}, "```\na\n```\n\nThe command was stopped after 120000 ms."},
-		{"the agent ends", shellResult{Output: "a", Ended: "closing"}, "```\na\n```\n\nThe command was stopped."},
-		{"cut", shellResult{Output: strings.Repeat("é", outputMost), ExitCode: new(0), Ended: "exit"}, "```\n" + strings.Repeat("é", outputMost) + "\n```\n\nThe output was cut at 8000 characters."},
-	} {
-		t.Run(row.name, func(t *testing.T) { require.Equal(t, "!x\n\n"+row.want, row.result.report("!x")) })
-	}
+func TestTheCommandOfAText(t *testing.T) {
 	for body, want := range map[string]string{"!printf hi": "printf hi", "!!printf hi": "!printf hi", "!   printf hi  ": "printf hi", " !printf hi": "", "!": "", "!\n": "", "Why?": ""} {
 		require.Equal(t, want, commandOf(body), "the command of %q", body)
 	}
