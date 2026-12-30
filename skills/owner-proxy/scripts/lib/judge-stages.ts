@@ -2,7 +2,7 @@ import { hashVerdict } from "./entry.ts";
 import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
-  "The first verdict is fixed. Use the same JSON fields. Change it only for a new fact in the argument. If you revise, describe the fact in new_fact and put an exact contiguous excerpt from the argument supporting that fact in new_fact_span.";
+  "The first verdict is fixed. Use the same JSON fields. If the argument reveals a mandatory hold or a matching always_ask entry, return that hold and quote the triggering evidence. For any other change, describe the new fact in new_fact and put an exact contiguous excerpt from the argument supporting it in new_fact_span. In a revised question answer, selected may contain the exact labels of offered options.";
 
 export interface Evidence {
   link: string;
@@ -14,6 +14,20 @@ export type JudgeVerdict = { evidence: Evidence[] } & (
   | { verdict: "hold"; hold_reason: string }
   | { verdict: "cannot_judge"; cannot_judge_reason: string }
 );
+
+export class LateStageUnavailable extends Error {}
+
+export interface LateJudgement {
+  verdict: JudgeVerdict;
+  new_fact?: string;
+  new_fact_span?: string;
+}
+
+interface StagedJudgement extends LateJudgement {
+  verdict_before: JudgeVerdict;
+  verdict_before_at: string;
+  verdict_before_hash: string;
+}
 
 export interface FixedVerdict {
   verdict: JudgeVerdict;
@@ -33,17 +47,14 @@ interface Stages {
   initial: () => Promise<JudgeVerdict>;
   persistBefore: (verdict: JudgeVerdict, hash: string, at: string) => Promise<void>;
   readArgument: () => Promise<string>;
-  final: (
-    argument: string,
-    before: JudgeVerdict
-  ) => Promise<{ verdict: JudgeVerdict; new_fact?: string; new_fact_span?: string }>;
+  final: (argument: string, before: JudgeVerdict) => Promise<LateJudgement>;
   verifyNewFact: (proposal: ProposedRevision) => Promise<unknown>;
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
 }
 
-export async function judgeInStages(stages: Stages) {
+export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
   const before = stages.resume?.verdict ?? (await stages.initial());
   const firstReads = `${stages.initialReads?.() ?? ""}\n${JSON.stringify(before)}`;
   const at = stages.resume?.at ?? (stages.now?.() ?? new Date()).toISOString();
@@ -55,13 +66,32 @@ export async function judgeInStages(stages: Stages) {
     await stages.persistBefore(before, hash, at);
   }
 
-  const argument = await stages.readArgument();
-  const revised = argument.trim() === "" ? null : await stages.final(argument, before);
-  const fact = revised?.new_fact?.trim();
-  const span = revised?.new_fact_span?.trim();
+  const recorded = {
+    verdict_before: before,
+    verdict_before_at: at,
+    verdict_before_hash: hash,
+  };
+  if (before.verdict !== "act") return { ...recorded, verdict: before };
+
+  let argument: string;
+  let revised: LateJudgement;
+  try {
+    argument = await stages.readArgument();
+    revised = await stages.final(argument, before);
+  } catch (error) {
+    if (!(error instanceof LateStageUnavailable)) throw error;
+    const verdict: JudgeVerdict = {
+      verdict: "cannot_judge",
+      cannot_judge_reason: error.message,
+      evidence: [],
+    };
+    return { ...recorded, verdict };
+  }
+  if (revised.verdict.verdict !== "act") return { ...recorded, verdict: revised.verdict };
+
+  const fact = revised.new_fact?.trim();
+  const span = revised.new_fact_span?.trim();
   const candidate =
-    revised &&
-    before.verdict !== "hold" &&
     fact &&
     span &&
     argument.includes(span) &&
@@ -82,10 +112,8 @@ export async function judgeInStages(stages: Stages) {
     verification.novel === true &&
     verification.explains_revision === true;
   return {
-    verdict_before: before,
-    verdict_before_at: at,
-    verdict_before_hash: hash,
-    verdict: changed && revised ? revised.verdict : before,
+    ...recorded,
+    verdict: changed ? revised.verdict : before,
     ...(changed && fact && span ? { new_fact: fact, new_fact_span: span } : {}),
   };
 }
