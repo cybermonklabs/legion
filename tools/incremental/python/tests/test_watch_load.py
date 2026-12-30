@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import textwrap
+import zipfile
 
 import pytest
 
@@ -382,6 +383,40 @@ def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path)
     ]
 
 
+@pytest.mark.parametrize("asks", ["the project", "the host"])
+def test_an_archive_counts_where_the_project_imports_from_it(root: pathlib.Path, asks: str) -> None:
+    """What its code reads counts in any case."""
+    (root / "words.txt").write_text("")
+    (root / "pipeline.py").write_text("import packed\n")
+    with zipfile.ZipFile(root / "project.zip", "w") as archive:
+        archive.writestr("packed.py", "open('words.txt').close()\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/project.zip"]
+        watch.load_begins(os.getcwd(), until=__file__)
+        import {"pipeline" if asks == "the project" else "packed"}
+        watch.load_is_over()
+        print([one["file"] for one in watch.questions()[0] if "file" in one])
+    """
+    found = ["project.zip", "words.txt"] if asks == "the project" else ["words.txt"]
+    assert in_a_process(root, program) == f"{found}\n"
+
+
+def test_nothing_of_a_load_is_held_after_it(root: pathlib.Path) -> None:
+    program = """
+        import os, weakref, incremental_watch as watch
+
+        def load():
+            held = {1, 2}
+            watch.load_begins(os.getcwd(), until=__file__, own=[os.path.dirname(__file__)])
+            watch.load_is_over()
+            return weakref.ref(held)
+
+        print(load()())
+    """
+    assert in_a_process(root, program) == "None\n"
+
+
 def test_what_a_library_asks_that_the_host_imports_counts(root: pathlib.Path) -> None:
     """A pipeline can lie in an installed package, with no code of the project on the way."""
     (root / "site-packages/pipeline_of_all.py").write_text("open('words.txt').close()\n")
@@ -510,6 +545,35 @@ def test_a_library_that_finds_a_module_for_the_host_s_import_asks_for_the_projec
         print({{"link": "places/pipeline"}} in watch.questions()[0])
     """
     assert in_a_process(root, program) == "True\n"
+
+
+def test_a_library_that_python_asks_for_the_host_s_import_is_named(root: pathlib.Path) -> None:
+    host = root.parent / "host"
+    host.mkdir()
+    (host / "loads.py").write_text(
+        "import finds, importlib, os, sys, incremental_watch as watch\n"
+        "def imports(name): importlib.import_module(name)\n"
+        "def load(root):\n"
+        "    watch.load_begins(root, until=__file__, own=[os.path.dirname(__file__)])\n"
+        "    sys.meta_path.insert(0, finds.Finder)\n"
+        "    imports('pipeline')\n"
+        "    watch.load_is_over()\n"
+    )
+    (root / "site-packages/finds.py").write_text(
+        "import os\n"
+        "class Finder:\n"
+        "    @staticmethod\n"
+        "    def find_spec(name, path=None, target=None): os.path.exists('places/' + name)\n"
+    )
+    (root / "pipeline.py").write_text("")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages", {str(host)!r}]
+        import loads
+        loads.load(os.getcwd())
+        print([os.path.basename(by) for *_, path, by in watch.asked_by_libraries() if "places" in path])
+    """
+    assert in_a_process(root, program) == "['finds.py']\n"
 
 
 @pytest.mark.parametrize("until", ["runs.py", "small.py"])
@@ -672,6 +736,7 @@ def test_whether_a_path_of_the_load_was_given_from_the_working_directory(
         watch.load_begins(os.getcwd(), until=__file__)
         os.path.exists("the host asks for this")
         import project
+        os.path.exists("the host asks for this too")
         watch.load_is_over()
         print(watch.load_was_relative())
     """

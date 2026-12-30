@@ -287,7 +287,7 @@ class Seen:
         self.folders.add(path)
 
     def has_made(self, path: str) -> bool:
-        return path in self.folders and path not in self.removed
+        return path in self.folders
 
     def remove(self, path: str) -> None:
         self._changes(path)

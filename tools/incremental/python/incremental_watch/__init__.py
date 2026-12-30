@@ -54,7 +54,11 @@ Nothing names these:
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
-- a module that is added to an archive on `sys.path`: `code.zip`;
+- a module that is added to an archive on `sys.path`, and the archive from which the host itself
+  imports the project: `code.zip`;
+- what a load read before another one began in another thread, as there is one load at a time;
+- which library read a file, where a function of the host called it for the project:
+  `asked_by_libraries` has it only where the project, or a library that the project called, did;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
