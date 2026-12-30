@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A picture on a subagent's page now gets a cursor that the subagent's own record answers. Before, the
+  session gave it a cursor of its own history, which answers no such read.
+time: 2026-12-29T06:06:00Z
+custom:
+  Issue: LINUX-2501

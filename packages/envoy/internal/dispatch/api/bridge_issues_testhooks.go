@@ -397,8 +397,6 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 
 var ServerQueryListingAtCutForTest = (*server).queryListingAtCut
 
-var ServerQueueRouteRosterForTest = (*server).QueueRouteRoster
-
 var ServerReadIssueForTest = (*server).readIssue
 
 var ServerReadIssuePageByKeysForTest = (*server).readIssuePageByKeys

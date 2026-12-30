@@ -24,6 +24,5 @@ Changing list markers can also render kept lists whose marker changes.
 Moving a leading U+FEFF into or out of the first position renders that block again.
 Changing a footnote definition's text, adding or removing a definition that repeats an existing label in the same spelling, and deleting a table that charged span cells do not require a whole render.
 
-The layout records the footnote definitions' node labels.
 A change that adds or removes a label requires a whole render; the old and new sets must be equal.
 Closed first front matter can be inserted or deleted by a splice.

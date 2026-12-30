@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -206,5 +207,169 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	if held := blockAskOn(t, service, artifactID, "resolved"); held.State != "resolved" || held.Resolution == nil ||
 		held.Resolution.Kind != "resolved" || held.Resolution.Reason != "Waived." {
 		t.Errorf("the ask of resolved = %s %+v, want resolved with the reason Waived.", held.State, held.Resolution)
+	}
+}
+
+func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		edits  int
+		counts int
+		want   error
+	}{
+		{"once an edit landed after each of its counts", itemCountAttempts, itemCountAttempts, errEditsOutranItemCount},
+		{"once its context ended after a count", 0, 1, context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			doc := crdt.New()
+			counts := 0
+			service := &Service{roomItemLimit: maxUpdateItems, afterSettleItemsCounted: func() {
+				if counts++; counts > test.edits {
+					cancel()
+					return
+				}
+				doc.Transact(func(transaction *crdt.Transaction) {
+					transaction.GetMap("items").Set(transaction, fmt.Sprint("edit", counts), true)
+				})
+			}}
+
+			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction, _ func() error) error {
+				transaction.GetMap("items").Set(transaction, "write", true)
+				return nil
+			}, nil)
+
+			if !errors.Is(err, test.want) || errors.Is(err, ErrDocumentTooLarge) || counts != test.counts {
+				t.Errorf("the write ended with %v after %d counts, want %v after %d", err, counts, test.want, test.counts)
+			}
+			if items := doc.StructCount(); items != test.edits {
+				t.Errorf("the document holds %d items, want the %d edits and not the write", items, test.edits)
+			}
+		})
+	}
+}
+
+func titlesOf(tree *pmdoc.Node) []string {
+	var titles []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if image, ok := node.Attrs.Core.(pmdoc.ImageAttrs); ok {
+			titles = append(titles, image.Title.Value())
+		}
+		for _, mark := range node.Marks {
+			if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok && link.Title.Value() != "" {
+				titles = append(titles, link.Title.Value())
+			}
+		}
+		return true
+	})
+	return titles
+}
+
+func titledTree(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	return tree
+}
+
+func rebuildFrom(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	corruptStoredHistory(t, service.store, artifactID)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, _, err := service.RebuildDocument(ctx, artifactID, &markdown, editingSession, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("the rebuild = %v, want it taken", err)
+	}
+}
+
+func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
+	t.Parallel()
+	const titled = `[x](https://u.test "a&#10;b") ![x](https://u.test "a&#10;b") [x](https://u.test "a&#10;&#10;b") ![x](https://u.test "a&#10;&#10;b")`
+	const blocks = titled + "\n\n# " + titled + "\n\n| h |\n| --- |\n| " + titled + " |\n\n- " + titled + "\n\n> " + titled + "\n"
+	const beside = "Beside.\n\n" + blocks
+	insert := func(t *testing.T, service *Service, artifactID string) {
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: blocks}}, editingSession, nil); err != nil {
+			t.Fatalf("the edit = %v, want it taken", err)
+		}
+	}
+	typed := func(t *testing.T, service *Service, artifactID string) {
+		editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
+			live.Children = append(live.Children, titledTree(t, blocks).Children...)
+			return live
+		})
+	}
+	settled := settleCurrentGeneration
+	for _, path := range []struct {
+		name         string
+		write, store func(t *testing.T, service *Service, artifactID string)
+		want         string
+	}{
+		{"an upload", func(t *testing.T, service *Service, artifactID string) {
+			if _, err := joinedReplaceText(service, artifactID, blocks, editingSession); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+		}, settled, blocks},
+		{"an edit", insert, settled, beside},
+		{"a browser's edit, settled", typed, settled, beside},
+		{"a browser's edit, in a snapshot", typed, func(t *testing.T, service *Service, artifactID string) {
+			snapshotAndCommitVersion(t, service, artifactID, editingSession)
+		}, beside},
+		{"a browser's edit, in a named version", typed, func(t *testing.T, service *Service, artifactID string) {
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.NamedVersion(ctx, artifactID, "Named.", editingSession)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, beside},
+		{"a rebuild", func(t *testing.T, service *Service, artifactID string) {
+			rebuildFrom(t, service, artifactID, blocks)
+		}, settled, blocks},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Beside.\n")
+			service := newTestServiceOn(t, database)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Beside.\n")
+			path.write(t, service, artifactID)
+			path.store(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != path.want {
+				t.Errorf("the stored version is\n%s\nwant\n%s", stored, path.want)
+			}
+			if held := titlesOf(liveTree(t, service, artifactID)); len(held) != 20 || held[0] != "a\nb" || held[19] != "a\n\nb" {
+				t.Errorf("the document holds the titles %q, want 20 with their line feeds", held)
+			}
+			if _, err := pmdoc.ParseForWrite(path.want, nil); err != nil {
+				t.Errorf("an upload of the stored text is refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestAWriteThatItsTitlesReferencesTakePastTheBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	const titled = "[x](https://u.test \"a&#10;b\")\n\n"
+	sent := strings.ReplaceAll(titled, "&#10;", "\n") + strings.Repeat("w", pmdoc.MaxDocumentBytes-len(titled)) + "\n"
+	if len(sent) >= pmdoc.MaxDocumentBytes {
+		t.Fatalf("the text sent is %d bytes, want it within the bound", len(sent))
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n")
+	_, err := joinedReplaceText(service, artifactID, sent, editingSession)
+	if size := fmt.Sprintf("this change would make the document's markdown %d bytes", pmdoc.MaxDocumentBytes+1); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), size) {
+		t.Errorf("the upload = %v, want it refused with its size, %d bytes", err, pmdoc.MaxDocumentBytes+1)
 	}
 }

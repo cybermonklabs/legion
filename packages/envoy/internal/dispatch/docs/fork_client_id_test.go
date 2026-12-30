@@ -13,7 +13,8 @@ import (
 
 type forkHistoryStore struct {
 	VersionedStore
-	update []byte
+	update     []byte
+	generation int64
 }
 
 func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult, error) {
@@ -21,26 +22,42 @@ func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult
 }
 
 func (p *forkHistoryStore) LoadRoom(context.Context, string) (StoredLoad, error) {
-	return StoredLoad{Update: p.update, Version: 1}, nil
+	return StoredLoad{Update: p.update, Version: 1, Generation: p.generation}, nil
+}
+
+func (p *forkHistoryStore) LoadForEdit(context.Context, string, crdt.ClientID) (LoadedDocument, error) {
+	return LoadedDocument{}, nil
+}
+
+type forkHistoryEditStore struct {
+	forkHistoryStore
+}
+
+func (p *forkHistoryEditStore) LoadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
+	doc, err := editDocument(memoryUpdates(ctx, [][]byte{p.update}), client, maxUpdateItems)
+	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}, Generation: p.generation}, err
 }
 
 func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 	t.Parallel()
-	for _, cold := range []bool{false, true} {
-		name := "warm"
-		if cold {
-			name = "cold"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, source := range []string{"warm", "cold", "cold one decode"} {
+		t.Run(source, func(t *testing.T) {
 			room := newDocumentCopy(crdt.WithClientID(7))
 			room.Transact(typeParagraph(room, "old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
 			authored := room
-			if cold {
-				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				if err := service.coldFork(context.Background(), write, historyHead{head: 1}, 0); err != nil {
+			if source != "warm" {
+				history := forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil), generation: 3}
+				service.persistence = &history
+				if source == "cold one decode" {
+					service.persistence = &forkHistoryEditStore{forkHistoryStore: history}
+				}
+				if err := service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0); err != nil {
 					t.Fatal(err)
+				}
+				if write.generation != history.generation {
+					t.Fatalf("the cold write's history generation = %d, want its load's %d", write.generation, history.generation)
 				}
 				authored = write.private
 				if write.clientID != authored.ClientID() {

@@ -215,9 +215,9 @@ func (s *Service) stampClose(ctx context.Context, op *liveOperation, mint func()
 			return err
 		}
 		made.read = valid.Node()
-		made.stamped, _, made.renamed, _, err = stampBlockIDsWith(func(edit func(*pmdoc.Node) bool) (*pmdoc.Node, error) {
+		made.stamped, _, made.renamed, err = stampBlockIDsWith(func(edit func(*pmdoc.Node) bool) (*pmdoc.Node, error) {
 			return rewriteInTransactionWith(txn, edit, writeJudged)
-		}, nil, nil, mint)
+		}, nil, mint)
 		return err
 	})
 	return made, err
@@ -408,9 +408,5 @@ func (prepared *preparedClose) consumeLocked() {
 	}
 	if state.roomGeneration == prepared.generation {
 		state.settleFailures = 0
-		state.unsettled = len(state.inflight) > 0
-		if !state.unsettled {
-			state.lastActor = nil
-		}
 	}
 }

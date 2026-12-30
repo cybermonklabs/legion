@@ -121,9 +121,7 @@ func (s *splicer) rerender(old int) bool {
 	if err != nil || node == nil {
 		return false
 	}
-	charge := s.charge(old)
-	s.r.spanBudget += charge
-	s.next.spanCells -= charge
+	s.r.spanBudget += s.charge(old)
 	written := asWritten(node)
 	return s.render(touchedBlock{node: node, written: written, labels: FootnoteDefinitionLabels(written)}, old)
 }
@@ -148,6 +146,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		r.beginCarryBlock()
 	}
 	r.block(written, "")
+	countBlockWork(r.b.Len() - start)
 	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
 		return false
 	}
@@ -158,9 +157,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})
 	}
-	cells := spans - r.spanBudget
-	s.next.spanCells += cells
-	s.next.appendRendered(renderedFlags(written, other), r.b.Len(), cells)
+	s.next.appendRendered(renderedFlags(written, other), r.b.Len(), spans-r.spanBudget)
 	return true
 }
 

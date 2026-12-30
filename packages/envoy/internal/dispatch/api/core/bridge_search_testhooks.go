@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,8 +200,6 @@ var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
-const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
-
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
 var SearchAsOfQueryForTest = searchAsOfQuery
@@ -260,6 +259,8 @@ type SearchBM25ParamsForTest = searchBM25Params
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
+
+func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
 
 const SearchBM25PathsForTest = searchBM25Paths
 
@@ -323,6 +324,8 @@ var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
 
+const SearchComparedDistanceForTest = searchComparedDistance
+
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
 const SearchConditionWordsFunctionForTest = searchConditionWordsFunction
@@ -383,6 +386,8 @@ const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
 const SearchMessageKindForTest = searchMessageKind
 
+const SearchIssueKindForTest = searchIssueKind
+
 const SearchNoKindForTest = SearchNoKind
 
 const SearchOneProjectForTest = searchOneProject
@@ -408,6 +413,8 @@ const SearchOwnWindowDocumentWindowsForTest = searchOwnWindowDocumentWindows
 var SearchParamForTest = searchParam
 
 func SearchParametersAuthorForTest(v *SearchParameters) *string { return &v.Author }
+
+var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
 
 var SearchParametersFilteredForTest = SearchParameters.filtered
 
@@ -494,6 +501,8 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+
+func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
 func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
 
@@ -652,8 +661,6 @@ const (
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL
 )
 
-type CrossProjectOutcomeForTest = crossProjectOutcome
-
 type RelatedCandidateForTest = relatedCandidate
 
 type RelatedMatchesForTest = relatedMatches
@@ -677,6 +684,7 @@ var (
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
 	RelatedMatchKeywordsForTest              = relatedMatchKeywords
 	RelatedMatchesArgumentsForTest           = relatedMatches.arguments
+	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
 	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found
@@ -718,7 +726,7 @@ func RelatedStageLegForTest(v *relatedStage) *crossProjectLeg { return v.leg }
 
 func SearchTraceDegradedCauseForTest(v *SearchTrace) *string { return &v.degradedCause }
 
-func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome crossProjectOutcome) {
+func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source suggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
 	s.recordRelatedChecks(ctx, relatedCheckRecord{
 		source:      source,
 		suggestions: suggestions,

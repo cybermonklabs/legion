@@ -18,6 +18,11 @@ type QueuedLiveEvent struct {
 }
 
 func EncodeLiveEvent(event model.Event) ([]byte, error) {
+	payload, err := EventAnswerPayload(event)
+	if err != nil {
+		return nil, err
+	}
+	event.Payload = payload
 	reader := texttrees.Built(context.Background(), true)
 	events := []model.Event{event}
 	AttachEventTrees(events, reader)
