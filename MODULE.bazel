@@ -484,6 +484,10 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
+skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
+
+skew_packs(name = "daemon_dispatch_skew_packs")
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(

@@ -9,6 +9,7 @@ load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
+load(":daemon_dispatch_skew_live.bzl", "daemon_dispatch_skew_live_test")
 
 live_proofs()
 
@@ -471,6 +472,19 @@ tool_harness_test(
     data = [
         "e2e/daemon-dispatch-skew.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["git"],
+)
+
+daemon_dispatch_skew_live_test(name = "daemon_dispatch_skew_live_test")
+
+tool_harness_test(
+    name = "daemon_dispatch_skew_packs_test",
+    size = "small",
+    src = "daemon-dispatch-skew-packs.test.sh",
+    data = [
+        "e2e/import-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-pack.sh",
     ],
     tools = ["git"],
 )

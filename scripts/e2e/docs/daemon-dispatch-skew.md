@@ -61,6 +61,27 @@ The worker image holds no Docker, and the Job does not run a test whose every Ba
 The Job supplies the pool's NATS server.
 A test of a published release runs on the Job's own image helper, which runs the nats-server the Job staged and refuses, by name, a request for any other release.
 
+## The manual Bazel test
+
+`//scripts:daemon_dispatch_skew_live_test` is a manual target for an isolated `--grade-docker` Job.
+It runs the local script with two staged inputs named `daemon-pack` and `dispatch-pack`.
+From a local clone that has the two commits and their trees, make the input files with these commands.
+
+```sh
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . a8d1243215896292303a83ca01ebe3213e20485f daemon-pack
+scripts/e2e/make-daemon-dispatch-skew-pack.sh . 05cdb479489f0cb6fca2362c549173e3d85161d2 dispatch-pack
+sha256sum daemon-pack dispatch-pack
+```
+
+Each pack holds the specified commit and its tree without ancestor history.
+Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
+`import-daemon-dispatch-skew-pack.sh` verifies each pack's commit, tree and reachable objects before importing it into the scratch repository.
+`daemon-dispatch-skew-live.sh` creates that repository, runs both arms and sends SIGTERM if the test container's working set exceeds 30 GiB.
+`daemon-dispatch-skew-docker.sh` uses the declared local image, records PostgreSQL's effective limits and samples its database counters.
+Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory.
+The target runs one named database test and then a selector that matches no Go tests to exercise failure cleanup.
+The Job's Bazel evidence archive holds both cleanup reports, the effective limits, the database samples and the named Go test's result.
+
 ## Output and exit status
 
 While the tests run, the script prints go test's result lines, the package's own output and the whole output of each failed test.
