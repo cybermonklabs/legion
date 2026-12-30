@@ -113,7 +113,7 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 	if len(original) != 2 {
 		t.Fatalf("expected two fused hits; got %v", original)
 	}
-	const bound = 50 * time.Millisecond
+	const bound = time.Second
 	for _, outcome := range []string{"failed", "timed_out"} {
 		var entered, deadline time.Time
 		var bounded bool
@@ -155,7 +155,7 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 		requireStepsWithinTotal(t, outcome, record)
 		i := slices.Index(searchStepNames(record.Steps), "rerank")
 		if i < 0 || record.Steps[i].Outcome != outcome || record.Steps[i].US <= 0 ||
-			outcome == "timed_out" && (record.Steps[i].US < bound.Microseconds() || previous.TookMS < bound.Milliseconds()) {
+			outcome == "timed_out" && (record.Steps[i].US < 1_000_000 || previous.TookMS < 1_000) {
 			t.Errorf("%s: the timed step is missing from the search: %+v, took_ms=%d", outcome, record, previous.TookMS)
 		}
 	}
@@ -822,5 +822,70 @@ func TestARerankedSearchReadsThePlanNeedsOfItsPageAlone(t *testing.T) {
 	}
 	if response, _, _ := search(t, 20, denying(planFirst)); response.Code == http.StatusOK {
 		t.Fatalf("control: with the store refused after the reranker moved the plan onto the page, the search answered %d %s, want a failure of its plan reads", response.Code, response.Body.String())
+	}
+}
+
+func TestAPageAcrossPlaceFiftySendsTheRerankerFiftyHits(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.RequireTaken(t, "create HAWK", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HAWK", "name": "HAWK"}, "alice"), http.StatusCreated)
+	for n := range 70 {
+		apitest.CreateSearchIssue(t, handler, "HAWK", fmt.Sprintf("Harrier survey %02d", n), fmt.Sprintf("Routine note %02d.", n))
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	var sent []int
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		sent = append(sent, len(inputs))
+		return reverseRerank(ctx, q, inputs)
+	})}
+	seen := map[string]int{}
+	for _, offset := range []int{0, 20, 40, 60} {
+		page := apitest.SearchResponse(t, handler, fmt.Sprintf("q=harrier&limit=20&offset=%d", offset))
+		if page.Total != 70 || page.RerankFallback != "" {
+			t.Fatalf("the page at offset %d counts %d hits, fallback %q, want 70 and none", offset, page.Total, page.RerankFallback)
+		}
+		for _, hit := range page.Results {
+			seen[hit.ID]++
+		}
+	}
+	api.ServerDetachedForTest(served).Wait()
+	if !slices.Equal(sent, []int{50, 50, 50}) {
+		t.Errorf("the reranker got %v hits for the pages at offsets 0, 20, 40 and 60, want 50, 50 and 50 and no call for the page past place 50", sent)
+	}
+	twice := 0
+	for _, count := range seen {
+		if count != 1 {
+			twice++
+		}
+	}
+	if len(seen) != 70 || twice != 0 {
+		t.Errorf("four pages of 20 showed %d distinct hits, %d of them more than once, want each of the 70 once", len(seen), twice)
+	}
+}
+
+func TestTheRerankerLeavesFiveSecondsOfItsSearchForThePage(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.RequireTaken(t, "create HAWK", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HAWK", "name": "HAWK"}, "alice"), http.StatusCreated)
+	apitest.CreateSearchIssue(t, handler, "HAWK", "Harrier survey", "Routine note.")
+	apitest.CreateSearchIssue(t, handler, "HAWK", "Harrier census", "Routine note.")
+	testserver.AwaitBackgroundWrites(t, served)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	var deadline time.Time
+	var bounded bool
+	api.ServerDepsForTest(served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		deadline, bounded = ctx.Deadline()
+		return reverseRerank(ctx, q, inputs)
+	})}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	searchDeadline, _ := ctx.Deadline()
+	response := apitest.SearchBeforeTheBinaryDeadline(t, handler, apitest.AliceSearch(ctx, "/api/v1/search", "q=harrier"))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search answered %d %s", response.Code, response.Body.String())
+	}
+	if left := searchDeadline.Sub(deadline); !bounded || left < 4900*time.Millisecond || left > 6*time.Second {
+		t.Errorf("the reranker's call ends %s before its search's deadline (bounded %t), want the 5 seconds kept for the page, less the time between their reads of the clock", left, bounded)
 	}
 }

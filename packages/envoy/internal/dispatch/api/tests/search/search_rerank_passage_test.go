@@ -68,11 +68,11 @@ func TestASearchWhoseTimeIsUpSendsTheRerankerNothing(t *testing.T) {
 
 func TestTheRerankOpeningCrossesAPassageBoundary(t *testing.T) {
 	t.Parallel()
-	first := strings.Repeat("a", core.SearchRerankCharacters-1)
+	first := strings.Repeat("a", 599)
 	opening := core.RerankOpeningForTest(core.RerankPassagesForTest(first + "\n\n" + strings.Repeat("b", core.SearchRerankPassageCharacters)))
 	if opening != first+" " {
 		t.Errorf("the opening of a first passage one character short has %d characters, want %d",
-			utf8.RuneCountInString(opening), core.SearchRerankCharacters)
+			utf8.RuneCountInString(opening), 600)
 	}
 }
 
@@ -90,13 +90,13 @@ func TestTheRerankerReadsAResultsOpeningAndItsBestPassage(t *testing.T) {
 	}
 	inputs := *core.SearchPageInputsForTest(page)
 	long, short, early, stub := inputs[0], inputs[1], inputs[2], inputs[3]
-	if utf8.RuneCountInString(early.Text) <= core.SearchRerankCharacters || early.Passage != "" || !strings.HasPrefix(early.Text, "The heron ledger opens here.") {
+	if utf8.RuneCountInString(early.Text) <= 600 || early.Passage != "" || !strings.HasPrefix(early.Text, "The heron ledger opens here.") {
 		t.Errorf("a match in a first passage longer than the opening sends %q and passage %q, want that passage once", early.Text, early.Passage)
 	}
-	if utf8.RuneCountInString(stub.Text) != core.SearchRerankCharacters || stub.Passage != "" {
+	if utf8.RuneCountInString(stub.Text) != 600 || stub.Passage != "" {
 		t.Errorf("a match in a first passage shorter than the opening sends %q and passage %q, want the opening once", stub.Text, stub.Passage)
 	}
-	if !strings.HasPrefix(long.Text, "River survey. The team met") || utf8.RuneCountInString(long.Text) != core.SearchRerankCharacters {
+	if !strings.HasPrefix(long.Text, "River survey. The team met") || utf8.RuneCountInString(long.Text) != 600 {
 		t.Errorf("the opening is %d characters: %q", utf8.RuneCountInString(long.Text), long.Text)
 	}
 	if !strings.Contains(long.Passage, "nine grey birds") {
