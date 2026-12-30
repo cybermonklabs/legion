@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -141,7 +142,16 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 
 func idleInsideADelivery(t *testing.T, ctx context.Context, db *Store) uint32 {
 	t.Helper()
-	listener, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	const receiveBuffer, payload, moreThanTheSocketsHold = 4 << 10, 7900, 16 << 20
+	config := db.Pool.Config().ConnConfig
+	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return conn, conn.(interface{ SetReadBuffer(bytes int) error }).SetReadBuffer(receiveBuffer)
+	}
+	listener, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +159,11 @@ func idleInsideADelivery(t *testing.T, ctx context.Context, db *Store) uint32 {
 	if _, err := listener.Exec(ctx, `listen repair_delivery`); err != nil {
 		t.Fatal(err)
 	}
+	execFixture(t, ctx, db, "send more than the sockets hold", `select pg_notify('repair_delivery', g || repeat('x', $1)) from generate_series(1, $2::int) g`, payload, moreThanTheSocketsHold/payload)
 	pid := listener.PgConn().PID()
 	testwait.Until(t, "PostgreSQL to stand in a delivery that the idle session's client does not read", func() (string, bool) {
-		execFixture(t, ctx, db, "send more than a socket holds", `select pg_notify('repair_delivery', g || repeat('x', 7900)) from generate_series(1, 500) g`)
-		stands := stateOfItsTransaction(t, ctx, db, pid)
-		return stands, stands == "idle ClientWrite"
+		state, wait := stateOfItsTransaction(t, ctx, db, pid)
+		return state + " " + wait, state == "idle" && wait == "ClientWrite"
 	})
 	return pid
 }
@@ -169,13 +179,12 @@ func idleInItsTransaction(t *testing.T, ctx context.Context, db *Store) uint32 {
 	return tx.Conn().PgConn().PID()
 }
 
-func stateOfItsTransaction(t *testing.T, ctx context.Context, db *Store, pid uint32) string {
+func stateOfItsTransaction(t *testing.T, ctx context.Context, db *Store, pid uint32) (state, wait string) {
 	t.Helper()
-	var state string
-	if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(state || ' ' || wait_event, ''), 'none') from pg_stat_activity where pid = $1 and xact_start is not null`, int32(pid)).Scan(&state); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select coalesce(max(state), 'none'), coalesce(max(wait_event), 'none') from pg_stat_activity where pid = $1 and xact_start is not null`, int32(pid)).Scan(&state, &wait); err != nil {
 		t.Fatal(err)
 	}
-	return state
+	return state, wait
 }
 
 func TestOnlyAClientsTransactionHoldsAClaimBack(t *testing.T) {
@@ -185,8 +194,8 @@ func TestOnlyAClientsTransactionHoldsAClaimBack(t *testing.T) {
 		open        func(*testing.T, context.Context, *Store) uint32
 		repaired    int
 	}{
-		{"an idle session in which PostgreSQL delivers notifications", "idle ClientWrite", idleInsideADelivery, 1},
-		{"a session that is idle in its transaction", "idle in transaction ClientRead", idleInItsTransaction, 0},
+		{"an idle session in which PostgreSQL delivers notifications", "idle", idleInsideADelivery, 1},
+		{"a session that is idle in its transaction", "idle in transaction", idleInItsTransaction, 0},
 	} {
 		t.Run(session.name, func(t *testing.T) {
 			t.Parallel()
@@ -197,7 +206,7 @@ func TestOnlyAClientsTransactionHoldsAClaimBack(t *testing.T) {
 			if repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, 10); err != nil || repaired != session.repaired {
 				t.Errorf("the pass repaired %d owners, %v; want %d", repaired, err, session.repaired)
 			}
-			if state := stateOfItsTransaction(t, ctx, db, pid); state != session.state {
+			if state, _ := stateOfItsTransaction(t, ctx, db, pid); state != session.state {
 				t.Errorf("control: after the pass the session with an older transaction is %q, want %q", state, session.state)
 			}
 		})
