@@ -112,6 +112,15 @@ func (s *Postgres) OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue str
 	return held, nil
 }
 
+func (s *Postgres) OwnStatusWriteAtOrAfter(ctx context.Context, tx pgx.Tx, issue, status string, seq int64) (bool, error) {
+	var written bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from own_write_askers where issue = $1 and status = $2 and reading_seq >= $3)`,
+		issue, status, seq).Scan(&written); err != nil {
+		return false, fmt.Errorf("read whether a status write of %s to %s stands at or after sequence %d: %w", issue, status, seq, err)
+	}
+	return written, nil
+}
+
 func (s *Postgres) OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

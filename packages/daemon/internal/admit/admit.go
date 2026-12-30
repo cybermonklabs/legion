@@ -1255,6 +1255,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
+			written, err := a.store.OwnStatusWriteAtOrAfter(ctx, tx, summary.Key, "todo", summary.Seq)
+			if err != nil || written {
+				return err
+			}
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
 		if summaryCancelsUnderParent(summary) {

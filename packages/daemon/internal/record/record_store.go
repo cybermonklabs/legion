@@ -345,6 +345,8 @@ type Store interface {
 
 	OwnWriteAskersBelow(ctx context.Context, tx pgx.Tx, issue string, seq int64) ([]OwnWriteAsker, error)
 
+	OwnStatusWriteAtOrAfter(ctx context.Context, tx pgx.Tx, issue, status string, seq int64) (bool, error)
+
 	OwnWriteAskerIssues(ctx context.Context, tx pgx.Tx) ([]string, error)
 
 	TakeOwnWriteAsker(ctx context.Context, tx pgx.Tx, issue string, seq int64) (*OwnWriteAsker, error)

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A listing read before the daemon's own `todo` write of a person's hand-over
+  landed no longer queues that hand-over a second time once the first row has
+  finished. Where the daemon's status write to `todo` stands at or after the
+  listing's sequence, the listing queues nothing for the root.
+time: 2026-12-30T14:36:53Z
+custom:
+  Issue: INFRA-6469
