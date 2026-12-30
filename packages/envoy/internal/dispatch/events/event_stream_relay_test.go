@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const onAnchoredLog = `($4::bigint = 0 or exists (select 1 from events c where c.id = $4 and c.created_at = $5))`
+
 func openRelayLog(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -44,13 +46,12 @@ func newRelayDeps(t *testing.T, database *store.Store) RelayDeps {
 		Pool:    database.Pool,
 		Horizon: func() *Horizon { return horizon },
 		Marks:   &EventMarks{},
-		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+		ReadLog: func(ctx context.Context, after, through int64, limit int, anchor int64, anchorAt time.Time) ([]model.Event, error) {
 			rows, err := database.Pool.Query(ctx, `
 				select e.id, e.type, e.created_at from events e
-				where e.id > $1 and e.id <= $2
-				  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
+				where e.id > $1 and e.id <= $2 and `+onAnchoredLog+`
 				order by e.id asc limit $3
-			`, after, through, limit, afterAt)
+			`, after, through, limit, anchor, anchorAt)
 			if err != nil {
 				return nil, err
 			}

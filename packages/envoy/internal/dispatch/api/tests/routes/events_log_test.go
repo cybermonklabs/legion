@@ -299,7 +299,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, eventMoment(t, rig.Database, page.after), head, core.MaxEventReplay)
+				_, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, head, core.MaxEventReplay, page.after, eventMoment(t, rig.Database, page.after))
 				return err
 			})
 		}
@@ -431,27 +431,39 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 	pages(func(after, through int64, limit int) {
-		at := eventMoment(t, rig.Database, after)
-		for _, afterAt := range []time.Time{at, at.Add(time.Second)} {
-			got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, afterAt, through, limit))
-			want := joined(t.Context(), model.Actor{}, "", `
-				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`, after, through, limit, afterAt)
-			if got != want {
-				t.Errorf("the relay after %d of %s through %d limit %d reads %s, want %s", after, afterAt, through, limit, got, want)
+		anchors := []int64{after}
+		if after == 0 {
+			anchors = append(anchors, first)
+		}
+		for _, anchor := range anchors {
+			at := eventMoment(t, rig.Database, anchor)
+			for _, anchorAt := range []time.Time{at, at.Add(time.Second)} {
+				got := encode(core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit, anchor, anchorAt))
+				want := joined(t.Context(), model.Actor{}, "", `
+					and ($4::bigint = 0 or exists (select 1 from events c where c.id = $4 and c.created_at = $5))`, after, through, limit, anchor, anchorAt)
+				if got != want {
+					t.Errorf("the relay after %d through %d limit %d, anchored at %d of %s, reads %s, want %s", after, through, limit, anchor, anchorAt, got, want)
+				}
 			}
 		}
 	})
 }
 
-func TestTheRelayReadsAheadTheSameEventsItsPagesRead(t *testing.T) {
+func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "An issue with an ask", "A spec")
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Which path?",
-		"actor":    apitest.SessionActor(),
-	}); response.Code != http.StatusCreated {
-		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+	for _, ask := range []map[string]any{
+		{"question": "Which path?", "actor": apitest.SessionActor()},
+		{"question": "Which spec?", "anchor": map[string]string{"artifact": "spec", "quote": "A spec"}, "actor": apitest.SessionActor()},
+	} {
+		if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", ask); response.Code != http.StatusCreated {
+			t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Before the edit."}, "alice")
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID, map[string]any{"body": "After the edit."}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("edit comment: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 	apitest.SeedExec(t, database, "an event with no owner", `
@@ -459,44 +471,88 @@ func TestTheRelayReadsAheadTheSameEventsItsPagesRead(t *testing.T) {
 		values (0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false)
 	`)
 	testserver.SettleServed(t, served)
-	page, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, time.Time{}, apitest.EventHead(t, database), core.MaxEventReplay)
+	page, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, apitest.EventHead(t, database), core.MaxEventReplay, 0, time.Time{})
 	if err != nil {
 		t.Fatalf("read the relay's page: %v", err)
 	}
-	types := map[string]bool{}
-	for _, event := range page {
-		types[event.Type] = true
-	}
-	if len(page) < 5 || !types["ask.opened"] || !types["artifact.created"] || !types["seeded"] {
-		t.Fatalf("the log holds %d events of types %v, want at least 5, an ask's, a document's and an ownerless one among them", len(page), types)
-	}
-
-	encode := func(events []model.Event) string {
+	encode := func(value any) string {
 		t.Helper()
-		encoded, err := json.Marshal(events)
+		encoded, err := json.Marshal(value)
 		if err != nil {
-			t.Fatalf("encode events: %v", err)
+			t.Fatalf("encode what a read answered: %v", err)
 		}
 		return string(encoded)
 	}
+	fields := func(payload any) map[string]any {
+		t.Helper()
+		decoded := map[string]any{}
+		if err := json.Unmarshal([]byte(encode(payload)), &decoded); err != nil {
+			t.Fatalf("decode an event's payload: %v", err)
+		}
+		return decoded
+	}
+	types, filled := map[string]bool{}, map[string]bool{}
+	for index, event := range page {
+		types[event.Type] = true
+		var stored []byte
+		if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, event.ID).Scan(&stored); err != nil {
+			t.Fatalf("read the stored payload of event %d: %v", event.ID, err)
+		}
+		page[index].Payload = json.RawMessage(stored)
+		written := fields(page[index].Payload)
+		for field, value := range fields(event.Payload) {
+			if value != nil && written[field] == nil {
+				filled[event.Type+" "+field] = true
+			}
+		}
+		if _, anchored := written["anchor"].(map[string]any); anchored && event.Type == "ask.opened" {
+			types["an anchored ask"] = true
+		}
+	}
+	for _, kind := range []string{"an anchored ask", "artifact.created", "seeded"} {
+		if !types[kind] {
+			t.Fatalf("the log holds %d events of types %v, want %s among them", len(page), types, kind)
+		}
+	}
+	for _, field := range []string{"ask.opened opened_event_id", "comment.created edited_at"} {
+		if !filled[field] {
+			t.Fatalf("the ordered page fills in %v, want %s among them: only a page that reads other rows shows that the read ahead reads none", filled, field)
+		}
+	}
+
+	recorder := &storetest.StatementRecorder{}
+	reader := &core.Server{Deps: core.Deps{Store: &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}}}
+	if _, err := reader.Deps.Store.Pool.Exec(t.Context(), `select 1`); err != nil {
+		t.Fatalf("connect the traced pool: %v", err)
+	}
+	anchor, missing := page[0], page[len(page)-1].ID+1
 	for _, row := range []struct {
-		name  string
-		after int64
-		gaps  []int64
-		limit int
-		want  []model.Event
+		name     string
+		after    int64
+		gaps     []int64
+		limit    int
+		anchor   int64
+		anchorAt time.Time
+		want     []model.Event
 	}{
-		{"the whole log", 0, nil, core.MaxEventReplay, page},
-		{"one new event and two gaps that committed, of three", page[3].ID, []int64{0, page[0].ID, page[2].ID}, 1, []model.Event{page[0], page[2], page[4]}},
-		{"a gap with no room for a new event", page[3].ID, []int64{page[1].ID}, 0, []model.Event{page[1]}},
+		{"the whole log, no event of it known", 0, nil, core.MaxEventReplay, 0, time.Time{}, page},
+		{"the whole log", 0, nil, core.MaxEventReplay, anchor.ID, anchor.CreatedAt, page},
+		{"one new event and two gaps that committed, of three", page[3].ID, []int64{0, page[0].ID, page[2].ID}, 1, anchor.ID, anchor.CreatedAt, []model.Event{page[0], page[2], page[4]}},
+		{"a gap with no room for a new event", page[3].ID, []int64{page[1].ID}, 0, anchor.ID, anchor.CreatedAt, []model.Event{page[1]}},
+		{"a log that gave the anchor's id to another event", 0, []int64{page[1].ID}, core.MaxEventReplay, anchor.ID, anchor.CreatedAt.Add(time.Second), []model.Event{}},
+		{"a log without the anchor", 0, []int64{page[1].ID}, core.MaxEventReplay, missing, anchor.CreatedAt, []model.Event{}},
 	} {
-		ahead, err := core.ServerReadEventsAheadForTest(served.Server, t.Context(), row.after, row.gaps, row.limit)
+		before := len(recorder.Statements())
+		ahead, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.gaps, row.limit, row.anchor, row.anchorAt)
 		if err != nil {
 			t.Errorf("read %s ahead: %v", row.name, err)
 			continue
 		}
+		if sent := recorder.Statements()[before:]; len(sent) != 1 {
+			t.Errorf("the read of %s sent PostgreSQL %d statements, want 1: %q", row.name, len(sent), sent)
+		}
 		if got, want := encode(ahead), encode(row.want); got != want {
-			t.Errorf("%s reads ahead as %s, want the ordered feed's %s", row.name, got, want)
+			t.Errorf("%s reads ahead as %s, want the stored %s", row.name, got, want)
 		}
 	}
 }

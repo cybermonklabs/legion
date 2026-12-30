@@ -180,28 +180,29 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+const onAnchoredLog = `($4::bigint = 0 or exists (select 1 from events c where c.id = $4 and c.created_at = $5))`
+
+func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int, anchor int64, anchorAt time.Time) ([]model.Event, error) {
 	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
-		after, through, limit, afterAt)
+		  and `+onAnchoredLog), after, through, limit, anchor, anchorAt)
 }
 
-func (s *Server) readEventsAhead(ctx context.Context, after int64, gaps []int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, model.Actor{}, `with picked as materialized (
+func (s *Server) readEventsAhead(ctx context.Context, after int64, gaps []int64, limit int, anchor int64, anchorAt time.Time) ([]model.Event, error) {
+	return s.readStoredEvents(ctx, false, `with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
 	) `+EventSelect+`
-		where e.id = any(array(select id from picked))
+		where e.id = any(array(select id from picked)) and `+onAnchoredLog+`
 		order by e.id
-	`, after, limit, gaps)
+	`, after, limit, gaps, anchor, anchorAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) readStoredEvents(ctx context.Context, scoped bool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -250,6 +251,14 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
+	}
+	return events, nil
+}
+
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+	events, err := s.readStoredEvents(ctx, scoped, query, arguments...)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
 		return nil, err

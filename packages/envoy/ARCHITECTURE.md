@@ -349,7 +349,11 @@ The three share one module, which pins their dependency versions, and one image;
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
 - The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
-  Only while such a reader subscribes, and only after a notification, the relay reads above the horizon with a bounded statement, and the ordered feed later hands on what that statement did not read, so each event comes at most once.
+  Only while such a reader subscribes, the relay reads above the horizon after a notification, one bounded statement at a time.
+  These statements run beside the ordered feed's own, which waits for none of them: one with no answer in 500 ms is given up, and the relay's next turn reads the same events ahead again.
+  The ordered feed later hands on what the read ahead did not, so each event comes at most once.
+  An event handed on ahead carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
+  A reset of the event log ends both feeds, also when only the read ahead has seen an event of the old log.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.

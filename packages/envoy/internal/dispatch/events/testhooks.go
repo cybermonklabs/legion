@@ -1,6 +1,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -31,12 +32,15 @@ func (r *EventStreamRelay) AroundPageForTest(around func() (ended func())) { r.a
 func (r *EventStreamRelay) AfterReadForTest(after func(safe int64, gap Gap)) { r.afterRead = after }
 
 // SetOpenGapLimitForTest sets how many open gaps the read ahead keeps; 0 is production's limit. It
-// can be called while the relay runs, and holds for each event that commits after it returns. The
-// gaps past a lower limit are dropped at the next new event.
+// can be called while the relay runs, and holds for each event that commits after it returns: the
+// oldest open gaps past a lower limit are dropped before it does.
 func (r *EventStreamRelay) SetOpenGapLimitForTest(limit int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gapLimit = limit
+	if g := r.generation; g != nil && g.ahead != nil {
+		r.counts.gapsDropped.Add(g.ahead.trimGaps(cmp.Or(limit, readAheadGapLimit)))
+	}
 }
 
 // WindowForTest is how long the relay coalesces notifications before it reads.
