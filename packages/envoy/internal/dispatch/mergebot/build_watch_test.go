@@ -145,6 +145,20 @@ func TestBuildWatchHoldsAPodSeenBeforeARestartsFirstRead(t *testing.T) {
 	}
 }
 
+func TestBuildWatchKeepsTheWorkerApartFromTheManagerWhatEverItsName(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.settle()
+	plan := r.jobsOf(BuildRolePlan)[0]
+	r.restart(func(tester *BuildTester) { tester.Settings.Worker = "manager" })
+	end := BuildPod{Name: "pod", UID: "pod-uid", OwnerUID: "uid-worker", Phase: "Succeeded", Ended: []BuildContainerEnd{{Name: "test"}}}
+	r.workers.send(BuildWatchPods, BuildWatchObject{Token: r.token(plan), Pod: &end}, false)
+	r.read()
+	if ends := r.jr.kinds(BuildPodEnd); len(ends) != 1 || ends[0].Worker != "manager" {
+		t.Fatalf("a pod end on a worker named manager: journaled %+v; want it under that worker", ends)
+	}
+}
+
 func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 	t.Parallel()
 	unreachable := errors.New("the manager's API server is unreachable")

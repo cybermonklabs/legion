@@ -67,9 +67,9 @@ func (t *BuildTester) Watch(ctx context.Context, wake func()) {
 		return BuildWatchQuery{Resource: resource, Label: t.Settings.TokenLabel}
 	}
 	var wg sync.WaitGroup
-	wg.Go(func() { t.keepWatch(ctx, "manager", t.Manager, query(BuildWatchJobs), wake) })
-	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, t.Worker, query(BuildWatchJobs), wake) })
-	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, t.Worker, query(BuildWatchPods), wake) })
+	wg.Go(func() { t.keepWatch(ctx, "manager", true, t.Manager, query(BuildWatchJobs), wake) })
+	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, false, t.Worker, query(BuildWatchJobs), wake) })
+	wg.Go(func() { t.keepWatch(ctx, t.Settings.Worker, false, t.Worker, query(BuildWatchPods), wake) })
 	wg.Wait()
 }
 
@@ -79,8 +79,7 @@ func buildWatchWait(last time.Duration) time.Duration {
 	return min(max(2*last, time.Second), time.Minute)
 }
 
-func (t *BuildTester) keepWatch(ctx context.Context, cluster string, source BuildWatchSource, q BuildWatchQuery, wake func()) {
-	manager := cluster == "manager"
+func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager bool, source BuildWatchSource, q BuildWatchQuery, wake func()) {
 	var wait time.Duration
 	for {
 		if wait > 0 && t.clock().Sleep(ctx, wait) != nil {
@@ -202,7 +201,7 @@ func (t *BuildTester) forget(key string, run buildRunState) {
 // due says whether the run reads the manager now: on its first read in this process, after a new
 // snapshot of the manager, after a change of one of its Jobs or pods, or after the stored time that
 // its last read gave. A run that reads takes its changes.
-func (t *BuildTester) due(key string, run buildRunState, now time.Time) bool {
+func (t *BuildTester) due(key string, run buildRunState, now time.Time) (bool, time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	w := t.watchedLocked()
@@ -212,19 +211,13 @@ func (t *BuildTester) due(key string, run buildRunState, now time.Time) bool {
 		due = due || w.changed[j.token]
 	}
 	if !due {
-		return false
+		return false, mark.again
 	}
 	for _, j := range run.jobs {
 		delete(w.changed, j.token)
 	}
 	w.reads[key] = buildReadMark{listed: w.listed}
-	return true
-}
-
-func (t *BuildTester) readAgainAt(key string) time.Time {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.watchedLocked().reads[key].again
+	return true, time.Time{}
 }
 
 func (t *BuildTester) setReadAgainAt(key string, at time.Time) {

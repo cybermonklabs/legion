@@ -174,8 +174,8 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		run = foldBuildEvents(events)
 		plan = run.plan()
 	}
-	if !t.due(key, run, now) {
-		return BuildRead{Moved: moved, ReadAgainAt: t.readAgainAt(key)}, nil
+	if due, again := t.due(key, run, now); !due {
+		return BuildRead{Moved: moved, ReadAgainAt: again}, nil
 	}
 	seen := map[string]BuildJob{}
 	jobs := append([]*buildJobState{plan}, run.parts()...)
