@@ -192,7 +192,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			if err != nil || len(requests) != 1 {
 				t.Fatalf("list the read requests: %+v (%v)", requests, err)
 			}
-			done := func() error { return w.DoneReading(r.ctx, head, requests[0].Revision) }
+			done := func() error { return w.DoneReading(r.ctx, requests[0]) }
 			requireLost(t, "a read request delete whose reply the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", done))
 			if err := done(); err != nil {
 				t.Fatalf("the delete made again once the connection was back: %v", err)
@@ -208,7 +208,8 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			if err != nil {
 				t.Fatalf("write the verify request: %v", err)
 			}
-			done := func() error { return w.DoneVerifying(r.ctx, head, revision) }
+			request := listedRequest(t, w, revision)
+			done := func() error { return w.DoneVerifying(r.ctx, request) }
 			requireLost(t, "a verify request delete whose reply the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", done))
 			if err := done(); err != nil {
 				t.Fatalf("the delete made again once the connection was back: %v", err)
@@ -291,19 +292,23 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("the clear made again once the connection was back answered %v (%v), want refused over the landed clear", cleared, err)
 			}
 		}},
-		{"Writer.ReadRequests' watch stop", func(t *testing.T, r *ciLossRig) {
+		{"Writer.ReadRequests' read of the newest revision", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); err != nil {
 				t.Fatalf("write the read request: %v", err)
 			}
-			var listed int
-			if err := r.lose(t, "$JS.API.CONSUMER.DELETE.KV_"+bus.CIStateBucket+".", func() error {
-				requests, err := w.ReadRequests(r.ctx)
-				listed = len(requests)
-				return err
-			}); err != nil || listed != 1 {
-				t.Fatalf("a listing whose watch's stop the drop lost answered %d requests (%v), want the one the bucket holds", listed, err)
+			listed := func(what string) {
+				t.Helper()
+				if requests, err := w.ReadRequests(r.ctx); err != nil || len(requests) != 1 {
+					t.Fatalf("%s answered %+v (%v), want the one request the bucket holds", what, requests, err)
+				}
 			}
+			listed("the listing that makes the watch")
+			requireLost(t, "a listing whose read of the newest revision the drop lost", r.lose(t, ciLeaderRead, func() error {
+				_, err := w.ReadRequests(r.ctx)
+				return err
+			}))
+			listed("the listing made again once the connection was back")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

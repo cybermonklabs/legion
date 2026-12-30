@@ -12,10 +12,9 @@
     "packages/contracts/src/dispatch-tools.ts",
     "packages/contracts/src/dispatch-tools",
     "packages/contracts/src/dispatch-tools.test.ts",
-    "packages/contracts/src/index.ts",
     "tools/uncomment/scan.ts",
     "tools/uncomment/scan.test.ts"
   ],
   "patches": ["diffs/preserve-split-markers.diff", "diffs/wire-catalogue.diff"],
-  "patches_base": "8b3b952e3403bdb742bc9c7030ebc3c7394497ec"
+  "patches_base": "4fb9b6b9aa75d062bfb535922a05b4ff8ba748c1"
 }

@@ -51,7 +51,7 @@ func join(input string, registry table) (string, error) {
 		if !ok || !strings.HasPrefix(body, "{") || !strings.HasSuffix(body, "}") {
 			return "", fmt.Errorf("%s: expected the tool object and generated suffix", e.path)
 		}
-		original, err := reindent(body, "", e.indent)
+		original, err := reindent(body, toolIndent, e.indent)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", e.path, err)
 		}

@@ -428,7 +428,7 @@ function mentionProblem(mentions: unknown): string | undefined {
 
 export function isBareCommentReply(input: Readonly<Record<string, unknown>>): boolean {
   return (
-    typeof input.reply_to === "string" &&
+    typeof input["reply_to"] === "string" &&
     COMMENT_BARE_REPLY_EXCLUDES.every((name) => input[name] === undefined)
   );
 }
@@ -1014,7 +1014,7 @@ const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
 function mergeBotDayProblem(value: unknown): string | undefined {
   const repo = deployRepoProblem(value);
   if (repo !== undefined) return repo;
-  const day = (value as Record<string, unknown>).day;
+  const day = (value as Record<string, unknown>)["day"];
   return typeof day === "string" && MERGE_BOT_DAY.test(day)
     ? undefined
     : "day must be a UTC date, YYYY-MM-DD";
@@ -1122,7 +1122,7 @@ function resultsProblem(value: unknown): string | undefined {
     if (commit === undefined) {
       return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
     }
-    if (input.reads === true && input.check !== undefined) {
+    if (input["reads"] === true && input["check"] !== undefined) {
       return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
     }
     return undefined;

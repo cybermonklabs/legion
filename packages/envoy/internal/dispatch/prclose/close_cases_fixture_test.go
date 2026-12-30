@@ -18,6 +18,8 @@ var (
 	doneReadWindow = prepareDoneCloses("done entries beyond the fresh read limit", freshReadsPerPass+1, time.Minute)
 )
 
+const testRepoID = 37
+
 type doneCloseFixture struct {
 	template storetest.Filled
 	pulls    []rulesPull
@@ -43,6 +45,9 @@ func prepareDoneCloses(name string, count int, firstAge time.Duration) doneClose
 				if _, err := seed.pool.Exec(ctx, `insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'ACME', 'alex', $1)`, testRepo); err != nil {
 					return err
 				}
+				if _, err := seed.pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id) values ('ACME', $1, $2)`, testRepo, testRepoID); err != nil {
+					return err
+				}
 				for _, pull := range pulls {
 					if err := seedDoneClose(seed, pull); err != nil {
 						return fmt.Errorf("prepare %s: %w", pull.key, err)
@@ -64,6 +69,7 @@ func seedDoneClose(seed *rulesRig, pull rulesPull) error {
 	}
 	return delivery.UpsertPullRequestHead(seed.ctx, seed.pool, seed.broker, delivery.PullRequestHead{
 		Repo: pull.repo, Number: pull.number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
+		PullRepositoryID: testRepoID, PullRequestID: int64(pull.number),
 		IssueKey: &pull.key, AttributionSource: "title", AttributionReason: pull.key + " mentioned in the title",
 		AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &pull.updated,
 	})
@@ -82,7 +88,7 @@ func (fixture doneCloseFixture) open(t *testing.T) *rulesRig {
 func newCloseRigOn(t *testing.T, pool *store.Pool) *rulesRig {
 	t.Helper()
 	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment),
-		events: make(map[int][]rulesEvent), repos: map[string]rulesRepo{testRepo: {37, 7}}}
+		events: make(map[int][]rulesEvent), repos: map[string]rulesRepo{testRepo: {testRepoID, 7}}}
 	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
 		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
 }

@@ -27,7 +27,12 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
     }
     if (colon !== -1 && colon < credentials.length - 1) {
-      if (credentials.slice(colon + 1).replace(/^ +| +$/g, "").includes(" ")) {
+      if (
+        credentials
+          .slice(colon + 1)
+          .replace(/^ +| +$/g, "")
+          .includes(" ")
+      ) {
         refuse("its password holds an interior raw space; encode it as %20");
       }
       password = decode(credentials.slice(colon + 1), "its password");
@@ -100,24 +105,39 @@ export type DatabaseAddress =
   | { readonly path: string }
   | { readonly host: string; readonly port: number };
 
+const addressParams = ["host", "port"];
+const otherParams = [
+  "application_name",
+  "channel_binding",
+  "client_encoding",
+  "connect_timeout",
+  "dbname",
+  "options",
+  "password",
+  "sslcert",
+  "sslkey",
+  "sslmode",
+  "sslrootcert",
+  "target_session_attrs",
+  "user",
+];
+const knownParams = [...addressParams, ...otherParams];
+
 export function databaseAddress(url: string): DatabaseAddress {
   const parts = partsOf(url);
   const hosts = parts.hosts === "" ? [] : parts.hosts.split(",").map(hostAndPort);
   let host = decode(hosts.map((entry) => entry.host).join(","), "its host");
   let port = decode(hosts.map((entry) => entry.port).join(","), "its port");
-  let hostaddr = "";
   for (const param of parts.params ?? []) {
+    if (param === "") continue;
     const name = paramName(param);
-    if (name !== "host" && name !== "port" && name !== "hostaddr") continue;
+    if (!knownParams.includes(name)) {
+      refuse(`its query string holds a key other than ${knownParams.join(", ")}`);
+    }
+    if (!addressParams.includes(name)) continue;
     const value = decode(param.slice(param.indexOf("=") + 1), `its query string's ${name}`);
     if (name === "host") host = value;
-    else if (name === "port") port = value;
-    else hostaddr = value;
-  }
-  if (hostaddr !== "") {
-    refuse(
-      "it names a hostaddr, which libpq connects to in place of its host and pgx does not read"
-    );
+    else port = value;
   }
   if (host === "") refuse("it names no host, in its hosts or in a host= of its query string");
   if (host.includes(",") || port.includes(",")) refuse("it names more than one host");

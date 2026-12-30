@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,7 +71,7 @@ type AppContext struct {
 	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
-	apiDeps                        api.Deps
+	apiDeps                        core.Deps
 	lifetime                       context.Context
 	devSignInHost, devSignInOrigin string
 	hosts                          hostOrigins
@@ -115,11 +116,11 @@ type AppContextOptions struct {
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
 	Docs                     docs.API
-	RewriteDefine            *api.RewriteDefine
+	RewriteDefine            *core.RewriteDefine
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
-	ResolveWriteDestinations api.WriteDestinationResolver
+	ResolveWriteDestinations core.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
@@ -197,7 +198,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
-	var dashboardAssets api.DashboardAssets
+	var dashboardAssets core.DashboardAssets
 	if opts.AssetStore != nil {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
@@ -331,7 +332,7 @@ func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, erro
 // with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
 // restores the approval requests a reopen restores) runs on these, so it holds every field the
 // routes hold, the roots of The Spec among them.
-func (ctx *AppContext) APIDeps() api.Deps {
+func (ctx *AppContext) APIDeps() core.Deps {
 	return ctx.apiDeps
 }
 
@@ -351,7 +352,7 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 }
 
 // ConflictWorker is the client the API and the merge-window evaluator share.
-func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
+func (ctx *AppContext) ConflictWorker() *core.ForwardMergeWorker {
 	return ctx.apiDeps.ConflictWorker
 }
 
@@ -363,7 +364,7 @@ type router struct {
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
-	pagePolicies  pagePolicies
+	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
@@ -374,7 +375,7 @@ func newRouter(ctx *AppContext) *router {
 		ctx:           ctx,
 		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
 		assets:        newAssetCache(maxCachedAssetBytes),
-		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
+		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
 		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
@@ -389,8 +390,8 @@ func (r *router) now() time.Time {
 
 // APIMount mounts the API's routes on a mux and answers the API server's background work: the
 // composition of the modules (app.MountAPI) in a process, which package routes cannot import,
-// since no package below app imports app, or api.Register in a test of routes' own.
-type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
+// since no package below app imports app, or api.Register in a test that composes no modules.
+type APIMount func(api.RouteMux, context.Context, core.Deps) api.Background
 
 // New returns an http.Handler for the process's roles, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
@@ -461,7 +462,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -531,7 +532,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
 		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
-		writeSignInRefusedPage(w, email, pending.Next, err)
+		writeSignInRefusedPage(w, req.Host, email, pending.Next, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
@@ -609,7 +610,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 type whoamiAnswer struct {
@@ -656,7 +657,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
-	api.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
@@ -725,6 +726,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
 		return
 	}
+	setWorkerPolicy(w.Header(), req.Host, normalized)
 	if normalized == "/" {
 		normalized = "/index.html"
 	}
@@ -917,7 +919,7 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string
 		page = slices.Insert(page, at, head...)
 	}
 	tag := pageTag(page)
-	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
+	setPageHeaders(w.Header(), req.Host, r.pageScripts.sources(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+tag+`"`)
@@ -1001,7 +1003,7 @@ func acceptedAssetKeys(key, acceptEncoding string) []string {
 	keys := make([]string, 0, len(assetEncodings)+1)
 	if compressibleAsset(key) {
 		for _, encoding := range assetEncodings {
-			if api.AcceptsEncoding(acceptEncoding, encoding.coding) {
+			if core.AcceptsEncoding(acceptEncoding, encoding.coding) {
 				keys = append(keys, key+encoding.suffix)
 			}
 		}
@@ -1055,7 +1057,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
-	api.WriteJSON(w, status, map[string]string{
+	core.WriteJSON(w, status, map[string]string{
 		"code":  code,
 		"error": "no route for " + req.Method + " " + req.URL.Path,
 		"hint":  hint,
@@ -1177,7 +1179,7 @@ func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 }
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
-	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})
+	core.WriteJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
@@ -1253,7 +1255,7 @@ func (r *router) apiV1Ended() bool {
 }
 
 func (r *router) answerAPIV1Ended(w http.ResponseWriter, _ *http.Request) {
-	api.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
+	core.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
 }
 
 func endedRoute(mux *http.ServeMux, req *http.Request) string {
@@ -1271,7 +1273,7 @@ func underAPIV1(path string) bool {
 	return strings.HasPrefix(path, "/api/v1") && isReservedPath(filepath.Clean(path), apiV1Roots)
 }
 
-func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason error) {
+func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
 	case errors.Is(reason, identity.ErrNotMember):
@@ -1283,7 +1285,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason er
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
 	}
-	setPageHeaders(w.Header(), unscriptedPagePolicy, framedByNone)
+	setPageHeaders(w.Header(), host, "", framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)
