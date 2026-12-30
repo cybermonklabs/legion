@@ -54,7 +54,7 @@ def activity_preview_targets():
         # measured on the running preview with perf/hosted.ts.
         name = "preview_api_budget",
         command = ["bun", "perf/preview.ts"],
-        data = app + native.glob(["perf/*.ts"]) + [":preview"],
+        data = app + native.glob(["perf/*.ts"]) + [":preview", "//packages/test-fixtures:srcs"],
         env = _PREVIEW_RUNFILE,
         env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"],
         size = "small",
@@ -74,7 +74,11 @@ def activity_preview_targets():
                 "playwright.config.ts",
                 "--shard=%d/%d" % (shard, browser_shard_count),
             ],
-            data = app + native.glob(["e2e/**", "perf/*.ts"]) + ["playwright.config.ts", ":preview"],
+            data = app + native.glob(["e2e/**", "perf/*.ts"]) + [
+                "playwright.config.ts",
+                ":preview",
+                "//packages/test-fixtures:srcs",
+            ],
             env = _PREVIEW_RUNFILE,
             size = "small",
             tags = ["browser", "exclusive-if-local", "x86_64"],
