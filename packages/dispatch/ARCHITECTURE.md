@@ -69,6 +69,9 @@ Each concern goes through one module (paths under `web/src/`):
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
+- Words a reader has selected in a list whose rows move: `components/KeptSelection.tsx`, for the Agents page, the Conversation's list and its tree, because React moves a row by taking it out of the page and putting it back, and the browser then drops the selection in it.
+  It acts only when its own list is drawn again: it gives the selection back where the same words still stand between the same two ends, and tells the page of the change itself where they do not.
+
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.

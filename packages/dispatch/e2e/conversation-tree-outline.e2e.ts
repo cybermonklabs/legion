@@ -1,7 +1,7 @@
 /** @stack real the outline's own acts at 800 px: a row zooms with its breadcrumb and comes back,
  *  the bullet opens the row's menu, words a reader selects are quoted into a row under the one she
- *  read, Tab and Shift+Tab move a requirement, and Delete takes away her own post while Ctrl+Z
- *  writes it again */
+ *  read, also after a session has moved another row above it, Tab and Shift+Tab move a requirement,
+ *  and Delete takes away her own post while Ctrl+Z writes it again */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { selectWords } from "./ask-card";
@@ -223,6 +223,74 @@ test("tree-quote: words a reader selects in a row offer the bar, and Quote opens
   await expect(line).toBeVisible();
   await expect(line).toHaveAttribute("data-tree-parent", `comment/${post}`);
   await expect(line.getByRole("textbox").first()).toHaveValue("> readers agree\n\n");
+});
+
+for (const [how, moved, places] of [
+  ["their own line moves down", "read", ["next", "read", "last"]],
+  ["a line from below moves above them", "last", ["last", "read", "next"]],
+] as const) {
+  // SLOW(>=2s): one page load; a selection, a move by a session, and a row written from the quote.
+  test(`tree-quote: words a reader has selected in a requirement stay selected for Quote reply when ${how}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    const key = await newIssue("Quote a requirement that moves");
+    const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+    const under = `dispatch://${key}/comment/${post}`;
+    const rules = {
+      read: await propose(key, under, "Each reader reads its own lease."),
+      next: await propose(key, under, "A reader that lags says so."),
+      last: await propose(key, under, "A lease that ran out reads nothing."),
+    };
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const readRow = rowOf(page, nodeRow(rules.read.address));
+    await expect(rowOf(page, nodeRow(rules.last.address))).toBeVisible();
+    await selectWords(readRow, "its own lease");
+    const bar = page.locator("[data-selection-bar]");
+    await expect(bar).toBeVisible();
+
+    const after = moved === "read" ? rules.next.address : under;
+    await operate(key, { after, node: rules[moved].address, op: "move", under }, "session");
+    await expect
+      .poll(() => drawnRows(page), "the page draws the line at its new place")
+      .toEqual([`comment/${post}`, ...places.map((rule) => nodeRow(rules[rule].address))]);
+    expect(
+      await page.evaluate(() => document.getSelection()?.toString()),
+      "the words are still selected"
+    ).toBe("its own lease");
+    await expect(bar).toBeVisible();
+    await page.keyboard.press("q");
+    const line = page.locator("[data-tree-line]");
+    await expect(line).toHaveAttribute("data-tree-parent", nodeRow(rules.read.address));
+    await expect(line.getByRole("textbox").first()).toHaveValue("> its own lease\n\n");
+  });
+}
+
+// SLOW(>=2s): one page load; a selection, and a post its session deletes.
+test("tree-quote: the bar over selected words goes away with the words when a session deletes their post", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Quote a post that goes away");
+  await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const post = await comment(key, `dispatch://${key}`, "A reader that lags says so.", "session");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  await expect(row).toBeVisible();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await selectWords(row, "lags says so");
+  const bar = page.locator("[data-selection-bar]");
+  await expect(bar).toBeVisible();
+  const gone = await fetch(new URL(`/api/v2/comments/${post}`, baseUrl), {
+    body: JSON.stringify({ actor: SESSION }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "DELETE",
+  });
+  expect(gone.ok, `the session deletes its post: ${await gone.clone().text()}`).toBe(true);
+  await expect(row).toHaveCount(0);
+  await expect(bar, "the bar stands over nothing").toHaveCount(0);
 });
 
 // SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
