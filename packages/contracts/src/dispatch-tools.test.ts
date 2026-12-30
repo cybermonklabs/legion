@@ -1308,6 +1308,72 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
+  test("dispatch_ask and dispatch_comment keep under, and refuse it beside another place", () => {
+    const under = "dispatch://DSP-1/ask/6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const ask = schemaFor("dispatch_ask");
+    const question = { question: "Ship it?" };
+    expect(ask.safeParse({ ...question, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", anchor: { artifact: "spec", quote: "the dashboard" } },
+    ]) {
+      const refused = ask.safeParse({ ...question, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the ask in its issue's conversation tree"
+      );
+    }
+
+    const comment = schemaFor("dispatch_comment");
+    const body = { body: "Placed under the ask." };
+    expect(comment.safeParse({ ...body, issue: "DSP-1", under })).toMatchObject({
+      success: true,
+      data: { under },
+    });
+    expect(comment.safeParse({ ...body, ref: "dispatch://DSP-1", under }).success).toBe(true);
+    for (const beside of [
+      { project: "CORE", artifact: "runbook" },
+      { issue: "DSP-1", artifact: "spec" },
+      { issue: "DSP-1", artifact: "spec", quote: "the dashboard" },
+      { issue: "DSP-1", reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c" },
+      { issue: "DSP-1", reply_to_ask: "ask-1" },
+    ]) {
+      const refused = comment.safeParse({ ...body, ...beside, under });
+      expect(refused.error?.message, JSON.stringify(beside)).toContain(
+        "under places the comment in its issue's conversation tree"
+      );
+    }
+  });
+
+  test("dispatch_comment takes turn with an under that names an ask, and no mentions under a message", () => {
+    const comment = schemaFor("dispatch_comment");
+    const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const body = { body: "Placed.", issue: "DSP-1" };
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/ask/${id}`, turn: "agent" }).success
+    ).toBe(true);
+    expect(
+      comment.safeParse({ ...body, responds_to: `dispatch://DSP-1/comment/${id}`, turn: "agent" })
+        .error?.message
+    ).toContain("With responds_to, add under with the address of the ask");
+    for (const under of ["dispatch://DSP-1", `dispatch://DSP-1/comment/${id}`]) {
+      expect(comment.safeParse({ ...body, under, turn: "agent" }).error?.message, under).toContain(
+        "turn requires reply_to_ask or an under that names an ask"
+      );
+    }
+    const mentions = ["session:abc"];
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, mentions }).error
+        ?.message
+    ).toContain("a reply to a message takes no mentions");
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, mentions }).success
+    ).toBe(true);
+  });
+
   test("rejects a document edit op carrying an unknown key rather than stripping it", () => {
     const schema = schemaFor("dispatch_doc_edit");
     const target = { issue: "DSP-1", artifact: "spec" };
