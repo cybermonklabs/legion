@@ -2,9 +2,14 @@ import { type CDPSession, expect, type Page } from "@playwright/test";
 
 export const AGENTS = "/api/v1/agents";
 export const STATES = "/api/v1/agents/states";
-export const INBOX = "/api/v1/inbox";
+export const INBOX = "/api/v2/me/inbox";
 export const CREDENTIALS = "/api/v1/credential-requests";
-export const WAITING_COUNT = "/api/v1/me/asks/waiting-count";
+export const INBOX_COUNT = "/api/v2/me/inbox?shape=counts";
+
+export function routeOf(url: URL): string {
+  const shape = url.searchParams.get("shape");
+  return shape === null ? url.pathname : `${url.pathname}?shape=${shape}`;
+}
 
 export interface WireRead {
   readonly seq: number;
@@ -80,7 +85,7 @@ export class WireReads {
 
   sent(pathname: string, after = 0): readonly WireRead[] {
     return [...this.#reads.values()]
-      .filter((read) => read.seq > after && read.url.pathname === pathname)
+      .filter((read) => read.seq > after && routeOf(read.url) === pathname)
       .map((read) => ({ ...read }));
   }
 

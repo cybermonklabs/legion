@@ -114,8 +114,6 @@
 // process's pass is what the App's budget pays for in a period however many processes run, and
 // the pass's give-ups and the ends of its whole-read requests commit only while that lease's
 // generation stands.
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package cireconcile
 
 import (
