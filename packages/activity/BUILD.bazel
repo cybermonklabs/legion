@@ -29,6 +29,10 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
+# The scan for copied marker and route values reads the whole package's code, the other lanes'
+# test files and the browser tests among it, so it runs as its own lane that holds all of them.
+_MARKER_TESTS = ["shared/marker-literals.test.ts"]
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -75,6 +79,7 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
+        "bun_test_markers",
     ] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
@@ -84,7 +89,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -173,6 +178,21 @@ bun_test(
     size = "small",
     srcs = _WARMING_TESTS,
     data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_markers",
+    size = "small",
+    srcs = _MARKER_TESTS,
+    bun_args = _MARKER_TESTS,
+    data = _APP + glob(
+        [
+            "e2e/**",
+            "perf/**",
+            "scripts/**",
+        ],
+        allow_empty = True,
+    ),
 )
 
 [

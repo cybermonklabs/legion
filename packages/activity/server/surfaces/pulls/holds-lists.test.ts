@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import assert from "node:assert/strict";
 import type { Selection } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import type { PullHolds } from "./holds";
 import {
   at,
@@ -461,7 +462,7 @@ test("scope selects the credited pull requests and their credited issues in scop
   });
 });
 
-test("coverage is the Pulls coverage /api/pulls adds to its receipt at the same cutoff", async () => {
+test(`coverage is the Pulls coverage ${apiRoutes.pulls} adds to its receipt at the same cutoff`, async () => {
   const rows: PullsRows = {
     credits: credited(80, 81, 82),
     snapshots: [open(80, at("09:00:00"), "h80"), open(81, at("15:00:00"), "h81")],

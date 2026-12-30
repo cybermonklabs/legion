@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { pageSize } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel } from "../../../model";
 import { type SelectionRead, withSelection } from "../../../selection";
@@ -121,7 +122,7 @@ test("open work lists the blocked issues first, then those in progress, then the
     snapshot("TEST-9", "icebox"),
     snapshot("TEST-10", "not_a_known_status"),
   ]);
-  const work = workSchema.parse(await model.get("/api/overview/work"));
+  const work = workSchema.parse(await model.get(apiRoutes.overviewWork));
   expect(work.issues.rows.map(({ key, group }) => [key, group])).toEqual([
     ["TEST-3", "blocked"],
     ["TEST-8", "blocked"],
@@ -145,7 +146,7 @@ test("a later page of open work continues after the rank and key its cursor carr
     snapshot("TEST-61", "needs_review"),
     snapshot("TEST-62", "todo", { blocked: ["TEST-61"] }),
   ]);
-  const first = workSchema.parse(await model.get("/api/overview/work"));
+  const first = workSchema.parse(await model.get(apiRoutes.overviewWork));
   const keys = [
     "TEST-62",
     "TEST-60",
@@ -155,13 +156,13 @@ test("a later page of open work continues after the rank and key its cursor carr
   expect(first.issues.total).toBe(keys.length);
   expect(first.issues.rows.map(({ key }) => key)).toEqual(keys.slice(0, pageSize));
   const cursor = first.issues.next ?? expect.unreachable();
-  const second = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
+  const second = workPageSchema.parse(await model.get(apiRoutes.overviewWorkPage, { cursor }));
   expect(second.issues.next).toBeNull();
   // The page boundary is the list's own: the second page starts right after the first page's last row.
   expect(second.issues.rows[0]?.key).toBe(keys[pageSize]);
   expect([...first.issues.rows, ...second.issues.rows].map(({ key }) => key)).toEqual(keys);
   // A page read from the first page's cursor again repeats that page, so the cursor names a place, not a count.
-  const again = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
+  const again = workPageSchema.parse(await model.get(apiRoutes.overviewWorkPage, { cursor }));
   expect(again.issues.rows.map(({ key }) => key)).toEqual(second.issues.rows.map(({ key }) => key));
 });
 
@@ -210,10 +211,10 @@ test("the whole list's size stands on the first page of a known list, on no late
   using model = await openWork([
     ...Array.from({ length: pageSize + 1 }, (_, i) => snapshot(`TEST-${i + 1}`, "todo")),
   ]);
-  const first = workSchema.parse(await model.get("/api/overview/work"));
+  const first = workSchema.parse(await model.get(apiRoutes.overviewWork));
   expect(first.issues.total).toBe(pageSize + 1);
   const cursor = first.issues.next ?? expect.unreachable();
-  const later = workPageSchema.parse(await model.get("/api/overview/work/page", { cursor }));
+  const later = workPageSchema.parse(await model.get(apiRoutes.overviewWorkPage, { cursor }));
   expect(later.issues.rows.length).toBeGreaterThan(0);
   // The reader of a later page does not count the list, and the response states no size.
   expect(JSON.stringify(later)).not.toContain('"total"');
@@ -232,7 +233,7 @@ test("the whole list's size stands on the first page of a known list, on no late
   ).toBe(pageSize + 1);
   // With the work data gone, the counts are unknown, so the page states no size at all.
   model.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");
-  const unknown = workSchema.parse(await model.get("/api/overview/work"));
+  const unknown = workSchema.parse(await model.get(apiRoutes.overviewWork));
   expect(unknown.claims.counts.state).toBe("unknown");
   expect(unknown.issues).toEqual({ rows: [], next: null, total: null });
 });
@@ -243,7 +244,7 @@ test("the groups of the open-work list are its ranks, so an unnamed rank is a fa
     snapshot("TEST-2", "todo", { blocked: ["TEST-1"] }),
     snapshot("TEST-3", "todo"),
   ]);
-  const work = workSchema.parse(await model.get("/api/overview/work"));
+  const work = workSchema.parse(await model.get(apiRoutes.overviewWork));
   expect(work.issues.rows.map(({ key, group }) => [key, group])).toEqual([
     ["TEST-2", "blocked"],
     ["TEST-1", "in_progress"],
@@ -262,9 +263,9 @@ test("the groups of the open-work list are its ranks, so an unnamed rank is a fa
 test("a work cursor whose rank no longer holds its key is refused, so a changed list never drops or repeats rows", async () => {
   const rows = Array.from({ length: pageSize + 1 }, (_, i) => snapshot(`TEST-${i + 1}`, "todo"));
   using model = await openWork(rows);
-  const first = workSchema.parse(await model.get("/api/overview/work"));
+  const first = workSchema.parse(await model.get(apiRoutes.overviewWork));
   const cursor = first.issues.next ?? expect.unreachable();
-  const page = (query = {}) => model.get("/api/overview/work/page", { cursor, ...query });
+  const page = (query = {}) => model.get(apiRoutes.overviewWorkPage, { cursor, ...query });
   expect(workPageSchema.parse(await page()).issues.rows.length).toBeGreaterThan(0);
   // The cursor's last row moves out of the rest, so its rank no longer holds its key.
   const moved = first.issues.rows[pageSize - 1]?.key ?? expect.unreachable();

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { apiRoutes } from "../shared/routes";
 import { createHandler, healthPath, previewPath, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
@@ -905,7 +906,7 @@ processRow(
       });
       expect(health).toEqual({ status: 200, body: { state: "ready", started } });
       const summary = await fetch(
-        new URL("/api/timeline/summary?scope=all&hours=24", service.server.url),
+        new URL(`${apiRoutes.timelineSummary}?scope=all&hours=24`, service.server.url),
         { headers }
       );
       expect(summary.status).toBe(200);

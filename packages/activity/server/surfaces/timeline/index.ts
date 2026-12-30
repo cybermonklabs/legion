@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import {
   sessionSkillsSchema,
   skillOfferInventoryUnknownSource,
@@ -160,7 +161,7 @@ function skillsRoute(
   subagents = false
 ) {
   return defineRoute<unknown>({
-    path: subagents ? "/api/timeline/skill-subagents" : "/api/timeline/skills",
+    path: subagents ? apiRoutes.timelineSkillSubagents : apiRoutes.timelineSkills,
     experiments: true,
     readsStore: true,
     schema: subagents ? skillSubagentsSchema : sessionSkillsSchema,
@@ -524,7 +525,7 @@ function workflowSkillsRoute(
   store: SurfaceDependencies["store"]
 ) {
   return defineRoute({
-    path: "/api/timeline/workflow-skill-sessions",
+    path: apiRoutes.timelineWorkflowSkillSessions,
     readsStore: true,
     schema: workflowSkillSessionsSchema,
     summary: "Find sessions named by an issue's workflow visits that have no mapped issue link.",
@@ -655,7 +656,7 @@ export function routes({
   }
   return [
     defineRoute({
-      path: "/api/timeline/summary",
+      path: apiRoutes.timelineSummary,
       experiments: true,
       schema: summarySchema,
       summary: "Read totals for the selected scope and window.",
@@ -666,7 +667,7 @@ export function routes({
         }),
     }),
     defineRoute({
-      path: "/api/timeline",
+      path: apiRoutes.timeline,
       experiments: true,
       schema: timelinePageSchema,
       summary:
@@ -763,7 +764,7 @@ export function routes({
       },
     }),
     defineRoute({
-      path: "/api/timeline/roles",
+      path: apiRoutes.timelineRoles,
       experiments: true,
       schema: rolesSchema,
       summary:
@@ -796,7 +797,7 @@ export function routes({
       },
     }),
     defineRoute({
-      path: "/api/timeline/sessions",
+      path: apiRoutes.timelineSessions,
       experiments: true,
       schema: sessionsSchema,
       summary: "Read one role’s sessions for an issue.",
@@ -862,7 +863,7 @@ export function routes({
       },
     }),
     defineRoute({
-      path: "/api/timeline/markers",
+      path: apiRoutes.timelineMarkers,
       experiments: true,
       schema: markersSchema,
       summary: "Read markers for an issue or one of its sessions.",
@@ -909,7 +910,7 @@ export function routes({
       },
     }),
     defineRoute({
-      path: "/api/timeline/transcript",
+      path: apiRoutes.timelineTranscript,
       experiments: true,
       readsStore: true,
       schema: transcriptSchema,

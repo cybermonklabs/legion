@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { cutHostsSql } from "../../sources/cut-guard";
@@ -156,7 +157,7 @@ test.each(["before", "after", "core"] as const)(
         to: new Date(cut.to).toISOString(),
       });
       for (const experiment of experiments) query.append("experiment", experiment);
-      const reply = await fetch(new URL(`/api/experiment?${query}`, api.url));
+      const reply = await fetch(new URL(`${apiRoutes.experiment}?${query}`, api.url));
       expect(reply.status).toBe(200);
       return experimentSchema.parse(await reply.json());
     };

@@ -1,4 +1,5 @@
 import { parseExperimentWindow } from "../../../shared/experiment-window";
+import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError } from "../../http";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
@@ -57,7 +58,7 @@ export function routes({ model }: SurfaceDependencies) {
   const settings = configuration();
   return [
     defineRoute({
-      path: "/api/experiment",
+      path: apiRoutes.experiment,
       schema: experimentSchema,
       experiments: true,
       fixedWindow: parseExperimentWindow,
@@ -70,7 +71,7 @@ export function routes({ model }: SurfaceDependencies) {
       },
     }),
     defineRoute({
-      path: "/api/experiment/list",
+      path: apiRoutes.experimentList,
       schema: experimentListSchema,
       experiments: true,
       fixedWindow: parseExperimentWindow,

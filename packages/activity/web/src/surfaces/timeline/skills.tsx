@@ -6,7 +6,7 @@ import {
   replicaStatusCoverageFor,
   type Selection,
 } from "../../../../shared/contract";
-import { loadingAttribute } from "../../../../shared/page-markers";
+import { apiRoutes, loadingAttribute } from "../../../../shared/page-markers";
 import {
   readableSessionSkillsSchema,
   type SkillRead,
@@ -64,7 +64,7 @@ export function WorkflowSkillsPanel({
   reload: () => void;
 }) {
   const [selected, setSelected] = useState<{ host: string; sessionId: string }>();
-  const path = "/api/timeline/workflow-skill-sessions";
+  const path = apiRoutes.timelineWorkflowSkillSessions;
   const params = { issue, generation: receipt.generation };
   const query = useQuery({
     queryKey: [path, selection, params],
@@ -226,7 +226,7 @@ function SkillEvidence({
   parent: string | undefined;
   role: string | null | undefined;
 }) {
-  const path = "/api/timeline/skills";
+  const path = apiRoutes.timelineSkills;
   const query = useQuery({
     queryKey: [path, selection, params],
     retry: false,
@@ -446,7 +446,7 @@ function SkillSubagents({
   open: (subagent: Subagent) => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const path = "/api/timeline/skill-subagents";
+  const path = apiRoutes.timelineSkillSubagents;
   const pageParams = { ...params, offset: String(offset) };
   const query = useQuery({
     queryKey: [path, selection, pageParams],

@@ -1,85 +1,92 @@
 import { expect, test } from "bun:test";
-import { readAddress } from "../web/src/address";
-import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
-import { overviewFirstRead } from "../web/src/surfaces/overview/first-read";
-import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
+import type { Selection } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import { loadFirstReads } from "./first-reads";
 import { loadSurfaceModules } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 
-const searches: Readonly<Record<string, readonly string[]>> = {
-  [overviewFirstRead.path]: [
-    "",
-    "project=DEMO&hours=168",
-    "experiment=demo-experiment&hours=168",
-    "scope=all&since=2026-12-23T09:00:00.000Z",
-    "hours=168&since=2026-12-23T09:00:00.000Z&observedAt=2026-12-24T09:00:00.000Z",
-    "experiment=a&experiment=b&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:00Z",
-  ],
-  [timelineFirstRead.path]: [
-    "experiment=demo-experiment&hours=24",
-    "experiment=demo-experiment&hours=168",
-    "project=DEMO&hours=24",
-    "root=DEMO-3&from=2025-01-01T00:00:00Z&to=2025-01-02T00:00:00Z",
-    "experiment=a&experiment=b&hours=168",
-  ],
-  [experimentFirstRead.path]: [
-    "experiment=demo-experiment&hours=24",
-    "experiment=demo-experiment&hours=168",
-    "experiment=a&from=2025-01-01T00:30:00Z&to=2025-01-02T00:00:00Z",
-    "experiment=a&experiment=b&hours=24",
-    "hours=168",
-    "project=DEMO&hours=24",
-  ],
-};
-
-async function surfaceGetPaths(): Promise<string[]> {
+/** The routes that the real server registry registers, each with its method: the read workers'
+ * routes and the routes that the service's main process serves. */
+async function registeredRoutes(): Promise<{ path: string; method: string }[]> {
   const registry = registerSurfaces(await loadSurfaceModules(), () => {
     throw new Error("Reading the route table must not query the store");
   });
+  const unused = () => {
+    throw new Error("Reading the route table must not start a request");
+  };
   const model = registry.openWriter(":memory:");
   try {
-    const routes = registry.routes({
-      model,
-      sources: {
-        async *issues() {},
-        async *memberships() {},
-        async *activity() {},
-        async *intervals() {},
-        async *markers() {},
-        async coverage() {
-          return [];
+    const routes = [
+      ...registry.routes({
+        model,
+        sources: {
+          async *issues() {},
+          async *memberships() {},
+          async *activity() {},
+          async *intervals() {},
+          async *markers() {},
+          async coverage() {
+            return [];
+          },
+          async transcript() {
+            return [];
+          },
         },
-        async transcript() {
-          return [];
-        },
-      },
-    });
-    return routes
-      .filter(({ method }) => method === undefined || method === "GET")
-      .map(({ path }) => path);
+      }),
+      ...registry.mainRoutes({ issueTimelineVisibility: unused, spawnSurface: unused }),
+    ];
+    return routes.map(({ path, method }) => ({ path, method: method ?? "GET" }));
   } finally {
     model.close();
   }
 }
 
-test("every page's first reads resolve to GET entries in the server route table", async () => {
-  const paths = await surfaceGetPaths();
+const getPaths = async () =>
+  (await registeredRoutes()).filter(({ method }) => method === "GET").map(({ path }) => path);
+
+// Fails if a path of the shared routes module names no route that the server registers (a page,
+// test or tool would read a path the server does not serve), or if the server registers a route
+// that the module does not name (its path would be written out somewhere else).
+test("the shared API paths are the routes that the server registry registers", async () => {
+  const registered = [...new Set((await registeredRoutes()).map(({ path }) => path))].sort();
+  expect(registered.length).toBeGreaterThan(0);
+  // toStrictEqual, not toEqual: toEqual skips an undefined item, and a route that reads its path
+  // from a name the module no longer has registers the path undefined.
+  expect<string[]>(Object.values(apiRoutes).sort()).toStrictEqual(registered);
+});
+
+// Fails if a page reads a path with GET that the server serves with another method, or not at all.
+// Each page's first read is built for each kind of scope and window, so every branch of a builder
+// that sends a read is checked, with no list of addresses written per page.
+test("every page's first read is a GET route of the server registry", async () => {
+  const paths = await getPaths();
   const pages = await loadFirstReads();
-  expect<string[]>(pages.map(({ path }) => path).sort()).toEqual(Object.keys(searches).sort());
+  expect(pages.length).toBeGreaterThan(0);
+  const scopes: Selection["scope"][] = [
+    { kind: "all" },
+    { kind: "project", project: "DEMO" },
+    { kind: "roots", roots: ["DEMO-3"] },
+    { kind: "experiments", ids: ["demo-experiment"] },
+    { kind: "experiments", ids: ["a", "b"] },
+  ];
+  const windows: Selection["window"][] = [
+    { hours: 24 },
+    { hours: 168 },
+    { from: "2025-01-01T00:00:00.000Z", to: "2025-01-02T00:00:00.000Z" },
+  ];
+  const reads = pages.flatMap((page) =>
+    scopes.flatMap((scope) =>
+      windows.map((window) => ({
+        page: page.path,
+        read: page.read({ scope, window }, new URLSearchParams())?.path ?? null,
+      }))
+    )
+  );
+  // A builder that sent no read for any selection would check nothing.
   for (const page of pages) {
-    for (const search of searches[page.path] ?? []) {
-      const address = `${page.path}${search ? `?${search}` : ""}`;
-      const { selection, queryParameters } = readAddress(page.path, search, page.queryParameters);
-      if (!selection) throw new Error(`Invalid fixture URL ${address}`);
-      const read = page.read(selection, queryParameters);
-      if (!read || !paths.includes(read.path)) {
-        throw new Error(
-          `${address} starts ${read?.path ?? "no read"}, which the server route table does not serve`
-        );
-      }
-    }
+    expect(reads.some((entry) => entry.page === page.path && entry.read !== null)).toBe(true);
   }
+  expect(reads.filter(({ read }) => read !== null && !paths.includes(read))).toEqual([]);
 });
 
 test("the preview deploy summary probe resolves to a GET entry in the server route table", async () => {
@@ -87,6 +94,5 @@ test("the preview deploy summary probe resolves to a GET entry in the server rou
   const [, summaryUrl] = /^summary_url="([^"\r\n]+)"$/mu.exec(script) ?? [];
   if (!summaryUrl) throw new Error("The preview deploy script has no summary_url assignment");
   const { pathname } = new URL(summaryUrl.replace("$port", "1"));
-  const paths = await surfaceGetPaths();
-  expect(paths).toContain(pathname);
+  expect(await getPaths()).toContain(pathname);
 });

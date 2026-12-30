@@ -1,3 +1,5 @@
+import { apiRoutes } from "../../shared/page-markers";
+
 const issue = "TEST-1";
 const role = "architect";
 const host = "fixture-host";
@@ -89,7 +91,7 @@ const server = Bun.serve({
       ],
       refreshError: "Fixture refresh failed.",
     };
-    if (large && pathname === "/api/timeline") {
+    if (large && pathname === apiRoutes.timeline) {
       const cursor = params.get("cursor");
       if (cursor !== null && (cursor !== "next-issue" || params.get("generation") !== generation)) {
         return invalid("Use the cursor and generation from the first issue page.");
@@ -123,7 +125,7 @@ const server = Bun.serve({
         issues: { rows, next: "next-issue" },
       });
     }
-    if (redrawn && pathname === "/api/timeline") {
+    if (redrawn && pathname === apiRoutes.timeline) {
       // Only the row's buckets change. The density, and so every column input, stays the same,
       // so the page keeps each lane and must draw it again from its new data.
       const peak = nextRead(redrawOverviews, redrawn) === 1 ? 2 : 4;
@@ -149,7 +151,7 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/timeline")
+    if (pathname === apiRoutes.timeline)
       return Response.json({
         receipt,
         totals: {
@@ -182,14 +184,14 @@ const server = Bun.serve({
         },
       });
     const row = redrawn ?? issue;
-    if (redrawn && pathname === "/api/timeline/roles" && nextRead(redrawRoles, redrawn) === 1)
+    if (redrawn && pathname === apiRoutes.timelineRoles && nextRead(redrawRoles, redrawn) === 1)
       return Response.json(
         { error: { code: "stale_generation", message: "The data changed. Reload this view." } },
         { status: 409 }
       );
     if (params.get("generation") !== generation || params.get("issue") !== row)
       return invalid("Use the issue's generation.");
-    if (pathname === "/api/timeline/roles")
+    if (pathname === apiRoutes.timelineRoles)
       return Response.json({
         receipt,
         roles: { rows: [{ role, sessions: 2, buckets, ...measures }], next: null },
@@ -209,7 +211,7 @@ const server = Bun.serve({
               sharedSessionMs: 1_800_000,
             },
       });
-    if (pathname === "/api/timeline/sessions" && params.get("role") === role) {
+    if (pathname === apiRoutes.timelineSessions && params.get("role") === role) {
       const cursor = params.get("cursor");
       if (cursor !== null && cursor !== "next-session")
         return invalid("Use the cursor from the first session page.");
@@ -232,7 +234,7 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/timeline/markers") {
+    if (pathname === apiRoutes.timelineMarkers) {
       if (
         params.has("host") &&
         (params.get("host") !== host || params.get("session") !== sessionId)
@@ -249,7 +251,7 @@ const server = Bun.serve({
       });
     }
     if (
-      pathname === "/api/timeline/transcript" &&
+      pathname === apiRoutes.timelineTranscript &&
       params.get("host") === host &&
       params.get("session") === sessionId
     )
@@ -304,7 +306,7 @@ function experimentResponse(
     activityThrough: window.to,
     partialWorkSessions: 0,
   };
-  if (pathname === "/api/timeline")
+  if (pathname === apiRoutes.timeline)
     return Response.json({
       receipt,
       totals: { issues: 0, experiments: Number(matches), sessions: Number(matches), ...measures },
@@ -318,13 +320,13 @@ function experimentResponse(
     });
   if (!matches || params.get("experimentId") !== id || params.get("generation") !== generation)
     return invalid("Use the selected experiment and its generation.");
-  if (pathname === "/api/timeline/roles")
+  if (pathname === apiRoutes.timelineRoles)
     return Response.json({
       receipt,
       roles: { rows: [{ role, sessions: 1, buckets, ...measures }], next: null },
       total: 1,
     });
-  if (pathname === "/api/timeline/sessions" && params.get("role") === role)
+  if (pathname === apiRoutes.timelineSessions && params.get("role") === role)
     return Response.json({
       receipt,
       sessions: {
@@ -344,7 +346,7 @@ function experimentResponse(
       },
     });
   if (
-    pathname === "/api/timeline/transcript" &&
+    pathname === apiRoutes.timelineTranscript &&
     params.get("host") === host &&
     params.get("session") === sessionId
   )

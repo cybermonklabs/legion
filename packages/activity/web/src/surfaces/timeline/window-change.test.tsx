@@ -1,6 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import type { Selection } from "../../../../shared/contract";
 import {
+  apiRoutes,
   loadingSelector,
   minimapPlotClass,
   pendingAttribute,
@@ -18,7 +19,6 @@ import {
   type WindowView,
   windowPage,
 } from "../../../test/window-change";
-import { timelineReadPath } from "./first-read";
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
@@ -26,7 +26,7 @@ const { render, fireEvent, until, nativeFetch } = await registerDom(
   "http://activity.test/timeline"
 );
 // React DOM and the page must load after the DOM registration.
-const { default: timeline, timelineRolesPath } = await import("./index");
+const { default: timeline } = await import("./index");
 
 const end = Date.parse("2026-01-08T00:00:00.000Z");
 const hour = 3_600_000;
@@ -97,7 +97,7 @@ const page = windowPage({ render, nativeFetch }, timeline, (url) => {
     ? { from: new Date(end - Number(hours) * hour).toISOString(), to: new Date(end).toISOString() }
     : { from: url.searchParams.get("from") ?? "", to: url.searchParams.get("to") ?? "" };
   const timeline = answer(url.searchParams.get("project") ?? "", window);
-  if (url.pathname === timelineRolesPath)
+  if (url.pathname === apiRoutes.timelineRoles)
     return Response.json({ receipt: timeline.receipt, roles: [] });
   return Response.json(timeline);
 });
@@ -122,7 +122,7 @@ function result(container: HTMLElement) {
   return container.textContent?.match(/Fixture total \d+/u)?.[0];
 }
 const reads = (urls: readonly URL[], project: string, hours: string) =>
-  readsOf(urls, timelineReadPath, "project", project).filter(
+  readsOf(urls, apiRoutes.timeline, "project", project).filter(
     (url) => url.searchParams.get("hours") === hours
   );
 /** Waits until the page has read ahead each offered window and has no read on its way. */
@@ -172,7 +172,7 @@ test("a change to the window read ahead shows its data at once, with no read", a
   expect(view.container.querySelector(loadingSelector)?.textContent).toBeUndefined();
   // A read the page must not send.
   await flushReadAhead();
-  expect(readsOf(page.sent, timelineReadPath, "project", "TWO")).toHaveLength(2);
+  expect(readsOf(page.sent, apiRoutes.timeline, "project", "TWO")).toHaveLength(2);
 });
 
 // Fails if the page lets the answers read ahead go from the cache while the reader stays on one
@@ -300,7 +300,7 @@ test("while a change is read, the old window's rows take no press", async () => 
   shown?.focus();
   expect(document.activeElement === shown).toBe(true);
   if (shown) fireEvent.click(shown);
-  const roles = () => readsOf(page.sent, timelineRolesPath, "project", "ROWS");
+  const roles = () => readsOf(page.sent, apiRoutes.timelineRoles, "project", "ROWS");
   await until("roles() to match 1", () => roles().length === 1);
   expect(roles()[0]?.searchParams.get("hours")).toBe("168");
   await until("view.client.isFetching() to match 0", () => view.client.isFetching() === 0);

@@ -16,6 +16,7 @@ import {
   workHour,
 } from "../../../../server/surfaces/experiment/read.fixture";
 import { replicaStatusUnavailable, type Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import type { SurfaceProps } from "../../surface";
 import { sha } from "./page.fixture";
@@ -449,7 +450,7 @@ async function chooser(
     const region = await view.findByRole("region", { name: "Choose an experiment" });
     const request = fetchSpy.mock.calls[0]?.[0];
     const url = new URL(String(request), "http://activity.test");
-    expect(url.pathname).toBe("/api/experiment/list");
+    expect(url.pathname).toBe(apiRoutes.experimentList);
     expect(Object.fromEntries(url.searchParams)).toEqual({
       ...window,
       scope: "all",

@@ -12,7 +12,7 @@ import {
   overviewSchema,
 } from "../../../../server/surfaces/overview/contract";
 import type { Selection } from "../../../../shared/contract";
-import { loadingClass, type ReadRole, windowKey } from "../../../../shared/page-markers";
+import { apiRoutes, loadingClass, type ReadRole, windowKey } from "../../../../shared/page-markers";
 import { type ActivityAnswer, readActivity } from "../../api";
 import { readTag, usePageReadRole } from "../../query-client";
 import { LoadError } from "../../receipt";
@@ -22,9 +22,6 @@ import { overviewFirstRead } from "./first-read";
 import { OverviewPage } from "./page";
 import { readOverviewPage } from "./pages";
 import "./overview.css";
-
-/** The check-in read that follows the Overview answer. */
-export const overviewCheckinPath = "/api/overview/checkin";
 
 /** The Overview of a selection: the page's query and its read ahead both take these options. */
 function overviewQuery(selection: Selection, queryParameters: URLSearchParams, readRole: ReadRole) {
@@ -77,7 +74,7 @@ function checkinQuery(
     queryFn: (context) => {
       if (!answer) throw new Error("The Overview has not loaded.");
       return readOverviewPage(
-        overviewCheckinPath,
+        apiRoutes.overviewCheckin,
         checkinSchema,
         answer.receipt,
         {

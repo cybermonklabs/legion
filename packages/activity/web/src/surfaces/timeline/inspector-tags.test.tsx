@@ -3,6 +3,7 @@ import { settled } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Selection } from "../../../../shared/contract";
 import {
+  apiRoutes,
   loadingAttribute,
   parseReadTag,
   type ReadTag,
@@ -12,7 +13,6 @@ import {
 import type { Markers } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 import { pageReceipt, timelineAnswer } from "../../../test/page-answers";
-import { timelineReadPath } from "./first-read";
 
 const { render, until, within } = await registerDom("http://activity.test/");
 // React DOM must load after the DOM registration.
@@ -71,7 +71,7 @@ test("a held Events panel marks loading and tags the selection while reading the
   );
   try {
     const request = await settled("the Timeline Events request", sent.promise);
-    expect(request.url.pathname).toBe(`${timelineReadPath}/markers`);
+    expect(request.url.pathname).toBe(apiRoutes.timelineMarkers);
     const panel = within(view.container).getByRole("tabpanel");
     const loading = within(panel).getByRole("status").hasAttribute(loadingAttribute);
     expect(within(panel).queryByText(mark.label)).toBeNull();

@@ -13,7 +13,7 @@ import {
   pullsDetailSchema,
 } from "../../../../server/surfaces/pulls/contract";
 import type { Selection } from "../../../../shared/contract";
-import { loadingClass } from "../../../../shared/page-markers";
+import { apiRoutes, loadingClass } from "../../../../shared/page-markers";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { LoadError } from "../../receipt";
@@ -205,7 +205,7 @@ export function PullDetail({
   const [view, setView] = useState<View>("findings");
   const query = useInfiniteQuery(
     activityPageOptions(
-      "/api/pulls/detail",
+      apiRoutes.pullsDetail,
       pullsDetailSchema,
       first ? { scope: first.receipt.scope, window: first.receipt.window } : selection,
       {

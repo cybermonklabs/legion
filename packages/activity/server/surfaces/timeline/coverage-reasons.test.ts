@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { markersSchema } from "../../../shared/timeline";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -173,7 +174,7 @@ test.each([
         generation: id,
       });
       const get = async () => {
-        const response = await fetch(new URL(`/api/timeline/markers?${query}`, server.url), {
+        const response = await fetch(new URL(`${apiRoutes.timelineMarkers}?${query}`, server.url), {
           headers: { "Tailscale-User-Login": "operator@example.com" },
         });
         expect(response.status).toBe(200);

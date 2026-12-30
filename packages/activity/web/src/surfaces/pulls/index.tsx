@@ -34,7 +34,7 @@ import {
   unstartedStatuses,
 } from "../../../../server/surfaces/pulls/contract";
 import { type Selection, selectionParams, type Window } from "../../../../shared/contract";
-import { loadingClass, pullsExperimentEmpty } from "../../../../shared/page-markers";
+import { apiRoutes, loadingClass, pullsExperimentEmpty } from "../../../../shared/page-markers";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { usePageReadRole } from "../../query-client";
@@ -298,7 +298,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
   const client = useQueryClient();
   const [role, markDrawn] = usePageReadRole(selection);
   const options = activityPageOptions(
-    "/api/pulls",
+    apiRoutes.pulls,
     pullsListSchema,
     selection,
     {

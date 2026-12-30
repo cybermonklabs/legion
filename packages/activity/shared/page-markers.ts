@@ -1,5 +1,8 @@
 import { type Selection, type Window, windowSchema } from "./contract";
 
+/** The path of each route of the Activity API, which the server registers (shared/routes.ts). */
+export { type ApiRoute, apiRoutes } from "./routes";
+
 /** Every Overview, Timeline, Experiment and Pulls read carries this header
  * for first, ahead, window, custom, press and refresh. Ask and Change effect
  * requests belong to no measured page and have no window or read tag. */

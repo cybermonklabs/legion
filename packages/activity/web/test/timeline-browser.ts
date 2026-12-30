@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { selectionFrom } from "../../shared/contract";
 import {
+  apiRoutes,
   customWindowFormAttribute,
   customWindowInputs,
   customWindowOption,
@@ -10,11 +11,12 @@ import {
   readHeader,
   timelineEmptyTestId,
   timelineResultTestId,
+  timelineRowTitleClass,
   windowControlAttribute,
   windowKey,
 } from "../../shared/page-markers";
 import { activityAddress } from "../src/address";
-import { timelineFirstRead, timelineReadPath } from "../src/surfaces/timeline/first-read";
+import { timelineFirstRead } from "../src/surfaces/timeline/first-read";
 
 const origin = process.argv[2];
 assert(origin, "Supply the activity Vite origin");
@@ -45,7 +47,7 @@ const windowControl = `select[${windowControlAttribute}]`;
 const customWindowForm = `[${customWindowFormAttribute}]`;
 const timelineResult = `[data-testid="${timelineResultTestId}"]`;
 const timelineEmpty = `[data-testid="${timelineEmptyTestId}"]`;
-const markersPath = `${timelineReadPath}/markers`;
+const markersPath = apiRoutes.timelineMarkers;
 
 interface BrowserRead {
   url: string;
@@ -62,7 +64,7 @@ async function checkInitialReads() {
     "--timeout",
     "12000",
     "--fn",
-    `window.activityReadPaths.filter(path => path === ${JSON.stringify(timelineReadPath)}).length >= ${count} && performance.getEntriesByType("resource")
+    `window.activityReadPaths.filter(path => path === ${JSON.stringify(apiRoutes.timeline)}).length >= ${count} && performance.getEntriesByType("resource")
       .filter(entry => new URL(entry.name).pathname === ${JSON.stringify(firstRead.path)})
       .length >= ${count}`
   );
@@ -331,7 +333,7 @@ try {
       const box = key.getBoundingClientRect();
       return { cut: key.scrollWidth > key.clientWidth,
         inside: box.left >= column.left - 0.5 && box.right <= column.right + 0.5,
-        title: key.closest('.row-title').title };
+        title: key.closest('.${timelineRowTitleClass}').title };
     })()`);
   // A 15-character issue key, with wide letters and its status glyph, is shown whole in the
   // phone's first column: the key is not cut, and it ends inside its column.
@@ -394,7 +396,7 @@ try {
     "--fn",
     `(() => {
     const paths = performance.getEntriesByType("resource").map(entry => new URL(entry.name));
-    const overview = paths.find(item => item.pathname === ${JSON.stringify(timelineReadPath)});
+    const overview = paths.find(item => item.pathname === ${JSON.stringify(apiRoutes.timeline)});
     const events = paths.filter(item => item.pathname === ${JSON.stringify(markersPath)});
     return events.length === 2 && events[1].searchParams.get("hours") === overview.searchParams.get("hours") &&
       !events[1].searchParams.has("from") && !events[1].searchParams.has("to");
@@ -429,7 +431,7 @@ try {
     await evaluate(
       `performance.getEntriesByType("resource").filter(entry => {
         const path = new URL(entry.name).pathname;
-        return path === ${JSON.stringify(timelineReadPath)} || path.startsWith(${JSON.stringify(`${timelineReadPath}/`)});
+        return path === ${JSON.stringify(apiRoutes.timeline)} || path.startsWith(${JSON.stringify(`${apiRoutes.timeline}/`)});
       }).length`
     ),
     0

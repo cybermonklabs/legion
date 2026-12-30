@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { askTranscriptSchema } from "../../../shared/ask";
 import { type Selection, selectionParams } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
 import { createSources } from "../../sources";
@@ -347,7 +348,7 @@ test("answers a member session question and its transcript follow-up with verifi
       { experimentId: "exp-alpha", host: "host-b", sessionId: session, title: null },
     ]);
     const url = new URL(turn.answer.links[0]?.href ?? "", "http://localhost/");
-    expect(url.pathname).toBe("/api/ask/transcript");
+    expect(url.pathname).toBe(apiRoutes.askTranscript);
     expect(url.searchParams.getAll("experiment")).toEqual(["exp-alpha"]);
     expect(url.searchParams.get("host")).toBe("host-b");
   }

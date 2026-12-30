@@ -16,7 +16,12 @@ import {
 } from "../../../../server/surfaces/experiment/read.fixture";
 import { experimentSurface } from "../../../../server/surfaces/experiment/storage";
 import type { Selection } from "../../../../shared/contract";
-import { parseReadTag, readHeader } from "../../../../shared/page-markers";
+import {
+  apiRoutes,
+  experimentRolesId,
+  parseReadTag,
+  readHeader,
+} from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import {
   ago,
@@ -131,10 +136,10 @@ function besides(experiment: Experiment) {
     shown.set(`figure ${figure.querySelector("dt")?.textContent}`, linesOf(figure));
   for (const section of root.querySelectorAll("main > section")) {
     const name = section.querySelector("h3")?.textContent ?? section.getAttribute("aria-label");
-    if (name !== "Summary" && section.getAttribute("aria-labelledby") !== "experiment-roles")
+    if (name !== "Summary" && section.getAttribute("aria-labelledby") !== experimentRolesId)
       shown.set(`section ${name}`, linesOf(section));
   }
-  const rows = [...root.querySelectorAll("[aria-labelledby='experiment-roles'] thead tr")];
+  const rows = [...root.querySelectorAll(`[aria-labelledby='${experimentRolesId}'] thead tr`)];
   const noteAt = rows
     .slice(0, -1)
     .flatMap((row) =>
@@ -1162,9 +1167,9 @@ test("the page passes fixed bounds to both routes and uses the bounds from the i
         hours: url.searchParams.get("hours"),
       }))
     ).toEqual([
-      { path: "/api/experiment", ...fixed, hours: null },
-      { path: "/api/experiment/list", ...fixed, hours: null },
-      { path: "/api/experiment", from: null, to: null, hours: "24" },
+      { path: apiRoutes.experiment, ...fixed, hours: null },
+      { path: apiRoutes.experimentList, ...fixed, hours: null },
+      { path: apiRoutes.experiment, from: null, to: null, hours: "24" },
     ]);
     expect(summary).toContain("21 Dec, 19:19:00.123");
     expect(summary).toContain("22 Dec, 01:09:00.456");
@@ -1273,7 +1278,7 @@ test("each per-proof figure shows the reason its own field gives, beside that fi
 
 function roleRows(experiment: Experiment) {
   const view = render(createElement(ExperimentPage, { experiment }));
-  const table = view.container.querySelector("[aria-labelledby='experiment-roles'] table");
+  const table = view.container.querySelector(`[aria-labelledby='${experimentRolesId}'] table`);
   for (const button of table?.querySelectorAll("tbody th button") ?? []) fireEvent.click(button);
   const headers = [...(table?.querySelectorAll("thead tr:last-child th") ?? [])].map(
     (th) => th.textContent ?? ""

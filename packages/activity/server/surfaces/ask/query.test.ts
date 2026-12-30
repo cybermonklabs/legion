@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askJobSchema } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
 import { withSelection } from "../../selection";
@@ -761,7 +762,7 @@ test("the transcript route is a store reader and answers a refused store read wi
     throw new StoreUnavailableError(new Error("HTTP 503 from the store's door"));
   };
   const { deps } = fixture(store);
-  const route = routes(deps).find(({ path }) => path === "/api/ask/transcript");
+  const route = routes(deps).find(({ path }) => path === apiRoutes.askTranscript);
   expect(route?.readsStore).toBe(true);
   const response = await createHandler(routes(deps))(
     new Request(
@@ -806,7 +807,7 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
     `${dispatchOrigin}/issues/DEMO-16/comments/00000000-0000-4000-8000-000000000001`
   );
   const href = follow.links.find(({ kind }) => kind === "transcript")?.href;
-  expect(href).toStartWith("/api/ask/transcript?");
+  expect(href).toStartWith(`${apiRoutes.askTranscript}?`);
   expect(href).not.toContain("generation");
   expect(follow.queries.at(-1)?.queryId).toBeString();
 

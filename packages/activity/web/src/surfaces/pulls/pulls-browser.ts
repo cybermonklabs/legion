@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createServer } from "vite";
 import {
+  apiRoutes,
   customWindowInputs,
   customWindowOption,
   pullsExperimentEmpty,
@@ -177,7 +178,7 @@ await servePulls(async (api) => {
 async function laptop(api: PullsServer) {
   await openList(`root=DEMO-1&${window(day)}`, 4);
   assert.deepEqual(
-    await listRequests("/api/pulls/detail"),
+    await listRequests(apiRoutes.pullsDetail),
     [],
     "The list requests no detail before a selection"
   );
@@ -381,8 +382,8 @@ async function laptop(api: PullsServer) {
     },
     "A deep link restores the list settings and leaves focus where the page load put it"
   );
-  const [list] = (await listRequests("/api/pulls")) as Record<string, string>[];
-  const [detail] = (await listRequests("/api/pulls/detail")) as Record<string, string>[];
+  const [list] = (await listRequests(apiRoutes.pulls)) as Record<string, string>[];
+  const [detail] = (await listRequests(apiRoutes.pullsDetail)) as Record<string, string>[];
   assert.deepEqual(
     { list: { ...list, generation: undefined }, detail: { ...detail, generation: undefined } },
     {
@@ -460,7 +461,7 @@ async function laptop(api: PullsServer) {
   await until(
     `!document.querySelector('main button[aria-busy]') && ![...document.querySelectorAll('main button')].some(b => b.textContent === 'Load more pull requests')`
   );
-  const pages = (await listRequests("/api/pulls")) as Record<string, string>[];
+  const pages = (await listRequests(apiRoutes.pulls)) as Record<string, string>[];
   assert.deepEqual(
     pages.map((page) => [page.cursor !== undefined, page.generation === api.generation()]),
     [
@@ -479,7 +480,7 @@ async function laptop(api: PullsServer) {
   await click("Reload pull requests");
   await find(`${inspector} li[data-kind="queue"]`);
   assert.equal(
-    ((await listRequests("/api/pulls")) as Record<string, string>[]).length,
+    ((await listRequests(apiRoutes.pulls)) as Record<string, string>[]).length,
     2,
     "Reload reads the list again"
   );
@@ -507,7 +508,7 @@ async function laptop(api: PullsServer) {
   assert.deepEqual(
     await evaluate(`({
       alerts: document.querySelectorAll('main [role=alert]').length,
-      requests: performance.getEntriesByType("resource").filter(e => new URL(e.name).pathname === "/api/pulls").length,
+      requests: performance.getEntriesByType("resource").filter(e => new URL(e.name).pathname === ${JSON.stringify(apiRoutes.pulls)}).length,
     })`),
     { alerts: 0, requests: 0 },
     "An experiment scope gets the designed state, not a refused request"

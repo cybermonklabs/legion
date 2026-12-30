@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Selection } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import type { FirstRead } from "../web/src/surface";
 import { surfaceIndexPlugin } from "./build";
 import { loadFirstReads } from "./first-reads";
@@ -42,7 +43,7 @@ test("a conventional surface appears in the built app without editing a list", a
       } }];
       export const routes = function probeRoutes({ model, store }) {
         return [
-          { path: "/api/overview", schema: z.object({ id: z.string(), value: z.int() }),
+          { path: ${JSON.stringify(apiRoutes.overview)}, schema: z.object({ id: z.string(), value: z.int() }),
             handle: () => model.db.query("SELECT id, value FROM probe").get() },
           { path: "/api/probe/live", parameters: [{ name: "value", description: "Probe number." }],
             schema: z.object({ value: z.int() }), async handle({ url, signal }) {
@@ -132,7 +133,7 @@ test("a conventional surface appears in the built app without editing a list", a
       new Request("http://localhost/api/openapi.json", { headers: request().headers })
     );
     expect(await spec.json()).toMatchObject({
-      paths: { "/api/overview": { get: {} }, "/api/timeline/summary": { get: {} } },
+      paths: { [apiRoutes.overview]: { get: {} }, [apiRoutes.timelineSummary]: { get: {} } },
     });
     // A surface whose write or read fails does not stop the generation: the core publishes, and
     // the surface keeps the data of its last good preparation.

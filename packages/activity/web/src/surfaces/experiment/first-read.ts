@@ -1,3 +1,4 @@
+import { apiRoutes } from "../../../../shared/page-markers";
 import type { ActivityRead, FirstRead } from "../../surface";
 
 /**
@@ -15,9 +16,9 @@ export const experimentFirstRead = {
   path: "/experiment",
   read(selection): ActivityRead {
     return selection.scope.kind === "experiments"
-      ? { path: "/api/experiment", selection, query: {} }
+      ? { path: apiRoutes.experiment, selection, query: {} }
       : {
-          path: "/api/experiment/list",
+          path: apiRoutes.experimentList,
           selection: { scope: { kind: "all" }, window: selection.window },
           query: { limit: String(experimentListLimit), offset: "0" },
         };

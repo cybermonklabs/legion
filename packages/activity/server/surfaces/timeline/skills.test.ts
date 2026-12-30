@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { Coverage } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import {
   sessionSkillsSchema,
   skillSubagentsSchema,
@@ -924,7 +925,7 @@ async function withSkillRoutes(
         ...params,
       });
       return handle(
-        new Request(`http://activity.test/api/timeline/${path}?${query}`, {
+        new Request(`http://activity.test${apiRoutes.timeline}/${path}?${query}`, {
           headers: { "Tailscale-User-Login": "fixture@example.com" },
         })
       );

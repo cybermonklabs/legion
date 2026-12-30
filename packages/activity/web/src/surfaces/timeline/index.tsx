@@ -25,6 +25,7 @@ import {
 import {
   answerWindowAttribute,
   answerWindowKey,
+  apiRoutes,
   contentWindowAttribute,
   loadingClass,
   minimapPlotClass,
@@ -52,7 +53,7 @@ import { usePageReadRole } from "../../query-client";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
-import { timelineFirstRead, timelineReadPath } from "./first-read";
+import { timelineFirstRead } from "./first-read";
 import {
   type Group,
   groupParam,
@@ -105,8 +106,6 @@ function ChartUnavailable({ density, drawn }: ComponentProps<MinimapModule["defa
 export function loadChart(): Promise<Pick<MinimapModule, "default">> {
   return minimapChunk.load().catch(() => ({ default: ChartUnavailable }));
 }
-/** The roles under an expanded Timeline group. */
-export const timelineRolesPath = `${timelineReadPath}/roles`;
 const rowHeight = 44;
 
 function targetKey(target: Target) {
@@ -221,7 +220,7 @@ function TimelineRows({
   const groupKind = groups[0]?.kind;
   // Expanding a group is a press: its roles' first page and each further page are read as one.
   const roles = useActivityPages(
-    timelineRolesPath,
+    apiRoutes.timelineRoles,
     rolesSchema,
     selection,
     {
@@ -233,7 +232,7 @@ function TimelineRows({
     expandedGroup !== undefined
   );
   const sessions = useActivityPages(
-    `${timelineReadPath}/sessions`,
+    apiRoutes.timelineSessions,
     sessionsSchema,
     selection,
     {

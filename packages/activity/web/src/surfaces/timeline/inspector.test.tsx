@@ -3,6 +3,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { type SessionSkills, type SkillRead, sessionSkillsSchema } from "../../../../shared/skills";
 import type {
   IssueRow,
@@ -117,7 +118,7 @@ function renderInspector(
   if (markerPages)
     client.setQueryData(
       [
-        "/api/timeline/markers",
+        apiRoutes.timelineMarkers,
         selection,
         { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
       ],
@@ -162,7 +163,7 @@ test("the Events tab withholds earlier cached markers when a later page reports 
   });
   const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = new URL(String(input), "http://activity.test/");
-    expect(url.pathname).toBe("/api/timeline/markers");
+    expect(url.pathname).toBe(apiRoutes.timelineMarkers);
     expect(url.searchParams.get("generation")).toBe(receipt.generation);
     expect(url.searchParams.has("cursor")).toBe(false);
     return Response.json(heldPage(checkedAgain));
@@ -230,7 +231,7 @@ test.each(["stale_generation", "invalid_cursor"] as const)(
     const next = "fixture-page-two";
     const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input), "http://activity.test/");
-      expect(url.pathname).toBe("/api/timeline/markers");
+      expect(url.pathname).toBe(apiRoutes.timelineMarkers);
       const cursor = url.searchParams.get("cursor");
       cursors.push(cursor);
       if (cursors.length === 2) {
@@ -572,10 +573,10 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
       },
     ],
   };
-  client.setQueryData(["/api/timeline/skills", trialSelection, params], data);
+  client.setQueryData([apiRoutes.timelineSkills, trialSelection, params], data);
   const partialChildren = "A child batch still needs to commit.";
   client.setQueryData(
-    ["/api/timeline/skill-subagents", trialSelection, { ...params, offset: "0" }],
+    [apiRoutes.timelineSkillSubagents, trialSelection, { ...params, offset: "0" }],
     {
       receipt: {
         ...trialReceipt,
@@ -596,7 +597,7 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
     }
   );
   const child = { ...params, session: "child", parent: sessionId };
-  client.setQueryData(["/api/timeline/skills", trialSelection, child], {
+  client.setQueryData([apiRoutes.timelineSkills, trialSelection, child], {
     receipt: trialReceipt,
     sessions: [
       {
@@ -610,7 +611,7 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
     ],
   } satisfies SessionSkills);
   client.setQueryData(
-    ["/api/timeline/skill-subagents", trialSelection, { ...child, offset: "0" }],
+    [apiRoutes.timelineSkillSubagents, trialSelection, { ...child, offset: "0" }],
     {
       receipt: trialReceipt,
       subagents: [],
@@ -745,7 +746,7 @@ test.each([
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     const { host, sessionId } = session;
     const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
-    client.setQueryData(["/api/timeline/skills", selection, params], {
+    client.setQueryData([apiRoutes.timelineSkills, selection, params], {
       receipt: { ...receipt, coverage: [...receipt.coverage, ...coverage] },
       sessions: [
         {
@@ -761,7 +762,7 @@ test.each([
         },
       ],
     } satisfies SessionSkills);
-    client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+    client.setQueryData([apiRoutes.timelineSkillSubagents, selection, { ...params, offset: "0" }], {
       receipt,
       subagents: [],
       total: 0,
@@ -815,8 +816,8 @@ test("the Skills tab draws an older server's unknown count that has no transcrip
     Object.assign(
       async (url: RequestInfo | URL) => {
         const address = String(url);
-        if (address.startsWith("/api/timeline/skills?")) return Response.json(older);
-        if (address.startsWith("/api/timeline/skill-subagents?"))
+        if (address.startsWith(`${apiRoutes.timelineSkills}?`)) return Response.json(older);
+        if (address.startsWith(`${apiRoutes.timelineSkillSubagents}?`))
           return Response.json({ receipt, subagents: [], total: 0, next: null });
         throw new Error(`Unexpected request ${address}`);
       },
@@ -863,7 +864,7 @@ test.each([
   const read = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async (url: RequestInfo | URL) => {
-        if (!String(url).startsWith("/api/timeline/skill-subagents?"))
+        if (!String(url).startsWith(`${apiRoutes.timelineSkillSubagents}?`))
           throw new Error("Unexpected request");
         return Response.json(
           {
@@ -882,7 +883,7 @@ test.each([
     ...selection,
     scope: { kind: "experiments", ids: [experiment.key] },
   };
-  client.setQueryData(["/api/timeline/skills", trialSelection, params], {
+  client.setQueryData([apiRoutes.timelineSkills, trialSelection, params], {
     receipt: { ...receipt, scope: trialSelection.scope },
     sessions: [
       {
@@ -925,7 +926,7 @@ test("an unplaceable call leaves the offered guide unknown beside its timing rea
   const offered = "offered-guide";
   const comparison = "comparison-guide";
   const detail = "The fixture call has no recorded start time.";
-  client.setQueryData(["/api/timeline/skills", selection, params], {
+  client.setQueryData([apiRoutes.timelineSkills, selection, params], {
     receipt: {
       ...receipt,
       coverage: [
@@ -957,7 +958,7 @@ test("an unplaceable call leaves the offered guide unknown beside its timing rea
       },
     ],
   } satisfies SessionSkills);
-  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+  client.setQueryData([apiRoutes.timelineSkillSubagents, selection, { ...params, offset: "0" }], {
     receipt,
     subagents: [],
     total: 0,
@@ -1004,7 +1005,7 @@ test("both parent Skills timeouts leave a confirmed child actionable", async () 
       async (url: RequestInfo | URL) => {
         const { pathname, searchParams } = new URL(String(url), "http://activity.test/");
         const selected = searchParams.get("session");
-        if (pathname === "/api/timeline/skills" && selected === sessionId) {
+        if (pathname === apiRoutes.timelineSkills && selected === sessionId) {
           return Response.json(
             {
               error: {
@@ -1015,7 +1016,7 @@ test("both parent Skills timeouts leave a confirmed child actionable", async () 
             { status: 503 }
           );
         }
-        if (pathname === "/api/timeline/skill-subagents" && selected === sessionId) {
+        if (pathname === apiRoutes.timelineSkillSubagents && selected === sessionId) {
           return Response.json({
             receipt: trialReceipt,
             subagents: [child],
@@ -1025,9 +1026,9 @@ test("both parent Skills timeouts leave a confirmed child actionable", async () 
         }
         if (selected !== child.sessionId || searchParams.get("parent") !== sessionId)
           throw new Error("Unexpected Skills selection");
-        if (pathname === "/api/timeline/skill-subagents")
+        if (pathname === apiRoutes.timelineSkillSubagents)
           return Response.json({ receipt: trialReceipt, subagents: [], total: 0, next: null });
-        if (pathname !== "/api/timeline/skills") throw new Error("Unexpected Skills endpoint");
+        if (pathname !== apiRoutes.timelineSkills) throw new Error("Unexpected Skills endpoint");
         return Response.json({
           receipt: trialReceipt,
           sessions: [
@@ -1152,7 +1153,7 @@ test.each(
       session: session.sessionId,
       generation: receipt.generation,
     };
-    client.setQueryData(["/api/timeline/skills", selection, params], {
+    client.setQueryData([apiRoutes.timelineSkills, selection, params], {
       receipt: { ...receipt, coverage: [...receipt.coverage, ...coverage] },
       sessions: [
         {
@@ -1168,7 +1169,7 @@ test.each(
         },
       ],
     } satisfies SessionSkills);
-    client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+    client.setQueryData([apiRoutes.timelineSkillSubagents, selection, { ...params, offset: "0" }], {
       receipt,
       subagents: [],
       total: 0,
@@ -1208,7 +1209,7 @@ test("Skills shows inventory and subagent replacement while confirmed evidence s
   };
   const inventoryDetail = "The fixture importer replaced the older inventory blocks.";
   const childDetail = "Some fixture child links cannot be verified after compaction.";
-  client.setQueryData(["/api/timeline/skills", selection, params], {
+  client.setQueryData([apiRoutes.timelineSkills, selection, params], {
     receipt: {
       ...receipt,
       coverage: [
@@ -1236,7 +1237,7 @@ test("Skills shows inventory and subagent replacement while confirmed evidence s
       },
     ],
   } satisfies SessionSkills);
-  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+  client.setQueryData([apiRoutes.timelineSkillSubagents, selection, { ...params, offset: "0" }], {
     receipt: {
       ...receipt,
       coverage: [
@@ -1284,7 +1285,7 @@ test.each([
     state: "partial",
     detail,
   };
-  client.setQueryData(["/api/timeline/workflow-skill-sessions", selection, params], {
+  client.setQueryData([apiRoutes.timelineWorkflowSkillSessions, selection, params], {
     receipt: { ...receipt, coverage: [...receipt.coverage, ...(replaced ? [replacement] : [])] },
     sessions: hasSession
       ? [{ host: session.host, sessionId: "confirmed-visit", role: "reviewer" }]

@@ -8,7 +8,7 @@ import {
 } from "../../../../server/surfaces/overview/claims-fixture";
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
 import type { Coverage, Selection } from "../../../../shared/contract";
-import { windowKey } from "../../../../shared/page-markers";
+import { apiRoutes, coverageClass, windowKey } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import { readAddress } from "../../address";
 import { formatUtc } from "./present";
@@ -23,9 +23,9 @@ const pages = await (async () => {
     query: Record<string, string | null> = {},
     since: string | null = fixtureSince
   ): Promise<Page> => {
-    const overview = overviewSchema.parse((await f.get("/api/overview", query)).body);
+    const overview = overviewSchema.parse((await f.get(apiRoutes.overview, query)).body);
     const checkin = checkinSchema.parse(
-      (await f.get("/api/overview/checkin", { ...query, since })).body
+      (await f.get(apiRoutes.overviewCheckin, { ...query, since })).body
     );
     return {
       overview,
@@ -866,12 +866,12 @@ test("the changes and open-work readers pass on the claim each later page's resp
     detail: reason,
   });
   const responses: Record<string, unknown> = {
-    "/api/overview/checkin/page": {
+    [apiRoutes.overviewCheckinPage]: {
       section: "changes",
       claims: { records: unknown(checkin.claims.records) },
       page: { rows: [], next: null },
     },
-    "/api/overview/work/page": {
+    [apiRoutes.overviewWorkPage]: {
       asOf: overview.work.asOf,
       observedAt: overview.work.observedAt,
       claims: {
@@ -948,7 +948,7 @@ test("the page outside the coverage panel uses none of the internal words, and n
   expect(pages.lastComment.checkin.checkpoint.kind).toBe("comment");
   for (const [name, page] of [...Object.entries(pages), ["dated", dated] as const]) {
     const container = show(page);
-    for (const panel of container.querySelectorAll(".coverage")) panel.remove();
+    for (const panel of container.querySelectorAll(`.${coverageClass}`)) panel.remove();
     const text = container.textContent ?? "";
     expect([name, text.match(banned)?.[0] ?? null]).toEqual([name, null]);
     expect([name, text.includes("does not show what you read")]).toEqual([name, false]);
@@ -996,7 +996,7 @@ test("each gap of a partial figure appears once on the page, in the line under t
   const seen: string[] = [];
   for (const [name, page] of Object.entries(pages)) {
     const container = show(page);
-    for (const panel of container.querySelectorAll(".coverage")) panel.remove();
+    for (const panel of container.querySelectorAll(`.${coverageClass}`)) panel.remove();
     const text = container.textContent ?? "";
     const gaps = container.querySelector("[data-gaps]")?.textContent ?? "";
     const shown = Object.entries(claimsOf(page))

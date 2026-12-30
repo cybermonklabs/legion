@@ -9,6 +9,7 @@ import {
   askTranscriptSchema,
 } from "../../../shared/ask";
 import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError } from "../../http";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
@@ -404,7 +405,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
 
   return [
     defineRoute({
-      path: "/api/ask",
+      path: apiRoutes.ask,
       method: "POST",
       experiments: true,
       requestSchema: askInputSchema,
@@ -458,7 +459,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
       },
     }),
     defineRoute({
-      path: "/api/ask/status",
+      path: apiRoutes.askStatus,
       method: "GET",
       usesSelection: false,
       parameters: idParameter,
@@ -468,7 +469,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         jobView(await find(requestedId(url), caller, signal)),
     }),
     defineRoute({
-      path: "/api/ask/cancel",
+      path: apiRoutes.askCancel,
       method: "POST",
       usesSelection: false,
       parameters: idParameter,
@@ -489,7 +490,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
 export function routes(deps: SurfaceDependencies) {
   return [
     defineRoute({
-      path: "/api/ask/transcript",
+      path: apiRoutes.askTranscript,
       experiments: true,
       parameters: [
         { name: "host", required: true, description: "The session's host." },

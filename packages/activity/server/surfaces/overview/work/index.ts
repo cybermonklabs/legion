@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { issueKeySchema, scopeSchema, timestampSchema } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { defineRoute, HttpError } from "../../../http";
 import { cursorParameter, identifier, param } from "../../../pages";
 import { iso, type SelectionRead, staleGeneration, withSelection } from "../../../selection";
@@ -239,7 +240,7 @@ export function workRoutes({
 }: Pick<SurfaceDependencies, "model" | "dispatchOrigin">) {
   return [
     defineRoute({
-      path: "/api/overview/work",
+      path: apiRoutes.overviewWork,
       summary:
         "Read open issues, their prerequisites and the forecast at the end of the selected window.",
       schema: workSchema,
@@ -263,7 +264,7 @@ export function workRoutes({
       },
     }),
     defineRoute({
-      path: "/api/overview/work/page",
+      path: apiRoutes.overviewWorkPage,
       summary: "Read the next page of open issues.",
       schema: workPageSchema,
       experiments: true,
@@ -328,7 +329,7 @@ export function workRoutes({
       },
     }),
     defineRoute({
-      path: "/api/overview/work/should-move/page",
+      path: apiRoutes.overviewShouldMovePage,
       summary: "Read the next page of the issues that should move and do not.",
       schema: shouldMovePageSchema,
       experiments: true,

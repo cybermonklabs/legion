@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import type { AskFocus, AskResult, AskTranscript } from "../../../../shared/ask";
 import type { Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { readTranscript } from "./api";
 
@@ -188,7 +189,7 @@ function SourceLinks({ links }: { links: AskResult["links"] }) {
     <ul aria-label="Source links" className="space-y-1 text-sm wrap-anywhere">
       {links.map((link) => (
         <li key={link.href}>
-          {link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?") ? (
+          {link.kind === "transcript" && link.href.startsWith(`${apiRoutes.askTranscript}?`) ? (
             <TranscriptLink link={link} />
           ) : (
             <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">

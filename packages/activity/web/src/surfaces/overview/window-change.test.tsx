@@ -5,6 +5,7 @@ import { fixtureCut, overviewFixture } from "../../../../server/surfaces/overvie
 import { overviewSchema } from "../../../../server/surfaces/overview/contract";
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import {
+  apiRoutes,
   contentWindowAttribute,
   loadingSelector,
   pendingAttribute,
@@ -30,7 +31,7 @@ const timers = browserQueryTimers();
 const f = await overviewFixture();
 const { render, until, fireEvent, nativeFetch } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the page loads after the registration.
-const { default: surface, overviewCheckinPath } = await import("./index");
+const { default: surface } = await import("./index");
 const { App } = await import("../../app");
 const overviewPath = overviewFirstRead.read(at("DEMO-1", 24), new URLSearchParams()).path;
 // The fixture answers every read. Its Overview answer counts the window's hours as its issues, so
@@ -42,7 +43,7 @@ const page = windowPage({ render, nativeFetch }, surface, async (url) => {
     ...Object.fromEntries(url.searchParams),
   });
   const hours = url.searchParams.get("hours");
-  if (url.pathname === overviewCheckinPath && status === 200) {
+  if (url.pathname === apiRoutes.overviewCheckin && status === 200) {
     const checkin = checkinSchema.parse(body);
     checkin.checkpoint.at = url.searchParams.get("from") ?? expect.unreachable();
     return Response.json(checkin);
@@ -75,7 +76,7 @@ const overviews = (urls: readonly URL[], root: string, hours: string) =>
   );
 /** The windows of the check-in reads of `root`, in hours: the check-in reads the exact window. */
 const checkins = (urls: readonly URL[], root: string) =>
-  readsOf(urls, overviewCheckinPath, "root", root).map(
+  readsOf(urls, apiRoutes.overviewCheckin, "root", root).map(
     (url) =>
       (Date.parse(url.searchParams.get("to") ?? "") -
         Date.parse(url.searchParams.get("from") ?? "")) /
@@ -204,12 +205,12 @@ test.each([
     view.change(next);
     expect(pendingWindow(view.container)).toBe(windowKey(next.window));
     page.release();
-    page.hold((url) => url.pathname === overviewCheckinPath);
+    page.hold((url) => url.pathname === apiRoutes.overviewCheckin);
     await until("the longer Overview data to draw", () => shown(view.container) === "168");
     await until("the longer check-in request to start", () =>
       Bun.deepEquals(checkins(page.sent, root), [24, 168])
     );
-    const checkin = readsOf(page.sent, overviewCheckinPath, "root", root).at(-1);
+    const checkin = readsOf(page.sent, apiRoutes.overviewCheckin, "root", root).at(-1);
     expect(checkin?.searchParams.get("generation")).toBe(f.generation());
     expect(pendingWindow(view.container)).toBe(windowKey(next.window));
     expect(busy(view.container)).toBe("true");
@@ -269,7 +270,7 @@ test("a change of scope shows the loading state, not the old scope's content", a
 test("a change before the first check-in keeps the target pending", async () => {
   const root = "DEMO-14";
   const target = at(root, 168);
-  page.hold((url) => url.pathname === overviewCheckinPath);
+  page.hold((url) => url.pathname === apiRoutes.overviewCheckin);
   const view = page.open(at(root, 24));
   await until("checkins(page.sent, root) to match [24]", () =>
     Bun.deepEquals(checkins(page.sent, root), [24])
@@ -318,7 +319,7 @@ test("a custom Overview window stays pending with its exact bounds and sends cus
     expect(page.tags.get(request)).toEqual(tag);
     page.release();
     const checkin = await until("the custom Overview check-in to start", () =>
-      readsOf(page.sent, overviewCheckinPath, "root", root).find(
+      readsOf(page.sent, apiRoutes.overviewCheckin, "root", root).find(
         (url) => url.searchParams.get("from") === window.from
       )
     );
@@ -360,7 +361,7 @@ test("applying a checkpoint tags the Overview and check-in reads as a press", as
       const reads = page.sent.filter((url) => url.searchParams.get("since") === checkpoint);
       return reads.length >= 2 ? reads.slice(0, 2) : null;
     });
-    expect(moved.map((url) => url.pathname)).toEqual([overviewPath, overviewCheckinPath]);
+    expect(moved.map((url) => url.pathname)).toEqual([overviewPath, apiRoutes.overviewCheckin]);
     expect(moved.map((url) => page.tags.get(url))).toEqual([
       { role: "press", attempt: 1, window: windowKey(selection.window) },
       { role: "press", attempt: 1, window: windowKey(selection.window) },

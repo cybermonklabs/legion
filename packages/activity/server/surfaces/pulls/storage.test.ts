@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, spyOn, test } from "bun:test";
+import { apiRoutes } from "../../../shared/routes";
 import { openModel, type ReadModel, type SurfacePreparation } from "../../model";
 import { readFailureCause } from "../../model/surface-steps";
 import { withSelection } from "../../selection";
@@ -82,7 +83,7 @@ async function pullsRoute(
 }
 
 const pullsPage = async (writer: PullsWriter, root: string, window: { from: number; to: number }) =>
-  pullsListSchema.parse(await pullsRoute(writer, "/api/pulls", root, window));
+  pullsListSchema.parse(await pullsRoute(writer, apiRoutes.pulls, root, window));
 
 const only = (name: keyof typeof storageSequences, use: (db: Database) => unknown) =>
   publishSteps(states, storageSequences[name], (writer) => use(writer.db));
@@ -403,7 +404,7 @@ describe("one refresh", () => {
           writer.db.query("SELECT window_from FROM pulls_load WHERE number = 79").get()
         ).toEqual({ window_from: at(0) });
         const detail = pullsDetailSchema.parse(
-          await pullsRoute(writer, "/api/pulls/detail", "DEMO-2", step.cut, {
+          await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-2", step.cut, {
             repo,
             number: "78",
             generation: generation.id,
@@ -900,13 +901,13 @@ describe("the surface step contract", () => {
       expect(moved.receipt.surfaceData).toEqual(behind);
       expect(moved.rows.find(({ number }) => number === 11)?.state).toBe("merged");
       const earlier = pullsListSchema.parse(
-        await pullsRoute(writer, "/api/pulls", "DEMO-4", window, {
+        await pullsRoute(writer, apiRoutes.pulls, "DEMO-4", window, {
           observedAt: iso(at(119)),
         })
       );
       expect(earlier.rows.find(({ number }) => number === 11)?.state).toBe("open");
       const detail = pullsDetailSchema.parse(
-        await pullsRoute(writer, "/api/pulls/detail", "DEMO-4", window, {
+        await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-4", window, {
           repo,
           number: "10",
           generation: moved.receipt.generation,
@@ -979,10 +980,10 @@ describe("the surface step contract", () => {
           requested === undefined ? {} : { observedAt: iso(requested) };
         const effective = Math.min(requested ?? core.observedAt, previous.observedAt);
         const list = pullsListSchema.parse(
-          await pullsRoute(writer, "/api/pulls", "DEMO-1", next, params)
+          await pullsRoute(writer, apiRoutes.pulls, "DEMO-1", next, params)
         );
         const detail = pullsDetailSchema.parse(
-          await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", next, {
+          await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-1", next, {
             ...params,
             generation: list.receipt.generation,
             repo,
@@ -1034,7 +1035,7 @@ describe("the surface step contract", () => {
       const initial = await writer.publish(wide);
       const pull = { repo, number: "78" };
       const wideDetail = pullsDetailSchema.parse(
-        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", wide.cut, {
+        await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-1", wide.cut, {
           ...pull,
           generation: initial.id,
         })
@@ -1045,7 +1046,7 @@ describe("the surface step contract", () => {
       const savedWindow = { from: iso(kept.cut.from), to: iso(kept.cut.to) };
       const savedList = await pullsPage(writer, "DEMO-1", kept.cut);
       const savedDetail = pullsDetailSchema.parse(
-        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", kept.cut, {
+        await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-1", kept.cut, {
           ...pull,
           generation: saved.id,
         })
@@ -1056,7 +1057,7 @@ describe("the surface step contract", () => {
       const core = await writer.publish({ ...kept, cut: expanded, pullsFails: true });
       const list = await pullsPage(writer, "DEMO-1", expanded);
       const detail = pullsDetailSchema.parse(
-        await pullsRoute(writer, "/api/pulls/detail", "DEMO-1", expanded, {
+        await pullsRoute(writer, apiRoutes.pullsDetail, "DEMO-1", expanded, {
           ...pull,
           generation: core.id,
         })
@@ -1069,7 +1070,7 @@ describe("the surface step contract", () => {
       expect(list.rows).toEqual(savedList.rows);
       expect(detail.pull).toEqual(savedDetail.pull);
       expect(detail.events).toEqual(savedDetail.events);
-      for (const path of ["/api/pulls", "/api/pulls/detail"]) {
+      for (const path of [apiRoutes.pulls, apiRoutes.pullsDetail]) {
         for (const outside of [
           { from: wide.cut.from, to: kept.cut.from },
           { from: kept.cut.to, to: expanded.to },

@@ -14,6 +14,7 @@ import {
   type Window,
 } from "../../../../shared/contract";
 import {
+  apiRoutes,
   inspectorAttribute,
   loadingAttribute,
   tabAttribute,
@@ -33,7 +34,6 @@ import { activityPageOptions, useActivityPages } from "../../pages";
 import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
-import { timelineReadPath } from "./first-read";
 import { markerTone } from "./plot";
 import {
   activeEffortLabel,
@@ -160,7 +160,7 @@ function Events({
   const [showAll, setShowAll] = useState(false);
   const window = showAll ? undefined : markerWindow;
   const query = useActivityPages(
-    `${timelineReadPath}/markers`,
+    apiRoutes.timelineMarkers,
     markersSchema,
     window ? { scope: selection.scope, window } : selection,
     params,
@@ -276,7 +276,7 @@ function Events({
  * the Transcript tab reads the same query. Other targets read nothing. */
 export function transcriptPages(target: Target, selection: Selection, receipt: Receipt) {
   return activityPageOptions(
-    "/api/timeline/transcript",
+    apiRoutes.timelineTranscript,
     transcriptSchema,
     selection,
     target.kind === "session"

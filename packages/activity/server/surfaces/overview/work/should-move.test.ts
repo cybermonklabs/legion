@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { pageSize } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel } from "../../../model";
 import { createSources } from "../../../sources";
@@ -146,7 +147,7 @@ async function overview(snapshots: Snapshot[]) {
       )
     ).json();
   const card = async (more: Record<string, string> = {}) =>
-    workSchema.parse(await get("/api/overview/work", { since: iso(checkpoint), ...more }))
+    workSchema.parse(await get(apiRoutes.overviewWork, { since: iso(checkpoint), ...more }))
       .shouldMove;
   return Object.assign(model, { get, card, [Symbol.dispose]: () => model.close() });
 }
@@ -177,7 +178,9 @@ test("the card refuses, naming the oldest issue event it holds, when the checkpo
   using model = await overview(fixture());
   // The oldest event in the fixture is TEST-1 at 15:00. A checkpoint before it cannot tell an
   // issue untouched since then from one the records hold no event that far back for.
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("14:00")) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(at("14:00")) })
+  );
   expect(work.claims.shouldMove.state).toBe("unknown");
   expect(work.claims.shouldMove.detail).toContain("23 Dec 15:00 UTC");
   expect(work.shouldMove).toMatchObject({
@@ -193,7 +196,9 @@ test("the card refuses, naming the oldest issue event it holds, when the checkpo
 
 test("a checkpoint exactly at the oldest issue event is answered, not refused", async () => {
   using model = await overview(fixture());
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("15:00")) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(at("15:00")) })
+  );
   expect(work.claims.shouldMove.state).not.toBe("unknown");
   expect(work.shouldMove.count).not.toBeNull();
 });
@@ -217,7 +222,9 @@ test("an issue life older than every Dispatch event does not move the boundary, 
       ('TEST-90', ?, 0, ?, 'Title for TEST-90', 'todo', NULL, 'open', 1, '[]', NULL, 'life', NULL, NULL, NULL)`,
     [at("09:00"), at("09:00")]
   );
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(at("14:00")) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(at("14:00")) })
+  );
   expect(work.claims.shouldMove.state).toBe("unknown");
   expect(work.claims.shouldMove.detail).toContain("23 Dec 15:00 UTC");
 });
@@ -268,7 +275,9 @@ test("an issue with neither priority is on no list, and the card's claim counts 
   const card = await model.card();
   expect(card.rows.map(({ key }) => key)).not.toContain("TEST-13");
   expect(card.priorityUnknown).toBe(1);
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(checkpoint) })
+  );
   expect(work.claims.shouldMove.state).toBe("partial");
   // The sentence carries the card's own count and the cut it is read at, not a copied literal.
   expect(work.claims.shouldMove.detail).toContain(`${card.priorityUnknown} issue of the selection`);
@@ -281,7 +290,9 @@ test("the card's claim is complete when every issue of the selection has a known
     row.key === "TEST-13" ? { ...row, priority: 3, resolvedPriority: 3 } : row
   );
   using model = await overview(snapshots);
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(checkpoint) })
+  );
   expect(work.claims.shouldMove).toMatchObject({ state: "complete", detail: null });
   expect(work.shouldMove.priorityUnknown).toBe(0);
 });
@@ -317,7 +328,7 @@ test("the wider unclaimed count holds the work that only the prerequisites and t
 
 test("the checkpoint is the window start without one, which puts every issue of the window on the wrong side of it", async () => {
   using model = await overview(fixture());
-  const card = workSchema.parse(await model.get("/api/overview/work")).shouldMove;
+  const card = workSchema.parse(await model.get(apiRoutes.overviewWork)).shouldMove;
   expect(card.checkpoint).toBe(iso(from));
   expect(card.count).toBe(0);
   expect(card.unclaimed).toBe(onTheCard.length + 3);
@@ -325,7 +336,7 @@ test("the checkpoint is the window start without one, which puts every issue of 
 
 test("a checkpoint at or after the end of the window is refused", async () => {
   using model = await overview(fixture());
-  expect(await model.get("/api/overview/work", { since: iso(to) })).toMatchObject({
+  expect(await model.get(apiRoutes.overviewWork, { since: iso(to) })).toMatchObject({
     error: { code: "invalid_checkpoint" },
   });
 });
@@ -340,7 +351,7 @@ test("the card pages from its cursor, and refuses a cursor whose place the list 
   expect(card.rows).toHaveLength(pageSize);
   const cursor = card.next ?? expect.unreachable();
   const next = shouldMovePageSchema.parse(
-    await model.get("/api/overview/work/should-move/page", {
+    await model.get(apiRoutes.overviewShouldMovePage, {
       since: iso(checkpoint),
       cursor,
     })
@@ -354,7 +365,7 @@ test("the card pages from its cursor, and refuses a cursor whose place the list 
     card.rows[pageSize - 1]?.key ?? expect.unreachable(),
   ]);
   expect(
-    await model.get("/api/overview/work/should-move/page", { since: iso(checkpoint), cursor })
+    await model.get(apiRoutes.overviewShouldMovePage, { since: iso(checkpoint), cursor })
   ).toMatchObject({ error: { code: "invalid_cursor" } });
 });
 
@@ -365,7 +376,7 @@ test("a page cursor from another checkpoint is refused", async () => {
   using model = await overview(many);
   const cursor = (await model.card()).next ?? expect.unreachable();
   expect(
-    await model.get("/api/overview/work/should-move/page", { since: iso(at("17:30")), cursor })
+    await model.get(apiRoutes.overviewShouldMovePage, { since: iso(at("17:30")), cursor })
   ).toMatchObject({ error: { code: "invalid_cursor" } });
 });
 
@@ -374,13 +385,15 @@ test("a later should-move page carries the first page's claim, not a bare one", 
   for (let n = 0; n < pageSize; n++)
     many.push(snapshot(`TEST-${100 + n}`, at("17:00") + n, { priority: 1, resolvedPriority: 1 }));
   using model = await overview(many);
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(checkpoint) })
+  );
   // The fixture's TEST-13 has a record but no priority, so the first page's claim is partial and
   // names it; a later page must carry that same claim, not a bare complete one.
   expect(work.claims.shouldMove.state).toBe("partial");
   const cursor = work.shouldMove.next ?? expect.unreachable();
   const next = shouldMovePageSchema.parse(
-    await model.get("/api/overview/work/should-move/page", { since: iso(checkpoint), cursor })
+    await model.get(apiRoutes.overviewShouldMovePage, { since: iso(checkpoint), cursor })
   );
   expect(next.claims.shouldMove).toEqual(work.claims.shouldMove);
 });
@@ -388,7 +401,9 @@ test("a later should-move page carries the first page's claim, not a bare one", 
 test("the card shows no number while the work data is missing", async () => {
   using model = await overview(fixture());
   model.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");
-  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
+  const work = workSchema.parse(
+    await model.get(apiRoutes.overviewWork, { since: iso(checkpoint) })
+  );
   expect(work.claims.shouldMove.state).toBe("unknown");
   expect(work.shouldMove).toMatchObject({
     count: null,

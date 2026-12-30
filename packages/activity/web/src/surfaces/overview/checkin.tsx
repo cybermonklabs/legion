@@ -12,6 +12,7 @@ import {
 } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
 import {
+  apiRoutes,
   loadingAttribute,
   overviewItemClass,
   overviewLaggingClass,
@@ -317,7 +318,7 @@ function listReader(
       signal: AbortSignal
     ): Promise<{ page: SectionPage<S>; claim: Coverage }> => {
       const result = await readOverviewPage(
-        "/api/overview/checkin/page",
+        apiRoutes.overviewCheckinPage,
         checkinPageSchema,
         receipt,
         { ...query, section, cursor, ...(reason ? { reason } : {}) },

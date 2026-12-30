@@ -1,3 +1,4 @@
+import { apiRoutes } from "../../../../shared/page-markers";
 import type { FirstRead } from "../../surface";
 
 /**
@@ -15,7 +16,7 @@ export const overviewFirstRead = {
     const since = queryParameters.get("since");
     const observedAt = queryParameters.get("observedAt");
     return {
-      path: "/api/overview",
+      path: apiRoutes.overview,
       selection,
       query: {
         ...(since === null ? {} : { since }),

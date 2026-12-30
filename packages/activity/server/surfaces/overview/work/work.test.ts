@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { createHandler } from "../../../http";
 import { openModel, type ReadModel } from "../../../model";
 import { withSelection } from "../../../selection";
@@ -304,7 +305,7 @@ test("open work counts the issues of the shared scope, as the page header does",
   ]);
   const get = routes(model);
   for (const observedAt of [at("18:59:59"), generationObservedAt]) {
-    const response = await get("/api/overview", {
+    const response = await get(apiRoutes.overview, {
       ...select().window,
       root: "TEST-1",
       observedAt: iso(observedAt),
@@ -406,7 +407,7 @@ function sixtyPercent() {
 
 async function readForecast(rows: Snapshot[], query: Record<string, string> = { root: "TEST-1" }) {
   using model = await modelWith(rows);
-  const response = await routes(model)("/api/overview/work", { ...select().window, ...query });
+  const response = await routes(model)(apiRoutes.overviewWork, { ...select().window, ...query });
   expect(response.status).toBe(200);
   return workSchema.parse(await response.json());
 }
@@ -685,16 +686,16 @@ test("a later page of open work refuses a cursor from another generation, select
   const selection = { ...select().window, root: "TEST-1", observedAt };
   expect(
     await failure(
-      get("/api/overview/work", { ...selection, observedAt: iso(generationObservedAt + 1) })
+      get(apiRoutes.overviewWork, { ...selection, observedAt: iso(generationObservedAt + 1) })
     )
   ).toEqual([409, "observation_not_ready"]);
-  const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
+  const first = workSchema.parse(await (await get(apiRoutes.overviewWork, selection)).json());
   expect(first.issues.rows).toHaveLength(pageSize);
   expect(first.counts?.open).toBe(keys.length);
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
   const later = (changes: Record<string, string | undefined> = {}) =>
-    get("/api/overview/work/page", { ...selection, cursor, ...changes });
+    get(apiRoutes.overviewWorkPage, { ...selection, cursor, ...changes });
   const next = await later();
   expect(next.status).toBe(200);
   expect(workPageSchema.parse(await next.json()).issues).toEqual({
@@ -727,13 +728,13 @@ test("a later page of open work keeps the first page's forecast test instead of 
   using model = await modelWith(heldOut({ scoped: pageSize + 1 }));
   const get = routes(model);
   const selection = { ...select().window, root: "TEST-1" };
-  const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
+  const first = workSchema.parse(await (await get(apiRoutes.overviewWork, selection)).json());
   expect(first.forecast?.status).toBe("available");
   expect(first.issues.rows.every(({ range }) => range !== null)).toBe(true);
   model.db.run("DELETE FROM overview_work_snapshot WHERE issue_key GLOB 'TEST-2???'");
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
-  const next = await get("/api/overview/work/page", { ...selection, cursor });
+  const next = await get(apiRoutes.overviewWorkPage, { ...selection, cursor });
   expect(next.status).toBe(200);
   const page = workPageSchema.parse(await next.json());
   expect(page.forecastStatus).toBe("available");
@@ -745,11 +746,11 @@ test("a later page shows no range after a failed forecast test, and a cursor tha
   using model = await modelWith(heldOut({ scoped: pageSize + 1, moved: true }));
   const get = routes(model);
   const selection = { ...select().window, root: "TEST-1" };
-  const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
+  const first = workSchema.parse(await (await get(apiRoutes.overviewWork, selection)).json());
   expect(first.forecast?.status).toBe("unavailable");
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
-  const next = await get("/api/overview/work/page", { ...selection, cursor });
+  const next = await get(apiRoutes.overviewWorkPage, { ...selection, cursor });
   expect(next.status).toBe(200);
   const page = workPageSchema.parse(await next.json());
   expect(page.forecastStatus).toBe("unavailable");
@@ -758,7 +759,7 @@ test("a later page shows no range after a failed forecast test, and a cursor tha
   const withVerdict = Buffer.from(
     JSON.stringify([...decoded.slice(0, -1), "available", decoded.at(-1)])
   ).toString("base64url");
-  const edited = await get("/api/overview/work/page", { ...selection, cursor: withVerdict });
+  const edited = await get(apiRoutes.overviewWorkPage, { ...selection, cursor: withVerdict });
   expect(edited.status).toBe(400);
 });
 
@@ -766,12 +767,12 @@ test("a later page keeps the first page's status when the test passed but no ope
   using model = await modelWith(heldOut({ scoped: pageSize + 1, selected: "type:rare" }));
   const get = routes(model);
   const selection = { ...select().window, root: "TEST-1" };
-  const first = workSchema.parse(await (await get("/api/overview/work", selection)).json());
+  const first = workSchema.parse(await (await get(apiRoutes.overviewWork, selection)).json());
   expect(first.forecast).toMatchObject({ status: "unavailable", validation: { finished: 20 } });
   const cursor = first.issues.next;
   if (cursor === null) throw new Error("The first page of open work has no cursor.");
   const page = workPageSchema.parse(
-    await (await get("/api/overview/work/page", { ...selection, cursor })).json()
+    await (await get(apiRoutes.overviewWorkPage, { ...selection, cursor })).json()
   );
   expect(page.forecastStatus).toBe("unavailable");
   expect(page.issues.rows.every(({ range }) => range === null)).toBe(true);
@@ -794,7 +795,7 @@ test("the header, the open-work total and each series point count one set: an is
   const read = async (observedAt: number) => {
     const query = { ...select().window, root: "TEST-1", observedAt: iso(observedAt) };
     const { activity, work } = overviewSchema.parse(
-      await (await get("/api/overview", query)).json()
+      await (await get(apiRoutes.overview, query)).json()
     );
     const points = work.history?.points ?? [];
     return {
@@ -875,17 +876,17 @@ test.each([
       const window = select().window;
       const warmed = connection();
       const warm = workSchema.parse(
-        await (await warmed("/api/overview/work", { ...window, root: "TEST-1" })).json()
+        await (await warmed(apiRoutes.overviewWork, { ...window, root: "TEST-1" })).json()
       );
       expect(warm.forecast?.status).toBe("available");
       change?.(model);
       const first = workSchema.parse(
-        await (await connection()("/api/overview/work", { ...window, ...target })).json()
+        await (await connection()(apiRoutes.overviewWork, { ...window, ...target })).json()
       );
       expect(first.forecast?.status).toBe("unavailable");
       const cursor = first.issues.next ?? expect.unreachable();
       for (const get of [warmed, connection()]) {
-        const response = await get("/api/overview/work/page", { ...window, ...target, cursor });
+        const response = await get(apiRoutes.overviewWorkPage, { ...window, ...target, cursor });
         const page = workPageSchema.parse(await response.json());
         expect(page.forecastStatus).toBe("unavailable");
         expect(page.issues.rows.map(({ range }) => range)).toEqual(
@@ -913,11 +914,11 @@ test("an issue whose state is not known at the cut has no range on any page", as
   ]);
   const get = routes(model);
   const query = { ...select().window, root: "TEST-1" };
-  const first = workSchema.parse(await (await get("/api/overview/work", query)).json());
+  const first = workSchema.parse(await (await get(apiRoutes.overviewWork, query)).json());
   expect(first.forecast?.status).toBe("available");
   const cursor = first.issues.next ?? expect.unreachable();
   const second = workPageSchema.parse(
-    await (await get("/api/overview/work/page", { ...query, cursor })).json()
+    await (await get(apiRoutes.overviewWorkPage, { ...query, cursor })).json()
   );
   expect(second.claims.counts.state).toBe("complete");
   const rows = [...first.issues.rows, ...second.issues.rows];

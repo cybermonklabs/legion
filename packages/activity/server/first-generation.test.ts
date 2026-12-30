@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { errorSchema, type Selection } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import {
   firstDataSetWords,
   firstGenerationGate,
@@ -187,7 +188,7 @@ function service(data: () => Response = building, health: unknown = { state: "re
         { error: { code: "busy", message: "Try again." } },
         { status: 503, headers: { "Retry-After": "1" } }
       );
-    if (path.startsWith("/api/timeline")) return data();
+    if (path.startsWith(apiRoutes.timeline)) return data();
     return new Response("served");
   };
 }

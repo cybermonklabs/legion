@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { timestampSchema, windowSchema } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError, type Route } from "../../http";
 import {
   type EffectInput,
@@ -140,7 +141,7 @@ export function changeEffectRoutes(
   const byId = new Map(cases.map((entry) => [entry.id, entry]));
   const choices = cases.map(({ id, label, note }) => ({ id, label, ...(note && { note }) }));
   const comparison = defineRoute({
-    path: "/api/change-effect",
+    path: apiRoutes.changeEffect,
     method: "POST",
     summary: "Compare one repository's delivery measure before and after a change.",
     requestSchema: effectRequestSchema,
@@ -184,13 +185,13 @@ export function changeEffectRoutes(
   return [
     comparison,
     defineRoute({
-      path: "/api/change-effect/cases",
+      path: apiRoutes.changeEffectCases,
       summary: "List the comparison cases configured for this preview.",
       schema: effectCasesSchema,
       handle: () => ({ rows: choices }),
     }),
     defineRoute({
-      path: "/api/change-effect/merge",
+      path: apiRoutes.changeEffectMerge,
       summary:
         "Find a merged pull request's merge revision, base branch and the push workflows that ran on that revision.",
       parameters: effectMergeParameters,

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { readCases, readEffect } from "./api";
 
 function replaceFetch(read: (...args: Parameters<typeof fetch>) => Promise<Response>) {
@@ -22,7 +23,7 @@ test("a Change effect read waits while the service warms, and tries a busy answe
   try {
     await readCases(new AbortController().signal).catch(() => undefined);
     // The first two answers are retried: three requests, the same each time.
-    expect(sent).toEqual(Array.from({ length: 3 }, () => "GET /api/change-effect/cases"));
+    expect(sent).toEqual(Array.from({ length: 3 }, () => `GET ${apiRoutes.changeEffectCases}`));
   } finally {
     fetch.mockRestore();
   }

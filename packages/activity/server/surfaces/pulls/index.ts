@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { timestampSchema } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError, type RouteContext } from "../../http";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, markSurfaceAge, type SelectionRead } from "../../selection";
@@ -185,7 +186,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
 
   return [
     defineRoute({
-      path: "/api/pulls",
+      path: apiRoutes.pulls,
       summary: "List the pull requests credited to issues in the selection.",
       schema: pullsListSchema,
       parameters: [
@@ -212,7 +213,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
       handle: pullsList,
     }),
     defineRoute({
-      path: "/api/pulls/detail",
+      path: apiRoutes.pullsDetail,
       summary:
         "Read the recorded events of one pull request credited to an issue in the selection.",
       schema: pullsDetailSchema,

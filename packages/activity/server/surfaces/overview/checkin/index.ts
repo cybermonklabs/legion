@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { type Coverage, type Page, pageSize, timestampSchema } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/routes";
 import { defineRoute, HttpError, type Route } from "../../../http";
 import type { ReadModel } from "../../../model";
 import { cursorParameter, identifier, param } from "../../../pages";
@@ -44,7 +45,6 @@ export { readIssueHours } from "./hours";
 export type { PullHoldsReader } from "./pulls";
 export { checkinMigrations, checkinRefresh } from "./storage";
 
-const path = "/api/overview/checkin";
 const idSchema = z.string().min(1);
 const deployKinds = "'issue.deployed','deploy.recorded'";
 const statusKinds = "'issue.created','issue.updated','issue.closed'";
@@ -784,7 +784,7 @@ export function checkinRoutes({
 }): Route[] {
   return [
     defineRoute({
-      path,
+      path: apiRoutes.overviewCheckin,
       schema: checkinSchema,
       experiments: true,
       summary:
@@ -819,7 +819,7 @@ export function checkinRoutes({
       },
     }),
     {
-      path: `${path}/page`,
+      path: apiRoutes.overviewCheckinPage,
       schema: checkinPageSchema,
       experiments: true,
       summary:

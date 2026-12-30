@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import type { RoleRow, Timeline } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
@@ -65,8 +66,8 @@ test("an opened row shows its first page of roles, how many there are, and loads
       String(input instanceof Request ? input.url : input),
       "http://activity.test"
     );
-    if (url.pathname === "/api/timeline") return Response.json(timelinePage);
-    if (url.pathname !== "/api/timeline/roles")
+    if (url.pathname === apiRoutes.timeline) return Response.json(timelinePage);
+    if (url.pathname !== apiRoutes.timelineRoles)
       return Response.json(
         { error: { code: "not_found", message: url.pathname } },
         { status: 404 }

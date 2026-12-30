@@ -6,7 +6,7 @@ import {
   workPageSchema,
 } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
-import { overviewItemClass } from "../../../../shared/page-markers";
+import { apiRoutes, overviewItemClass } from "../../../../shared/page-markers";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -347,7 +347,7 @@ export function WorkCards({
                 )}
                 read={async (cursor, signal) => {
                   const page = await readOverviewPage(
-                    "/api/overview/work/page",
+                    apiRoutes.overviewWorkPage,
                     workPageSchema,
                     receipt,
                     {
@@ -410,7 +410,7 @@ export function WorkCards({
                   render={(issue) => <ShouldMoveIssue key={issue.key} issue={issue} />}
                   read={async (cursor, signal) => {
                     const page = await readOverviewPage(
-                      "/api/overview/work/should-move/page",
+                      apiRoutes.overviewShouldMovePage,
                       shouldMovePageSchema,
                       receipt,
                       {

@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 import { timestampSchema } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { defineRoute, HttpError } from "../../http";
 import { identifier, param } from "../../pages";
 import { iso, withSelection } from "../../selection";
@@ -51,7 +52,7 @@ export function refresh(store: StoreReader) {
 export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
   return [
     defineRoute({
-      path: "/api/overview",
+      path: apiRoutes.overview,
       schema: overviewSchema,
       experiments: true,
       summary:

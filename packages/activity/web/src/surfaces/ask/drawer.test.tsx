@@ -2,6 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AskResult } from "../../../../shared/ask";
 import type { Receipt, Selection } from "../../../../shared/contract";
+import { apiRoutes, coverageClass } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import type { AskRequest } from "./drawer";
 
@@ -125,7 +126,7 @@ test("on a phone, the receipt's coverage panel opens inside the conversation", a
     const page = renderDrawer({ selection });
     ask("How many issues are in scope?");
     const toggle = await page.findByText("Unknown coverage");
-    const panel = toggle.closest(".coverage")?.querySelector(".coverage-detail") ?? null;
+    const panel = toggle.closest(`.${coverageClass}`)?.querySelector(".coverage-detail") ?? null;
     expect(panel).not.toBeNull();
     // happy-dom reports an unset position as "", where a browser reports "static".
     const inFlow = (element: Element) =>
@@ -155,9 +156,9 @@ test("a running question shows each phase that its status reads return", async (
   await page.findAllByText("Reading sources…");
   await page.findByText("3 issues are in the selection.");
   expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
-    { path: "/api/ask", method: "POST", query: selectionQuery },
-    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
-    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
+    { path: apiRoutes.ask, method: "POST", query: selectionQuery },
+    { path: apiRoutes.askStatus, method: "GET", query: { id: firstJob } },
+    { path: apiRoutes.askStatus, method: "GET", query: { id: firstJob } },
   ]);
 });
 
@@ -175,9 +176,9 @@ test("a follow-up sends the requested selection, not the previous answer's recei
   ask("Which of them merged a pull request?", "Send follow-up");
   await waitFor(() => expect(sent).toHaveLength(3));
   expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
-    { path: "/api/ask", method: "POST", query: selectionQuery },
-    { path: "/api/ask/status", method: "GET", query: { id: firstJob } },
-    { path: "/api/ask", method: "POST", query: selectionQuery },
+    { path: apiRoutes.ask, method: "POST", query: selectionQuery },
+    { path: apiRoutes.askStatus, method: "GET", query: { id: firstJob } },
+    { path: apiRoutes.ask, method: "POST", query: selectionQuery },
   ]);
   expect(sent[2]?.body).toEqual({
     question: "Which of them merged a pull request?",
@@ -208,7 +209,7 @@ test("a requested question cancels the running question of the conversation it r
   const sent = replaceFetch(({ path }) =>
     json({
       id: firstJob,
-      status: path === "/api/ask/cancel" ? "cancelled" : "planning",
+      status: path === apiRoutes.askCancel ? "cancelled" : "planning",
       elapsedMs: 0,
     })
   );
@@ -222,7 +223,7 @@ test("a requested question cancels the running question of the conversation it r
   await waitFor(() =>
     expect(
       sent
-        .filter(({ path }) => path === "/api/ask/cancel")
+        .filter(({ path }) => path === apiRoutes.askCancel)
         .map(({ method, query }) => ({ method, query }))
     ).toEqual([{ method: "POST", query: { id: firstJob } }])
   );
@@ -288,7 +289,7 @@ test.each([
   "a saved Ask replay refused with $code lets the reader start over",
   async ({ code, message }) => {
     const sent = replaceFetch(({ path }, index) => {
-      if (path === "/api/ask/status") return json({ error: { code, message } }, 409);
+      if (path === apiRoutes.askStatus) return json({ error: { code, message } }, 409);
       if (index === 0) return json({ id: firstJob, status: "reading", elapsedMs: 100 });
       return json({ id: secondJob, status: "complete", elapsedMs: 900, answer });
     });
@@ -325,7 +326,7 @@ test("a question that fails before an answer goes back to the composer", async (
   const message =
     "The selected scope (DEMO-3 + DEMO-11) holds no FIXTURE issues. Change the scope or edit the question.";
   replaceFetch(({ path }) =>
-    path === "/api/ask"
+    path === apiRoutes.ask
       ? json({ id: firstJob, status: "planning", elapsedMs: 0 })
       : json({
           id: firstJob,
@@ -345,7 +346,8 @@ test("a cancelled question goes back to the composer", async () => {
   const sent = replaceFetch(({ path }) =>
     json({
       id: firstJob,
-      status: { "/api/ask": "planning", "/api/ask/cancel": "cancelled" }[path] ?? "reading",
+      status:
+        { [apiRoutes.ask]: "planning", [apiRoutes.askCancel]: "cancelled" }[path] ?? "reading",
       elapsedMs: 300,
     })
   );
@@ -353,7 +355,7 @@ test("a cancelled question goes back to the composer", async () => {
   ask("Which roles have the most session links?");
   fireEvent.click(await page.findByRole("button", { name: "Cancel question" }));
   await page.findAllByText("Question cancelled.");
-  expect(sent.filter(({ path }) => path === "/api/ask/cancel")).toHaveLength(1);
+  expect(sent.filter(({ path }) => path === apiRoutes.askCancel)).toHaveLength(1);
   page.getByDisplayValue("Which roles have the most session links?");
 });
 
@@ -487,8 +489,7 @@ test("an exploratory answer is marked as model-written SQL that is not verified"
   expect(page.queryByText("Verified scoped answer")).toBeNull();
 });
 
-const transcriptHref =
-  "/api/ask/transcript?root=DEMO-3&from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-02T00%3A00%3A00.000Z&host=host-a&session=session-1";
+const transcriptHref = `${apiRoutes.askTranscript}?root=DEMO-3&from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-02T00%3A00%3A00.000Z&host=host-a&session=session-1`;
 
 // Fails if a transcript link opens raw JSON instead of showing the entries in the answer.
 test("a transcript link shows the transcript entries in the answer", async () => {
@@ -530,7 +531,7 @@ test("a transcript link shows the transcript entries in the answer", async () =>
   );
   expect(sent.map(({ path, query }) => ({ path, query }))).toEqual([
     {
-      path: "/api/ask/transcript",
+      path: apiRoutes.askTranscript,
       query: {
         root: "DEMO-3",
         from: "2025-01-01T00:00:00.000Z",
@@ -571,7 +572,7 @@ function busy() {
 // again", or if the retry does not send the same question again.
 test("a busy server offers to send the question again", async () => {
   const sent = replaceFetch(({ path }, index) => {
-    if (path === "/api/ask")
+    if (path === apiRoutes.ask)
       return index === 0 ? busy() : json({ id: firstJob, status: "planning", elapsedMs: 0 });
     return json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
   });
@@ -581,7 +582,7 @@ test("a busy server offers to send the question again", async () => {
   expect(page.queryByText("Ask could not start this question.")).toBeNull();
   fireEvent.click(await page.findByRole("button", { name: "Try again" }));
   await page.findByText("3 issues are in the selection.");
-  expect(sent.filter(({ path }) => path === "/api/ask").map(({ body }) => body)).toEqual([
+  expect(sent.filter(({ path }) => path === apiRoutes.ask).map(({ body }) => body)).toEqual([
     { question: "How many issues are in scope?", mode: "scoped" },
     { question: "How many issues are in scope?", mode: "scoped" },
   ]);
@@ -591,7 +592,7 @@ test("a busy server offers to send the question again", async () => {
 // status stays busy longer than the shared retries last, and the drawer must keep checking.
 test("a busy status read keeps checking the question", async () => {
   replaceFetch(({ path }, index) => {
-    if (path === "/api/ask") return json({ id: firstJob, status: "planning", elapsedMs: 0 });
+    if (path === apiRoutes.ask) return json({ id: firstJob, status: "planning", elapsedMs: 0 });
     return index <= 4 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
   });
   const page = renderDrawer({ selection });

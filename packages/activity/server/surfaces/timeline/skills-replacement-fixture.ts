@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { apiRoutes } from "../../../shared/routes";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
@@ -658,7 +659,7 @@ export async function routeFixture(initialRead: ReadSql, coverage = sources.cove
           generation: generation.id,
           ...selector,
         });
-        const path = `/api/timeline/${route}?${query}`;
+        const path = `${apiRoutes.timeline}/${route}?${query}`;
         const response = await fetch(new URL(path, activity.url), {
           headers: { "Tailscale-User-Login": "fixture@example.invalid" },
         });

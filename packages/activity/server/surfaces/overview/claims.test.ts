@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { type Checkin, checkinSchema } from "./checkin/contract";
 import { type ClaimContext, claimsFor, type OverviewSources, type SourceState } from "./claims";
 import { fixtureCut, fixtureQuery, fixtureSince, overviewFixture } from "./claims-fixture";
@@ -95,9 +96,9 @@ async function read(
   query: Record<string, string | null> = {},
   since: string | null = fixtureSince
 ) {
-  const overview = await f.get("/api/overview", query);
+  const overview = await f.get(apiRoutes.overview, query);
   expect(overview).toMatchObject({ status: 200 });
-  const checkin = await f.get("/api/overview/checkin", { ...query, since });
+  const checkin = await f.get(apiRoutes.overviewCheckin, { ...query, since });
   expect(checkin).toMatchObject({ status: 200 });
   const o = overviewSchema.parse(overview.body);
   const c = checkinSchema.parse(checkin.body);
@@ -138,8 +139,8 @@ async function recovers(f: Fixture) {
 test("the should-move card reads the same default checkpoint the check-in resolves, not the window start", async () => {
   const f = await overviewFixture();
   try {
-    const overview = overviewSchema.parse((await f.get("/api/overview")).body);
-    const checkin = checkinSchema.parse((await f.get("/api/overview/checkin")).body);
+    const overview = overviewSchema.parse((await f.get(apiRoutes.overview)).body);
+    const checkin = checkinSchema.parse((await f.get(apiRoutes.overviewCheckin)).body);
     // The default checkpoint is the reader's last comment, so it is not the window start.
     expect(checkin.checkpoint.at).toBe(iso(to - 16 * hour));
     expect(checkin.checkpoint.at).not.toBe(iso(from));
@@ -153,10 +154,10 @@ test("the should-move card reads the reader's own checkpoint when the page asks 
   const f = await overviewFixture();
   try {
     const overview = overviewSchema.parse(
-      (await f.get("/api/overview", { since: fixtureSince })).body
+      (await f.get(apiRoutes.overview, { since: fixtureSince })).body
     );
     const checkin = checkinSchema.parse(
-      (await f.get("/api/overview/checkin", { since: fixtureSince })).body
+      (await f.get(apiRoutes.overviewCheckin, { since: fixtureSince })).body
     );
     // The explicit checkpoint is not the default the reader's last comment gives, so a card that
     // drops `since` reads a different period from Done and the check-in on the same page.

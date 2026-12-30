@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { issueTimelineMarkerTable } from "../../model/issue-timeline";
@@ -652,7 +653,7 @@ export async function transcriptEvidence(
           {
             kind: "transcript",
             label: `${group} · ${name} · ${host}`,
-            href: `/api/ask/transcript?${search}`,
+            href: `${apiRoutes.askTranscript}?${search}`,
           },
         ]
       : [],

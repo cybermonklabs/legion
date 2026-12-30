@@ -3,6 +3,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { errorSchema } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import { start } from "./index";
 import { serviceEntry, serviceSettings } from "./service.fixture";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -49,7 +50,7 @@ test("a refresh whose setup fails shows as failed, with a fixed reason and the n
     return body.success && { status: answer.status, detail: body.data.detail };
   });
   expect(health.status).toBe(503);
-  const read = await get("/api/timeline/summary?hours=24");
+  const read = await get(`${apiRoutes.timelineSummary}?hours=24`);
   expect(read.status).toBe(503);
   expect(errorSchema.parse(read.body).error).toEqual({
     code: "model_unavailable",

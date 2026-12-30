@@ -7,9 +7,10 @@ import {
   effectResponseSchema,
 } from "../../../../server/surfaces/change-effect/contract";
 import { errorSchema } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { ActivityReadError, untilWarmWithoutWindow } from "../../api";
 
-const endpoint = "/api/change-effect";
+const endpoint = apiRoutes.changeEffect;
 export type EffectRequest = z.infer<typeof effectRequestSchema>;
 
 // Like the other surfaces, a read waits while the service warms and tries a busy or unavailable

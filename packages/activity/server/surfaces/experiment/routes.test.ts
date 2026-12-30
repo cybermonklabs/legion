@@ -4,6 +4,7 @@ import {
   sessionsBeingAddedSource,
   workRemeasurementSource,
 } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import { workTimeClassification } from "../../../shared/timeline";
 import { routeRunner } from "../../http";
 import type { Model } from "../../model";
@@ -57,9 +58,9 @@ async function answer<T>(
 
 type ListAnswer = ExperimentList;
 const item = (model: Model, query: Record<string, string>, experiment = "forest-exp-a") =>
-  answer<Experiment>(model, "/api/experiment", { experiment, ...query });
+  answer<Experiment>(model, apiRoutes.experiment, { experiment, ...query });
 const list = (model: Model, query: Record<string, string>) =>
-  answer<ListAnswer>(model, "/api/experiment/list", query);
+  answer<ListAnswer>(model, apiRoutes.experimentList, query);
 const refusal = ({ status, body }: Answered<unknown>) => ({
   status,
   code: body.error?.code,

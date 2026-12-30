@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { AskTranscript } from "../../../../shared/ask";
 import type { Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { AskNoResponseError, cancelAsk, readAsk, readTranscript, startAsk } from "./api";
 
 const window = { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" };
@@ -50,7 +51,7 @@ test("a follow-up submits both roots and the fixed window, then cancels only its
     expect((await cancelAsk(first.id)).status).toBe("cancelled");
     expect(requests).toEqual([
       {
-        path: "/api/ask",
+        path: apiRoutes.ask,
         method: "POST",
         contentType: "application/json",
         params: {
@@ -66,14 +67,14 @@ test("a follow-up submits both roots and the fixed window, then cancels only its
         },
       },
       {
-        path: "/api/ask/status",
+        path: apiRoutes.askStatus,
         method: "GET",
         contentType: null,
         params: { id: jobId },
         body: null,
       },
       {
-        path: "/api/ask/cancel",
+        path: apiRoutes.askCancel,
         method: "POST",
         contentType: "application/json",
         params: { id: jobId },
@@ -131,7 +132,7 @@ test("Ask tells a request with no response apart from a cancelled one", async ()
   }
 });
 
-const transcriptHref = "/api/ask/transcript?root=DEMO-3&host=host-a&session=session-1";
+const transcriptHref = `${apiRoutes.askTranscript}?root=DEMO-3&host=host-a&session=session-1`;
 const transcript: AskTranscript = {
   receipt: {
     ...selection,

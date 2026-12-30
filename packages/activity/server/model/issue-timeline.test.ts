@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { apiRoutes } from "../../shared/routes";
 import { markersSchema, timelineSchema } from "../../shared/timeline";
 import { createHandler } from "../http";
 import { withSelection } from "../selection";
@@ -107,7 +108,7 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
       const saved = await model.refresh(data, first, signal());
       const get = async (generation: string) => {
         const query = `issue=DEMO-1&root=DEMO-1&hours=24&generation=${generation}`;
-        const response = await fetch(new URL(`/api/timeline/markers?${query}`, server.url), {
+        const response = await fetch(new URL(`${apiRoutes.timelineMarkers}?${query}`, server.url), {
           headers,
         });
         expect(response.status).toBe(200);
@@ -115,7 +116,9 @@ test.each(["project", "repository", "repository with rejected update", "legacy p
       };
       const getLane = async (generation: string) => {
         const query = `root=DEMO-1&hours=24&generation=${generation}`;
-        const response = await fetch(new URL(`/api/timeline?${query}`, server.url), { headers });
+        const response = await fetch(new URL(`${apiRoutes.timeline}?${query}`, server.url), {
+          headers,
+        });
         expect(response.status).toBe(200);
         return timelineSchema.parse(await response.json()).issues.rows.map(({ marks }) => marks);
       };
@@ -492,7 +495,7 @@ test.each([
   });
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   const get = async (issue: string, generation: string, visibility = false) => {
-    const url = new URL("/api/timeline/markers", server.url);
+    const url = new URL(apiRoutes.timelineMarkers, server.url);
     url.search = new URLSearchParams({
       root: "DEMO-1",
       related: "OPEN-1",

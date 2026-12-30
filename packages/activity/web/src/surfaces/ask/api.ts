@@ -7,6 +7,7 @@ import {
   askTranscriptSchema,
 } from "../../../../shared/ask";
 import { type Selection, selectionParams } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import {
   ActivityReadError,
   fetchActivity,
@@ -53,7 +54,7 @@ async function request<T>(
 
 export function startAsk(selection: Selection, input: AskInput): Promise<AskJob> {
   return request(
-    `/api/ask?${selectionParams(selection)}`,
+    `${apiRoutes.ask}?${selectionParams(selection)}`,
     { method: "POST", headers: jsonContent, body: JSON.stringify(input) },
     askJobSchema,
     invalidJob
@@ -62,7 +63,7 @@ export function startAsk(selection: Selection, input: AskInput): Promise<AskJob>
 
 export function readAsk(id: string, signal: AbortSignal): Promise<AskJob> {
   return request(
-    `/api/ask/status?${new URLSearchParams({ id })}`,
+    `${apiRoutes.askStatus}?${new URLSearchParams({ id })}`,
     { signal },
     askJobSchema,
     invalidJob,
@@ -72,7 +73,7 @@ export function readAsk(id: string, signal: AbortSignal): Promise<AskJob> {
 
 export function cancelAsk(id: string): Promise<AskJob> {
   return request(
-    `/api/ask/cancel?${new URLSearchParams({ id })}`,
+    `${apiRoutes.askCancel}?${new URLSearchParams({ id })}`,
     { method: "POST", headers: jsonContent },
     askJobSchema,
     invalidJob,

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
+import { apiRoutes } from "../../../shared/routes";
 import { type Recording, recordSql, replaySql } from "../../sources/sql-workload";
 import type { SurfaceModule } from "../../surface-modules";
 import { pullsDetailSchema, pullsListSchema } from "./contract";
@@ -465,7 +466,7 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
     return body;
   }
   const observedAt = new Date(fixtureCuts.second.to).toISOString();
-  const list = pullsListSchema.parse(await get("/api/pulls", { observedAt }));
+  const list = pullsListSchema.parse(await get(apiRoutes.pulls, { observedAt }));
   assert.deepEqual(list.rows.map(({ number, state, issues }) => [number, state, issues]).sort(), [
     [10, "unknown", ["DEMO-3"]],
     [11, "merged", ["DEMO-3"]],
@@ -475,7 +476,7 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
   const detail = async (cutoff: string) =>
     pullsDetailSchema
       .parse(
-        await get("/api/pulls/detail", {
+        await get(apiRoutes.pullsDetail, {
           repo: fixtureRepo,
           number: "7",
           generation,

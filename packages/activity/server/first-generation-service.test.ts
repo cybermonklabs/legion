@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { errorSchema } from "../shared/contract";
+import { apiRoutes } from "../shared/routes";
 import { summarySchema } from "../shared/timeline";
 import { healthPath } from "./http";
 import { start } from "./index";
@@ -55,7 +56,7 @@ async function get(path: string) {
   return { status: response.status, body: (await response.json()) as unknown };
 }
 const health = () => get(healthPath);
-const read = () => get("/api/timeline/summary?hours=24");
+const read = () => get(`${apiRoutes.timelineSummary}?hours=24`);
 const detail = (body: unknown) => String((body as { detail?: unknown } | null)?.detail);
 const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
 const error = (body: unknown) => errorSchema.safeParse(body).data?.error;

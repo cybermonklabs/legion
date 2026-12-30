@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { errorSchema } from "../../shared/contract";
+import { apiRoutes } from "../../shared/routes";
 import {
   markersSchema,
   rolesSchema,
@@ -375,7 +376,7 @@ export async function runSqlWorkload(read: ReadSql) {
     });
     const get = (path: string, params: URLSearchParams) =>
       app(new Request(`http://localhost${path}?${params}`, { headers }));
-    const response = await get("/api/timeline", selection);
+    const response = await get(apiRoutes.timeline, selection);
     assert.equal(response.status, 200);
     const timeline = timelineSchema.parse(await response.json());
     assert.equal(timeline.receipt.generation, generation.id);
@@ -396,7 +397,7 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(timeline.totals.partialWorkSessions, 1);
     assert.equal(timeline.totals.activityThrough, new Date(at + 125_000).toISOString());
 
-    const overview = await get("/api/timeline/summary", selection);
+    const overview = await get(apiRoutes.timelineSummary, selection);
     assert.equal(overview.status, 200);
     assert.deepEqual(summarySchema.parse(await overview.json()).totals, timeline.totals);
     const details = new URLSearchParams(selection);
@@ -404,7 +405,7 @@ export async function runSqlWorkload(read: ReadSql) {
     details.set("generation", generation.id);
     const roleDetails = new URLSearchParams(details);
     roleDetails.set("role", "worker");
-    const sessionResponse = await get("/api/timeline/sessions", roleDetails);
+    const sessionResponse = await get(apiRoutes.timelineSessions, roleDetails);
     assert.equal(sessionResponse.status, 200);
     const sessions = sessionsSchema.parse(await sessionResponse.json()).sessions.rows;
     assert.deepEqual(
@@ -425,7 +426,7 @@ export async function runSqlWorkload(read: ReadSql) {
     const staleSelection = new URLSearchParams(roleDetails);
     staleSelection.set("root", "DEMO-2");
     staleSelection.set("issue", "DEMO-2");
-    const staleResponse = await get("/api/timeline/sessions", staleSelection);
+    const staleResponse = await get(apiRoutes.timelineSessions, staleSelection);
     assert.equal(staleResponse.status, 404);
     assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
     const recoveredModel = registry.openWriter(":memory:");
@@ -461,13 +462,13 @@ export async function runSqlWorkload(read: ReadSql) {
     }
     details.set("host", h);
     details.set("session", s);
-    const markers = await get("/api/timeline/markers", details);
+    const markers = await get(apiRoutes.timelineMarkers, details);
     assert.equal(markers.status, 200);
     assert.deepEqual(
       markersSchema.parse(await markers.json()).markers.rows.map((row) => row.kind),
       ["compaction"]
     );
-    const transcript = await get("/api/timeline/transcript", details);
+    const transcript = await get(apiRoutes.timelineTranscript, details);
     assert.equal(transcript.status, 200);
     const page = transcriptSchema.parse(await transcript.json());
     assert.equal(page.receipt.generation, generation.id);
@@ -512,7 +513,7 @@ export async function runSqlWorkload(read: ReadSql) {
     );
 
     const experiment = experimentSelection(experimentId);
-    const experimentResponse = await get("/api/timeline", experiment);
+    const experimentResponse = await get(apiRoutes.timeline, experiment);
     assert.equal(experimentResponse.status, 200);
     const experimentTimeline = timelineSchema.parse(await experimentResponse.json());
     assert.equal(experimentTimeline.receipt.generation, generation.id);
@@ -544,7 +545,7 @@ export async function runSqlWorkload(read: ReadSql) {
       ]),
       [[experimentId, 1, [], null]]
     );
-    const experimentOverview = await get("/api/timeline/summary", experiment);
+    const experimentOverview = await get(apiRoutes.timelineSummary, experiment);
     assert.equal(experimentOverview.status, 200);
     assert.deepEqual(
       summarySchema.parse(await experimentOverview.json()).totals,
@@ -553,7 +554,7 @@ export async function runSqlWorkload(read: ReadSql) {
     const experimentDetails = new URLSearchParams(experiment);
     experimentDetails.set("experimentId", experimentId);
     experimentDetails.set("generation", generation.id);
-    const experimentRoles = await get("/api/timeline/roles", experimentDetails);
+    const experimentRoles = await get(apiRoutes.timelineRoles, experimentDetails);
     assert.equal(experimentRoles.status, 200);
     assert.deepEqual(
       rolesSchema
@@ -563,7 +564,7 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     const experimentRoleDetails = new URLSearchParams(experimentDetails);
     experimentRoleDetails.set("role", experimentRole);
-    const experimentSessions = await get("/api/timeline/sessions", experimentRoleDetails);
+    const experimentSessions = await get(apiRoutes.timelineSessions, experimentRoleDetails);
     assert.equal(experimentSessions.status, 200);
     assert.deepEqual(
       sessionsSchema
@@ -573,7 +574,7 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     experimentDetails.set("host", experimentHost);
     experimentDetails.set("session", experimentSession);
-    const experimentTranscript = await get("/api/timeline/transcript", experimentDetails);
+    const experimentTranscript = await get(apiRoutes.timelineTranscript, experimentDetails);
     assert.equal(experimentTranscript.status, 200);
     assert(
       transcriptSchema
@@ -590,7 +591,7 @@ export async function runSqlWorkload(read: ReadSql) {
       ["fixture-load-edge", 0],
     ] as const) {
       const scope = experimentSelection(id);
-      const page = await get("/api/timeline", scope);
+      const page = await get(apiRoutes.timeline, scope);
       assert.equal(page.status, 200);
       const scoped = timelineSchema.parse(await page.json());
       assert.equal(scoped.receipt.generation, generation.id);
@@ -599,7 +600,7 @@ export async function runSqlWorkload(read: ReadSql) {
         count ? [[id, count]] : []
       );
       assert.equal(scoped.totals.sessions, count);
-      const overview = await get("/api/timeline/summary", scope);
+      const overview = await get(apiRoutes.timelineSummary, scope);
       assert.equal(overview.status, 200);
       assert.deepEqual(summarySchema.parse(await overview.json()).totals, scoped.totals);
     }
@@ -608,7 +609,7 @@ export async function runSqlWorkload(read: ReadSql) {
     legacyDetails.set("generation", generation.id);
     const legacyRoleDetails = new URLSearchParams(legacyDetails);
     legacyRoleDetails.set("role", experimentRole);
-    const legacySessions = await get("/api/timeline/sessions", legacyRoleDetails);
+    const legacySessions = await get(apiRoutes.timelineSessions, legacyRoleDetails);
     assert.equal(legacySessions.status, 200);
     assert.deepEqual(
       sessionsSchema
@@ -618,7 +619,7 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     legacyDetails.set("host", legacyHost);
     legacyDetails.set("session", legacySession);
-    const legacyTranscript = await get("/api/timeline/transcript", legacyDetails);
+    const legacyTranscript = await get(apiRoutes.timelineTranscript, legacyDetails);
     assert.equal(legacyTranscript.status, 200);
     assert.deepEqual(
       transcriptSchema.parse(await legacyTranscript.json()).entries.rows.map(({ text }) => text),
@@ -626,14 +627,14 @@ export async function runSqlWorkload(read: ReadSql) {
     );
     const requestsBeforeWrongCorpus = requests;
     legacyDetails.set("host", experimentHost);
-    assert.equal((await get("/api/timeline/transcript", legacyDetails)).status, 404);
+    assert.equal((await get(apiRoutes.timelineTranscript, legacyDetails)).status, 404);
     experimentDetails.set("host", legacyHost);
-    assert.equal((await get("/api/timeline/transcript", experimentDetails)).status, 404);
+    assert.equal((await get(apiRoutes.timelineTranscript, experimentDetails)).status, 404);
     assert.equal(requests, requestsBeforeWrongCorpus, "Wrong-corpus transcript reached the store");
 
     const wrongExperiment = new URLSearchParams(experiment);
     wrongExperiment.set("experiment", "wrong-experiment");
-    const emptyExperiment = await get("/api/timeline", wrongExperiment);
+    const emptyExperiment = await get(apiRoutes.timeline, wrongExperiment);
     assert.equal(emptyExperiment.status, 200);
     const emptyExperimentTimeline = timelineSchema.parse(await emptyExperiment.json());
     assert.equal(emptyExperimentTimeline.totals.sessions, 0);
@@ -643,11 +644,11 @@ export async function runSqlWorkload(read: ReadSql) {
     wrongExperiment.set("host", experimentHost);
     wrongExperiment.set("session", experimentSession);
     const requestsBeforeWrongExperiment = requests;
-    assert.equal((await get("/api/timeline/transcript", wrongExperiment)).status, 404);
+    assert.equal((await get(apiRoutes.timelineTranscript, wrongExperiment)).status, 404);
     const experimentInIssueScope = new URLSearchParams(details);
     experimentInIssueScope.set("host", experimentHost);
     experimentInIssueScope.set("session", experimentSession);
-    assert.equal((await get("/api/timeline/transcript", experimentInIssueScope)).status, 404);
+    assert.equal((await get(apiRoutes.timelineTranscript, experimentInIssueScope)).status, 404);
     assert.equal(
       requests,
       requestsBeforeWrongExperiment,
@@ -664,12 +665,12 @@ export async function runSqlWorkload(read: ReadSql) {
       ["scope", "all", 2],
     ] as const) {
       selection.set(parameter, value);
-      const response = await get("/api/timeline/summary", selection);
+      const response = await get(apiRoutes.timelineSummary, selection);
       assert.equal(response.status, 200);
       assert.equal(summarySchema.parse(await response.json()).totals.sessions, count);
       selection.delete(parameter);
     }
-    const all = await get("/api/timeline", selection);
+    const all = await get(apiRoutes.timeline, selection);
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
@@ -694,14 +695,14 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.match(links.detail ?? "", /Claim-linked session coverage depends on the store/);
     assert(!allTimeline.receipt.coverage.some(({ host }) => host === ""));
     selection.set("root", "NOT-1");
-    const wrong = await get("/api/timeline", selection);
+    const wrong = await get(apiRoutes.timeline, selection);
     assert.equal(wrong.status, 200);
     const wrongTimeline = timelineSchema.parse(await wrong.json());
     assert.equal(wrongTimeline.totals.sessions, 0);
     assert.deepEqual(wrongTimeline.issues.rows, []);
     const requestsBeforeWrongScope = requests;
     details.set("root", "NOT-1");
-    assert.equal((await get("/api/timeline/transcript", details)).status, 404);
+    assert.equal((await get(apiRoutes.timelineTranscript, details)).status, 404);
     assert.equal(requests, requestsBeforeWrongScope, "Wrong-scope transcript reached the store");
 
     const scope = { ...sqlCut, previous: at, previousTo: to - 1, issueKeys: ["DEMO-1"] };
@@ -862,7 +863,7 @@ export async function runSqlWorkload(read: ReadSql) {
     roleDetails.set("generation", afterCommit.id);
     for (const end of [to, workCommit + 1]) {
       roleDetails.set("to", new Date(end).toISOString());
-      const response = await get("/api/timeline/sessions", roleDetails);
+      const response = await get(apiRoutes.timelineSessions, roleDetails);
       assert.equal(response.status, 200);
       const session = sessionsSchema
         .parse(await response.json())

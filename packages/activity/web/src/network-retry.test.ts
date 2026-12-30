@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { type ReadTag, revisionHeader, windowKey } from "../../shared/page-markers";
+import { apiRoutes, type ReadTag, revisionHeader, windowKey } from "../../shared/page-markers";
 import { readActivity, untilWarmWithoutWindow, watchActivityRevision } from "./api";
 
 const selection = {
@@ -107,7 +107,7 @@ test.each([null, "1"])(
     const fetch = answers(outcome);
     try {
       const read = readActivity(
-        "/api/timeline/transcript",
+        apiRoutes.timelineTranscript,
         schema,
         selection,
         new AbortController().signal,

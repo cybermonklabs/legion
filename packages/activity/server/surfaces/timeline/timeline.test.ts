@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { errorSchema } from "../../../shared/contract";
+import { apiRoutes } from "../../../shared/routes";
 import {
   markerLabelCharacters,
   markersSchema,
@@ -3511,7 +3512,7 @@ test("only the Timeline route that waits on the transcript store says so", () =>
       .filter(({ readsStore }) => readsStore)
       .map(({ path }) => path);
     // The read pool keeps a worker free of store reads only for routes that declare them.
-    expect(declared).toEqual(["/api/timeline/transcript"]);
+    expect(declared).toEqual([apiRoutes.timelineTranscript]);
   } finally {
     model.close();
   }

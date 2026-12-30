@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
+import { apiRoutes } from "../../../../shared/page-markers";
 import { type Target, transcriptPages } from "./inspector";
 
 const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-01T03:00:00.000Z" };
@@ -71,7 +72,7 @@ test("an open session panel reads the first transcript page once, and the tab re
     stops.push(panel.subscribe((result) => result.isSuccess && loaded.resolve()));
     await loaded.promise;
     expect(requests).toEqual([
-      "/api/timeline/transcript?from=2026-01-01T00%3A00%3A00.000Z&to=2026-01-01T03%3A00%3A00.000Z&root=TEST-1&issue=TEST-1&host=host-a&session=session-1&generation=generation-1",
+      `${apiRoutes.timelineTranscript}?from=2026-01-01T00%3A00%3A00.000Z&to=2026-01-01T03%3A00%3A00.000Z&root=TEST-1&issue=TEST-1&host=host-a&session=session-1&generation=generation-1`,
     ]);
     const tab = new InfiniteQueryObserver(client, transcriptPages(session, selection, receipt));
     expect(tab.getCurrentResult().data?.pages[0]?.entries.rows.map(({ text }) => text)).toEqual([
