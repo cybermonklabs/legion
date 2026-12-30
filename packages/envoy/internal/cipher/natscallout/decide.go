@@ -601,9 +601,11 @@ func sessionRefusal(err error) *Refusal {
 	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
 }
 
-// answerDeadline is a session's live answer and the moment, on the decision's own clock
-// (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
-// plus the answer's validity. Neither the answer's arrival nor anything later moves it.
+// answerDeadline is a session's live answer with two moments of two clocks, which are never compared
+// with each other. at is the moment, on the decision's own clock (Deps.Clock), from which the answer
+// admits nobody: the clock's reading as the introspection was asked, plus the answer's validity.
+// Neither the answer's arrival nor anything later moves it. received is when this service read the
+// hub's request, on the clock that the login's end is counted by (Deps.Now, Request.Received).
 type answerDeadline struct {
 	answer   oauthwire.Introspection
 	at       time.Time

@@ -524,7 +524,7 @@ func (s *pathStand) startWithoutAHub(t *testing.T, settings ...string) *brokerPr
 	return startBroker(t, brokerOptions{Binary: s.binary, Env: s.envWithoutAHub(settings...)})
 }
 
-func (p pathSession) requireToldAlike(t *testing.T, want, problem string, alone, atHub *brokerProcess) (fromAlone string) {
+func (p pathSession) requireToldAlike(t *testing.T, want, problem string, alone, atHub *brokerProcess) (fromAlone, fromHub string) {
 	t.Helper()
 	ask := func(who string, broker *brokerProcess) string {
 		token, told, why := p.token(t, broker)
@@ -533,9 +533,7 @@ func (p pathSession) requireToldAlike(t *testing.T, want, problem string, alone,
 		}
 		return token
 	}
-	fromAlone = ask("a copy without a hub", alone)
-	ask("a copy at the hub", atHub)
-	return fromAlone
+	return ask("a copy without a hub", alone), ask("a copy at the hub", atHub)
 }
 
 func (s *pathStand) requireStoredAlike(t *testing.T, token string, want storedPathAnswer, alone, atHub *brokerProcess) {
@@ -608,10 +606,11 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			s.firstTry(t, "ses_"+row.name, func(p pathSession) bool {
 				row.prepare(t, p)
-				token := p.requireToldAlike(t, row.want, "", alone, atHub)
+				token, fromHub := p.requireToldAlike(t, row.want, "", alone, atHub)
 				requireStored(t, p, row.stored, "before the sign-in")
 				atOnce := p.admittedAtOnce(t, token, row.want)
 				requireStored(t, p, row.want, "after the sign-in")
+				p.admitted(t, fromHub, row.want).Close()
 				s.requireStoredAlike(t, token, storedPathAnswer{path: row.want}, alone, atHub)
 				return atOnce
 			})
@@ -620,8 +619,9 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 
 	t.Run("whose-entry-names-the-hub", func(t *testing.T) {
 		p := s.sessionOf(t, listedAccount, "ses_whose_entry_names_the_hub")
-		token := p.requireToldAlike(t, "native", "", alone, atHub)
+		token, fromHub := p.requireToldAlike(t, "native", "", alone, atHub)
 		p.admitted(t, token, "native").Close()
+		p.admitted(t, fromHub, "native").Close()
 		requireStored(t, p, "native", "after the sign-in")
 	})
 	t.Run("that-a-listener-serves", func(t *testing.T) {
@@ -684,7 +684,7 @@ func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
 					t.Fatalf("the path that the operator sets = %d %v, want 200 with %s", status, answer, row.asked.To)
 				}
 			}
-			token := p.requireToldAlike(t, "", "try_again", alone, atHub)
+			token, _ := p.requireToldAlike(t, "", "try_again", alone, atHub)
 			s.requireStoredAlike(t, token, storedPathAnswer{path: "unknown", problem: "try_again"}, alone, atHub)
 			p.releasedToken(t, alone)
 			p.releasedToken(t, atHub)
