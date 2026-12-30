@@ -90,10 +90,9 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
     const { id, target, attempt } = person;
     names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
   } else if (key !== undefined) names.push(name("message", origin, key));
-  if (key !== undefined && (person !== undefined || source === "dispatch"))
+  if (person !== undefined) names.push({ ...name("later-attempt", origin, person.id), editedAt });
+  else if (key !== undefined && source === "dispatch")
     names.push({ ...name("later-attempt", origin, "key", key), editedAt });
-  else if (person !== undefined)
-    names.push({ ...name("later-attempt", origin, person.id), editedAt });
   return names;
 }
 
