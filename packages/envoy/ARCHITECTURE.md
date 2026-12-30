@@ -940,7 +940,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
   A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
   Only a writer that waits for another process stands at a lock in Postgres, and at most eight do, for all locks together.
-  `store.TurnLimits` can refuse a request that has committed nothing, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
+  `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.
   No limit ever applies to the record of what a stop withdrew, since a second stop finds no turn to stop.
