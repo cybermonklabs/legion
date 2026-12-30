@@ -585,6 +585,7 @@ test("a role handed back for the session this process left presents that session
     title: "",
     driving: false,
     plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
+    transcriptSources: { kind: "none" },
     delivery: { consumer: true, epoch: "epoch-1" },
   });
 
@@ -623,6 +624,7 @@ test("a session the host has left keeps no key and no renewing token", async () 
       title: "",
       driving: false,
       plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
+      transcriptSources: { kind: "none" },
       delivery: { consumer: true, epoch: "epoch-1" },
     });
 

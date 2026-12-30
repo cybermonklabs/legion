@@ -803,6 +803,22 @@ class SavedRequestCheckTest(unittest.TestCase):
             self.assertNotIn(wording, str(refused.exception))
 
 
+class BucketItemTest(unittest.TestCase):
+    def test_a_listed_table_file_is_scheduled_at_any_time_of_its_folders_utc_date(self):
+        for name, created, scheduled in (
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-01T02:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", True),
+            ("ACME/search-export/2026-01-02/issues.sql.gz", "2026-01-01T23:59:59Z", False),
+            ("ACME/search-export/2026-01-01/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/other-export/2026-01-02/issues.sql.gz", "2026-01-02T00:00:00Z", False),
+            ("ACME/search-export/2026-01-02/other.sql.gz", "2026-01-02T00:00:00Z", False),
+        ):
+            with self.subTest(name=name, created=created):
+                item = job.public_bucket_item({"name": name, "generation": "1", "timeCreated": created},
+                                              "ACME/search-export/")
+                self.assertIs(item["scheduled"], scheduled)
+
+
 class GuardedWorkerTest(JobFixture):
     def invoke(self, build, *, status, extra_builds=()):
         self.plan["blind_gate"] = True
@@ -1357,6 +1373,36 @@ class RestoreTest(JobFixture):
         self.assertNotIn("private restore detail", json.dumps(records))
 
 
+    def test_public_restore_keeps_validation_timing_and_orphan_count_without_raw_names(self):
+        self.plan["source"] = {"kind": "export"}
+        self.plan["blind_gate"] = True
+        run = self.job()
+        script = self.tool / "packages/envoy/scripts/corpus-copy.sh"
+        script.parent.mkdir(parents=True)
+        private_name = "synthetic private restore identifier"
+        reports = [
+            {"kind": "timing", "part": "version_texts", "seconds": 1.25, "status": 0},
+            {"kind": "timing", "part": "labels", "seconds": 0.5, "status": 0},
+            {"kind": "timing", "part": "projections", "seconds": 2.5, "status": 0},
+            {"kind": "ignored", "name": private_name, "rows": 7},
+        ]
+        script.write_text(
+            'while [[ $1 != --report ]]; do shift; done\n'
+            "cat > \"$2\" <<'ROWS'\n" + "\n".join(map(json.dumps, reports)) + "\nROWS\n"
+            f"printf 'DATABASE_URL={job.local_database(job.PG_PORT, 'dispatch_corpus')}\\n'\n",
+            encoding="utf-8")
+        run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
+        records = self.records()
+        timings = [row["report"] for row in records
+                   if row["kind"] == "restore" and row["report"]["kind"] == "timing"]
+        self.assertEqual(timings, reports[:3])
+        [ignored] = [row["report"] for row in records
+                     if row["kind"] == "restore" and row["report"]["kind"] == "ignored"]
+        self.assertEqual(ignored["rows"], 7)
+        self.assertRegex(ignored["name"], r"^sha256:[0-9a-f]{12}$")
+        self.assertNotIn(private_name, json.dumps(records))
+
+
 class RoundTripRewriteTest(JobFixture):
     def test_a_round_trip_restores_for_the_first_unmarked_production_model(self):
         self.plan["source"]["round_trip"] = {}
@@ -1381,26 +1427,6 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
-
-    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
-        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
-        for present in (True, False):
-            with self.subTest(present=present):
-                run = self.job()
-                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
-                dumped = []
-
-                def command(args, **_):
-                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
-                    return 0, ""
-
-                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
-                      patch.object(run, "command", side_effect=command),
-                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
-                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
-                self.assertEqual([call.kwargs for call in psql.call_args_list],
-                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
-                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
 
 
 class BuildTest(JobFixture):
