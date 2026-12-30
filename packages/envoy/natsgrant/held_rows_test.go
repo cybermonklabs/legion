@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -128,7 +129,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 }
 
 var heldStreams = []string{
-	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
+	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
@@ -162,8 +163,8 @@ func TestOperatorHeldInEveryStreamIsTheHeldGrant(t *testing.T) {
 }
 
 // OperatorHeldIn of one stream holds that stream's entries and the shared ones, and no entry that
-// names another stream: the barrier stream's create and delete sit only with the barrier stream,
-// and the mailbox barrier only with the mailbox stream. Of no stream it is the shared list alone.
+// names another stream: the barrier stream's create and delete sit only with the notification
+// stream, and the mailbox barrier only with the mailbox stream. Of no stream it is the shared list alone.
 func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 	t.Parallel()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
@@ -184,7 +185,7 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 				"OperatorHeldIn(%s) holds %q, which names %q", stream, entry, named)
 		}
 		barrierRows := slices.Contains(got.Publish, "$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER") || slices.Contains(got.Publish, "$JS.API.STREAM.DELETE.ENVOY_HOLD_BARRIER")
-		require.Equal(t, stream == "ENVOY_HOLD_BARRIER", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
+		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
 		require.Equal(t, stream == "ENVOY_MAILBOXES", slices.Contains(got.Publish, mailboxBarrier), "OperatorHeldIn(%s) and the mailbox barrier", stream)
 		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", slices.Contains(got.Publish, holdBarrier) && slices.Contains(got.Publish, agentInputCut),
 			"OperatorHeldIn(%s) and the notification barrier and cut", stream)
@@ -213,7 +214,7 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
 		"$JS.SNAPSHOT.RESTORE.KV_envoy_roles.*":             "KV_envoy_roles",
 		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
-		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
+		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
 		"notifications.envoy.agentinput.cut":                "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.hold.barrier":                  "ENVOY_NOTIFICATIONS",
@@ -268,23 +269,14 @@ func TestIsHoldCensusRefusesAnAddedSubject(t *testing.T) {
 	}
 }
 
-func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants map[string]natsgrant.Permissions, identities map[string]natslayout.Occupant) []string {
-	elsewhereLater := func(name string) bool {
+func catchupPublishers(l natslayout.Layout, grants map[string]natsgrant.Permissions, identities map[string]natslayout.Occupant) []string {
+	outsideClients := func(name string) bool {
 		o, named := identities[name]
-		if !named {
-			return false
-		}
-		row := func(p natslayout.Placement) bool { return p.Occupant == o }
-		inClients := func(p natslayout.Placement) bool { return row(p) && p.Account == natslayout.ClientsAccount }
-		var rows []natslayout.Placement
-		for _, l := range later {
-			rows = append(rows, l.Placements...)
-		}
-		return !slices.ContainsFunc(step.Placements, row) && slices.ContainsFunc(rows, row) && !slices.ContainsFunc(rows, inClients)
+		return named && slices.ContainsFunc(l.Placements, func(p natslayout.Placement) bool { return p.Occupant == o && p.Account != natslayout.ClientsAccount })
 	}
 	var publishers []string
 	for name, grant := range grants {
-		if !elsewhereLater(name) && slices.ContainsFunc(grant.Publish, func(entry string) bool {
+		if !outsideClients(name) && slices.ContainsFunc(grant.Publish, func(entry string) bool {
 			meet, ok := natsgrant.SubjectsMeet(entry, "envoy.catchup.v1.*.session.>")
 			return ok && !serverDenies(grant.PublishDeny, meet)
 		}) {
@@ -294,42 +286,29 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 	return publishers
 }
 
-// No grant of the table publishes on catch-up's session subjects, a session's own among them, where a
-// deny counts only if it covers the whole meeting: the auth service puts an identity that a step does
-// not place in CLIENTS, so each grant is judged as one of CLIENTS. At the containment cut the one
-// exception is an identity that the step does not place and that later steps place outside CLIENTS
-// alone, as the fixture's native session.
+// No grant of the table publishes on catch-up's session subjects, a session's own among them, where
+// a deny counts only if it covers the whole meeting. In CLIENTS such a publish would reach the login
+// that answers the sessions beside the crossing that carries their calls. The one identity left out
+// is one that the step places outside CLIENTS, as it does a session.
 func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy.catchup.v1.*.session.>", bus.CatchupSessionSubjects)
 	const name = "NativeSession(ses_a)"
 	grant := map[string]natsgrant.Permissions{name: {Publish: []string{"envoy.catchup.v1.ses_a.session.>"}}}
-	session := natslayout.Occupant{Kind: natslayout.KindSession}
-	nativeSession := natslayout.Occupant{Kind: natslayout.KindSession, User: "fixture-native"}
-	placed := func(o natslayout.Occupant, account string) []natslayout.Layout {
-		return []natslayout.Layout{{CalloutAccount: "CLIENTS", Placements: []natslayout.Placement{{Occupant: o, Account: account}}}}
-	}
-	require.Empty(t, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
-	for _, step := range []natslayout.Step{natslayout.StepContainment} {
-		t.Run(string(step), func(t *testing.T) {
-			t.Parallel()
-			l, err := natslayout.Declared(step, natslayout.Inputs{})
-			require.NoError(t, err)
-			for _, row := range []struct {
-				name       string
-				later      []natslayout.Layout
-				identities map[string]natslayout.Occupant
-				want       []string
-			}{
-				{"no-identity", placed(nativeSession, "SESSION"), nil, []string{name}},
-				{"placed-by-no-step", nil, map[string]natslayout.Occupant{name: nativeSession}, []string{name}},
-				{"later-in-clients", placed(nativeSession, "CLIENTS"), map[string]natslayout.Occupant{name: nativeSession}, []string{name}},
-				{"placed-by-this-step", placed(session, "SESSION"), map[string]natslayout.Occupant{name: session}, []string{name}},
-				{"later-in-session", placed(nativeSession, "SESSION"), map[string]natslayout.Occupant{name: nativeSession}, nil},
-			} {
-				require.Equal(t, row.want, catchupPublishers(l, row.later, grant, row.identities), row.name)
-			}
-		})
+	l, err := natslayout.Declared(natslayout.StepSession, natslayout.Inputs{})
+	require.NoError(t, err)
+	require.Empty(t, catchupPublishers(l, grantTable(t), nil))
+	for _, row := range []struct {
+		name       string
+		identities map[string]natslayout.Occupant
+		want       []string
+	}{
+		{"no-identity", nil, []string{name}},
+		{"placed-nowhere", map[string]natslayout.Occupant{name: {Kind: "fixture"}}, []string{name}},
+		{"in-clients", map[string]natslayout.Occupant{name: {Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}}, []string{name}},
+		{"session", map[string]natslayout.Occupant{name: {Kind: natslayout.KindSession}}, nil},
+	} {
+		require.Equal(t, row.want, catchupPublishers(l, grant, row.identities), row.name)
 	}
 }
 
@@ -509,4 +488,72 @@ func TestSubjectsOverlapIsTheServersRelation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func literal(entry string) string {
+	tokens := strings.Split(entry, ".")
+	for i, token := range tokens {
+		switch token {
+		case "*":
+			tokens[i] = "x"
+		case ">":
+			tokens[i] = "x.y"
+		}
+	}
+	return strings.Join(tokens, ".")
+}
+
+// No grant this package builds but the held operator's copies or replaces a whole store: neither the
+// operator's released or prepared grant, nor a phase outside the three, nor any other grant of the
+// table publishes a store's snapshot, its restore or its delete, judged by nats-server's matcher on
+// a subject each of them matches.
+func TestAWholeStoreIsCopiedInAHoldAlone(t *testing.T) {
+	t.Parallel()
+	grants := grantTable(t)
+	grants["Operator(paused)"] = natsgrant.Operator("paused")
+	for _, store := range []string{
+		"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "KV_envoy_interests",
+		"KV_envoy_role_leases", "KV_envoy_context_records", "KV_envoy_session_marks", "ENVOY_CI_EVENTS",
+	} {
+		t.Run(store, func(t *testing.T) {
+			t.Parallel()
+			for name, grant := range grants {
+				if heldOperator(name) {
+					continue
+				}
+				for _, row := range []string{
+					"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>",
+					"$JS.API.STREAM.RESTORE." + store, "$JS.SNAPSHOT.RESTORE." + store + ".*", "$JS.API.STREAM.DELETE." + store,
+				} {
+					require.False(t, serverPublishes(grant, literal(row)), "%s publishes %s's %q", name, store, row)
+				}
+			}
+		})
+	}
+}
+
+// The held operator alone puts the role-lease key accounts.moved, and only under a hold: the held
+// grant holds it as an entry of its own and publishes it, and no other key of the bucket; the
+// operator user of the account that holds the role-lease bucket holds it, and no other store
+// account's; and no other phase and no other grant of the table publishes it.
+func TestTheAccountsMovedPublishIsHeldOnly(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, accountsMoved, bus.RoleLeaseAccountsMovedKey)
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	require.Contains(t, held.Publish, accountsMoved)
+	require.True(t, serverPublishes(held, accountsMoved), "Operator(held) does not publish %s: deny %q", accountsMoved, held.PublishDeny)
+	for _, other := range []string{"$KV.envoy_role_leases.dropped.rebuilt.g1", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.r1"} {
+		require.False(t, serverPublishes(held, other), "Operator(held) publishes %s", other)
+	}
+	require.True(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"KV_envoy_role_leases"}), accountsMoved), "the role-lease bucket's account")
+	require.False(t, serverPublishes(natsgrant.OperatorHeldIn([]string{"ENVOY_NOTIFICATIONS"}), accountsMoved), "the notification stream's account")
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
+		require.False(t, serverPublishes(natsgrant.Operator(phase), accountsMoved), "Operator(%s) publishes %s", phase, accountsMoved)
+	}
+	for name, grant := range grantTable(t) {
+		if heldOperator(name) {
+			continue
+		}
+		require.False(t, serverPublishes(grant, accountsMoved), "%s publishes %s", name, accountsMoved)
+	}
 }

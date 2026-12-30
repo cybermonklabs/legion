@@ -1,0 +1,14 @@
+# nats-default-file-a-sixth-reply-word: a static listener's rights at a hub without a step name one more reply word, so the file differs from that of today by more than the words that are gone.
+# package: ./infra/core/
+# must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads
+--- a/packages/envoy/natslayout/layout.go
++++ b/packages/envoy/natslayout/layout.go
+@@ -286,7 +286,7 @@
+ 	for _, account := range storeAccountNames() {
+ 		words = append(words, AccountWord(account))
+ 	}
+-	return words
++	return append(words, "cistate")
+ }
+ 
+ // OperatorUsers are the operator users of every store account.

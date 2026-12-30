@@ -1,12 +1,9 @@
 # nats-legion-worker-lane-dropped: the crossing of the legion lanes leaves out each project's worker subject, so a listener's publish of a Legion daemon's worker event on notifications.legion.<project>.worker does not cross out of CLIENTS.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/session
 # package: ./infra/core/
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-host
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -516,7 +516,6 @@

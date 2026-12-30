@@ -1,8 +1,6 @@
-# nats-today-listener-consumer-reset-dropped: at the containment cut CLIENTS imports no reset of a session consumer of the notification stream, which the listener sends today.
+# nats-today-listener-consumer-reset-dropped: at the step session CLIENTS imports no reset of a session consumer of the notification stream, which the listener sends today.
 # package: ./infra/core/
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -450,7 +450,6 @@

@@ -49,7 +49,7 @@ func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []n
 	}
 	if kind == config.NATSOperator {
 		for _, phase := range phases {
-			admit(natsgrant.OperatorOwner(phase), noTagOperatorGrant(t, phase))
+			admit(natsgrant.OperatorOwner(phase), natsgrant.Operator(phase))
 		}
 		return admitted
 	}
@@ -137,6 +137,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			r := newPlacementRig(t, kinds...)
+			r.deps.Changed = changed(t, changingWords(t, step)...)
 			for _, phase := range operatorPhases {
 				r.setPhase(t, phase)
 				var clients []natslayout.Occupant
@@ -149,7 +150,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 					clients = append(clients, occupant)
 					requireNoCatchupSession(t, decision.Grant, fmt.Sprintf("%+v under %s", occupant, phase))
 				}
-				require.Contains(t, clients, sessionOccupant)
+				require.Contains(t, clients, serviceOccupant(config.NATSListener))
 			}
 		})
 	}
@@ -178,8 +179,7 @@ func TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth(t *testing.T) {
 
 // storeOperatorGrants is the grant this service admits each store account's operator user of each
 // declared layout step under a hold, as decideOperator answers it: the held rows of the streams
-// the account holds and its side of the step's moves (storeOperatorGrant), scoped as the operator
-// entry's.
+// the account holds (natsgrant.OperatorHeldIn), scoped as the operator entry's.
 func storeOperatorGrants(t *testing.T) []admittedGrant {
 	t.Helper()
 	entry := config.NATSService{Kind: config.NATSOperator, MachineID: "example-machine", AllProjects: true}
@@ -188,7 +188,7 @@ func storeOperatorGrants(t *testing.T) []admittedGrant {
 		layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 		require.NoError(t, err)
 		for _, store := range layout.StoreAccounts() {
-			grant, err := scopeGrant(entry, storeOperatorGrant(layout, store))
+			grant, err := scopeGrant(entry, natsgrant.OperatorHeldIn(store.JetStream.Streams))
 			require.NoError(t, err)
 			grants = append(grants, admittedGrant{fmt.Sprintf("%s at %s (held)", natslayout.OperatorUser(store.Name), step), grant})
 		}

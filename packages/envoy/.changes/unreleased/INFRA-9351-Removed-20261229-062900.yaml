@@ -1,10 +1,12 @@
 kind: Removed
 body: |-
-  `gcp:ClusteredNatsHub` no longer takes `accountLayout: first-hold`, and its render refuses that word
-  as it refuses any other that names no layout step. A stack goes from the one-account hub to
-  `accountLayout: containment` in one step, which puts each store straight into the account that holds
-  it. The auth service refuses `layout_unknown` each sign-in from a hub server that still carries the
-  tag `envoy-layout-first-hold`.
+  `gcp:ClusteredNatsHub` no longer takes `accountLayout: first-hold` or `containment`, and its render
+  refuses both words as it refuses any other that names no layout step. The one step is `session`. The
+  auth service refuses `layout_unknown` each sign-in from a hub server that still carries the tag of
+  one of the two.
+
+  In Go, `natslayout.Layout` has no `Moves`, and `natsgrant.MoveSourceRows`, `MoveDestinationRows` and
+  `GlobalSourceMoveRows` are gone, since no store moves.
 time: 2026-12-29T06:29:00Z
 custom:
     Issue: INFRA-9351
