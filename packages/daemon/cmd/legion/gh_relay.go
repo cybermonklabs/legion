@@ -47,12 +47,11 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr          io.Writer
-	cache           *ghRelayCache
-	call            *ghCallRecord
-	writes          *ghKeyedWrites
-	configs         ghConfigs
-	observeResponse func(*http.Request, *http.Response)
+	stderr  io.Writer
+	cache   *ghRelayCache
+	call    *ghCallRecord
+	writes  *ghKeyedWrites
+	configs ghConfigs
 
 	mu       sync.Mutex
 	dir      string
@@ -298,9 +297,6 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	defer response.Body.Close()
-	if r.kind == ghKindRun && r.owner.observeResponse != nil {
-		r.owner.observeResponse(upstream, response)
-	}
 	ghRelayStripHopHeaders(response.Header)
 	response, capture := cache.response(response)
 	defer capture.release()

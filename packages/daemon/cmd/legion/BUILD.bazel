@@ -14,6 +14,15 @@ TLS_TESTS = [
     "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
 ]
 
+# keep
+CI_FILE_TESTS = [
+    "TestCIFileCommandReusesCompleteDownload",
+    "TestCIFileCommandStockGhRetainsAGitHubFailure",
+    "TestCIFileConcurrentAndFailedRequests",
+    "TestCIFileRecordsAbandonedClaimAndReadsLateCopy",
+    "TestCIFileRetainedFailureRedactsSplitAndTruncatedURLs",
+]
+
 # gazelle:build_tags codex_child_sandbox
 
 go_library(
@@ -163,7 +172,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -251,7 +260,6 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/projection",
-        "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
@@ -318,6 +326,28 @@ go_test_part(
     args = [
         "-test.run",
         anchored(TLS_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
+)
+
+# legion ci-file's tests run in a small part for the same reason.
+go_test_part(
+    name = "legion_ci_file_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(CI_FILE_TESTS),
     ],
     deadline = 60,
     tags = ["x86_64"],

@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -72,7 +70,6 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			root := filepath.Join(os.TempDir(), "gh-"+strconv.Itoa(os.Getuid()))
 			return readCIFile(ctx, root, args, stdout, stderr, func(ctx context.Context, args []string, stdout, stderr io.Writer) ciFileResult {
 				var result ciFileResult
-				var redirected atomic.Bool
 				policy := ghCallPolicy{
 					checkOwner: func(owner string) error {
 						err := checkCIFileBudget(root, owner, stderr)
@@ -81,14 +78,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 						}
 						return err
 					},
-					response: func(request *http.Request, response *http.Response) {
-						if ciFileRepositoryRedirect(request, response) {
-							redirected.Store(true)
-						}
-					},
 				}
 				result.status = runGhWithPolicy(ctx, args, stdout, stderr, &policy)
-				result.repositoryRedirect = redirected.Load()
 				return result
 			})
 		}, stdout, own),

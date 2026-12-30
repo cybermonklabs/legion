@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,7 +33,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 
 type ghCallPolicy struct {
 	checkOwner func(string) error
-	response   func(*http.Request, *http.Response)
 }
 
 func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Writer, policy *ghCallPolicy) (status int) {
@@ -86,12 +84,6 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
-	}
-	if policy != nil {
-		if _, err := exec.LookPath(gh); err != nil {
-			ghroute.PrintRefusal(stderr, ghRunError(gh, err))
-			return 2
-		}
 	}
 	if lookup, ok := sharedCheckParentLookup(args, env); ok {
 		return answerParentLookup(beforeGh, started, environ, wrapper, args, lookup, os.Stdout, os.Stderr, call)
@@ -168,9 +160,6 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}
 	relays := call.relays
-	if policy != nil {
-		relays.observeResponse = policy.response
-	}
 	var buffered []byte
 	read := leakguard.GhReadWhole
 	mode := ghCallModeOf(rateLimitRead, isVisibilityRead, ghVersionRead(args), target.WritesNothing)

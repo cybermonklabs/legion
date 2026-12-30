@@ -86,10 +86,7 @@
 - **Wait for an event.** When your current task can do no work until a particular event, subscribe to it, then end your turn. A message or an event you subscribed to wakes you. No deadline wakes you. For something that sends no event, wait in the shell inside your turn until it is due, then read it once. <!-- task_by_command: yes -->
 - **Issue dependencies.** If other issues block yours when you declare a wait, Legion also wakes you when the last of those dependencies clears. Check the current inputs before continuing. A merge into an intermediate branch does not deliver a whole issue. <!-- task_by_command: no -->
 - **Issue dependencies.** Check the current inputs before continuing. A merge into an intermediate branch does not deliver a whole issue. <!-- task_by_command: yes -->
-- **GitHub App budget.** The hourly App budget is shared. Fetch the commits you need into the clone with one `git fetch`. Read files, trees, blobs, commits, compares and pull request diffs from the clone by commit hash, never through GitHub's API.
-  For fixed base and head commits, use `git --no-lazy-fetch log --reverse "$base..$head"` to list commits and `git --no-lazy-fetch diff "$base...$head"` to read the pull request patch.
-  Add `--name-status` to that diff for the changed files, and use `git --no-lazy-fetch cat-file` or `git --no-lazy-fetch rev-parse <commit>:<path>` to read Git objects.
-  Follow **CI reads** below for Actions runs and jobs. Batch PR reads in GraphQL. Read lists 100 a page.
+- **GitHub App budget.** The hourly App budget is shared. Fetch the commits you need into the clone with one `git fetch`. Read files, trees, blobs, commits, compares and pull request diffs from the clone by commit hash, never through GitHub's API. Find objects there with `git cat-file` or `git rev-parse <commit>:<path>`. Follow **CI reads** below for Actions runs and jobs. Batch PR reads in GraphQL. Read lists 100 a page.
   GraphQL calls include `gh api graphql` and the `gh pr`, `gh issue` and `gh repo view` commands.
   Send GraphQL calls one at a time, in scripts and parallel tool calls too: start each only after the previous one returns.
   Each subagent sends its own GraphQL calls one at a time.
@@ -180,20 +177,14 @@
   Without a store URL and token, make one GitHub read for the lookup you need, including listing a commit's Actions runs by head SHA. If you are waiting, make that read at the deadline. Do not poll.
   When `POD_UID` and `LEGION_ISSUE` both have values, read a completed job's log with `legion ci-file job-log "$owner/$repo" "$job_id"` and an artifact ZIP with `legion ci-file artifact-zip "$owner/$repo" "$artifact_id"`.
   Both commands write the file bytes to standard output.
-  Both spellings in a repository rename have their own copy and claim.
-  Repeat a read with the same spelling to reuse its download or join a caller already downloading it.
   If the command reports a GitHub budget hold, follow **GitHub App budget** above before retrying.
   On a failed download or wait, report the file UNKNOWN with the reason from the command.
-  When `POD_UID` or `LEGION_ISSUE` is empty, read each completed job's log and each artifact from GitHub at most once per pod into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
-  Read the copy if it exists.
+  When `POD_UID` or `LEGION_ISSUE` is empty, read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
-  If you made the claim, download the file to a temporary name in that directory and rename it to the copy.
-  If any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
-  If the claim already exists, check only the local copy, `<copy>.claim/redirected-download` and the error file for up to five minutes.
-  Read the copy or `<copy>.claim/redirected-download` if one appears: `legion ci-file` keeps a download that followed a repository redirect there and makes no copy.
-  If none of these files appears, write `timeout` to the error file the same way.
-  Without the copy or `<copy>.claim/redirected-download`, report the file UNKNOWN with the error or timeout and send no further request for that file.
-  Leave the copy, claim and any error in place.
+  If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
+  If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
+  Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
+  Leave the copy, the claim and its error in place.
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.

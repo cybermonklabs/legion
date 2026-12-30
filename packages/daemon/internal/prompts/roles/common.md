@@ -55,17 +55,12 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
   > In a pod without `tq`, use the same queries with `printf 'Authorization: Bearer %s\n' "$(cat "$TRANSCRIPT_STORE_TOKEN_FILE")" | curl -sS --fail-with-body -H @- "$TRANSCRIPT_STORE_URL" --data-binary '<query>'` if `TRANSCRIPT_STORE_URL` is set and `TRANSCRIPT_STORE_TOKEN_FILE` points to a readable, nonempty token.
   > Without a store URL and token, make one GitHub read for the lookup you need, including listing a commit's Actions runs by head SHA. If you are waiting, make that read at the deadline. Do not poll.
   > For completed job logs and artifact ZIPs, follow **CI reads** from the role prompt if your brief supplies it.
-  > Pass that section or its exact file path to your own subagents when you have it.
-  > When your brief omits **CI reads**, read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`).
-  > Read the copy if it exists.
+  > When your brief omits **CI reads**, read each completed job's log and each artifact from GitHub at most once, into `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/` as `job-<job id>.log` (the output of `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<job id>/logs`) or `artifact-<artifact id>.zip` (the output of `gh api repos/<owner>/<repo>/actions/artifacts/<artifact id>/zip`); read that copy if it exists.
   > Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
-  > If you made the claim, download the file to a temporary name in that directory and rename it to the copy.
-  > If any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
-  > If the claim already exists, check only the local copy, `<copy>.claim/redirected-download` and the error file for up to five minutes.
-  > Read the copy or `<copy>.claim/redirected-download` if one appears: `legion ci-file` keeps a download that followed a repository redirect there and makes no copy.
-  > If none of these files appears, write `timeout` to the error file the same way.
-  > Without the copy or `<copy>.claim/redirected-download`, report the file UNKNOWN with the error or timeout and send no further request for that file.
-  > Leave the copy, claim and any error in place.
+  > If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to a temporary file in `<copy>.claim` and rename it to `<copy>.claim/error`.
+  > If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
+  > Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
+  > Leave the copy, the claim and its error in place.
   > Return the result to your caller.
   > Your caller waits for CI on Envoy events.
   > Copy this block into each brief you write.
