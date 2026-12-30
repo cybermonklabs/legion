@@ -195,6 +195,7 @@ func childContainingMerges(ctx context.Context, q queryer, issue, repository str
 }
 
 func (c *comparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
+	c.asked.containingIn(issue, repo)
 	candidates, err := c.facts.ContainingMerges(ctx, issue, repo)
 	if err != nil {
 		if !errors.Is(err, errCloseFactMissing) {
@@ -293,6 +294,7 @@ func (c *comparisonReader) selectMergeCandidate(ctx context.Context, repo string
 			candidates = append(candidates, landed)
 		}
 	}
+	c.asked.contained(repo, candidates)
 	candidates, err := c.facts.Uncontained(ctx, repo, candidates)
 	if err != nil {
 		if !errors.Is(err, errCloseFactMissing) {

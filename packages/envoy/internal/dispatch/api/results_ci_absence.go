@@ -290,12 +290,12 @@ func bridgeCIAnswer(ctx context.Context, q queryer, remember *store.Pool, bucket
 	return answer, err
 }
 
-func bridgeCIHeads(ctx context.Context, q queryer, attribution ciAttribution) (map[ciHeadKey]checkStateHead, error) {
+func bridgeCIHeads(ctx context.Context, source *ciSource, attribution ciAttribution) (map[ciHeadKey]checkStateHead, error) {
 	attributed, err := attribution(ctx)
 	if err != nil {
 		return nil, err
 	}
-	subjects, err := checkStateSubjects(ctx, q, attributed)
+	subjects, err := source.subjects(ctx, attributed)
 	if err != nil {
 		return nil, err
 	}

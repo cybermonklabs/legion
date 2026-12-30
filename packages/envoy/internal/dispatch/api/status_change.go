@@ -156,7 +156,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	if err == nil && plan.conflict != nil {
 		err = plan.conflict
 	}
-	if err == nil && !change.dryRun && len(run.closeReads) != 0 {
+	if err == nil && !change.dryRun && change.status == "done" && slices.ContainsFunc(plan.steps, statusChangeStep.closes) {
 		err = run.settleClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && change.dryRun {

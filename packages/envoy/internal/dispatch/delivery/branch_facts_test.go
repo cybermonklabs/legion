@@ -76,3 +76,46 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 		}
 	}
 }
+
+func TestAFailedReadUnderAnotherSpellingLeavesTheRetainedBranchToItsSpelling(t *testing.T) {
+	t.Parallel()
+	var failing atomic.Bool
+	var reads atomic.Int64
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		if failing.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"message":"Service Unavailable"}`)
+			return
+		}
+		fmt.Fprint(w, `{"full_name":"Acme/Tools","default_branch":"main"}`)
+	})
+	client := fake.newTestClient()
+	ctx := t.Context()
+	branches := &Branches{}
+	asked := time.Now()
+	if branch, read := branches.DefaultBranchOf(ctx, client, nil, "Acme/Tools", asked); branch != "main" || read != RepositoryReadable {
+		t.Fatalf("the writer's read of Acme/Tools = %q, %v; want main, %v", branch, read, RepositoryReadable)
+	}
+	failing.Store(true)
+	later := asked.Add(BranchCommitStaleAfter)
+	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/tools", later); read != RepositoryReadFailed {
+		t.Fatalf("the writer's read of acme/tools while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
+	}
+	for _, row := range []struct {
+		spelling, want string
+	}{
+		{"acme/tools", ""},
+		{"Acme/Tools", "main"},
+	} {
+		before := reads.Load()
+		var carry BranchCarry
+		if branch, read := branches.ReadDefaultBranchOf(ctx, client, &carry, row.spelling, later); branch != row.want || read != RepositoryReadFailed {
+			t.Errorf("a read-only read of %s = %q, %v; want %q, %v", row.spelling, branch, read, row.want, RepositoryReadFailed)
+		}
+		if got := reads.Load() - before; got != 1 {
+			t.Errorf("the read-only read of %s asked GitHub %d times, want once", row.spelling, got)
+		}
+	}
+}

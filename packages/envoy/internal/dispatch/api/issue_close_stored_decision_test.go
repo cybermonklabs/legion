@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -27,9 +29,9 @@ func countVerifiedCloseConfirmations(rig verifiedCloseRig, before func()) *atomi
 	return &confirmations
 }
 
-func newDocumentCloseRig(t *testing.T, project string) verifiedCloseRig {
+func newDocumentCloseRig(t *testing.T, project string, routes ...gitHubRoute) verifiedCloseRig {
 	t.Helper()
-	rig := newCloseRig(t, project)
+	rig := newCloseRig(t, project, routes...)
 	publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 	rig.approveVerification(t, closeDocumentCheck)
 	return rig
@@ -78,49 +80,220 @@ func TestAVerifiedCloseDoesNotCommitOnABranchAnswerStorageLacks(t *testing.T) {
 	}
 }
 
-func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing.T) {
+func newUnreadMergeCloseRig(t *testing.T, project string, storeFails bool) (verifiedCloseRig, *afterMergeGitHub) {
+	t.Helper()
+	github := &afterMergeGitHub{pulls: map[int]map[string]any{}, pullStatus: map[int]int{}, pullReads: map[int]int{}}
+	rig := newDocumentCloseRig(t, project, gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: github.pull}, closeCommitList)
+	rig.record(t, "d1", "pass", mergeCommit)
+	rig.protectedMerge(t, 70)
+	github.setPull(70, afterMergePull(rig.issue, 70, headCommit, "legion/"+strings.ToLower(rig.issue), "main", mergeCommit, "2026-11-21T12:00:00Z"), 0)
+	seedExec(t, rig.database, "leave the merge commit of the issue's pull request unread", `
+		update pull_request_heads set merge_commit_sha = '', merged_at = null, attribution_rule = 0, event_at = null
+		where repo = $1 and number = 70
+	`, closeRepo)
+	if storeFails {
+		refuseHeadWrites(t, rig.database, 70)
+	}
+	rig.served.branches = delivery.Branches{}
+	return rig, github
+}
+
+// A verified close's read-only read takes the merge of the issue's pull request from GitHub once.
+// The close stores it as evidence that appends no event, so the issue keeps the revision the close
+// expects and closes. Where that store fails, the merge stays missing and the close answers 503
+// after its windows, having asked GitHub once for the pull request and once for the repository's
+// default branch, and leaving that answer out of the process cache, which a writer's read keeps.
+func TestAVerifiedCloseStoresTheMergeItsReadFetchedWithoutMovingItsRevision(t *testing.T) {
 	t.Parallel()
-	for _, aged := range []bool{true, false} {
-		name := "fresh"
-		if aged {
-			name = "aged"
+	for _, storeFails := range []bool{false, true} {
+		name := "stored"
+		if storeFails {
+			name = "store_fails"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newDocumentCloseRig(t, map[bool]string{true: "VCSC", false: "VCSD"}[aged])
-			rig.record(t, "d1", "pass", headCommit)
-			rig.record(t, "d1", "fail", mergeCommit)
-			writeBranchAnswer(t, rig.database, closeRepo, "main", headCommit, true)
-			writeBranchAnswer(t, rig.database, closeRepo, "main", mergeCommit, false)
-			var age func()
-			if aged {
-				age = func() {
-					seedExec(t, rig.database, "the negative branch answer expires after the read", `
-						update branch_commits set checked_at = checked_at - interval '6 minutes'
-						where repo = lower($1) and branch = 'main' and sha = $2 and not on_branch
-					`, closeRepo, mergeCommit)
-				}
-			}
-			confirmations := countVerifiedCloseConfirmations(rig, age)
+			rig, github := newUnreadMergeCloseRig(t, map[bool]string{false: "VCSG", true: "VCSH"}[storeFails], storeFails)
+			metadata := "/repos/" + closeRepo
+			before := closeRequestGets(rig.github, metadata)
+			confirmations := countVerifiedCloseConfirmations(rig, nil)
 			answer := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
-			if !aged {
+			if got := github.pullReadsOf(70); got != 1 {
+				t.Errorf("the verified close read %s#70 from GitHub %d times, want once", closeRepo, got)
+			}
+			if got := rig.events(t, delivery.FinalizedEventType); got != 0 {
+				t.Errorf("the verified close appended %d pull_request.finalized events to %s, want none", got, rig.issue)
+			}
+			if !storeFails {
 				wantClosed(t, answer, closeOutcomeClosed)
-				if got := confirmations.Load(); got != 1 {
-					t.Errorf("the verified close confirmed %d reads, want its first", got)
+				if rig.status(t) != "done" || rig.closeRecords(t) != 1 || rig.events(t, "issue.closed") != 1 {
+					t.Fatalf("the verified close left %s %s with %d close records, want done once", rig.issue, rig.status(t), rig.closeRecords(t))
+				}
+				if got := countRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 70 and merge_commit_sha = $2`,
+					closeRepo, mergeCommit); got != 1 {
+					t.Errorf("the verified close stored the merge commit it read in %d rows, want 1", got)
 				}
 				return
 			}
-			wantCloseRefused(t, answer, apicode.CloseCheckFailed, "d1 (no, fail)")
-			if got := confirmations.Load(); got != 2 {
-				t.Errorf("the verified close confirmed %d reads, want 2", got)
+			wantCloseError(t, answer, apicode.IssueChecksChanged)
+			if got := confirmations.Load(); got != closeCheckAttempts {
+				t.Errorf("the verified close confirmed %d reads, want %d", got, closeCheckAttempts)
 			}
-			if rig.status(t) == "done" || rig.closeRecords(t) != 1 {
-				t.Fatalf("the refused close left %s %s with %d close records, want it open with the refusal's", rig.issue, rig.status(t), rig.closeRecords(t))
+			if rig.status(t) == "done" || rig.events(t, "issue.closed") != 0 || rig.closeRecords(t) != 0 {
+				t.Fatalf("the unconfirmed close left %s %s with %d close records", rig.issue, rig.status(t), rig.closeRecords(t))
 			}
-			if got := storedCarries(t, rig, mergeCommit); got != 1 {
-				t.Errorf("the read again stored %d answers that main carries %s, want GitHub's one", got, mergeCommit)
+			if got := closeRequestGets(rig.github, metadata) - before; got != 1 {
+				t.Errorf("the verified close's %d attempts asked GitHub for %s %d times, want once", closeCheckAttempts, metadata, got)
+			}
+			if _, read := rig.served.branches.CachedDefaultBranch(closeRepo); read != delivery.RepositoryUnseen {
+				t.Errorf("the verified close left the process cache answering %s for %s, want no answer", read, closeRepo)
 			}
 		})
+	}
+}
+
+// A verified close's read-only read discovers that the newer failure's commit heads another
+// issue's pull request, so that failure is not this issue's. The close stores the discovery as
+// evidence that appends no event, closes on the stored row, and asks GitHub once for the commit's
+// pull requests.
+func TestAVerifiedCloseStoresTheDiscoveryItsReadFetched(t *testing.T) {
+	t.Parallel()
+	const elsewhere = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+	var armed atomic.Bool
+	var other string
+	rig := newCloseRig(t, "VCSI", gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && r.PathValue("sha") == elsewhere {
+			fmt.Fprint(w, openPullAt(91, other)(closeRepo, elsewhere))
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}})
+	rig.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+	rig.protectedMerge(t, 70)
+	other = createOutcomeIssue(t, rig.handler, rig.project, "Another issue owns the pull request at the newer failure")
+	rig.record(t, "k1", "pass", headCommit)
+	rig.record(t, "k1", "fail", elsewhere)
+	forgetCommitPullReads(t, rig.served)
+	armed.Store(true)
+	closeUnstoredPredicate(t, rig.database, closeRepo, elsewhere, rig.issue)
+	discovery := "/repos/" + closeRepo + "/commits/" + elsewhere + "/pulls"
+	before := closeRequestGets(rig.github, discovery)
+
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+	if got := closeRequestGets(rig.github, discovery) - before; got != 1 {
+		t.Errorf("the verified close asked GitHub for the pull requests of %s %d times, want once", elsewhere, got)
+	}
+	if got := countRows(t, rig.database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and head_sha = $2 and issue_key = $3`,
+		closeRepo, elsewhere, other); got != 1 {
+		t.Errorf("the verified close stored %d rows of the discovered pull request credited to %s, want 1", got, other)
+	}
+	for _, issue := range []string{rig.issue, other} {
+		if got := rig.eventCount(t, issue, delivery.AttributionEventType); got != 0 {
+			t.Errorf("the verified close's discovery appended %d attribution events to %s, want none", got, issue)
+		}
+	}
+	if rig.status(t) != "done" || rig.events(t, "issue.closed") != 1 {
+		t.Fatalf("after the verified close %s is %s, want done once", rig.issue, rig.status(t))
+	}
+}
+
+func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		sameSHA bool
+	}{
+		{name: "newest_failure_other_sha"},
+		{name: "older_linked_failure_same_sha", sameSHA: true},
+	} {
+		for _, aged := range []bool{true, false} {
+			name := "fresh"
+			if aged {
+				name = "aged"
+			}
+			t.Run(row.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var rig verifiedCloseRig
+				var age func()
+				repo, sha, check := closeRepo, mergeCommit, "d1"
+				refusal, refused := apicode.CloseCheckFailed, "d1 (no, fail)"
+				if row.sameSHA {
+					linked, _ := closeLinkedSharedRig(t, "An older linked failure at the newer own pass's commit", closeOwnPassNewest,
+						closeCompareAnswers(map[[2]string]int{{"main", closeLinkedShared}: http.StatusOK}))
+					rig = verifiedCloseRig{routeTour: &routeTour{handler: linked.handler, database: linked.database, served: linked.served},
+						project: "CLOSE", issue: linked.issue}
+					verifyFixturePullRepository(t, rig.database, closeCheckRepo, 12)
+					verifyFixturePullRepository(t, rig.database, closeTools, 70)
+					seedExec(t, rig.database, "the default branches of the linked merges", `
+						insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+						values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())
+						on conflict (repo) do nothing
+					`, closeCheckRepo, closeTools)
+					writeBranchAnswer(t, rig.database, closeTools, "main", closeLinkedShared, false)
+					closeHolds(t, rig.database, closeTools, closeLinkedShared, closeLinkedToolsMerge, true)
+					publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
+					approveVersion(t, rig.handler, readResults(t, rig.handler, rig.issue).VerificationArtifactID, "alice", 1)
+					age = func() { linked.ageLinkedNegativeBranchAnswer(t) }
+					repo, sha, check = closeTools, closeLinkedShared, "k1"
+					refusal, refused = apicode.CloseCheckPending, "k1 (unknown, pass_and_fail)"
+				} else {
+					rig = newDocumentCloseRig(t, map[bool]string{true: "VCSC", false: "VCSD"}[aged])
+					rig.record(t, "d1", "pass", headCommit)
+					rig.record(t, "d1", "fail", mergeCommit)
+					writeBranchAnswer(t, rig.database, closeRepo, "main", headCommit, true)
+					writeBranchAnswer(t, rig.database, closeRepo, "main", mergeCommit, false)
+					age = func() {
+						seedExec(t, rig.database, "the negative branch answer expires after the read", `
+							update branch_commits set checked_at = checked_at - interval '6 minutes'
+							where repo = lower($1) and branch = 'main' and sha = $2 and not on_branch
+						`, closeRepo, mergeCommit)
+					}
+				}
+				if row.sameSHA {
+					before := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+					if len(before.Results) != 2 {
+						t.Fatalf("before the close k1 holds %+v, want the own pass and older linked failure", before.Results)
+					}
+					pass, fail := before.Results[0], before.Results[1]
+					if pass.Verdict != "pass" || fail.Verdict != "fail" || pass.CommitSHA != closeLinkedShared || fail.CommitSHA != closeLinkedShared ||
+						!pass.OrderTime().After(fail.OrderTime()) || pass.CommitStands == nil || pass.CommitStands.Answer != model.CommitAtBasis ||
+						fail.CommitStands == nil || fail.CommitStands.Answer != model.CommitOtherCommit || before.PassStands.Answer != model.PassStandsYes {
+						t.Fatalf("before the close k1 stands %+v with results %+v, want a newer own pass beside an off-branch older linked failure at the same SHA",
+							before.PassStands, before.Results)
+					}
+				} else {
+					rig.passStands(t, check, model.PassStandsYes)
+				}
+				if !aged {
+					age = nil
+				}
+				confirmations := countVerifiedCloseConfirmations(rig, age)
+				caller := rig.daemon
+				if row.sameSHA {
+					caller = tourPerson("alice")
+				}
+				answer := rig.close(t, caller, uuid.NewString(), rig.revision(t))
+				if !aged {
+					wantClosed(t, answer, closeOutcomeClosed)
+					if got := confirmations.Load(); got != 1 {
+						t.Errorf("the verified close confirmed %d reads, want its first", got)
+					}
+					if rig.status(t) != "done" || rig.closeRecords(t) != 1 || rig.events(t, "issue.closed") != 1 {
+						t.Fatalf("the verified close left %s %s with %d close records, want done once", rig.issue, rig.status(t), rig.closeRecords(t))
+					}
+					return
+				}
+				wantCloseRefused(t, answer, refusal, refused)
+				if got := confirmations.Load(); got != 2 {
+					t.Errorf("the verified close confirmed %d reads, want 2", got)
+				}
+				if rig.status(t) == "done" || rig.closeRecords(t) != 1 || rig.events(t, "issue.closed") != 0 {
+					t.Fatalf("the refused close left %s %s with %d close records, want it open with the refusal's", rig.issue, rig.status(t), rig.closeRecords(t))
+				}
+				if got := countRows(t, rig.database, `select count(*) from branch_commits where repo = lower($1) and branch = 'main' and sha = $2 and on_branch`, repo, sha); got != 1 {
+					t.Errorf("the read again stored %d answers that main carries %s@%s, want GitHub's one", got, repo, sha)
+				}
+			})
+		}
 	}
 }
 

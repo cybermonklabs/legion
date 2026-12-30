@@ -114,6 +114,21 @@ func describeCloseHolds(holds []CloseHoldFact) []string {
 	return described
 }
 
+func describeCloseContainment(facts []CloseContainmentFact) []string {
+	described := make([]string, len(facts))
+	for index, fact := range facts {
+		merges := slices.Sorted(slices.Values(fact.Merges))
+		edges := make([]string, len(fact.Edges))
+		for at, edge := range fact.Edges {
+			edges[at] = edge[0] + ">" + edge[1]
+		}
+		slices.Sort(edges)
+		described[index] = fmt.Sprintf("%s [%s] [%s]", strings.ToLower(fact.Repo), strings.Join(merges, " "), strings.Join(edges, " "))
+	}
+	slices.Sort(described)
+	return described
+}
+
 func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Queryer, issue, view string, facts CloseFacts, queries CloseFactQueries) {
 	t.Helper()
 	attributor := NewAttributor()
@@ -261,6 +276,21 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 				view, key.Commit, key.Merge, looked, got, want)
 		}
 	}
+	for _, fact := range facts.Containment {
+		pulls := make([]MergedPullRequest, len(fact.Merges))
+		for index, merge := range fact.Merges {
+			pulls[index] = MergedPullRequest{Repo: fact.Repo, Number: index + 1, MergeCommitSHA: merge}
+		}
+		live, err := WithoutContainedMerges(ctx, q, fact.Repo, slices.Clone(pulls))
+		if err != nil {
+			t.Fatalf("%s: WithoutContainedMerges(%s): %v", view, fact.Repo, err)
+		}
+		captured, unread := WithoutContainedMergesIn(slices.Clone(pulls), fact.Index().Holds)
+		if len(unread) > 0 || !slices.Equal(describeCloseMerges(captured), describeCloseMerges(live)) {
+			t.Errorf("%s: the snapshot's containment of %s keeps %v (unread %v), want WithoutContainedMerges' %v",
+				view, fact.Repo, describeCloseMerges(captured), unread, describeCloseMerges(live))
+		}
+	}
 }
 
 func closeFactHold(facts CloseFacts, repo, commit, merge string) (HoldAnswer, bool) {
@@ -313,6 +343,7 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	}{
 		{closeFactsLanding, closeFactsMerge, true}, {closeFactsOpen, closeFactsMerge, false}, {closeFactsApart, closeFactsMerge, false},
 		{closeFactsNextHead, closeFactsHeldMrg, true}, {closeFactsPastHead, closeFactsNextMrg, true}, {closeFactsResult, closeFactsLanded, true},
+		{closeFactsLanded, closeFactsMerge, true}, {closeFactsHeldMrg, closeFactsMerge, false},
 	} {
 		if _, err := pool.Exec(ctx, `
 			insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, $4, now())
@@ -407,6 +438,19 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		}
 		if !slices.Equal(looked, wantPairs) {
 			t.Errorf("the snapshot answers\n\t%s\nwant\n\t%s", strings.Join(looked, "\n\t"), strings.Join(wantPairs, "\n\t"))
+		}
+	})
+	t.Run("the containment between each repository's candidate merges", func(t *testing.T) {
+		merges := []string{closeFactsMerge, closeFactsLanded, closeFactsHeldMrg, closeFactsStageMrg, closeFactsApartMrg,
+			closeFactsPromoted, closeFactsNextMrg, closeFactsPastMrg}
+		slices.Sort(merges)
+		want := []string{
+			"acme/tools [" + closeFactsToolsMrg + "] []",
+			strings.ToLower(deliveryRepo) + " [" + strings.Join(merges, " ") + "] [" + closeFactsLanded + ">" + closeFactsMerge + "]",
+		}
+		slices.Sort(want)
+		if got := describeCloseContainment(snapshot.Stored.Containment); !slices.Equal(got, want) {
+			t.Errorf("the snapshot's containment\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 		}
 	})
 	closeFactsMatchOneKeyReads(t, ctx, pool, issue, "the stored view", snapshot.Stored, queries)

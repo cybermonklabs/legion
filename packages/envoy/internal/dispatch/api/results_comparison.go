@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -37,6 +38,7 @@ type comparisonReader struct {
 	facts             checkFacts
 	asked             *closeKeySet
 	words             checkWordsMemo
+	wordsFrom         store.Queryer
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -133,8 +135,12 @@ func newComparisonReader(s *server, at string, readOnly bool, repos map[string]r
 }
 
 func newReader(s *server, at string, facts checkFacts, repos map[string]repositoryAnswer) *comparisonReader {
+	var wordsFrom store.Queryer
+	if s.deps.Store != nil && s.deps.Store.Pool != nil {
+		wordsFrom = s.deps.Store.Pool
+	}
 	return &comparisonReader{
-		server: s, facts: facts,
+		server: s, facts: facts, wordsFrom: wordsFrom,
 		at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
@@ -187,7 +193,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	check.ComparedNothing = compared.reason
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.facts.PrefetchDefaultBranch(ctx, *check, compared)
-	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+	if err := c.words.annotate(ctx, c.wordsFrom, check); err != nil {
 		return err
 	}
 	for index := range check.Results {
@@ -443,6 +449,9 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		}
 		compared := c.comparedWith(ctx, check)
 		for _, result := range check.Results {
+			if outside, _ := c.outsideScope(ctx, check, result); outside {
+				continue
+			}
 			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
 				continue
 			}
@@ -489,27 +498,35 @@ func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymod
 	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
 }
 
+func (c *comparisonReader) outsideScope(ctx context.Context, check displaymodel.CheckBlock, result displaymodel.CheckResult) (outside, read bool) {
+	scope, valid := checkapply.RepoScope(check.CIRepo)
+	if !valid {
+		return true, true
+	}
+	if scope == "" {
+		return false, true
+	}
+	repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
+	if repo == "" {
+		own, answered := c.repositoryOf(ctx, check.IssueKey)
+		if !answered {
+			return false, false
+		}
+		if own != nil {
+			repo = *own
+		}
+	}
+	return !strings.EqualFold(scope, repo), true
+}
+
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
-	scope, valid := checkapply.RepoScope(check.CIRepo)
-	if !valid {
+	switch outside, read := c.outsideScope(ctx, check, result); {
+	case !read:
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+	case outside:
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
-	}
-	if scope != "" {
-		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
-		if repo == "" {
-			own, answered := c.repositoryOf(ctx, check.IssueKey)
-			if !answered {
-				return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
-			}
-			if own != nil {
-				repo = *own
-			}
-		}
-		if !strings.EqualFold(scope, repo) {
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
-		}
 	}
 	if basis := compared.derivedAt(result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
