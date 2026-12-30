@@ -2,7 +2,9 @@ kind: Removed
 body: >-
   The former task-stop route answers `410 ROUTE_REMOVED`. To stop an issue's
   local team, ask an authorized person to move the issue to Backlog in Dispatch.
-  Use a plan's `cancellations` entries to cancel individual tasks.
+  To cancel an individual task, remove it from the next task-form plan version
+  and call `register_plan` with that version, the task and its reason in
+  `cancellations`.
 time: 2026-12-30T06:32:01Z
 custom:
   Issue: INFRA-3570
