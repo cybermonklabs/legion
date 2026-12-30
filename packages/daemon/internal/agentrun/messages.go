@@ -202,7 +202,7 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 			if late++; late == 1 {
 				wait = firstLook
 			}
-			if late >= missedLooks && r.settle(t, m, read) {
+			if late >= missedLooks && r.settleMessage(t, m, read) {
 				return
 			}
 			most = slowestLate
@@ -214,7 +214,7 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 	}
 }
 
-func (r *runner) settle(t *turn, m acphub.Message, read bool) bool {
+func (r *runner) settleMessage(t *turn, m acphub.Message, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	switch {
