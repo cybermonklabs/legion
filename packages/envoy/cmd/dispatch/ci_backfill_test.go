@@ -825,25 +825,48 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	}
 }
 
-// The status list a statuses-only backfill reads pages on until it has seen every context the
-// record holds, and that includes a context whose stored status the record withholds behind an
-// unanswered receipt (ci_copy_not_applied): its status is the one the run must read, so the read
-// that settles the receipt is not cut off on an earlier page.
-// Mutant: only stored statuses counted (the receipt-held context is not wanted; fails).
 func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
-	rig := newBackfillRig(t, backfillStart)
-	sha := backfillSHA(41)
-	rig.storeStatus(sha, "ci/shown", "success")
-	rig.storeStatus(sha, "ci/held", "success")
-	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-		stream_epoch, raw_seq, received_at, raw_stream) values ($1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', 7, 3, now(), $3)`,
-		backfillRepo, sha, "ENVOY_CI_COPIES")
-	want, err := heldContexts(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: sha})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !want["ci/held"] || !want["ci/shown"] {
-		t.Errorf("the backfill wants contexts %v, want both ci/shown and ci/held, which an unanswered receipt withholds", want)
+	for _, page := range []int{1, 2} {
+		t.Run(fmt.Sprintf("receipt context on page %d", page), func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			sha := backfillSHA(41)
+			rig.openPR(41, sha)
+			rig.storeStatus(sha, "ci/shown", "success")
+			rig.storeStatus(sha, "ci/held", "success")
+			if _, err := rig.js.Publish("envoy.ci.copies.acme.widgets.status.success", []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+				stream_epoch, raw_seq, received_at, raw_stream, status_created_at, status_id)
+				select $1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', stream_epoch, 1, now(), $3, $4, 1
+				from ci_event_positions where durable = $5 and worker = 0`,
+				backfillRepo, sha, "ENVOY_CI_COPIES", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), envoybustest.DispatchCICopiesPosition)
+			statuses := statusContexts(101, func(n int) string {
+				if n == 100*(page-1)+1 {
+					return "ci/held"
+				}
+				return "ci/shown"
+			})
+			rig.github.head(sha, &fakeHead{statuses: statuses})
+			code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+			if code != 0 {
+				t.Fatalf("the backfill exited %d:\n%s", code, out)
+			}
+			if got := statusPages(rig.github.seen(), sha); !slices.Equal(got, []string{"1"}) {
+				t.Errorf("status-list requests reached pages %v, want [1]", got)
+			}
+			head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(head.Missing, func(g cievents.Gap) bool {
+				return g.Reason == cievents.GapCICopyNotApplied && g.Name == "ci/held"
+			}) != (page == 2) {
+				t.Errorf("after the read, missing = %+v, want receipt debt only when ci/held was on page 2", head.Missing)
+			}
+		})
 	}
 }
 

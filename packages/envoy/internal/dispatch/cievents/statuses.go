@@ -217,12 +217,13 @@ func (s statusState) status(statusContext string) cievidence.Status {
 }
 
 type incomingStatus struct {
-	repo    string
-	repoID  int64
-	sha     string
-	context string
-	marker  bool
-	states  []statusState
+	repo              string
+	repoID            int64
+	sha               string
+	context           string
+	marker            bool
+	bodyOmittedRepair bool
+	states            []statusState
 	laneFacts
 }
 
@@ -271,6 +272,7 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 		return incomingStatus{}, fmt.Errorf("the answer names %s %q at %q, no status context", r.Kind, r.ObjectName, r.HeadSHA)
 	}
 	in.repo, in.sha, in.context = clean(r.Repo), clean(r.HeadSHA), clean(r.ObjectName)
+	in.bodyOmittedRepair = r.Reason == contracts.RepairBodyOmitted
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -327,7 +329,12 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	if carries && found && held.State != nil {
 		order = in.order(held, newest)
 	}
-	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) && order != cievidence.Older && !in.idlessAtHeldSecond(held, newest) {
+	sameSecondWithoutID := carries && in.idlessAtHeldSecond(held, newest)
+	if sameSecondWithoutID && in.bodyOmittedRepair && in.readsAfterMarker(held.rowFacts) {
+		newest.StatusID, order = held.StatusID, cievidence.Newer
+	}
+	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) &&
+		order != cievidence.Older && (!sameSecondWithoutID || in.bodyOmittedRepair) {
 		next.BodyOmitted = false
 	}
 	confirms, replaced := carries, false

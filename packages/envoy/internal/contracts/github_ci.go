@@ -64,6 +64,7 @@ type GitHubCIReceipt struct {
 	RawSequence     uint64                    `json:"raw_sequence"`
 	RawEpoch        int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
 	ReceiptFirst    bool                      `json:"receipt_first,omitempty"`
+	CopyAccepted    bool                      `json:"copy_accepted,omitempty"`
 	StatusCreatedAt string                    `json:"status_created_at,omitempty"`
 	StatusID        uint64                    `json:"status_id,omitempty"`
 }
@@ -72,7 +73,7 @@ func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + d
 
 // GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
 func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
-	return githubCIReceiptFor(input, "", rawSequence, 0, false)
+	return githubCIReceiptFor(input, "", rawSequence, 0, false, false)
 }
 
 // GitHubCIReceiptForCopy names a copy the dedicated copy stream stored at rawSequence, as a
@@ -87,11 +88,16 @@ func GitHubCIReceiptFirstForCopy(input GithubEnvelopeInput, rawSequence uint64, 
 	return githubCIReceiptForCopy(input, rawSequence, rawEpoch, true)
 }
 
+// GitHubCIAcceptedCopy names the exact sequence the broker acknowledged after the first receipt.
+func GitHubCIAcceptedCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, true, true)
+}
+
 func githubCIReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64, receiptFirst bool) (Envelope, error) {
 	if rawEpoch <= 0 {
 		return Envelope{}, fmt.Errorf("GitHub CI copy receipt must name a positive stream epoch")
 	}
-	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, receiptFirst)
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, receiptFirst, false)
 }
 
 func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
@@ -99,7 +105,7 @@ func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
 	return receipt
 }
 
-func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64, receiptFirst bool) (Envelope, error) {
+func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64, receiptFirst, copyAccepted bool) (Envelope, error) {
 	id, context, attempt, head := githubCIObject(input.Event, input.Body)
 	switch input.Event {
 	case "status":
@@ -126,7 +132,7 @@ func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence
 		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
 		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
 		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence, RawEpoch: rawEpoch,
-		ReceiptFirst: receiptFirst,
+		ReceiptFirst: receiptFirst, CopyAccepted: copyAccepted,
 	}
 	if receiptFirst && input.Event == GithubStatusKind {
 		statusID, _ := strconv.ParseUint(nestedNumberString(input.Body, "id"), 10, 64)
@@ -189,6 +195,9 @@ func (r GitHubCIReceipt) validate(subject string) error {
 	if r.RawEpoch < 0 || (r.RawEpoch != 0 && r.RawStream != cievidence.CopiesStream) ||
 		(strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix) && r.RawEpoch == 0) {
 		return fmt.Errorf("invalid GitHub CI receipt copy stream epoch")
+	}
+	if r.CopyAccepted && (!r.ReceiptFirst || r.RawStream != cievidence.CopiesStream || r.RawEpoch <= 0) {
+		return fmt.Errorf("invalid GitHub CI accepted-copy receipt")
 	}
 	if r.Kind == GithubWorkflowRun && r.Attempt == 0 {
 		return fmt.Errorf("GitHub CI workflow run receipt must name the exact attempt")

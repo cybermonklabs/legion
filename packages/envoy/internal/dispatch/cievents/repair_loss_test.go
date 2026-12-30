@@ -137,7 +137,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		seq   uint64
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
 		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
-		{94, "bound-before-range", copyInfo.Epoch, 4}, {95, "applied-before-range", copyInfo.Epoch, 3},
+		{94, "lost-in-range", copyInfo.Epoch, 7}, {95, "applied-before-range", copyInfo.Epoch, 3},
 		{96, "applied-in-the-range", copyInfo.Epoch, 7}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {

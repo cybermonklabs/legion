@@ -11,7 +11,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 func StreamConfig() nats.StreamConfig {
@@ -29,6 +32,59 @@ type NotificationStreamState struct {
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
+
+const ciCopyStream = cievidence.CopiesStream
+
+type ciCopyEpochKey struct{}
+
+// WithCICopyEpoch binds a CI copy publication to the incarnation named by its stored receipt.
+func WithCICopyEpoch(ctx context.Context, epoch int64) context.Context {
+	return context.WithValue(ctx, ciCopyEpochKey{}, epoch)
+}
+
+type ciCopyFence struct {
+	epoch    int64
+	subject  string
+	sequence uint64
+}
+
+func (c *Client) fenceCICopy(ctx context.Context, epoch int64) (*ciCopyFence, error) {
+	if held := c.ciCopyFence.Load(); held != nil && held.epoch == epoch {
+		return held, nil
+	}
+	key := id.New()
+	subject := cievidence.CopiesSubjectPrefix + "_fence." + key
+	seq, err := c.PublishStoredOnceWithin(ctx, contracts.Envelope{
+		EventID: key, Source: "envoy", SourceEventID: key, Topic: subject, Payload: "{}",
+	}, ciCopyStream)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(nats.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		return nil, err
+	}
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
+	if err != nil {
+		return nil, err
+	}
+	var info nats.StreamInfo
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return nil, err
+	}
+	if StreamEpoch(info.Created) != epoch || info.State.Subjects[subject] != 1 {
+		return nil, fmt.Errorf("CI copy stream did not confirm a write fence in epoch %d", epoch)
+	}
+	fence := &ciCopyFence{epoch: epoch, subject: subject, sequence: seq}
+	c.ciCopyFence.Store(fence)
+	return fence, nil
+}
+
+func wrongCICopyFence(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && (jetstream.ErrorCode(apiErr.ErrorCode) == jetstream.JSErrCodeStreamWrongLastSequence ||
+		jetstream.ErrorCode(apiErr.ErrorCode) == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+}
 
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
 // time, or 0 where the stream does not exist. A replica that is behind can still hold a stream

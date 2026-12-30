@@ -311,7 +311,7 @@ func Declared() []Store {
 				Replicas:   3,
 				Discard:    nats.DiscardNew,
 				MaxAge:     72 * time.Hour,
-				MaxBytes:   303_000_000_000,
+				MaxBytes:   627_000_000_000,
 				DenyDelete: true,
 				Duplicates: 72 * time.Hour,
 			},

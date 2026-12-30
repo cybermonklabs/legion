@@ -184,6 +184,9 @@ func (r *ciLaneRig) streamMessages(t *testing.T, stream string) []*nats.RawStrea
 		if err != nil {
 			t.Fatalf("read message %d of %s: %v", seq, stream, err)
 		}
+		if strings.HasPrefix(msg.Subject, "envoy.ci.copies._fence.") {
+			continue
+		}
 		held = append(held, msg)
 	}
 	return held

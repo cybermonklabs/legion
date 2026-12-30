@@ -183,9 +183,9 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 
 ### Recreating `ENVOY_CI_COPIES`
 
-A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.
-
-To recreate the stream without this race:
+A CI receipt names an incarnation of `ENVOY_CI_COPIES` by the stream's creation time.
+The listener's publish requires JetStream to still hold a marker verified in that incarnation.
+Drain the writers before replacing the stream so Dispatch can account for the deliveries the replacement removes:
 
 1. Unset `ENVOY_GITHUB_CI_COPIES` on every webhook listener and restart them, so that no delivery stores a receipt.
 2. Delete the stream and make it again with `envoy-infra topology apply`.

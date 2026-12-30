@@ -120,11 +120,18 @@ func restStatus(id int64, context, state string, created time.Time) map[string]a
 }
 
 func (rig *versionRig) receipt(delivery, context string, rawSeq uint64, created time.Time, id int64, version bool) {
+	rig.storeReceipt(delivery, context, rawSeq, created, id, version, true)
+}
+
+func (rig *versionRig) storeReceipt(delivery, context string, rawSeq uint64, created time.Time, id int64, version, accepted bool) {
 	rig.t.Helper()
 	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,`+
 		`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true`, readerSHA, context, cievidence.CopiesStream, rawSeq, rig.copyEpoch)
 	if version {
 		payload += fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, created.UTC().Format(time.RFC3339), id)
+	}
+	if accepted {
+		payload += `,"copy_accepted":true`
 	}
 	rig.receiptSeq++
 	raw := envelopeRaw(rig.t, contracts.Envelope{Source: "envoy", SourceEventID: delivery,
@@ -138,7 +145,7 @@ func (rig *versionRig) receipt(delivery, context string, rawSeq uint64, created 
 
 func (rig *versionRig) debt(delivery string) lossReceipt {
 	rig.t.Helper()
-	page, err := rig.step.receiptPage(rig.t.Context(), rig.copyEpoch, 1, 6, lossPosition{}, 100)
+	page, err := rig.step.receiptPage(rig.t.Context(), rig.copyEpoch, 1, 8, lossPosition{}, 100)
 	if err != nil {
 		rig.t.Fatal(err)
 	}
@@ -315,7 +322,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 	ctx := t.Context()
 	created := stamp(60)
 	rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", stamp(61)) }
-	rig.receipt("late-6", "ci/late", 6, created, 701, true)
+	rig.storeReceipt("late-6", "ci/late", 6, created, 701, true, false)
 	// The copy stream denies deleting one message, so late-6's copy is the only one under its
 	// subject, and a purge of that subject removes it alone; the unrelated copy 7 is a status copy
 	// of the same repository under another conclusion, inside the same retained-copy check.
@@ -332,6 +339,7 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 	}
 	storeCopy("unrelated-7", "success", 7)
 	storeCopy("late-6", "failure", 8)
+	rig.receipt("late-6", "ci/late", 8, created, 701, true)
 	debt := rig.debt("late-6").receiptDebt
 
 	if _, err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
@@ -345,9 +353,12 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		t.Fatalf("the receipt of late-6 was claimed (%+v) while the stream retains its copy 8; want it left to the copy intake", r)
 	}
 
-	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{
-		Subject: cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.status.failure"}); err != nil {
-		t.Fatalf("purge copy 8: %v", err)
+	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 9}); err != nil {
+		t.Fatalf("purge the prefix through copy 8: %v", err)
+	}
+	debt = rig.debt("late-6").receiptDebt
+	if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set last_seq=8 where stream_epoch=$1`, rig.copyEpoch); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
 		t.Fatalf("read the receipt of late-6 once its copy is gone: %v", err)
@@ -358,6 +369,26 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 	}
 	if r := rig.row("late-6"); r.answered < r.raw {
 		t.Fatalf("the receipt of late-6 stays unanswered (%+v) after the read of its lost copy's status", r)
+	}
+}
+
+func TestAFailedCopyPublishCostsNoGitHubReadAfterAnUnrelatedLoss(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	ctx := t.Context()
+	rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(61)) }
+	rig.storeReceipt("publish-failed", "ci/retry", 6, stamp(60), 701, true, false)
+	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("publish-failed").receiptDebt, false); err != nil {
+		t.Fatal(err)
+	}
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 0 {
+		t.Errorf("a never-stored delivery cost %d GraphQL and %d REST requests, want zero", graphQL, rest)
+	}
+	if r := rig.row("publish-failed"); r.claimed != 0 {
+		t.Errorf("the receipt for a never-stored copy was claimed: %+v", r)
 	}
 }
 

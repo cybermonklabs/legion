@@ -392,6 +392,7 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
+	ciCopyFence                 atomic.Pointer[ciCopyFence]
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
@@ -2247,8 +2248,22 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
+	epoch, _ := ctx.Value(ciCopyEpochKey{}).(int64)
+	var fence *ciCopyFence
+	if epoch > 0 && stream == ciCopyStream {
+		var err error
+		fence, err = c.fenceCICopy(ctx, epoch)
+		if err != nil {
+			return 0, err
+		}
+		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(fence.sequence, 10))
+		header.Set("Nats-Expected-Last-Subject-Sequence-Subject", fence.subject)
+	}
 	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
+		if fence != nil && wrongCICopyFence(err) {
+			c.ciCopyFence.CompareAndSwap(fence, nil)
+		}
 		return 0, err
 	}
 	if published != nil {

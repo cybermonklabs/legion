@@ -1265,16 +1265,8 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 // but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
 // nor after an answer with no status of the context or a failed answer; another context is
 // untouched; a later delivery, or an answer begun after the marker that holds the context's status,
-// clears the mark. GitHub's GraphQL read of one context gives no status id, and GitHub documents no
-// order of a context's statuses within one second, while the marker dropped its status's id: such an
-// answer at the held status's created_at, begun at the marker, never clears the marker, even where it
-// repeats the held status's state, target and description, and keeps the held status either way; an
-// answer that names the held status by its id as the context's newest clears it.
-// Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
-// (the held success stays; fails); the held status served under its marker (fails); an id-less
-// answer of another state at the held second taken as newer under the held id, or clearing the
-// marker (fails); an id-less answer repeating the held status clearing the marker (fails); an answer
-// naming the held status by its id leaving the marker (fails).
+// clears the mark. A GraphQL repair begun at the marker for the held second can clear it and
+// supply the new state under the held ID, even though its answer has no numeric ID.
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -1349,37 +1341,11 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
 	}, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
-	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
-		t.Errorf("an answer with no id and another state at the held status's created_at, begun at the marker, = statuses %+v, touched %t; want no status served and touched",
-			statusesOf(head, "ci/legacy"), ok)
-	}
-	// The marker dropped its status's id, and GitHub documents no order of a context's statuses
-	// within one second: an id-less answer repeating the held status at its second cannot show that
-	// the marker's status is not a newer one of that second, so it keeps the marker.
-	repeated := held.rest()
-	repeated.ID = nil
-	applyEach(t, pool, repairOf(t, contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
-		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(80), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{repeated}),
-	}, seq.take()))
-	head = readHead(t, pool, testRepo, sha)
-	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
-		t.Errorf("an answer with no id repeating the held status at its created_at, begun at the marker, = statuses %+v, touched %t; want the marker kept and no status served",
-			statusesOf(head, "ci/legacy"), ok)
-	}
-	// The REST status list names each status with its id, newest first: the held status as the
-	// newest of the context, read after the marker, shows the marker's status is no newer, so it
-	// clears the marker.
-	applyEach(t, pool, repairOf(t, contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
-		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(90), Status: 200,
-		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{held.rest()}),
-	}, seq.take()))
-	head = readHead(t, pool, testRepo, sha)
-	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{held.served()}) {
-		t.Errorf("control: an answer with the held status's id, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
-			gap, ok, statusesOf(head, "ci/legacy"), held.served())
+	want := failure.served()
+	want.ID = held.id
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{want}) {
+		t.Errorf("an answer with no id at the held status's created_at, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), want)
 	}
 }
 

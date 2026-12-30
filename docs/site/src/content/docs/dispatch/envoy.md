@@ -113,16 +113,11 @@ It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_gro
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
 A body past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
-The listener stores one receipt of each attempt at a delivery before its copy, with no `Nats-Msg-Id`, naming a lower bound of the sequence the copy takes, and answers GitHub with success only once both are stored.
-A delivery whose receipt would store more than 1,027 bytes, which a long repository name or status context can make, is refused before either write: the listener answers `422`, since every resend is refused the same way, stores neither the receipt nor the copy, and counts it in `envoy_github_ci_receipts_refused_total`.
-The receipt records the copy stream's epoch, its creation time in Unix microseconds, and the next sequence when the listener read the stream before publishing.
-The listener asks the stream's leader for the epoch again after the copy is acknowledged.
-If the answer differs from the receipt's epoch, names no stream, or fails, the listener leaves the receipt in place and answers `503`, so `envoy-dispatch redeliver-webhooks` can ask GitHub to send the failed delivery again.
-
-A reply to a stream delete is evidence only about the server that sent it.
-A former replica can still hold the deleted stream and answer as its leader, so the listener can see the old epoch in both reads even when the copy lands in the replacement.
-Dispatch still applies the copy when its consumer reads it from the new stream.
-If that copy is lost first, the receipt cannot repair it: either Dispatch never records the delivery's CI state from events, or it keeps the receipt open and the merge window does not merge that head commit until a new push or until the operator clears the receipt.
+Before publishing the copy, the listener stores a receipt with the copy stream's creation time in Unix microseconds and a lower bound on the copy sequence.
+JetStream accepts the copy only when it still holds the listener's marker for that incarnation.
+After JetStream acknowledges the copy, the listener confirms the epoch and stores a second receipt with the exact accepted sequence.
+Neither receipt uses `Nats-Msg-Id`.
+If JetStream cannot confirm either write or the epoch, the listener answers `503` and the [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) can ask GitHub to send the delivery again.
 When an answer names an epoch whose stream a newer one had replaced before the read was sent, the listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts it in `envoy_listener_ci_copy_stale_epoch_answers_total`.
 Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, follow [Recreating `ENVOY_CI_COPIES`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#recreating-envoy_ci_copies).
 

@@ -127,7 +127,9 @@ func withoutIDNaming(receipts []storedReceipt, epoch int64) bool {
 
 func bounds(receipts []storedReceipt, copy *nats.RawStreamMsg, epoch int64) bool {
 	return withoutIDNaming(receipts, epoch) && slices.ContainsFunc(receipts, func(receipt storedReceipt) bool {
-		return receipt.RawEpoch == epoch && receipt.RawSequence <= copy.Sequence
+		return !receipt.CopyAccepted && receipt.RawEpoch == epoch && receipt.RawSequence <= copy.Sequence
+	}) && slices.ContainsFunc(receipts, func(receipt storedReceipt) bool {
+		return receipt.CopyAccepted && receipt.RawEpoch == epoch && receipt.RawSequence == copy.Sequence
 	})
 }
 
@@ -162,11 +164,11 @@ func TestACopyThatFailsAfterItsReceiptIsStoredOnceByTheRedelivery(t *testing.T) 
 		if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
 			t.Fatalf("delivery %d after the failure answered HTTP %d, want 200: %s", attempt+1, result.Code, result.Body.String())
 		}
-		if want := []string{receiptFirstReceipts, receiptFirstCopies}; !slices.Equal(publisher.stored, want) {
+		if want := []string{receiptFirstReceipts, receiptFirstCopies, receiptFirstReceipts}; !slices.Equal(publisher.stored, want) {
 			t.Fatalf("delivery %d after the failure stored %v, want %v", attempt+1, publisher.stored, want)
 		}
 		copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-		if len(copies) != 1 || len(receipts) != attempt+2 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence > copies[0].Sequence {
+		if len(copies) != 1 || len(receipts) != 2*(attempt+1)+1 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence > copies[0].Sequence {
 			t.Fatalf("delivery %d after the failure left %d copies and receipts %+v, want one copy and one receipt with no id for each attempt, the first a lower bound of the copy", attempt+1, len(copies), receipts)
 		}
 	}
@@ -194,11 +196,11 @@ func TestAReceiptThatIsNotStoredStoresNoCopy(t *testing.T) {
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
 		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
 	}
-	if want := []string{receiptFirstReceipts, receiptFirstCopies}; !slices.Equal(publisher.stored, want) {
+	if want := []string{receiptFirstReceipts, receiptFirstCopies, receiptFirstReceipts}; !slices.Equal(publisher.stored, want) {
 		t.Fatalf("the redelivery stored %v, want %v", publisher.stored, want)
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 1 || !bounds(receipts, copies[0], epoch) {
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) {
 		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one copy and one receipt with no id bounding it", len(copies), receipts)
 	}
 }
@@ -222,11 +224,11 @@ func TestAReceiptBoundsACopyThatLandsLater(t *testing.T) {
 	if result := serveSigned(handler, "workflow_job", delivery, recordedJob(t, "completed"), "", ""); result.Code != http.StatusOK {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
 	}
-	if want := []string{receiptFirstReceipts, receiptFirstCopies}; !slices.Equal(publisher.stored, want) {
+	if want := []string{receiptFirstReceipts, receiptFirstCopies, receiptFirstReceipts}; !slices.Equal(publisher.stored, want) {
 		t.Fatalf("the delivery stored %v, want %v", publisher.stored, want)
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 1 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence >= copies[0].Sequence {
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) || receipts[0].RawSequence >= copies[0].Sequence {
 		t.Fatalf("the delivery stored %d copies and receipts %+v, want one receipt naming a sequence before the copy", len(copies), receipts)
 	}
 }
@@ -255,7 +257,7 @@ func TestARedeliveryToAReplacedCopyStreamStoresAReceiptNamingIt(t *testing.T) {
 		t.Fatalf("the delivery to the replacement answered HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], replaced) {
+	if len(copies) != 1 || len(receipts) != 4 || !bounds(receipts, copies[0], replaced) {
 		t.Fatalf("the replacement holds %d copies and the receipts are %+v, want one bounding copy %d of epoch %d", len(copies), receipts, copies[0].Sequence, replaced)
 	}
 }
@@ -277,7 +279,7 @@ func TestAReceiptNamesNoCopyTheStreamHeldBeforeTheDelivery(t *testing.T) {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 1 || receipts[0].RawSequence != 3 || !bounds(receipts, copies[0], epoch) {
+	if len(copies) != 1 || len(receipts) != 2 || receipts[0].RawSequence != 3 || !bounds(receipts, copies[0], epoch) {
 		t.Fatalf("after two other copies the delivery stored %d copies and receipts %+v, want one receipt naming copy 3", len(copies), receipts)
 	}
 }
@@ -311,19 +313,12 @@ func TestADeliveryToACopyStreamOfAnotherIdentityStoresNothing(t *testing.T) {
 		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 1 || !bounds(receipts, copies[0], actual) {
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], actual) {
 		t.Fatalf("the redelivery stored %d copies and receipts %+v, want one receipt bounding copy %d of epoch %d", len(copies), receipts, copies[0].Sequence, actual)
 	}
 }
 
-// A copy stream replaced after the receipt and before the copy cannot leave a delivery answered 200
-// with only a receipt naming the stream it replaced: the listener reads the stream's identity again
-// after the copy, refreshes it and answers 503 when it changed, and the redelivery stores a receipt
-// naming the replacement. That receipt names the sequence after the copy the failed attempt stored
-// there, so no receipt of the replacement bounds that copy (the runbook's guard: turn the copies off
-// before replacing a stream).
-// Mutant: no identity read after the copy (HTTP 200 with only a receipt naming the replaced stream;
-// fails).
+// A replacement with the same subject layout cannot accept a copy fenced to the old stream.
 func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -331,7 +326,7 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 	original := epoch
 	refreshes := 0
 	publisher := &steppedStoredPublisher{Client: rig.client, before: func(stream string, attempt int) {
-		if stream == receiptFirstCopies && attempt == 1 {
+		if stream == receiptFirstCopies && attempt == 2 {
 			if err := rig.js.DeleteStream(receiptFirstCopies); err != nil {
 				t.Fatal(err)
 			}
@@ -348,15 +343,22 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 			return state.Epoch, err
 		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
+	if result := serveSigned(handler, "workflow_job", uuid.NewString(), body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("establish the old stream's fence: HTTP %d: %s", result.Code, result.Body)
+	}
+	refreshes = 0
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || refreshes != 1 || epoch == original {
 		t.Fatalf("a copy stream replaced between the receipt and the copy answered HTTP %d after %d refreshes (identity %d, was %d), want 503 after one refresh: %s",
 			result.Code, refreshes, epoch, original, result.Body.String())
+	}
+	if copies := rig.copiesOf(t, delivery); len(copies) != 0 {
+		t.Fatalf("the replacement stored %d copies before an acknowledged receipt of its own", len(copies))
 	}
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
 		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 2 || !withoutIDNaming(receipts, epoch) || receipts[0].RawEpoch != original {
+	if len(copies) != 1 || len(receipts) != 3 || !bounds(receipts, copies[0], epoch) || receipts[0].RawEpoch != original {
 		t.Fatalf("the redelivery left %d copies and receipts %+v, want a receipt of the replaced stream %d and one naming the replacement %d", len(copies), receipts, original, epoch)
 	}
 }

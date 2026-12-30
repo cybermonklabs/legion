@@ -223,14 +223,10 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 			}
 			receipts := rig.receiptsOf(t, delivery)
 			copies := rig.copiesOf(t, delivery)
-			wantSequence := uint64(1)
-			if row.answers == 2 && (!row.replace || row.before) {
-				wantSequence = 2
-			}
-			if now := live(); len(receipts) != row.answers || !withoutIDNaming(receipts, now) ||
-				receipts[len(receipts)-1].RawSequence != wantSequence || len(copies) != 1 || copies[0].Sequence != 1 {
-				t.Fatalf("answers %v left receipts %+v and %d copies, want %d receipts ending at sequence %d of epoch %d and one copy at sequence 1",
-					codes, receipts, len(copies), row.answers, wantSequence, now)
+			if now := live(); len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
+				len(copies) != 1 || !bounds(receipts, copies[0], now) {
+				t.Fatalf("answers %v left receipts %+v and %d copies; want one bounded copy in epoch %d",
+					codes, receipts, len(copies), now)
 			}
 			if codes[len(codes)-1] != http.StatusOK || len(codes) != row.answers {
 				t.Fatalf("answers %v; want %d answers: a 503 for each attempt whose copy's stream the read after its acknowledgement did not confirm, then a 200",
@@ -343,8 +339,8 @@ func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
 		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, reads %d", code, reads)
 	}
 	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-	if len(receipts) != 1 {
-		t.Fatalf("got %d receipts, want one", len(receipts))
+	if len(receipts) != 2 {
+		t.Fatalf("got %d receipt records, want two", len(receipts))
 	}
 	for _, msg := range receipts {
 		receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
@@ -378,13 +374,14 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	}
 	send()
 	copies, receipts := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
-	if len(receipts) != 1 || len(copies) != 1 {
-		t.Fatalf("retained %d receipts and %d copies; want one of each", len(receipts), len(copies))
+	if len(receipts) != 2 || len(copies) != 1 {
+		t.Fatalf("retained %d receipts and %d copies; want two receipts and one copy", len(receipts), len(copies))
 	}
-	boundTheCopy(receipts[0], copies[0], copies[0].Sequence)
+	boundTheCopy(receipts[0], copies[0], copies[0].Sequence-1)
+	boundTheCopy(receipts[1], copies[0], copies[0].Sequence)
 	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
-	if err != nil || info.State.Msgs != 1 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
-		t.Fatalf("need the stored byte count of the one file-backed receipt: %+v, %v", info, err)
+	if err != nil || info.State.Msgs != 2 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
+		t.Fatalf("need the stored byte count of both file-backed receipts: %+v, %v", info, err)
 	}
 	t.Logf("file-backed Dispatch receipt STREAM.INFO state.bytes=%d for one delivery", info.State.Bytes)
 	send()
@@ -392,10 +389,11 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 		t.Errorf("unfollowed repository generated notification records: %v", held)
 	}
 	copies, receipts = rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
-	if len(copies) != 1 || len(receipts) != 2 {
-		t.Fatalf("after a redelivery the streams retain %d copies and %d receipts; want the one copy and one receipt of each attempt", len(copies), len(receipts))
+	if len(copies) != 1 || len(receipts) != 4 {
+		t.Fatalf("after a redelivery the streams retain %d copies and %d receipts; want one copy and two receipt records per attempt", len(copies), len(receipts))
 	}
-	boundTheCopy(receipts[1], copies[0], copies[0].Sequence+1)
+	boundTheCopy(receipts[2], copies[0], copies[0].Sequence+1)
+	boundTheCopy(receipts[3], copies[0], copies[0].Sequence)
 }
 
 func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
@@ -444,10 +442,11 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				kind = "marker"
 			}
 			labels := fmt.Sprintf(`{family="workflow_job",kind=%q}`, kind)
+			copyBytes := uint64(34 + len(copies[0].Subject) + bus.MessageBytes(&nats.Msg{Data: copies[0].Data, Header: copies[0].Header}))
 			text := string(registry.Text(metric))
 			if !strings.Contains(text, metric+"_count"+labels+" 1\n") ||
-				!strings.Contains(text, metric+"_sum"+labels+" "+strconv.FormatUint(info.State.Bytes, 10)+"\n") {
-				t.Fatalf("histogram does not count exactly one %s of %d stored bytes:\n%s", kind, info.State.Bytes, text)
+				!strings.Contains(text, metric+"_sum"+labels+" "+strconv.FormatUint(copyBytes, 10)+"\n") {
+				t.Fatalf("histogram does not count exactly one %s of %d stored bytes:\n%s", kind, copyBytes, text)
 			}
 			if len(receipts) != 2 || receipts[0].Subject != referenceSubject || receipts[1].Subject != receiptSubject {
 				t.Fatalf("notification stream holds %v; want one body-free reference then one receipt", receipts)
@@ -535,12 +534,12 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 					t.Fatal(err)
 				}
 				escapedBodyBytes := uint64(len(encoded) - 2)
-				stored := streamBytes(t, rig, copyStream, 1)
+				stored := streamBytes(t, rig, copyStream, 2)
 				if stored <= escapedBodyBytes {
 					t.Fatalf("stored size %d does not include the encoded body of %d bytes", stored, escapedBodyBytes)
 				}
 				t.Logf("COPY_SIZE family=%s action=%s topic_bytes=%d raw_bytes=%d escaped_body_bytes=%d fixed_bytes=%d copy_stored_bytes=%d receipts_stored_bytes=%d",
-					family.event, action, len(messages[0].Subject), len(body), escapedBodyBytes, stored-escapedBodyBytes, stored, streamBytes(t, rig, receiptStream, 1))
+					family.event, action, len(messages[0].Subject), len(body), escapedBodyBytes, stored-escapedBodyBytes, stored, streamBytes(t, rig, receiptStream, 2))
 			})
 		}
 	}
@@ -572,22 +571,14 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 				t.Fatalf("oversized delivery did not become a marker: %+v, %v", marker, err)
 			}
 			t.Logf("COPY_CEILING family=%s topic_bytes=%d broker_payload_bytes=%d file_ceiling_bytes=%d oversized_raw_bytes=%d marker_stored_bytes=%d",
-				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 1))
+				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 2))
 		})
 	}
 }
 
-// Each CI delivery the listener copies costs the receipt stream one record of at most 1,027 stored
-// bytes and no remembered message id: the receipt carries no Nats-Msg-Id, so the stream keeps no
-// duplicate-window entry for it, and the copy's own id is the one the hub remembers for the
-// delivery. Every kind the listener copies is measured: the recorded fixtures of each Actions and
-// checks action, a commit status, a merge group and the merge queue's pull requests.
-// Mutants: the receipt published under a message id (a header is stored; fails); a second receipt
-// per delivery (two records; fails); a receipt envelope of the earlier size with an id (over 1,027
-// bytes for workflow_job/waiting; fails).
-func TestEachCIDeliveryCostsOneReceiptOfAtMost1027BytesAndNoRememberedID(t *testing.T) {
+func TestCIDeliveryReceiptsDoNotUseRememberedMessageIDs(t *testing.T) {
 	t.Parallel()
-	const receiptStream, budget = "ENVOY_CI_RECEIPTS", 1027
+	const receiptStream, budget = "ENVOY_CI_RECEIPTS", 2120
 	type fixture struct {
 		name, event string
 		body        []byte
@@ -637,13 +628,16 @@ func TestEachCIDeliveryCostsOneReceiptOfAtMost1027BytesAndNoRememberedID(t *test
 			t.Fatalf("%s: HTTP %d: %s", f.name, rec.Code, rec.Body.String())
 		}
 		info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
-		if err != nil || info.State.Msgs != 1 {
-			t.Fatalf("%s: %s holds %+v, %v; want one receipt", f.name, receiptStream, info, err)
+		if err != nil || info.State.Msgs != 2 {
+			t.Fatalf("%s: %s holds %+v, %v; want two receipt records", f.name, receiptStream, info, err)
 		}
-		receipt := rig.streamMessages(t, receiptStream)[0]
-		if id := receipt.Header.Get(nats.MsgIdHdr); id != "" {
-			t.Errorf("%s: the receipt was stored under the message id %q, which the stream remembers for its duplicate window", f.name, id)
+		receipts := rig.streamMessages(t, receiptStream)
+		for _, receipt := range receipts {
+			if id := receipt.Header.Get(nats.MsgIdHdr); id != "" {
+				t.Errorf("%s: the receipt was stored under the message id %q", f.name, id)
+			}
 		}
+		receipt := receipts[0]
 		if info.State.Bytes > budget {
 			t.Errorf("%s: the receipt costs %d stored bytes, over the %d-byte budget", f.name, info.State.Bytes, budget)
 		}
@@ -669,45 +663,22 @@ func TestEachCIDeliveryCostsOneReceiptOfAtMost1027BytesAndNoRememberedID(t *test
 	t.Logf("RECEIPT_SIZE largest=%q receipt_stored_bytes=%d budget=%d", largest, most, budget)
 }
 
-// The receipt stream's budget bounds every receipt the listener stores, not only those of the
-// recorded deliveries: a repository name GitHub allows (up to 100 characters) or a long status
-// context makes a receipt larger. A delivery whose receipt would store more than 1,027 bytes is
-// answered 422, since the same delivery is refused each time, and counted, and neither its receipt
-// nor its copy is stored, so no copy is stored without the receipt that names it. The recorded
-// workflow_job/waiting delivery, whose receipt is the largest of the fixtures, crosses the budget
-// with its repository's name 60 letters longer.
-// Mutants: no budget check (the receipt is stored at more than 1,027 bytes; fails); the refusal not
-// counted (the counter reads 0; fails).
-func TestAReceiptOverTheBudgetIsRefused(t *testing.T) {
+func TestALongRepositoryNameKeepsItsReceipt(t *testing.T) {
 	t.Parallel()
-	const receiptStream, copyStream = "ENVOY_CI_RECEIPTS", "ENVOY_CI_COPIES"
-	body := bytes.ReplaceAll(githubFixtureBody(t, "recorded/workflow_job-waiting.json"),
-		[]byte("elastic-machines-testing"), []byte("elastic-machines-testing"+strings.Repeat("x", 60)))
+	base := "elastic-machines-testing"
+	name := base + strings.Repeat("x", 60)
+	body := bytes.ReplaceAll(githubFixtureBody(t, "recorded/workflow_job-waiting.json"), []byte(base), []byte(name))
 	var epoch int64
-	const refusedName = "envoy_github_ci_receipts_refused_total"
-	registry := metrics.New()
-	refused := registry.NewFixedCounter(refusedName, "test")
-	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil),
-		WithCIReceiptsRefused(refused))
+	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	epoch = addCopyStream(t, rig.js, 12*time.Hour)
-	if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
-		t.Fatalf("empty %s: %v", receiptStream, err)
+	delivery := uuid.NewString()
+	if rec := rig.postFrom(t, "workflow_job", delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+		t.Fatalf("the long repository name got HTTP %d: %s", rec.Code, rec.Body)
 	}
-	rec := rig.postFrom(t, "workflow_job", uuid.NewString(), body, "integration", ciCopyStatusApp)
-	for _, stream := range []string{receiptStream, copyStream} {
-		info, err := rig.js.StreamInfo(stream, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read %s: %v", stream, err)
-		}
-		if info.State.Msgs != 0 {
-			t.Errorf("%s holds %d messages, %d bytes, after a delivery whose receipt is over the 1,027-byte budget; want none", stream, info.State.Msgs, info.State.Bytes)
-		}
-	}
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("a delivery whose receipt is over the budget was answered HTTP %d: %s; want 422", rec.Code, rec.Body.String())
-	}
-	if text := string(registry.Text(refusedName)); !strings.Contains(text, refusedName+" 1\n") {
-		t.Errorf("the refusal was not counted once; the registry reads:\n%s", text)
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) ||
+		!strings.HasSuffix(receipts[0].Repository.FullName, "/"+name) {
+		t.Fatalf("the long name was not stored whole in the receipt pair: %+v", receipts)
 	}
 }
 
@@ -1104,9 +1075,9 @@ func TestACopiedCheckRunThatRecordsNothingPublishesOnlyItsReadiness(t *testing.T
 	if got := rig.notificationSubjects(t); !slices.Equal(got, []string{"notifications.github.acme.widgets.readiness"}) {
 		t.Errorf("notification subjects = %q, want only readiness", got)
 	}
-	for _, stream := range []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"} {
-		if got := rig.streamMessages(t, stream); len(got) != 1 {
-			t.Errorf("%s holds %d envelopes, want one", stream, len(got))
+	for stream, want := range map[string]int{"ENVOY_CI_COPIES": 1, "ENVOY_CI_RECEIPTS": 2} {
+		if got := rig.streamMessages(t, stream); len(got) != want {
+			t.Errorf("%s holds %d envelopes, want %d", stream, len(got), want)
 		}
 	}
 	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "published")
@@ -1255,15 +1226,10 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 	}
 }
 
-// A status context is admitted while the delivery's receipt stores at most CIReceiptStoredBudget
-// bytes in ENVOY_CI_RECEIPTS, and the receipt keeps the context whole; a longer one is answered 422
-// and stores no receipt. The boundary is the receipt budget, far below the broker's payload limit,
-// so a context of 100 four-byte characters (400 bytes) is refused.
-// Mutant: no budget check (the 400-byte context is stored; fails).
 func TestCICopyStatusContextSize(t *testing.T) {
 	t.Parallel()
 	const receiptTopic, receiptStream = "notifications.github.example-org.Hello-World.ci.receipt", "ENVOY_CI_RECEIPTS"
-	post := func(value string) (stored *nats.RawStreamMsg, storedBytes uint64) {
+	for _, value := range []string{"ci/a", strings.Repeat("🌱", 100)} {
 		t.Run(fmt.Sprintf("context-%d-bytes", len(value)), func(t *testing.T) {
 			var epoch int64
 			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil))
@@ -1280,10 +1246,10 @@ func TestCICopyStatusContextSize(t *testing.T) {
 			if infoErr != nil {
 				t.Fatalf("read %s: %v", receiptStream, infoErr)
 			}
-			if result.Code == http.StatusUnprocessableEntity && errors.Is(err, nats.ErrMsgNotFound) && info.State.Msgs == 0 {
-				return
+			if result.Code != http.StatusOK {
+				t.Fatalf("status context of %d bytes answered %d: %s", len(value), result.Code, result.Body)
 			}
-			if result.Code != http.StatusOK || err != nil || info.State.Msgs != 1 {
+			if err != nil || info.State.Msgs != 2 {
 				t.Fatalf("status context of %d bytes answered %d, the receipt read returned %v and %s holds %d receipts",
 					len(value), result.Code, err, receiptStream, info.State.Msgs)
 			}
@@ -1291,30 +1257,6 @@ func TestCICopyStatusContextSize(t *testing.T) {
 			if err != nil || decoded.Context != value {
 				t.Fatalf("receipt changed the %d-byte status context: %v", len(value), err)
 			}
-			stored, storedBytes = msg, info.State.Bytes
 		})
-		return stored, storedBytes
 	}
-	if msg, size := post(strings.Repeat("🌱", 100)); msg != nil {
-		t.Fatalf("the 400-byte status context (100 four-byte characters) was stored, its receipt at %d bytes; want it refused over the %d-byte receipt budget",
-			size, CIReceiptStoredBudget)
-	}
-	budget := CIReceiptStoredBudget
-	low, high := 0, budget
-	var lowBytes uint64
-	for high-low > 1 {
-		middle := low + (high-low)/2
-		if candidate, size := post(strings.Repeat("x", middle)); candidate != nil {
-			low, lowBytes = middle, size
-		} else {
-			high = middle
-		}
-	}
-	if low == 0 || lowBytes > uint64(budget) || lowBytes+16 < uint64(budget) {
-		t.Fatalf("the longest admitted ASCII context, %d bytes, stored a %d-byte receipt; want the boundary at the %d-byte receipt budget", low, lowBytes, budget)
-	}
-	if refused, _ := post(strings.Repeat("x", low+32)); refused != nil {
-		t.Fatalf("a %d-byte context, 32 bytes past the longest admitted, was stored", low+32)
-	}
-	t.Logf("CONTEXT_BOUND receipt budget=%d bytes, longest admitted ASCII context=%d bytes, its receipt stored %d bytes", budget, low, lowBytes)
 }
