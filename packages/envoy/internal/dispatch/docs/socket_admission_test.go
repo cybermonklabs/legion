@@ -16,7 +16,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -27,7 +26,8 @@ import (
 )
 
 func socketURL(serverURL, id string) string {
-	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id + "?" + schemapage.Query()
+	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id +
+		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
 func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {

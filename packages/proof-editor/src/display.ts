@@ -35,7 +35,6 @@ export {
   blockIdOf,
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
-export { linkedImageAnchor } from "./editor/schema/linked-image";
 export type { RawHtml, SoftBreaks } from "./markdown-policies";
 export {
   createDisplaySchema,

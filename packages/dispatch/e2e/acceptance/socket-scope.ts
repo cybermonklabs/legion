@@ -1,8 +1,5 @@
-import { readFileSync } from "node:fs";
 import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
-import type { BlockSchema } from "../../web/src/api/types";
-import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
@@ -29,14 +26,7 @@ if (
 
 const origin = new URL(server).origin;
 const cookie = (await Bun.file(cookieFile).text()).trim();
-const manifest = JSON.parse(
-  readFileSync(
-    new URL("../../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
-    "utf8"
-  )
-) as BlockSchema;
-const creatable = schemaCreatable({ ...manifest, version: Number(schemaVersion) });
-const url = `${origin.replace(/^http/, "ws")}/ws/doc/${encodeURIComponent(documentId)}?schema_version=${encodeURIComponent(schemaVersion)}&schema_creatable=${creatable}`;
+const url = `${origin.replace(/^http/, "ws")}/ws/doc/${encodeURIComponent(documentId)}?schema_version=${encodeURIComponent(schemaVersion)}`;
 
 const token = createEncoder();
 writeVarString(token, documentId);

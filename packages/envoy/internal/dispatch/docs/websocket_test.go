@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,7 +29,8 @@ import (
 
 func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
-	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
+		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 }
 

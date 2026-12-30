@@ -4,20 +4,13 @@ import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceHref, useReferenceTarget } from "./reference-target";
-import {
-  type DispatchReferenceRoute,
-  parseNodeReference,
-  referencedArtifact,
-  shortForm,
-} from "./routes";
+import { useReferenceTarget } from "./reference-target";
+import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } from "./routes";
 
 export interface PictureAnchor {
   readonly anchor: HTMLElement;
   readonly caption: string;
   readonly key: string;
-  readonly linked: boolean;
-  readonly linkRoute: DispatchReferenceRoute | undefined;
   readonly route: DispatchReferenceRoute;
 }
 
@@ -32,13 +25,10 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
     if (route === undefined) {
       continue;
     }
-    const link = anchor.parentElement?.closest("a") ?? undefined;
     pictures.push({
       anchor,
       caption: anchor.getAttribute("data-picture-caption") ?? "",
       key: `picture:${reference}:${index}`,
-      linked: link !== undefined,
-      linkRoute: parseNodeReference(link?.getAttribute("data-dispatch-ref") ?? ""),
       route,
     });
     index += 1;
@@ -48,19 +38,17 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
 
 function BlockPicture({
   caption,
-  linked,
   onError,
   src,
 }: {
   caption: string;
-  linked: boolean;
   onError: () => void;
   src: string;
 }): ReactNode {
   const picture = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const element = picture.current;
-    if (element === null || linked) return;
+    if (element === null) return;
     let lightbox: HTMLDialogElement | undefined;
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;
@@ -73,7 +61,7 @@ function BlockPicture({
       element.removeEventListener("click", open);
       lightbox?.close();
     };
-  }, [caption, linked, src]);
+  }, [caption, src]);
   return (
     <img
       alt={caption}
@@ -88,20 +76,14 @@ function BlockPicture({
 
 export function DispatchPicture({
   caption,
-  linked = false,
-  linkRoute,
   route,
   variant,
 }: {
   caption: string;
-  linked?: boolean;
-  linkRoute?: DispatchReferenceRoute | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
-  const page = useReferenceHref(route);
-  const opensLink = !useReferenceTarget(linkRoute, { text: false }).missing && linked;
   const named = referencedArtifact(route);
   const pinned = named?.version;
   const latest = useReferenceTarget(
@@ -115,11 +97,7 @@ export function DispatchPicture({
         ? latest
         : artifactVersionPath(named.owner, named.slug, pinned);
   if (src === undefined || src === failedSrc) {
-    if (opensLink) {
-      return <span>{shortForm(route)}</span>;
-    }
-    const name = <RefLink address reads="name" route={route} text={caption} />;
-    return linked ? <a href={page}>{name}</a> : name;
+    return <RefLink address reads="name" route={route} text={caption} />;
   }
   return variant === "inline" ? (
     <>
@@ -133,11 +111,6 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture
-      caption={caption}
-      linked={opensLink}
-      onError={() => setFailedSrc(src)}
-      src={src}
-    />
+    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
   );
 }

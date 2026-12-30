@@ -97,9 +97,7 @@ function loneAnchor(
     if (blank(node)) continue;
     if (found !== undefined) return undefined;
     if (node.nodeName === "A") {
-      const anchor = node as HTMLAnchorElement;
-      if (anchor.querySelector("img, [data-dispatch-picture]") !== null) return undefined;
-      found = { anchor, outer: anchor };
+      found = { anchor: node as HTMLAnchorElement, outer: node as HTMLElement };
     } else if (EMPHASIS.has(node.nodeName)) {
       const inner = loneAnchor(node.childNodes);
       if (inner === undefined) return undefined;

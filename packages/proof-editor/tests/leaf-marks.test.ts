@@ -11,7 +11,6 @@ const LEAF_IDENTITY: Record<string, string | undefined> = {
 };
 
 interface InlineReading {
-  readonly link?: string;
   readonly marks: readonly string[];
   readonly text: string;
   readonly type: string;
@@ -40,7 +39,6 @@ function inlineReading(doc: ProseMirrorNode): InlineReading[] {
   doc.descendants((node) => {
     if (!node.isInline) return true;
     reading.push({
-      ...(node.type.name === "image" && node.attrs.link ? { link: String(node.attrs.link) } : {}),
       marks: node.marks.map((mark) =>
         mark.type.name === "link" ? link(String(mark.attrs.href)) : mark.type.name
       ),
@@ -67,7 +65,7 @@ const CHANGED_ROWS: readonly Row[] = [
   {
     markdown: "**[![x](i.png)](https://u.test)**",
     name: "an image inside a link inside strong",
-    reading: [{ ...leaf("image", "i.png"), link: "https://u.test" }],
+    reading: [leaf("image", "i.png")],
   },
   {
     markdown: "*[^d]*\n\n[^d]: note",
