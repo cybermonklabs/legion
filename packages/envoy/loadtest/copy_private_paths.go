@@ -210,8 +210,8 @@ func copyPathNode(names []string, i int) string {
 
 func (p *copyPathPlan) replaced(names []string) []int {
 	var out []int
-	for i, name := range names {
-		if node := strings.Join(append(slices.Clone(names[:i]), copyPathNode(names, i)), "/"); !p.shown[node] && !p.literals[name] {
+	for i := range names {
+		if node := strings.Join(append(slices.Clone(names[:i]), copyPathNode(names, i)), "/"); !p.shown[node] {
 			out = append(out, i)
 		}
 	}
