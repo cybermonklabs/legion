@@ -88,16 +88,16 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 		return roles.documentPlanRequest(2, apitest.GraphTask("work"))
 	}
 	for i, row := range []struct {
-		name, kind string
-		request    func(dependencyRoles) *http.Request
+		name, kind, route string
+		request           func(dependencyRoles) *http.Request
 	}{
-		{"a create", "a create with blockers", nil},
-		{"a close", "a close", nil},
-		{"a close by a state write", "a close by a state write", nil},
-		{"a plan that needs an issue", "a plan that needs an issue", nil},
-		{"a plan that changes no need", "a new version of a plan that needs an issue", keptNeeds},
-		{"an import", "an import of a plan", nil},
-		{"an admission", "check_admission", nil},
+		{"a create", "a create with blockers", "POST /api/v2/issues", nil},
+		{"a close", "a close", "PATCH /api/v2/issues/{key}", nil},
+		{"a close by a state write", "a close by a state write", "PUT /api/v2/issues/{key}/state", nil},
+		{"a plan that needs an issue", "a plan that needs an issue", "PUT /api/v2/issues/{key}/plans/{id}", nil},
+		{"a plan that changes no need", "a new version of a plan that needs an issue", "PUT /api/v2/issues/{key}/plans/{id}", keptNeeds},
+		{"an import", "an import of a plan", "PUT /api/v2/issues/{key}/workflow/import", nil},
+		{"an admission", "check_admission", "PATCH /api/v1/issues/{key}", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kind := kindNamed(t, row.kind)
@@ -107,14 +107,12 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 			}
 			request := repeated(t, row.request(roles))
 			graph, events := rig.graph(t), projectEvents(t, roles)
-			before := strings.Count(logged.String(), "SQLSTATE 40P01")
+			before := len(logged.String())
 			wantConflict(t, ends(everyAttempt, request()))
 			if rig.graph(t) != graph || projectEvents(t, roles) != events {
 				t.Error("the ended write left a change")
 			}
-			if strings.Count(logged.String(), "SQLSTATE 40P01") == before {
-				t.Error("the log of the refused write does not hold PostgreSQL's error")
-			}
+			wantConflictLogged(t, logged.String()[before:], `route="`+row.route+`"`, "PostgreSQL ended it as a deadlock", "SQLSTATE 40P01")
 			if answer := rig.Serve(request()); answer.Code/100 != 2 {
 				t.Fatalf("the same request again answered %d %s", answer.Code, answer.Body)
 			}
@@ -142,9 +140,6 @@ func TestAGraphWriteEndedAsADeadlockCanBeSentAgain(t *testing.T) {
 			t.Errorf("the series count the trees of %d writes, want 1", writes)
 		}
 	})
-	if !strings.Contains(logged.String(), `cause="PostgreSQL ended it as a deadlock"`) {
-		t.Errorf("the log names no write that PostgreSQL ended:\n%s", logged)
-	}
 }
 
 type lockTake func(context.Context, pgx.Tx) error
