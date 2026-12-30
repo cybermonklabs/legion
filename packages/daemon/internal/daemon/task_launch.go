@@ -557,15 +557,20 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	sessionOwed := readyProcess && launch.Session == ""
+	attachRecoverySession := false
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
 			if !sessionOwed && (running || launch.ProcessGeneration != 0) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}
 			adopted = c.Pending.ID
+		} else if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() ||
+			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
+			return nil
+		} else if sessionOwed && c.Session != "" && taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
+			attachRecoverySession = true
 		} else {
-			if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil || launch.Launch <= 1 ||
-				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
+			if launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
 				return nil
 			}
 			previous := launch.TaskLaunch
@@ -620,7 +625,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
-	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
+	if readyProcess && outside && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
 	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
@@ -653,7 +658,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if heldSession != "" && binding.Session != heldSession {
 		return nil
 	}
-	if recoverNotice != nil && replaceSession != "" {
+	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {
 		return nil
 	}
 	awaitingProcessSession := launch.ProcessGeneration != 0 ||
@@ -706,6 +711,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
 			return err
+		}
+		if attachRecoverySession {
+			return nil
 		}
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -1191,7 +1199,7 @@ func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue,
 	return queued[attempt], err
 }
 
-func outsideTaskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {
+func taskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {
 	return c.Locator != nil && launch.ProcessLocator != nil && launch.Claim == c.Token &&
 		launch.TeamRun == team && launch.ProcessGeneration == c.Generation &&
 		(launch.Session == "" || launch.Session == c.Session) &&
@@ -1229,7 +1237,7 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 			return c.WorkingRepository != nil && c.WorkingRepository.StringOrEmpty() != "" &&
 				c.Session != "" && previous.EndedAt == nil &&
 				launch.BindingID != "" && previous.BindingID == launch.BindingID &&
-				outsideTaskSessionOwnsLaunch(c, previous, attempt.TeamRun)
+				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
 		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
 			strings.EqualFold(live.Repository, repository)
