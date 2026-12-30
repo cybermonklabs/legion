@@ -13,17 +13,12 @@ import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import {
-  ApiError,
-  api,
-  REFERENCE_TARGETS_MAX,
-  REFERENCE_TARGETS_MAX_QUERY_CHARS,
-} from "./client";
+import { ApiError, api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import { pullAnswerNeedsRevalidation, takeGitHubGap } from "./github-recovery";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
-import { pullAnswerNeedsRevalidation, takeGitHubGap } from "./github-recovery";
 import type {
   ArtifactV2,
   DeliveryLiveView,
@@ -617,13 +612,18 @@ export function readGitHubQuery(
   validateFirst = pull
 ): Promise<Response> {
   const state = client.getQueryState(queryKey);
-  if (takeGitHubGap(client, queryKey) || pullAnswerNeedsRevalidation(client, queryKey) ||
-    (state !== undefined && (state.data !== undefined || state.errorUpdateCount > 0))) {
+  if (
+    takeGitHubGap(client, queryKey) ||
+    pullAnswerNeedsRevalidation(client, queryKey) ||
+    (state !== undefined && (state.data !== undefined || state.errorUpdateCount > 0))
+  ) {
     return api.githubRest(path, {
       headers: pull ? GITHUB_PULL_REVALIDATION_HEADERS : GITHUB_REVALIDATION_HEADERS,
     });
   }
-  return validateFirst ? api.githubRest(path, { headers: GITHUB_REVALIDATION_HEADERS }) : api.githubRest(path);
+  return validateFirst
+    ? api.githubRest(path, { headers: GITHUB_REVALIDATION_HEADERS })
+    : api.githubRest(path);
 }
 
 interface DeliveryLiveBodies {

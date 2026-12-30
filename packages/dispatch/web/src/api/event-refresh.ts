@@ -1954,10 +1954,15 @@ export function githubHeadChangeTargets(
     !Number.isSafeInteger(number) ||
     number < 1 ||
     typeof head !== "string"
-  ) return [];
+  )
+    return [];
   const refs = [{ repo, number }];
-  recordPullNotice(client, refs, state === undefined ? { head } : { head, state },
-    state === undefined || whole !== undefined ? { head, whole: whole === true } : undefined);
+  recordPullNotice(
+    client,
+    refs,
+    state === undefined ? { head } : { head, state },
+    state === undefined || whole !== undefined ? { head, whole: whole === true } : undefined
+  );
   const checks: RefreshTarget = {
     queryKey: ["github-link-checks"],
     match: pullRequestLinkMatch(refs, head),
@@ -1988,11 +1993,14 @@ function githubCardTargets(event: DispatchEvent, client?: QueryClient): RefreshT
         return [];
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
-      return [{
-        queryKey: ["github-link"],
-        match: pullRequestLinkMatch(refs),
-        when: (_, query, current) => current !== undefined && recordCheckEvent(current, query, head),
-      }];
+      return [
+        {
+          queryKey: ["github-link"],
+          match: pullRequestLinkMatch(refs),
+          when: (_, query, current) =>
+            current !== undefined && recordCheckEvent(current, query, head),
+        },
+      ];
     }
     case "issue.pull_request_attribution_changed":
       expectPulls(client, [event.payload], {});

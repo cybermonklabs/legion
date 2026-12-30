@@ -547,11 +547,15 @@ test.each([
     );
     try {
       await advance(0);
-      expect(githubRest.mock.calls).toEqual([[pullPath, { headers: { "Cache-Control": "no-cache" } }]]);
+      expect(githubRest.mock.calls).toEqual([
+        [pullPath, { headers: { "Cache-Control": "no-cache" } }],
+      ]);
       const { socket, sub } = openFeed();
       receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
       if (flushedBeforeReply) await advance(1_200);
-      expect(githubRest.mock.calls).toEqual([[pullPath, { headers: { "Cache-Control": "no-cache" } }]]);
+      expect(githubRest.mock.calls).toEqual([
+        [pullPath, { headers: { "Cache-Control": "no-cache" } }],
+      ]);
 
       await act(async () => {
         heldPull.resolve(Response.json(pull));
@@ -564,7 +568,10 @@ test.each([
         expect(checkListReads()).toHaveLength(2);
       }
       await advance(1_200);
-      const reads = checkListReads().map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
+      const reads = checkListReads().map(([path, init]) => [
+        path,
+        init?.headers?.["Cache-Control"],
+      ]);
       const pair = [
         [checkPath, undefined],
         [workflowPath, undefined],
@@ -662,7 +669,8 @@ test("a fork check event discovers new heads for the two named parent pulls only
       return Response.json({ head: { sha }, state: "open", title: path });
     }
     if (path.includes("/check-runs?")) return Response.json({ check_runs: [] });
-    if (path.includes("/actions/runs?")) return Response.json({ total_count: 0, workflow_runs: [] });
+    if (path.includes("/actions/runs?"))
+      return Response.json({ total_count: 0, workflow_runs: [] });
     throw new Error(`Unexpected GitHub read: ${path}`);
   });
   const readsOf = (path: string) => githubRest.mock.calls.filter(([read]) => read === path).length;
@@ -698,8 +706,12 @@ test("a fork check event discovers new heads for the two named parent pulls only
     expect(pullPaths.map(readsOf)).toEqual([0, 0, 0]);
     await advance(30_000);
     expect(pullPaths.map(readsOf)).toEqual([1, 1, 0]);
-    expect(readsOf(`repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(2);
-    expect(readsOf(`repos/Fork/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(0);
+    expect(
+      readsOf(`repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)
+    ).toBe(2);
+    expect(
+      readsOf(`repos/Fork/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`)
+    ).toBe(0);
   } finally {
     view.unmount();
     githubRest.mockRestore();
@@ -840,7 +852,9 @@ for (const event of pullRequestEvents) {
       await cards.findByText("Unrelated pull request link");
       await cards.findByText("Unrelated pull request unfurl");
       expect(githubRest).toHaveBeenCalledTimes(4);
-      expect(githubRest.mock.calls.every(([, init]) => !init?.headers?.["X-Dispatch-Source"])).toBe(true);
+      expect(githubRest.mock.calls.every(([, init]) => !init?.headers?.["X-Dispatch-Source"])).toBe(
+        true
+      );
       githubRest.mockClear();
       const { socket, sub } = openFeed();
 
@@ -1678,13 +1692,33 @@ const recoveryLink = "https://github.com/Acme/Widgets/pull/7";
 const recoveryHead = "a".repeat(40);
 const recoveryNextHead = "b".repeat(40);
 const recoveryCases = [
-  { name: "CI starts after an empty answer and fails", move: true, empty: true, outcome: "failure" },
+  {
+    name: "CI starts after an empty answer and fails",
+    move: true,
+    empty: true,
+    outcome: "failure",
+  },
   { name: "CI finishes without a Dispatch check event", pending: true, outcome: "success" },
-  { name: "a new head takes five seconds to reach GitHub", move: true, delay: true, outcome: "success" },
-  { name: "a finalized pull stays open for five seconds", close: true, delay: true, outcome: "merged" },
+  {
+    name: "a new head takes five seconds to reach GitHub",
+    move: true,
+    delay: true,
+    outcome: "success",
+  },
+  {
+    name: "a finalized pull stays open for five seconds",
+    close: true,
+    delay: true,
+    outcome: "merged",
+  },
   { name: "a pull merges without a finalized event", close: true, signal: true, outcome: "merged" },
   { name: "the first finalized-event read fails", close: true, failPull: true, outcome: "merged" },
-  { name: "the first event check-list read fails", pending: true, failChecks: true, outcome: "success" },
+  {
+    name: "the first event check-list read fails",
+    pending: true,
+    failChecks: true,
+    outcome: "success",
+  },
   { name: "a kept answer carries Age", age: true, outcome: "Merged title" },
   { name: "twenty check updates during one CI run", busy: true, outcome: "success" },
 ] satisfies readonly RecoveryCase[];
@@ -1709,9 +1743,20 @@ function recoveryCheckEvent(head: string): DispatchEvent {
     ...issueUpdated(1),
     type: "check.state_changed",
     payload: {
-      issue: "CORE-1", check_artifact_id: null, repo: "acme/widgets", head, pull_requests: [7],
-      checks: [], check: null, check_version: null, state: null, reason: "", roles: [], results: [],
-      ci_case: "", serial: 1,
+      issue: "CORE-1",
+      check_artifact_id: null,
+      repo: "acme/widgets",
+      head,
+      pull_requests: [7],
+      checks: [],
+      check: null,
+      check_version: null,
+      state: null,
+      reason: "",
+      roles: [],
+      results: [],
+      ci_case: "",
+      serial: 1,
     },
   };
 }
@@ -1721,8 +1766,13 @@ function recoveryFinalizedEvent(): DispatchEvent {
     ...issueUpdated(1),
     type: "pull_request.finalized",
     payload: {
-      repository: "acme/widgets", number: 7, head: recoveryHead, merge: recoveryNextHead,
-      state: "merged", base: "main", protected: true,
+      repository: "acme/widgets",
+      number: 7,
+      head: recoveryHead,
+      merge: recoveryNextHead,
+      state: "merged",
+      base: "main",
+      protected: true,
     },
   };
 }
@@ -1747,19 +1797,27 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
       const afterCI = now >= triggerAt + 9_000;
       const finished = row.busy ? now >= triggerAt + 100_000 : afterCI;
       const readsPull = path === pullPath;
-      const head = row.move && afterEvent && (!row.delay || afterDelay) ? recoveryNextHead : recoveryHead;
+      const head =
+        row.move && afterEvent && (!row.delay || afterDelay) ? recoveryNextHead : recoveryHead;
       const merged = row.age || (row.close && afterEvent && (!row.delay || afterDelay));
       let body: object;
       if (readsPull) {
         body = {
-          head: { sha: head }, state: merged ? "closed" : "open", merged: Boolean(merged),
+          head: { sha: head },
+          state: merged ? "closed" : "open",
+          merged: Boolean(merged),
           title: merged && (!row.age || afterEvent) ? "Merged title" : "Original title",
         };
       } else if (path.includes("/check-runs?")) {
         const atNewHead = path.includes(recoveryNextHead);
         const pending = ((row.move && !atNewHead) || row.pending || row.busy) && !finished;
         const conclusion = row.empty && atNewHead ? "failure" : "success";
-        const check = { id: 1, name: "build", status: pending ? "in_progress" : "completed", conclusion: pending ? null : conclusion };
+        const check = {
+          id: 1,
+          name: "build",
+          status: pending ? "in_progress" : "completed",
+          conclusion: pending ? null : conclusion,
+        };
         body = { check_runs: row.empty && atNewHead && !afterCI ? [] : [check] };
       } else if (path.includes("/actions/runs?")) {
         body = { workflow_runs: [] };
@@ -1767,10 +1825,18 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
         throw new Error(`Unexpected GitHub read: ${path}`);
       }
       const held = proxyCache.get(path);
-      if (held !== undefined && now - held.at < 15_000 && init?.headers?.["Cache-Control"] !== "no-cache") {
+      if (
+        held !== undefined &&
+        now - held.at < 15_000 &&
+        init?.headers?.["Cache-Control"] !== "no-cache"
+      ) {
         return new Response(held.body);
       }
-      if (afterEvent && !deliveredFailure && ((readsPull && row.failPull) || (path.includes("/check-runs?") && row.failChecks))) {
+      if (
+        afterEvent &&
+        !deliveredFailure &&
+        ((readsPull && row.failPull) || (path.includes("/check-runs?") && row.failChecks))
+      ) {
         deliveredFailure = true;
         throw new Error("simulated GitHub read failure");
       }
@@ -1787,13 +1853,23 @@ for (const row of recoveryCases as readonly RecoveryCase[]) {
       useEventFeed();
       return <GitHubLink link={{ kind: "github_pr", url: recoveryLink }} />;
     }
-    const view = render(<QueryClientProvider client={client}><Card /></QueryClientProvider>);
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Card />
+      </QueryClientProvider>
+    );
     const consoleError = quietConsoleError();
     try {
       const { socket, sub } = openFeed();
-      const signal = (head: string, state?: "merged") => receive(socket, {
-        type: "github_head_changed", sub, repo: "acme/widgets", head, number: 7, ...(state && { state }),
-      });
+      const signal = (head: string, state?: "merged") =>
+        receive(socket, {
+          type: "github_head_changed",
+          sub,
+          repo: "acme/widgets",
+          head,
+          number: 7,
+          ...(state && { state }),
+        });
       await tick(triggerAt, 50);
       if (row.signal) {
         signal(recoveryHead, "merged");

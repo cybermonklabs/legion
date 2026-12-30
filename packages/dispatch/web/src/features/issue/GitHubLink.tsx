@@ -189,7 +189,11 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
   const cacheURL = isPullRequest
-    ? githubAddressURL({ ...address, owner: address.owner.toLowerCase(), name: address.name.toLowerCase() })
+    ? githubAddressURL({
+        ...address,
+        owner: address.owner.toLowerCase(),
+        name: address.name.toLowerCase(),
+      })
     : link.url;
   const referenceKey = ["github-link", cacheURL] as const;
   const githubReference = useQuery({
@@ -232,24 +236,38 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       }>(queryKey);
       const gap = takeGitHubGap(client, queryKey);
       const notice = githubRecordNotice(client, queryKey);
-      const freshNotice = notice !== undefined && notice.generation !== previous?.data?.noticeGeneration;
+      const freshNotice =
+        notice !== undefined && notice.generation !== previous?.data?.noticeGeneration;
       const knownWhole = freshNotice ? notice.whole : previous?.data?.whole === true && !gap;
       const verify = previous?.data?.verifyPending === true;
       const checkAtFloor = !freshNotice && previous?.data?.checkAtFloor === true;
       const pinned = knownWhole || verify || checkAtFloor;
-      const revalidate = verify || checkAtFloor || gap || (freshNotice && knownWhole) ||
-        (previous !== undefined && (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
+      const revalidate =
+        verify ||
+        checkAtFloor ||
+        gap ||
+        (freshNotice && knownWhole) ||
+        (previous !== undefined &&
+          (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
       const head = await readHeadChecks(
         `repos/${address?.owner}/${address?.name}`,
         headSHA ?? "",
-        { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(pinned ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
+        {
+          ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}),
+          ...(pinned ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}),
+        },
         () => recordGitHubCheckListRead(client, queryKey)
       );
       const verifyPending = !pinned && (head.mixed || head.stored);
       const latestNotice = githubRecordNotice(client, queryKey);
-      const newerNotice = latestNotice !== undefined && latestNotice.generation !== notice?.generation;
+      const newerNotice =
+        latestNotice !== undefined && latestNotice.generation !== notice?.generation;
       const verifyWhole = !freshNotice && verify && previous?.data?.provisionalWhole === true;
-      const whole = newerNotice ? latestNotice.whole : verifyWhole ? head.record === "whole" : knownWhole;
+      const whole = newerNotice
+        ? latestNotice.whole
+        : verifyWhole
+          ? head.record === "whole"
+          : knownWhole;
       const completeness = {
         whole,
         noticeGeneration: notice?.generation,

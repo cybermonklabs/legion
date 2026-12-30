@@ -17,6 +17,7 @@ import {
   githubHeadChangeTargets,
   unknownEventTargets,
 } from "./event-refresh";
+import { isMountedGitHubRead, recordGitHubGap } from "./github-recovery";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -27,7 +28,6 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
-import { isMountedGitHubRead, recordGitHubGap } from "./github-recovery";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 const inboxQueryKey = inboxQuery().queryKey;
@@ -188,7 +188,8 @@ export function useEventFeed({
         if (!replayComplete) invalidateGitHubSnippets();
         if (afterGap || missedReplay) {
           const cards = queryClient.getQueryCache().findAll({
-            predicate: (query) => query.meta?.github === true &&
+            predicate: (query) =>
+              query.meta?.github === true &&
               (query.isActive() || isMountedGitHubRead(queryClient, query)),
           });
           for (const card of cards) recordGitHubGap(card);

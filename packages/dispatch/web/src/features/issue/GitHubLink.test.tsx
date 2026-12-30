@@ -45,9 +45,9 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       expect(within(drawn).getByText(`${address.owner}/${address.name}`)).toBeDefined();
       await within(drawn).findByText(answer(path));
       expect(drawn.getAttribute("title")).toBe(`${reference}: ${answer(path)}`);
-      expect(githubRest.mock.calls).toEqual(address.kind === "pull"
-        ? [[path, { headers: { "Cache-Control": "no-cache" } }]]
-        : [[path]]);
+      expect(githubRest.mock.calls).toEqual(
+        address.kind === "pull" ? [[path, { headers: { "Cache-Control": "no-cache" } }]] : [[path]]
+      );
     } finally {
       view.unmount();
       githubRest.mockRestore();
@@ -108,7 +108,11 @@ for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
             : sourced({ check_runs: [buildPassed, lintFailed] }, "github", record);
         }
         if (path === workflowPage) {
-          return sourced({ total_count: 0, workflow_runs: [] }, !pinned && stored !== "check runs" ? "stored" : "github", record);
+          return sourced(
+            { total_count: 0, workflow_runs: [] },
+            !pinned && stored !== "check runs" ? "stored" : "github",
+            record
+          );
         }
         throw new Error(`no answer for ${path}`);
       });
@@ -126,22 +130,32 @@ for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
         } else {
           expect(card.queryByText(/^checks:/)).toBeNull();
         }
-        expect(listReads.map(({ path, headers }) => [path, headers])).toEqual([[checkPage, {}], [workflowPage, {}]]);
-        expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
-          .toMatchObject({ verifyPending: true, whole: false });
+        expect(listReads.map(({ path, headers }) => [path, headers])).toEqual([
+          [checkPage, {}],
+          [workflowPage, {}],
+        ]);
+        expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"])).toMatchObject({
+          verifyPending: true,
+          whole: false,
+        });
         const lastPage = listReads.at(-1)?.at ?? 0;
         await tick(lastPage + 29_500 - Date.now());
         expect(listReads).toHaveLength(2);
         if (stored !== "both lists") expect(card.queryByText(/^checks:/)).toBeNull();
         await tick(1_000);
         await within(view.container).findByText("checks: failure");
-        expect(listReads.slice(2).map(({ path, headers }) => [path, headers]))
-          .toEqual([[checkPage, pinnedHeaders], [workflowPage, pinnedHeaders]]);
+        expect(listReads.slice(2).map(({ path, headers }) => [path, headers])).toEqual([
+          [checkPage, pinnedHeaders],
+          [workflowPage, pinnedHeaders],
+        ]);
         const verifiedAt = listReads[2]?.at ?? 0;
         expect(verifiedAt - lastPage).toBeGreaterThanOrEqual(30_000);
         expect(verifiedAt - lastPage).toBeLessThan(31_000);
-        expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
-          .toMatchObject({ verdict: "failure", verifyPending: false, whole: stored === "both lists" });
+        expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"])).toMatchObject({
+          verdict: "failure",
+          verifyPending: false,
+          whole: stored === "both lists",
+        });
       } finally {
         view.unmount();
         client.clear();
@@ -180,17 +194,28 @@ test("a later check pass from both sources keeps the card's verdict until GitHub
       later = true;
       // The five-minute check of the incomplete record gets stored check runs and GitHub's workflow runs.
       await tick(300_000, 1_000);
-      expect(listReads.slice(2).map(({ path, headers }) => [path, headers])).toEqual([[checkPage, {}], [workflowPage, {}]]);
+      expect(listReads.slice(2).map(({ path, headers }) => [path, headers])).toEqual([
+        [checkPage, {}],
+        [workflowPage, {}],
+      ]);
       expect(within(view.container).getByText("checks: failure")).toBeDefined();
-      expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
-        .toMatchObject({ verdict: "failure", verifyPending: true, whole: false });
+      expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"])).toMatchObject({
+        verdict: "failure",
+        verifyPending: true,
+        whole: false,
+      });
       await tick(30_000, 1_000);
       await within(view.container).findByText("checks: success");
-      expect(listReads.slice(4).map(({ path, headers }) => [path, headers]))
-        .toEqual([[checkPage, pinnedHeaders], [workflowPage, pinnedHeaders]]);
+      expect(listReads.slice(4).map(({ path, headers }) => [path, headers])).toEqual([
+        [checkPage, pinnedHeaders],
+        [workflowPage, pinnedHeaders],
+      ]);
       expect((listReads[4]?.at ?? 0) - (listReads[3]?.at ?? 0)).toBeGreaterThanOrEqual(30_000);
-      expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
-        .toMatchObject({ verdict: "success", verifyPending: false, whole: false });
+      expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"])).toMatchObject({
+        verdict: "success",
+        verifyPending: false,
+        whole: false,
+      });
     } finally {
       view.unmount();
       client.clear();

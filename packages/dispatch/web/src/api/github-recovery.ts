@@ -1,5 +1,11 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { hashKey, type Query, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ApiError, isFinalGitHubProxyError, retryAfterDelayMs } from "./client";
 
@@ -45,7 +51,10 @@ interface GitHubAnswer {
 const pageNotices = new WeakMap<QueryClient, Map<string, PullNotice>>();
 const overdueCheckEvents = new WeakMap<Query, { previousHead: string; expires: number }>();
 const missedNotices = new WeakSet<Query>();
-const acceptedExpectations = new WeakMap<Query, { at: number | undefined; head?: string; state?: string }>();
+const acceptedExpectations = new WeakMap<
+  Query,
+  { at: number | undefined; head?: string; state?: string }
+>();
 const nextCheckAt = new WeakMap<Query, number>();
 let ciNoticeGeneration = 0;
 
@@ -61,7 +70,9 @@ function queryPullId([kind, path]: QueryKey): string | undefined {
   }
   if (kind !== "github-link" && kind !== "github-link-checks") return undefined;
   const address = parseGitHubAddress(path);
-  return address?.kind === "pull" ? pullId(`${address.owner}/${address.name}`, address.number) : undefined;
+  return address?.kind === "pull"
+    ? pullId(`${address.owner}/${address.name}`, address.number)
+    : undefined;
 }
 
 function pullNotice(client: QueryClient, queryKey: QueryKey): PullNotice | undefined {
@@ -104,7 +115,8 @@ export function recordPullNotice(
     notices.set(key, {
       at,
       expected: { ...prior?.expected, ...expected },
-      expectedAt: expected.head === undefined && expected.state === undefined ? prior?.expectedAt : at,
+      expectedAt:
+        expected.head === undefined && expected.state === undefined ? prior?.expectedAt : at,
       ci: record ?? prior?.ci,
     });
   }
@@ -117,21 +129,29 @@ export function recordCheckEvent(client: QueryClient, query: Query, head: string
   const satisfied = accepted?.at === notice?.expectedAt && accepted?.head === expected;
   const previousHead = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
   if (previousHead === head) return false;
-  if (expected !== undefined && !satisfied && previousHead !== expected && expected !== head) return false;
+  if (expected !== undefined && !satisfied && previousHead !== expected && expected !== head)
+    return false;
   if (previousHead !== undefined) {
     overdueCheckEvents.set(query, { previousHead, expires: Date.now() + RECENT_HEAD_MS });
   }
   return true;
 }
 
-export function acceptGitHubPull(client: QueryClient, queryKey: QueryKey, observed: PullExpectation): void {
+export function acceptGitHubPull(
+  client: QueryClient,
+  queryKey: QueryKey,
+  observed: PullExpectation
+): void {
   const query = client.getQueryCache().find({ queryKey, exact: true });
   const notice = pullNotice(client, queryKey);
   if (query === undefined || notice === undefined) return;
   const prior = acceptedExpectations.get(query);
-  const accepted = prior?.at === notice.expectedAt && prior !== undefined ? prior : { at: notice.expectedAt };
-  if (observed.head !== undefined && observed.head === notice.expected.head) accepted.head = observed.head;
-  if (observed.state !== undefined && observed.state === notice.expected.state) accepted.state = observed.state;
+  const accepted =
+    prior?.at === notice.expectedAt && prior !== undefined ? prior : { at: notice.expectedAt };
+  if (observed.head !== undefined && observed.head === notice.expected.head)
+    accepted.head = observed.head;
+  if (observed.state !== undefined && observed.state === notice.expected.state)
+    accepted.state = observed.state;
   acceptedExpectations.set(query, accepted);
 }
 
@@ -147,8 +167,10 @@ export function takeGitHubGap(client: QueryClient, queryKey: QueryKey): boolean 
 export function pullAnswerNeedsRevalidation(client: QueryClient, queryKey: QueryKey): boolean {
   const notice = pullNotice(client, queryKey);
   if (notice === undefined) return false;
-  return Date.now() - notice.at < RECENT_NOTICE_MS ||
-    (client.getQueryState(queryKey)?.dataUpdatedAt ?? 0) < notice.at;
+  return (
+    Date.now() - notice.at < RECENT_NOTICE_MS ||
+    (client.getQueryState(queryKey)?.dataUpdatedAt ?? 0) < notice.at
+  );
 }
 
 export function githubRecordNotice(client: QueryClient, queryKey: QueryKey) {
@@ -161,14 +183,21 @@ export function githubRetryAt(response: Response): number | undefined {
   return delay === undefined ? undefined : Date.now() + delay;
 }
 
-function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettled" | "floor" | undefined {
+function recoveryReason(
+  client: QueryClient,
+  query: Query
+): "checks" | "unsettled" | "floor" | undefined {
   const state = query.state;
   const data = state.data as GitHubAnswer | undefined;
   if (isFinalGitHubProxyError(state.error)) return undefined;
   const [kind] = query.queryKey;
   if (kind === "github-link-checks") {
     const notice = githubRecordNotice(client, query.queryKey);
-    if (data?.checkAtFloor === true && (notice === undefined || notice.generation === data.noticeGeneration)) return "floor";
+    if (
+      data?.checkAtFloor === true &&
+      (notice === undefined || notice.generation === data.noticeGeneration)
+    )
+      return "floor";
     if (data?.verifyPending === true && state.status !== "error") return "floor";
   }
   if (kind === "github-link-checks" && data?.whole !== true) return "checks";
@@ -180,8 +209,16 @@ function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettle
   const accepted = acceptedExpectations.get(query);
   const acceptance = accepted?.at === notice?.expectedAt ? accepted : undefined;
   const observed = data.merged ? "merged" : data.state;
-  if ((kind === "github-link" && expected?.head !== undefined && expected.head !== acceptance?.head && expected.head !== data.head?.sha) ||
-    (expected?.state !== undefined && expected.state !== acceptance?.state && expected.state !== observed)) return "unsettled";
+  if (
+    (kind === "github-link" &&
+      expected?.head !== undefined &&
+      expected.head !== acceptance?.head &&
+      expected.head !== data.head?.sha) ||
+    (expected?.state !== undefined &&
+      expected.state !== acceptance?.state &&
+      expected.state !== observed)
+  )
+    return "unsettled";
   const probe = overdueCheckEvents.get(query);
   if (probe !== undefined && probe.expires > Date.now() && probe.previousHead === data.head?.sha) {
     return "unsettled";
@@ -191,8 +228,10 @@ function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettle
 
 function retryNotBefore(query: Query): number {
   const error = query.state.error;
-  const errorRetry = error instanceof ApiError && error.retryAfterMs !== undefined
-    ? query.state.errorUpdatedAt + error.retryAfterMs : 0;
+  const errorRetry =
+    error instanceof ApiError && error.retryAfterMs !== undefined
+      ? query.state.errorUpdatedAt + error.retryAfterMs
+      : 0;
   const keptRetry = (query.state.data as GitHubAnswer | undefined)?.retryAt ?? 0;
   return Math.max(errorRetry, keptRetry);
 }
@@ -227,8 +266,12 @@ class GitHubReads {
   constructor(private readonly client: QueryClient) {}
 
   canForget(now: number): boolean {
-    return this.members.size === 0 && !this.running && this.retryAt <= now &&
-      Array.from(this.lastReadStarted.values()).every((at) => at + PULL_READ_INTERVAL_MS <= now);
+    return (
+      this.members.size === 0 &&
+      !this.running &&
+      this.retryAt <= now &&
+      Array.from(this.lastReadStarted.values()).every((at) => at + PULL_READ_INTERVAL_MS <= now)
+    );
   }
 
   mount(query: Query, isPull: boolean): () => void {
@@ -240,13 +283,16 @@ class GitHubReads {
       }
       const stale = this.client.defaultQueryOptions({ queryKey: query.queryKey }).staleTime;
       const maxAge = typeof stale === "function" ? stale(query) : stale;
-      const cachedLists = query.queryKey[0] === "github-link-checks" && query.state.data !== undefined;
+      const cachedLists =
+        query.queryKey[0] === "github-link-checks" && query.state.data !== undefined;
       const needsRead = cachedLists
-        ? query.state.isInvalidated || (pullNotice(this.client, query.queryKey)?.at ?? 0) > query.state.dataUpdatedAt
+        ? query.state.isInvalidated ||
+          (pullNotice(this.client, query.queryKey)?.at ?? 0) > query.state.dataUpdatedAt
         : pullAnswerNeedsRevalidation(this.client, query.queryKey) || query.isStaleByTime(maxAge);
       read = {
         users: 0,
-        requestedAt: !isFinalGitHubProxyError(query.state.error) && needsRead ? Date.now() : undefined,
+        requestedAt:
+          !isFinalGitHubProxyError(query.state.error) && needsRead ? Date.now() : undefined,
         attempts: 0,
         isPull,
       };
@@ -279,7 +325,10 @@ class GitHubReads {
   private onFocus = () => {
     if (document.visibilityState === "hidden") return;
     for (const [query, read] of this.members) {
-      if (query.queryKey[0] !== "github-link-checks" && !isFinalGitHubProxyError(query.state.error)) {
+      if (
+        query.queryKey[0] !== "github-link-checks" &&
+        !isFinalGitHubProxyError(query.state.error)
+      ) {
         read.requestedAt ??= Date.now();
         read.attempts = 0;
       }
@@ -290,9 +339,12 @@ class GitHubReads {
   private onVisibility = () => {
     if (document.visibilityState !== "hidden") {
       for (const [query, read] of this.members) {
-        if (query.queryKey[0] !== "github-link-checks" &&
+        if (
+          query.queryKey[0] !== "github-link-checks" &&
           Date.now() - query.state.dataUpdatedAt >= PULL_READ_INTERVAL_MS &&
-          !isFinalGitHubProxyError(query.state.error)) read.requestedAt ??= Date.now();
+          !isFinalGitHubProxyError(query.state.error)
+        )
+          read.requestedAt ??= Date.now();
       }
     }
     this.schedule();
@@ -304,13 +356,16 @@ class GitHubReads {
 
   private readNotBefore(query: Query, read: MountedRead): number {
     const last = this.lastReadStarted.get(query.queryKey[0]) ?? Number.NEGATIVE_INFINITY;
-    const isPull = read.isPull || Boolean((query.state.data as GitHubAnswer | undefined)?.pull_request);
+    const isPull =
+      read.isPull || Boolean((query.state.data as GitHubAnswer | undefined)?.pull_request);
     return last + (isPull ? PULL_READ_INTERVAL_MS : ISSUE_READ_INTERVAL_MS);
   }
 
   private matchesCurrentHead([kind, address, head]: QueryKey): boolean {
-    return kind !== "github-link-checks" ||
-      this.client.getQueryData<GitHubAnswer>(["github-link", address])?.head?.sha === head;
+    return (
+      kind !== "github-link-checks" ||
+      this.client.getQueryData<GitHubAnswer>(["github-link", address])?.head?.sha === head
+    );
   }
 
   private schedule(atDeadline = false): void {
@@ -329,8 +384,11 @@ class GitHubReads {
         dueAt = Math.min(dueAt, last);
       } else if (reason === "checks" && last > 0) {
         dueAt = Math.min(dueAt, nextCheckAt.get(query) ?? last + CHECK_INTERVAL_MS);
-      } else if (read.requestedAt === undefined && reason === "unsettled" &&
-        (read.attempts < MAX_REREADS || this.retryAt > last)) {
+      } else if (
+        read.requestedAt === undefined &&
+        reason === "unsettled" &&
+        (read.attempts < MAX_REREADS || this.retryAt > last)
+      ) {
         dueAt = last + Math.min(PULL_READ_INTERVAL_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
       }
       const readAt = Math.max(dueAt, this.readNotBefore(query, read), this.retryAt);
@@ -339,7 +397,10 @@ class GitHubReads {
     }
     if (wake === Number.POSITIVE_INFINITY) return;
     if (ready.length === 0) {
-      this.timer = window.setTimeout(() => this.schedule(true), Math.min(2_147_483_647, wake - now));
+      this.timer = window.setTimeout(
+        () => this.schedule(true),
+        Math.min(2_147_483_647, wake - now)
+      );
       return;
     }
     if (!atDeadline) {
