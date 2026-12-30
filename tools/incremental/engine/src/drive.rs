@@ -425,6 +425,11 @@ struct Drive<'a, 'b> {
     held_late: BTreeSet<String>,
     /// The units that have a record and that no list of the last round of [`Drive::list_again`] names.
     gone: BTreeSet<String>,
+    /// The newest list of the project and of each unit that makes others.
+    lists: BTreeMap<Option<String>, Rc<[Unit]>>,
+    /// The units that a list named since that round, or in this pass before it: where one of them is in no list now, its
+    /// maker took it away, maybe after a unit had read what it made.
+    named: BTreeSet<String>,
     open: HashMap<u64, Open>,
     /// Whether a unit made something anew that the load of the project had read, or another run something on which this pass
     /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
@@ -497,6 +502,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             twice: BTreeSet::new(),
             held_late: BTreeSet::new(),
             gone: BTreeSet::new(),
+            lists: BTreeMap::new(),
+            named: BTreeSet::new(),
             open: HashMap::new(),
             is_late: false,
             busy: Vec::new(),
@@ -564,6 +571,8 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn list(&mut self, maker: Option<&str>) -> Result<()> {
         let units = list(self.engine, &mut self.plan, maker, self.wanted)?;
+        self.named.extend(units.iter().map(|unit| unit.unit.clone()));
+        self.lists.insert(maker.map(str::to_owned), units.clone());
         if maker.is_none() {
             self.listed = Some(units);
         }
@@ -576,6 +585,11 @@ impl<'a, 'b> Drive<'a, 'b> {
         Ok(())
     }
 
+    /// The units that the newest lists name.
+    fn listed_now(&self) -> BTreeSet<String> {
+        self.lists.values().flat_map(|units| units.iter().map(|unit| unit.unit.clone())).collect()
+    }
+
     /// Whether nothing that ran or came back can have changed the order in which the units were decided: the project has the
     /// same units, each was decided after all that it needs and reads from, and what ran changed neither from which unit
     /// another one reads nor read itself from one that was settled later. Then a new list would say to decide nothing again,
@@ -583,6 +597,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn is_still_in_order(&mut self) -> Result<bool> {
         let units = self.engine.units(None)?;
         if !self.plan.is_in_order() || !self.listed.as_ref().is_some_and(|listed| Rc::ptr_eq(listed, &units)) {
+            return Ok(false);
+        }
+        if self.named.difference(&self.listed_now()).next().is_some() {
             return Ok(false);
         }
         let did = self.settled.iter().filter(|(_, one)| one.end.did_something());
@@ -629,6 +646,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         // asked about in the round below, whenever that one was listed. One that no list names now never counts as settled
         // before a unit was decided, whether it ran in this run or not: what it made can be gone since.
         self.gone = self.engine.take_gone()?;
+        self.named = self.listed_now();
         self.plan = Plan::default();
         self.list(None)?;
         // Each unit that this round holds back, with what it waits for.
