@@ -21,7 +21,7 @@ def picked(sizes, *more):
     return chosen
 newest_, oldest_ = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from events")[0]; OLD = f"to_timestamp({float(newest_ or 0) - (float(newest_ or 0) - float(oldest_ or 0)) * (OLDEST / SPAN)})"  # each item is older than the oldest past time, so every read finds it
 q = lambda v: u.quote(v, safe='')
-docs = f"a.kind = 'doc' and a.created_at <= {OLD}"; latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
+docs = f"a.kind = 'doc' and a.created_at <= {OLD} and a.project_key is distinct from 'PADDOC'"  # no document that documents.sql adds: those fill the search's table and have no more of a document than it reads; latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
 by_issue = lambda table, more='': f"select t.issue_key, count(*) from {table} t join issues o on o.key = t.issue_key and o.created_at <= {OLD} where t.created_at <= {OLD} {more} group by 1"
 text = picked(f"select a.id::text, coalesce({latest}, 0) from artifacts a where {docs}", f"select a.id::text, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} group by 1")
 issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'), f"select c.parent_key, count(*) from issues c join issues o on o.key = c.parent_key and o.created_at <= {OLD} where c.created_at <= {OLD} group by 1", by_issue('asks'))

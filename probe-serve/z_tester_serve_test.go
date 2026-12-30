@@ -35,6 +35,9 @@ type zSeen struct {
 // Write reads the request lines that the server writes: one JSON object, or key=value, on each line.
 func (z *zSeen) Write(lines []byte) (int, error) {
 	for line := range strings.Lines(string(lines)) {
+		if strings.Contains(line, `"level":"ERROR"`) {
+			fmt.Print("SERVER " + line)
+		}
 		var request struct {
 			Elapsed *int64 `json:"elapsed_ms"`
 			Status  *int   `json:"status"`
