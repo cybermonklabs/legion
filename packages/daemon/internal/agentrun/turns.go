@@ -399,7 +399,7 @@ func (r *runner) ranCommand(t *turn, unlisted bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	name := commandIn(t.blocks)
-	if name == "" || t.ending == nil || t.ending.Reason == launcherwire.EndReasonInterrupted {
+	if name == "" || !t.sent || t.ending == nil || t.ending.Reason == launcherwire.EndReasonInterrupted {
 		return false
 	}
 	return r.commands[name] || unlisted && (len(t.took) > 0 || t.ending.Reason == launcherwire.EndReasonCompleted)
