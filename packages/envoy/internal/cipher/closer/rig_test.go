@@ -11,12 +11,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -230,19 +232,22 @@ type door struct {
 	hub      *hub
 	lands    func(dial int) string
 
-	mu       sync.Mutex
-	dials    int
-	open     map[string]int
-	conns    map[net.Conn]struct{}
-	lists    int
-	surveys  int
-	holding  string
-	withheld []withheld
-	edit     func(server string, data map[string]any)
+	mu             sync.Mutex
+	clock          clock.Clock
+	dials          int
+	open           map[string]int
+	conns          map[net.Conn]struct{}
+	lists          int
+	surveys        int
+	holding        string
+	holdsQuestions bool
+	withheld       []withheld
+	edit           func(server string, data map[string]any)
 }
 
 type withheld struct {
 	list    bool
+	at      time.Time
 	deliver func()
 }
 
@@ -250,7 +255,7 @@ func startDoor(t *testing.T, h *hub, lands func(dial int) string) *door {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	require.NoError(t, err)
-	d := &door{url: "nats://" + listener.Addr().String(), listener: listener, hub: h, lands: lands, open: map[string]int{}, conns: map[net.Conn]struct{}{}}
+	d := &door{url: "nats://" + listener.Addr().String(), listener: listener, hub: h, lands: lands, clock: clock.Real(), open: map[string]int{}, conns: map[net.Conn]struct{}{}}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		d.mu.Lock()
@@ -308,22 +313,34 @@ func (d *door) pass(client net.Conn) {
 		d.down(server, client)
 	}()
 	defer ended()
-	lines := bufio.NewReader(client)
+	write, lines := messagesTo(server), bufio.NewReader(client)
 	for {
 		line, payload, fields, err := testnats.ReadMessage(lines, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
 		if len(fields) == 4 && fields[1] == "$SYS.REQ.SERVER.PING.CONNZ" {
-			d.count(payload)
+			if asked := d.count(payload); d.withhold(asked, true, true, func() { _ = write(line, payload) }) {
+				continue
+			}
 		}
-		if _, err := server.Write(append(line, payload...)); err != nil {
+		if write(line, payload) != nil {
 			return
 		}
 	}
 }
 
-func (d *door) count(question []byte) {
+func messagesTo(conn net.Conn) func(line, payload []byte) error {
+	var writing sync.Mutex
+	return func(line, payload []byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		_, err := conn.Write(append(line, payload...))
+		return err
+	}
+}
+
+func (d *door) count(question []byte) (server string) {
 	var asked struct {
 		Server string `json:"server_name"`
 	}
@@ -332,20 +349,14 @@ func (d *door) count(question []byte) {
 	defer d.mu.Unlock()
 	if asked.Server == "" {
 		d.surveys++
-		return
+	} else {
+		d.lists++
 	}
-	d.lists++
+	return asked.Server
 }
 
 func (d *door) down(server, client net.Conn) {
-	var writing sync.Mutex
-	write := func(line, payload []byte) error {
-		writing.Lock()
-		defer writing.Unlock()
-		_, err := client.Write(append(line, payload...))
-		return err
-	}
-	lines := bufio.NewReader(server)
+	write, lines := messagesTo(client), bufio.NewReader(server)
 	for {
 		line, payload, fields, err := testnats.ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
@@ -355,7 +366,7 @@ func (d *door) down(server, client net.Conn) {
 			var answer wireAnswer
 			if json.Unmarshal(payload, &answer) == nil && answer.Data["connections"] != nil {
 				line, payload = d.edited(answer, payload, line, fields)
-				if d.withhold(answer, func() { _ = write(line, payload) }) {
+				if d.withhold(answer.Server.Name, false, answer.Data["limit"] != 1.0, func() { _ = write(line, payload) }) {
 					continue
 				}
 			}
@@ -386,13 +397,13 @@ func (d *door) edited(answer wireAnswer, payload, line []byte, fields []string) 
 	return []byte(strings.Join(fields, " ") + "\r\n"), append(changed, "\r\n"...)
 }
 
-func (d *door) withhold(answer wireAnswer, deliver func()) bool {
+func (d *door) withhold(server string, question, list bool, deliver func()) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.holding != answer.Server.Name {
+	if d.holding != server || d.holdsQuestions != question {
 		return false
 	}
-	d.withheld = append(d.withheld, withheld{list: answer.Data["limit"] != 1.0, deliver: deliver})
+	d.withheld = append(d.withheld, withheld{list: list, at: d.clock.Now(), deliver: deliver})
 	return true
 }
 
@@ -402,12 +413,20 @@ func (d *door) hold(server string) {
 	d.holding = server
 }
 
-func (d *door) heldLists() int {
+func (d *door) holdQuestions(server string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.holding, d.holdsQuestions = server, true
+}
+
+func (d *door) heldLists() int { return d.heldListsFrom(time.Time{}) }
+
+func (d *door) heldListsFrom(first time.Time) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	lists := 0
 	for _, each := range d.withheld {
-		if each.list {
+		if each.list && !each.at.Before(first) {
 			lists++
 		}
 	}
@@ -423,10 +442,26 @@ func (d *door) releaseFirstList() {
 	deliver()
 }
 
+func (d *door) releaseUntil(last time.Time) {
+	var due []withheld
+	d.mu.Lock()
+	d.withheld = slices.DeleteFunc(d.withheld, func(each withheld) bool {
+		if each.at.After(last) {
+			return false
+		}
+		due = append(due, each)
+		return true
+	})
+	d.mu.Unlock()
+	for _, each := range due {
+		each.deliver()
+	}
+}
+
 func (d *door) releaseAll() {
 	d.mu.Lock()
 	all := d.withheld
-	d.withheld, d.holding = nil, ""
+	d.withheld, d.holding, d.holdsQuestions = nil, "", false
 	d.mu.Unlock()
 	for _, each := range all {
 		each.deliver()
