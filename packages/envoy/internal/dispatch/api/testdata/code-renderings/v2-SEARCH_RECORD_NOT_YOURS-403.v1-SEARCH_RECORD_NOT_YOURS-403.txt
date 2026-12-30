@@ -1,0 +1,3 @@
+v1 v2 SEARCH_RECORD_NOT_YOURS 403, v1 SEARCH_RECORD_NOT_YOURS 403	403	application/json	{}	{"code":"SEARCH_RECORD_NOT_YOURS","error":"m"}
+v2 problem v2 SEARCH_RECORD_NOT_YOURS 403, v1 SEARCH_RECORD_NOT_YOURS 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#search_record_not_yours","title":"Forbidden","status":403,"detail":"m","code":"SEARCH_RECORD_NOT_YOURS","error":"m"}
+v2 v2 SEARCH_RECORD_NOT_YOURS 403, v1 SEARCH_RECORD_NOT_YOURS 403	403	application/json	{}	{"code":"SEARCH_RECORD_NOT_YOURS","error":"m"}

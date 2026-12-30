@@ -67,6 +67,12 @@ const HARMLESS_OPTIONS: Options = {
   "-w": "optional",
 }
 
+const PANE_OPTIONS: Options = {
+  "--append-system-prompt-file": "value",
+  "--input-format": "value",
+  "--thinking-display": "value",
+}
+
 const FORK = "--fork-session"
 const TRANSCRIPT = ".jsonl"
 
@@ -145,19 +151,24 @@ function holdsOnly(args: ProcessArguments | undefined, options: Options): boolea
     .every((word) => !word.startsWith("-") || readOption(word, options) !== undefined)
 }
 
-export function opensNoConversation(args: ProcessArguments | undefined): boolean {
-  return holdsOnly(args, HARMLESS_OPTIONS)
+function withPane(options: Options, inPane: boolean): Options {
+  return inPane ? { ...options, ...PANE_OPTIONS } : options
 }
 
-function resumesFile(args: ProcessArguments): boolean {
+export function opensNoConversation(args: ProcessArguments | undefined, inPane = false): boolean {
+  return holdsOnly(args, withPane(HARMLESS_OPTIONS, inPane))
+}
+
+function resumesFile(args: ProcessArguments, options: Options): boolean {
   if ("line" in args) return args.line.split(/\s+/).some((word) => word.endsWith(TRANSCRIPT))
-  const options = readOptions(args.argv, LATER_START_OPTIONS) ?? []
-  if (options.some(({ names }) => names.includes(FORK))) return false
-  return resumedBy(options).some(({ value }) => value?.endsWith(TRANSCRIPT))
+  const read = readOptions(args.argv, options) ?? []
+  if (read.some(({ names }) => names.includes(FORK))) return false
+  return resumedBy(read).some(({ value }) => value?.endsWith(TRANSCRIPT))
 }
 
-export function addsOnlyItsOwnWords(args: ProcessArguments | undefined): boolean {
-  return args !== undefined && holdsOnly(args, LATER_START_OPTIONS) && !resumesFile(args)
+export function addsOnlyItsOwnWords(args: ProcessArguments | undefined, inPane = false): boolean {
+  const options = withPane(LATER_START_OPTIONS, inPane)
+  return args !== undefined && holdsOnly(args, options) && !resumesFile(args, options)
 }
 
 export function forkedConversation(args: ProcessArguments | undefined): string | undefined {
