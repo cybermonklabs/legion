@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -648,12 +647,8 @@ func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
-	batch.Queue(refs.PullRequestWritersMark, repos, numbers)
-	return tx.SendBatch(ctx, batch).Close()
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "", store.PullRequestHeadRowsLock, repos, numbers)
+	batch.Queue(store.PullRequestWritersMark, repos, numbers)
+	return store.SendBatch(ctx, tx, batch)
 }

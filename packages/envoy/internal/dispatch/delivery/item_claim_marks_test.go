@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/attributiontext"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +45,7 @@ func TestItemClaimMarksRetainContendedRawInsertDeleteProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/marks", 1)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/marks", 1)
 	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 		values ('Acme/Marks.git', 1, 'raw-head', 'raw-branch', 'main', 'open')`)
 	claimMarkExec(t, database.Pool, `delete from pull_request_heads where number = 1 and repo = 'Acme/Marks.git'`)
@@ -84,7 +83,7 @@ func TestAnItemIsUnreadFromTheWriteAndNotFromItsSettlement(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = holder.Rollback(context.Background()) }()
-		claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/marks", 1)
+		claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/marks", 1)
 		claimMarkExec(t, database.Pool, write)
 		var made *time.Time
 		if err := database.Pool.QueryRow(ctx, `select min(created_at) from pull_request_item_claim_marks`).Scan(&made); err != nil || made == nil {
@@ -436,8 +435,8 @@ func TestItemClaimMarksMarkedHeadRefreshesSynchronously(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	claimMarkExec(t, tx, refs.PullRequestHeadLock, gadgetsRepo, 904)
-	claimMarkExec(t, tx, refs.PullRequestWritersMark, []string{gadgetsRepo}, []int64{904})
+	claimMarkExec(t, tx, store.PullRequestHeadLock, gadgetsRepo, 904)
+	claimMarkExec(t, tx, store.PullRequestWritersMark, []string{gadgetsRepo}, []int64{904})
 	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
 		values ($1, 904, 'new-build', 'work', 'main', 'open', $2, 'title')`, gadgetsRepo, hiddenIssue)
 	var keys []string

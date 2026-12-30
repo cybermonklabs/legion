@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,8 +26,8 @@ func TestItemClaimMarksRawIdentityMoveKeepsBothItemsHeadProvenance(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/original", 17)
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/moved", 18)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/original", 17)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, "acme/moved", 18)
 	claimMarkExec(t, database.Pool, `update pull_request_heads set repo = 'Acme/Moved.git', number = 18,
 		head_sha = 'moved-head', head_ref = 'moved-branch' where repo = 'Acme/Original.git' and number = 17`)
 	claimMarkExec(t, database.Pool, `delete from pull_request_heads where repo = 'Acme/Moved.git' and number = 18`)
@@ -93,7 +92,7 @@ func TestItemClaimMarksDeferredOwnHeadInsertDeleteRetainsCanonicalOwnKeys(t *tes
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, refs.PullRequestHeadLock, gadgetsRepo, 905)
+	claimMarkExec(t, holder, store.PullRequestHeadLock, gadgetsRepo, 905)
 	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source)
 		values ($1, 905, 'own-deferred', 'hidden-work', 'main', 'open', $2, 'title')`, gadgetsRepo, hiddenIssue)
 	claimMarkExec(t, rig.pool, `delete from pull_request_heads where repo = $1 and number = 905`, gadgetsRepo)
@@ -168,7 +167,7 @@ func (r *itemProtectionRig) requireUnsettledWrite(t *testing.T, repo string, num
 	t.Helper()
 	r.requireSpelledAdmission(t, "before the write", repo, number, true, true)
 	if err := pgx.BeginFunc(r.ctx, r.pool, func(tx pgx.Tx) error {
-		claimMarkExec(t, tx, refs.PullRequestHeadLock, repo, number)
+		claimMarkExec(t, tx, store.PullRequestHeadLock, repo, number)
 		write(tx)
 		return nil
 	}); err != nil {

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,7 +244,7 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	for candidate := 710; candidate < 780; candidate++ {
 		var forkKey, parentKey int64
 		if err := pool.QueryRow(ctx, `
-			select `+refs.PullRequestHeadLockKeyOf("$1")+`, `+refs.PullRequestHeadLockKeyOf("$2")+`
+			select `+store.PullRequestHeadLockKeyOf("$1")+`, `+store.PullRequestHeadLockKeyOf("$2")+`
 			from (values ($3::bigint)) pr(number)
 		`, forkRepo, parentRepo, candidate).Scan(&forkKey, &parentKey); err != nil {
 			t.Fatalf("compute lock keys for #%d: %v", candidate, err)

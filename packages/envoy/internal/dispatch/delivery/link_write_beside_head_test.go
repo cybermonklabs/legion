@@ -8,14 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var headLockOnLinkReads = `create function public.link_reads_take_the_lock() returns trigger language plpgsql as $$ begin
-		perform pg_advisory_xact_lock(` + refs.PullRequestHeadLockKeyOf("new.repo") + `) from (values (new.number)) pr(number);
+		perform pg_advisory_xact_lock(` + store.PullRequestHeadLockKeyOf("new.repo") + `) from (values (new.number)) pr(number);
 		return new;
 	end $$;
 	create trigger link_reads_take_the_lock before insert on public.pull_request_link_reads for each row execute function public.link_reads_take_the_lock()`

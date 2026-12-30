@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -49,7 +48,7 @@ declare
     v_writes jsonb;
     v_left text[];
 begin
-    perform pg_advisory_xact_lock(` + refs.PullRequestHeadLockKeyOf("v_repo") + `) from (values (p_number)) pr(number);
+    perform pg_advisory_xact_lock(` + store.PullRequestHeadLockKeyOf("v_repo") + `) from (values (p_number)) pr(number);
     select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
     from public.pull_request_item_claim_marks m where m.repo = v_repo and m.number = p_number;
     if v_writes = '[]'::jsonb then
@@ -180,7 +179,7 @@ begin
             group by 1, 2
         ) item
         where v_marked ? (item.repo || '#' || item.number::text)
-        order by ` + refs.PullRequestHeadLockKeyOf("item.repo") + `
+        order by ` + store.PullRequestHeadLockKeyOf("item.repo") + `
     loop
         perform public.settle_pull_request_item_claim_marks(r.repo, r.number, r.writes);
     end loop;

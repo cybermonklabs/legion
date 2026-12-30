@@ -152,11 +152,7 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers)
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers)
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) error {

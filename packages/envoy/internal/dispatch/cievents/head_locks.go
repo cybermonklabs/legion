@@ -98,7 +98,7 @@ const ciCommits = `with named as materialized (
 	`
 
 func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	store.QueueLockWait(batch, "current and former heads", ciCommits+`select 1 from pull_request_heads p join (
 			select h.repo, h.number from commits c
 				join pull_request_heads h on lower(h.repo) = c.repo and h.head_sha = c.head_sha
@@ -124,7 +124,7 @@ func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
 				join pull_request_item_heads i on i.read_via <> '' and i.read_via = c.repo and i.head_sha = c.head_sha
 		) held using (repo, number, head_sha, head_ref, read_via)
 		order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return fmt.Errorf("cievents: lock the pull requests of %d CI rows: %w", len(rows.kinds), err)
 	}
 	return nil

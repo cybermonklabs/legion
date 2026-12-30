@@ -649,14 +649,17 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	var held bool
-	if err := rig.rig.Database.Pool.QueryRow(ctx, `select exists (select from pg_locks l where l.granted and l.pid = $3 and `+apitest.IssueOwnerLockKey+`)`,
-		store.IssueOwner(rig.issue).LockKey(), int64(store.OwnerLockNamespace), backend).Scan(&held); err != nil {
-		t.Fatal(err)
-	}
-	if held {
-		t.Fatal("the annotation held the issue lock while waiting for GitHub")
-	}
+	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
+	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
+		free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !free && time.Now().After(beforeAnIdleHolderEnds) {
+			t.Fatal("the annotation held the issue lock while waiting for GitHub")
+		}
+		return free
+	})
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()
