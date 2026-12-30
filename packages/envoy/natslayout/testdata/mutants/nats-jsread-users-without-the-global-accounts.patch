@@ -1,0 +1,18 @@
+# nats-jsread-users-without-the-global-accounts: JSReadUsers leaves out the reader of the global account's stores, which then reads nothing after the changeover.
+# package: ./natslayout/
+# must fail: TestEveryStoreAccountHasItsReader
+# package: ./internal/cipher/config/
+# must fail: TestTheJSReadEntryAdmitsOneReaderPerStoreAccount
+# package: ./internal/cipher/natscallout/
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts
+--- a/packages/envoy/natslayout/layout.go
++++ b/packages/envoy/natslayout/layout.go
+@@ -314,7 +314,7 @@
+ // changeover it is the other way round: these users are refused, and natscred.ServiceUser reads the
+ // stores where they stand.
+ func JSReadUsers() []string {
+-	users := StoreAccountWords()
++	users := StoreAccountWords()[1:]
+ 	for i, word := range users {
+ 		users[i] = natscred.ReaderUserPrefix + word
+ 	}

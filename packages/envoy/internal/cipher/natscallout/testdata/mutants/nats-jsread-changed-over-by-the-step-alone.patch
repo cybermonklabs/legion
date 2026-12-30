@@ -1,0 +1,16 @@
+# nats-jsread-changed-over-by-the-step-alone: the readers count as changed over as soon as the server has the step, though the setting does not name them yet.
+# package: ./internal/cipher/natscallout/
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/a-service/the_step_alone
+# must fail: TestServiceIsRefusedForJSReadOnceTheReadersHaveAccounts/an-agent/the_step_alone
+# must fail: TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt/session
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -568,7 +568,7 @@
+ 		return Decision{}, err
+ 	}
+ 	if entry.Kind == config.NATSJSRead {
+-		changedOver := layout.Step != natslayout.StepNone && deps.Changed.Has(natsgrant.KindJSRead)
++		changedOver := layout.Step != natslayout.StepNone
+ 		if refused := refusedReader(req.User, changedOver); refused != nil {
+ 			return Decision{}, refused
+ 		}

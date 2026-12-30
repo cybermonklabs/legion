@@ -542,9 +542,7 @@ func placements(storeAccounts []string) []Placement {
 		p = append(p, always(natsgrant.KindOperator, OperatorUser(account), account))
 	}
 	for _, account := range storeAccounts {
-		reader := place(natsgrant.KindJSRead, ReaderUser(account), ReaderAccount(account))
-		reader.Always = account != GlobalAccount
-		p = append(p, reader)
+		p = append(p, place(natsgrant.KindJSRead, ReaderUser(account), ReaderAccount(account)))
 	}
 	p = append(p,
 		place(natsgrant.KindStepDown, natscred.StepDownUser, ReaderAccount(GlobalAccount)),
