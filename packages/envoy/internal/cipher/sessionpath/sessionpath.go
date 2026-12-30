@@ -63,9 +63,12 @@ func (r Rules) Offers(session string) bool {
 }
 
 // Told is what a token names of its session's path: neither where the request gets no field, and no
-// Path with TryAgain.
+// Path with TryAgain. Place is that of the session's newest change (Change), read with the path, and 0
+// where the session never moved. It is nil where no path is told and with NotMoved, whose Path is not
+// the stored one: the hub takes that token after the next change too.
 type Told struct {
 	Path    Path
+	Place   *int64
 	Problem Problem
 }
 
@@ -300,8 +303,11 @@ func (s State) now() Changed {
 // Standing is a session's stored path, a Path's word, StoredNone or StoredUnknown, and why the hub
 // gives the session's program no mail with its token now: "" where it does, and where a new token alone
 // cures it. Refused says that the hub refuses a login with that token whatever else the session holds.
+// Place is that of the session's newest change (Change), read with the path: 0 where the session never
+// moved, and nil with StoredUnknown.
 type Standing struct {
 	Path    string
+	Place   *int64
 	Problem Problem
 	Refused bool
 }
