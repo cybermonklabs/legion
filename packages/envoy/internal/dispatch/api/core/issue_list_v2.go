@@ -1474,7 +1474,7 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
-	keys, err := issueRefKeysOn(ctx, tx, *read.ref)
+	keys, err := IssueRefKeysOn(ctx, tx, *read.ref)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
