@@ -78,6 +78,32 @@ func TestAccountGateCompareRefusesAServerThatRunsOtherAccounts(t *testing.T) {
 	s.requireRefused(text, server, "did not answer")
 }
 
+// A server that the StatefulSet does not declare fails the deploy by its name for as long as it runs,
+// also on the hub's file: where the Service leaves its pod out and the declared servers have a route to it,
+// and where the Service names its pod and no server has a route to it.
+func TestAccountGateCompareRefusesAServerThatTheStatefulSetDoesNotDeclare(t *testing.T) {
+	t.Parallel()
+	for name, joined := range map[string]bool{"known to its peers alone": true, "known to the Service alone": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newStack(t)
+			first := s.File(accountgatetest.Accounts)
+			second := s.File(moreAccounts)
+			for _, text := range []string{first, second} {
+				beside, end := s.Beside(text, joined)
+				s.Roll(second, 0)
+				s.SetProof(natsproof.LayoutKey, "")
+				s.Limit = shortLimit
+				s.requireRefused(second, beside)
+				require.Equal(t, 1, s.Jobs())
+				end()
+				s.Limit = time.Minute
+				s.requireCompared(second)
+			}
+		})
+	}
+}
+
 // The proof is gone from before the StatefulSet is written until a comparison has passed: also where a
 // deploy is cut off after one server took another file, and the first file comes back.
 func TestAccountGateCompareLeavesNoProofWhereADeployIsCutOff(t *testing.T) {
@@ -203,17 +229,96 @@ func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {
 	require.Empty(t, s.lines)
 }
 
-// A file with a login level and no accounts is compared as another file is, and passes. An account that one
-// server has beside it is found.
-func TestAccountGateCompareReadsAHubWithALoginLevelAndNoAccounts(t *testing.T) {
+// Where nothing is due, a server whose pod is away and comes back with the same template changes nothing:
+// its place is not below the partition, or no roll stands. One that came back with the older template, or
+// would, lacks the template of now also then.
+func TestAccountGateCompareLeavesTheProofsWhileAPodIsAway(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
-	text := s.WithoutAccounts(natslevel.MetadataKey, "1")
-	s.Roll(text, 0)
+	text := s.File(accountgatetest.Accounts)
 	s.requireCompared(text)
-	s.Give(0, text+"accounts {\n  EXAMPLE_NEW {}\n}\n")
-	s.SetProof(natsproof.LayoutKey, "")
-	s.requireRefused(text, accountgatetest.Members[0], "EXAMPLE_NEW")
+	s.SetProof(natsproof.ApartKey, "example")
+	requireLeft := func(away int) {
+		t.Helper()
+		s.Delete("pods", accountgatetest.Namespace, accountgatetest.Members[away])
+		last := s.last
+		s.requireNothing(text)
+		require.Equal(t, last, s.last)
+		require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
+	}
+	requireLeft(1)
+	s.Take(1, text)
+
+	older := func() {
+		s.ChangeSet(func(set *appsv1.StatefulSet) {
+			set.Status.CurrentRevision = "older"
+			set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(int32(1))}
+		})
+	}
+	older()
+	requireLeft(1)
+	s.Delete("pods", accountgatetest.Namespace, accountgatetest.Members[0])
+	s.requireRefused(text, accountgatetest.Members[0])
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
+	require.Zero(t, s.Jobs())
+
+	s.Take(0, text)
+	s.Take(1, text)
+	s.requireCompared(text)
+	older()
+	s.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: accountgatetest.Members[0], Namespace: accountgatetest.Namespace, Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: "older"}}})
+	s.requireRefused(text, accountgatetest.Members[0])
+	require.Zero(t, s.Jobs())
+}
+
+// Each write of the StatefulSet makes an update compare, also one that leaves the template as it is: another
+// number of servers, or the partition of the roll alone.
+func TestAccountGateCompareRunsAfterAWriteThatLeavesTheTemplate(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.requireCompared(text)
+	write := func(change func(*appsv1.StatefulSet)) {
+		s.withdraw()
+		s.ChangeSet(func(set *appsv1.StatefulSet) {
+			change(set)
+			set.Generation++
+			set.Status.ObservedGeneration = set.Generation
+		})
+	}
+	write(func(set *appsv1.StatefulSet) {
+		set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(int32(1))}
+	})
+	s.requireCompared(text)
+	write(func(set *appsv1.StatefulSet) { set.Spec.Replicas = new(int32(2)) })
+	s.Limit = shortLimit
+	s.requireRefused(text, accountgatetest.Members[2])
+	require.Equal(t, 1, s.Jobs())
+	s.Stop(2)
+	s.Unserve(2)
+	s.Limit = time.Minute
+	s.requireCompared(text)
+}
+
+// A hub that goes back to a file with a login level alone has neither key after the update, which compares
+// nothing.
+func TestAccountGateCompareAsksNothingOfAHubThatKeepsALoginLevelAlone(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	s.requireCompared(s.File(accountgatetest.Accounts))
+	text := s.WithoutAccounts(natslevel.MetadataKey, "1")
+	accounts, err := accountgate.AccountsOf([]byte(text))
+	require.NoError(t, err)
+	s.SetProof(natsproof.ApartKey, "example")
+	s.Roll(text, 0)
+	require.NoError(t, s.gate(accounts, 0))
+	require.Zero(t, s.Jobs())
+	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+
+	text = s.File(accountgatetest.Accounts)
+	accounts, err = accountgate.AccountsOf([]byte(text))
+	require.NoError(t, err)
+	require.Equal(t, s.Digest(text), accounts)
 }
 
 // The Job of a deploy that was killed is removed before another one starts. A Job that runs on is waited
@@ -247,7 +352,7 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 // What the stack gives is checked before anything is read.
 func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
 	t.Parallel()
-	for _, r := range []accountgate.Request{{}, {Accounts: "None"}, {Accounts: strings.Repeat("A", 64)}, {Accounts: accountgate.NoAccounts, RollPartition: -1}} {
+	for _, r := range []accountgate.Request{{}, {Accounts: "None"}, {Accounts: strings.Repeat("A", 64)}, {Accounts: accountgate.NoAccounts, RollPartition: -1}, {Accounts: accountgate.NoAccounts, Stores: &accountgate.StoresJob{Namespace: "example", Name: "example"}}} {
 		input, _ := r.Refusal()
 		require.NotEmpty(t, input)
 		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)

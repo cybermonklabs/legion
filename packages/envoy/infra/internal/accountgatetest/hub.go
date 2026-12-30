@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -115,11 +116,10 @@ func Start(t testing.TB) *Hub {
 		h.hosts = append(h.hosts, testport.LoopbackIP().String())
 		addresses[i] = corev1.EndpointAddress{IP: h.hosts[i], TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name}}
 	}
-	for i := range Members {
-		h.start(i, text)
+	for i, name := range Members {
+		h.start(i, name, text, h.hosts)
 	}
-	h.Put(&corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: Service, Namespace: Namespace},
-		Subsets: []corev1.EndpointSubset{{Addresses: addresses[:2], NotReadyAddresses: addresses[2:]}}})
+	h.serve(addresses[:2], addresses[2:])
 	h.SetProofs(Namespace, map[string]string{"other": "kept"})
 	h.Roll(text, 0)
 	return h
@@ -158,16 +158,47 @@ func (h *Hub) Digest(text string) string {
 	return digest
 }
 
-func (h *Hub) start(i int, text string) {
+func (h *Hub) serve(ready, notReady []corev1.EndpointAddress) {
+	h.Put(&corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Name: Service, Namespace: Namespace},
+		Subsets: []corev1.EndpointSubset{{Addresses: ready, NotReadyAddresses: notReady}}})
+}
+
+// Beside starts a server that runs text and that the StatefulSet does not declare, and gives back its
+// name and what ends it. Either it has a route to each declared server and the Service leaves its pod
+// out, or, where joined is false, the Service names its pod and no server has a route to it.
+func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
+	h.t.Helper()
+	i := len(h.members)
+	name = fmt.Sprintf("%s-%d", StatefulSet, i)
+	h.hosts = append(h.hosts, testport.LoopbackIP().String())
+	if !joined {
+		h.start(i, name, text, h.hosts[i:])
+		served := read[corev1.Endpoints](h.Kube, "endpoints", Namespace, Service).Subsets[0]
+		address := corev1.EndpointAddress{IP: h.hosts[i], TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name}}
+		h.serve(append(slices.Clone(served.Addresses), address), served.NotReadyAddresses)
+		return name, func() { h.Stop(i); h.Unserve(i) }
+	}
+	h.start(i, name, text, h.hosts)
+	testwait.Eventually(h.t, "a route between "+name+" and each declared server", func() bool {
+		routes, err := h.members[i].server.Routez(nil)
+		require.NoError(h.t, err)
+		return !slices.ContainsFunc(Members, func(declared string) bool {
+			return !slices.ContainsFunc(routes.Routes, func(route *natsserver.RouteInfo) bool { return route.RemoteName == declared })
+		})
+	})
+	return name, func() { h.Stop(i) }
+}
+
+func (h *Hub) start(i int, name, text string, peers []string) {
 	h.t.Helper()
 	dir := h.t.TempDir()
-	routes := make([]string, len(h.hosts))
-	for j, host := range h.hosts {
+	routes := make([]string, len(peers))
+	for j, host := range peers {
 		routes[j] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(host, routePort))
 	}
 	slices.Sort(routes)
 	m := &member{config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
-		Members[i], net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
+		name, net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
 	h.members = append(h.members, m)
 	client, err := nats.Connect(m.server.ClientURL(), testnats.SeedOption(h.t, h.seed), nats.Name("example.project-7.machine-9"), nats.MaxReconnects(0))
@@ -194,6 +225,13 @@ func (h *Hub) Give(server int, text string) {
 // Stop ends one server, whose pod stays.
 func (h *Hub) Stop(server int) { h.members[server].stop() }
 
+// Unserve takes the pod of one server out of the Service, as the end of that pod does.
+func (h *Hub) Unserve(server int) {
+	served := read[corev1.Endpoints](h.Kube, "endpoints", Namespace, Service).Subsets[0]
+	ended := func(address corev1.EndpointAddress) bool { return address.IP == h.hosts[server] }
+	h.serve(slices.DeleteFunc(served.Addresses, ended), slices.DeleteFunc(served.NotReadyAddresses, ended))
+}
+
 // Connections is how many client connections each server has taken since it started.
 func (h *Hub) Connections() []uint64 {
 	h.t.Helper()
@@ -216,8 +254,10 @@ func (h *Hub) Write(text string) {
 	h.t.Helper()
 	file := hubfile.ConfigMapName(StatefulSet, []byte(text))
 	h.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: file, Namespace: Namespace}, Immutable: new(true), Data: map[string]string{"auth.conf": text}})
-	set := h.set()
-	if set == nil {
+	set, before := h.set(), revisionOf(text)
+	if set != nil {
+		before = set.Status.CurrentRevision
+	} else {
 		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: StatefulSet, Namespace: Namespace}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(len(Members)))}}
 	}
 	set.Generation++
@@ -225,7 +265,7 @@ func (h *Hub) Write(text string) {
 		{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: file}, Items: []corev1.KeyToPath{{Key: "auth.conf", Path: "auth.conf"}}}},
 		{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + natsConfAnnotation + "']"}}}}},
 	}}}}}}}
-	set.Status = appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, Replicas: int32(len(Members)), UpdateRevision: revisionOf(text)}
+	set.Status = appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, Replicas: int32(len(Members)), CurrentRevision: before, UpdateRevision: revisionOf(text)}
 	h.Put(set)
 }
 
@@ -240,12 +280,19 @@ func (h *Hub) ChangeSet(change func(*appsv1.StatefulSet)) {
 	h.Put(set)
 }
 
-// Take makes one server start with the pod template of now, whose text is text.
+// Take makes one server start with the pod template of now, whose text is text. After the last one the
+// StatefulSet's roll has ended.
 func (h *Hub) Take(server int, text string) {
 	h.t.Helper()
 	require.Equal(h.t, revisionOf(text), h.set().Status.UpdateRevision, "the template of now")
 	h.Give(server, text)
 	h.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: Members[server], Namespace: Namespace, Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: revisionOf(text)}}})
+	for _, name := range Members {
+		if pod := read[corev1.Pod](h.Kube, "pods", Namespace, name); pod == nil || pod.Labels[appsv1.ControllerRevisionHashLabelKey] != revisionOf(text) {
+			return
+		}
+	}
+	h.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.CurrentRevision = set.Status.UpdateRevision })
 }
 
 // Roll is a deploy that gives the hub text and waits until each server from partition on has it.

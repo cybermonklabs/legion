@@ -3,6 +3,7 @@ package natscensus_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,8 @@ func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 				m.srv.HandleVarz(out, r)
 			case "/accountz":
 				m.srv.HandleAccountz(out, r)
+			case "/routez":
+				m.srv.HandleRoutez(out, r)
 			default:
 				t.Errorf("a request to %s", r.URL)
 			}
@@ -125,6 +128,41 @@ func TestLiveAccountsAreReadFromTheMonitoringPort(t *testing.T) {
 		require.Equal(t, first("n-1"), read["n-1"].After, row.name)
 		take("first")
 	}
+}
+
+// A server of the cluster that nobody asked for is found by the routes of those that were, as the system
+// account finds it by its answer. An answer that lists no routes is refused.
+func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	port, ids := monitor(t, c), c.ids()
+	requests := 0
+	port.before["n-2"] = func(request int, _ http.ResponseWriter) bool { requests = request; return false }
+	_, err := port.read(t)
+	require.NoError(t, err)
+
+	port.before["n-2"] = func(request int, out http.ResponseWriter) bool {
+		if request != 2*requests {
+			return false
+		}
+		if _, err := io.WriteString(out, "{}"); err != nil {
+			t.Error(err)
+		}
+		return true
+	}
+	read, err := port.read(t)
+	requirePartial(t, err, "n-2")
+	require.ErrorContains(t, err, "/routez")
+	requireHeard(t, ids, read, names...)
+
+	port.servers = port.servers[:2]
+	read, err = port.read(t)
+	requirePartial(t, err, "n-10")
+	require.ErrorContains(t, err, "is no declared server")
+	requireHeard(t, ids, read, names[:2]...)
+	_, err = readAccounts(t, c, names[:2], natscensus.Seam{})
+	requirePartial(t, err, "n-10")
+	require.ErrorContains(t, err, "is no declared server")
 }
 
 // A read from the monitoring port returns no accounts where a server has no address, does not answer,

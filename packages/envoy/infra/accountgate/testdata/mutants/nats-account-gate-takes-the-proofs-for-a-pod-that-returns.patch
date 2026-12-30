@@ -1,0 +1,14 @@
+# nats-account-gate-takes-the-proofs-for-a-pod-that-returns: a pod that is away for a moment takes the proofs away, though nothing is due.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -140,7 +140,7 @@
+ 	if err != nil {
+ 		return Passed{}, err
+ 	}
+-	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
++	if slices.ContainsFunc(lacking, func(s server) bool { return s.name != "" }) {
+ 		return Passed{}, g.halted(ctx, hub, lacking)
+ 	}
+ 	held, err := g.proofs.Get(ctx)

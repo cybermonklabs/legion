@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 )
 
@@ -46,6 +48,19 @@ type Passed struct {
 
 var accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
 
+// AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
+// no accounts.
+func AccountsOf(authConf []byte) (string, error) {
+	graph, err := natslayout.DeclaredGraphOf(authConf)
+	if err != nil {
+		return "", err
+	}
+	if len(graph.Accounts) == 0 {
+		return NoAccounts, nil
+	}
+	return natslayout.DeclaredGraphDigestOf(authConf)
+}
+
 // Refusal says what is wrong with r, by the input's name, before anything of the hub is read.
 func (r Request) Refusal() (input, problem string) {
 	if !accountsForm.MatchString(r.Accounts) {
@@ -53,6 +68,9 @@ func (r Request) Refusal() (input, problem string) {
 	}
 	if r.RollPartition < 0 {
 		return "rollPartition", "it is 0 or more"
+	}
+	if r.Stores != nil && r.Stores.Hash == "" {
+		return "storesJob", "its hash is empty, and it changes with all that the Job is told to make"
 	}
 	return "", ""
 }
@@ -73,8 +91,9 @@ type gate struct {
 // gone before the Job starts, and stands again only after a pass.
 //
 // Where servers lack the pod template of now, it takes the proofs away and compares nothing. It passes
-// where r.RollPartition or an entry of topology.LackingServers holds each of them, and names them. Then no
-// store opens in a new account, since the key is gone. It fails where nothing holds one.
+// where r.RollPartition or an entry of topology.LackingServers holds each of them, and names them. The Job
+// that makes stores then has to ask for the key itself. It fails where nothing holds one. A server without
+// a pod that comes back with the template lacks it only where a comparison is due.
 //
 // On a hub without accounts it takes the proofs away where they still stand, and does nothing else.
 func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
@@ -121,11 +140,11 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 	if err != nil {
 		return Passed{}, err
 	}
-	if len(lacking) > 0 {
+	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
 		return Passed{}, g.halted(ctx, hub, lacking)
 	}
 	held, err := g.proofs.Get(ctx)
-	if err != nil {
+	if err != nil && (len(lacking) == 0 || !apierrors.IsNotFound(err)) {
 		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
 	}
 	now := passedOf(hub)
@@ -136,9 +155,12 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 	if why == "" {
 		return now, nil
 	}
+	if len(lacking) > 0 {
+		return Passed{}, g.halted(ctx, hub, lacking)
+	}
 	if now != last {
 		if last != (Passed{}) && standing(held) {
-			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. So the hook that takes them away before did not run: a transform of this stack gives the StatefulSet other options and drops the hooks of those that it got.")
+			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
 		}
 		if err := withdraw(ctx, g.proofs); err != nil {
 			return Passed{}, err

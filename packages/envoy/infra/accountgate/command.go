@@ -27,12 +27,12 @@ var passForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(passed) + `([0-9a-f
 
 const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefulset <name> --service <name> [--monitor-port <port>] [--timeout <duration>]
   Compares the accounts that each server of a clustered hub runs with those that the hub's file declares.
-  It runs in a pod of the hub's cluster, whose ServiceAccount needs get on the StatefulSet, on the ConfigMap
-  that holds the file and on the Endpoints of the Service, and whose pod may reach the servers' monitoring
+  It runs in a pod of the hub's cluster, whose ServiceAccount needs get on the StatefulSet, on the ConfigMaps
+  of the volume that holds the file and on the Endpoints of the Service, and whose pod may reach the servers' monitoring
   port. It signs in nowhere and writes nothing.
-  Exit 0 when every server runs exactly these accounts, 1 when one does not or the comparison cannot be
-  made before --timeout, 2 for a wrong command line. The output names servers, accounts and kinds of
-  difference, and no subject.
+  Exit 0 when every server runs exactly these accounts, 1 when one does not, when a server runs that the
+  StatefulSet does not declare, or when the comparison cannot be made before --timeout, and 2 for a wrong
+  command line. The output names servers, accounts and kinds of difference, and no subject.
 `
 
 // Opener opens the cluster that holds the hub.

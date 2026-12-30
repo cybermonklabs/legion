@@ -1,0 +1,15 @@
+# nats-monitored-accounts-without-a-list-of-peers: an answer that lists no routes counts as a server without peers.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -158,9 +158,6 @@
+ 	if err := json.Unmarshal(raw, &answer); err != nil {
+ 		return nil, fmt.Errorf("natscensus: %q's /routez: %w", m.Name, err)
+ 	}
+-	if answer.Routes == nil {
+-		return nil, fmt.Errorf("%w: %q's /routez lists no routes", ErrPartial, m.Name)
+-	}
+ 	names := make([]string, len(answer.Routes))
+ 	for i, route := range answer.Routes {
+ 		names[i] = route.Name

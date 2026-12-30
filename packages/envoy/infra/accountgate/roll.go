@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -47,8 +48,8 @@ func passedOf(hub *appsv1.StatefulSet) Passed {
 }
 
 type server struct {
-	name string
-	held bool
+	name          string
+	held, returns bool
 }
 
 func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, error) {
@@ -60,10 +61,18 @@ func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, e
 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
 		}
 		if err != nil || pod.Labels[appsv1.ControllerRevisionHashLabelKey] != hub.Status.UpdateRevision {
-			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition})
+			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, returns: err != nil && getsTemplate(hub, i)})
 		}
 	}
 	return lacking, nil
+}
+
+func getsTemplate(hub *appsv1.StatefulSet, place int) bool {
+	if hub.Status.CurrentRevision == hub.Status.UpdateRevision {
+		return true
+	}
+	rolling := hub.Spec.UpdateStrategy.RollingUpdate
+	return rolling != nil && rolling.Partition != nil && place >= int(*rolling.Partition)
 }
 
 func (g gate) halted(ctx context.Context, hub *appsv1.StatefulSet, lacking []server) error {
@@ -82,7 +91,7 @@ func (g gate) halted(ctx context.Context, hub *appsv1.StatefulSet, lacking []ser
 	if slices.ContainsFunc(lacking, func(s server) bool { return !s.held }) {
 		by = "An entry of the ConfigMap " + topology.LackingServers
 	}
-	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s: %s. So no accounts were compared, no store opens in a new account and no kind of client changes over before a later deploy finds the template on each server.", by, g.name(), namesOf(lacking)))
+	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s: %s. So no accounts were compared, and the key "+natsproof.LayoutKey+" is gone until a later deploy finds the template on each server.", by, g.name(), namesOf(lacking)))
 	return nil
 }
 

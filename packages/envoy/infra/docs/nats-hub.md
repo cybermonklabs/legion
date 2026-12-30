@@ -2204,17 +2204,17 @@ A refusal names each server, each account and the kind of what differs:
 ### The comparison in a deploy
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
-So a deploy opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
+So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
 
 |Input|Value|
 |---|---|
 |`kubeconfig`|The hub's cluster, as `gcp:ClusteredNatsHub` takes it. It is a secret.|
 |`namespace`, `statefulSetName`|The hub's StatefulSet.|
 |`serviceName`|A Service that selects the hub's pods. Its Endpoints say where each server is.|
-|`accounts`|What `envoy-infra:index:declaredGraphDigest` gives of the hub's file, or `none` for a hub whose file has neither accounts nor a login level.|
+|`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release, and `podLabels`.|
-|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make. Leave it out where the stack has no such Job.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job.|
 
 **Place it between the hub and the stores.**
 It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
@@ -2230,8 +2230,13 @@ It compares where one of these holds, and else reads some objects and changes no
 
 - The Job that makes the stores is not there, has not succeeded or shows another hash.
 
+Where none of these holds, a server that has no pod for a moment and comes back with the same template changes nothing: the update passes and leaves both keys.
+A server that came back with an older template, or would come back with one, counts as one that lacks the template (below).
+
 The comparison is one Job, `envoy-accounts-compare`, that runs `envoy-infra accounts-compare`.
 It reads each server's monitoring port, 8222, and signs in to no server.
+A server that still runs and that the StatefulSet does not declare fails it.
+The Job finds one at the addresses of `serviceName` and among the peers that each declared server names.
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
@@ -2244,21 +2249,25 @@ So does an account that may not `get` the ConfigMap, on a hub without accounts t
 **A transform of your stack that touches the StatefulSet passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.
 One that returns options of its own drops the hook, and the keys then stand while the servers change.
-`AccountGate` says so in its next update, and compares in any case.
+In its next update, `AccountGate` says that a key still stood beside a changed StatefulSet.
+A change from outside the deploy, such as a restart by hand, gives the same line.
+It compares in both cases.
 
 **While a setting holds the roll half way,** some servers lack the pod template of now.
 Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of them, the update passes, compares nothing and names them in one line.
-No store opens in a new account then, because the key `layout` is gone.
+The key `layout` is gone then.
+The Job that makes the stores has to ask for it before it makes a new one: `AccountGate` does not stop that Job.
 A server that lacks the template and that nothing holds fails the update.
 Once each server has the template, the next update compares.
 
-**On a hub that goes back to no accounts,** the update takes both keys away where they still stand.
+**On a hub whose file declares no accounts,** with a login level or without one, the update compares nothing and takes both keys away where they still stand.
+`envoy-infra accounts-compare` itself still compares such a hub, for a repair.
 
 |Who|Needs|
 |---|---|
 |The deploy's account, in the hub's namespace|`get` on the StatefulSet, its pods and the ConfigMap `envoy-lacking-servers`; `get` and `update` on the ConfigMap `envoy-deny-proofs`. In the namespace of `storesJob`, `get` on that Job.|
 |The deploy's account, in the namespace of `compareJob`|`create`, `get` and `delete` on Jobs; `list` on pods; `get` on `pods/log`.|
-|The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the ConfigMaps that its volume `config` holds and on the Endpoints of `serviceName`.|
+|The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the Endpoints of `serviceName` and on the ConfigMaps of the volume that holds the hub's file. Name no ConfigMap in that right, since a name can change with the file.|
 |The pods of `compareJob`|A way to port 8222 of the hub's pods. `podLabels` gives them the labels that your network policy selects.|
 
 **When it fails,** its error names each server with what is wrong there, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.

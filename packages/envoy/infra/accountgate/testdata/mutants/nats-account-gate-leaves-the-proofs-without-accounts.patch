@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareAsksNothingOfAHubWithoutAccounts
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -87,7 +87,7 @@
+@@ -106,7 +106,7 @@
  	}
  	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
  	if r.Accounts == NoAccounts {

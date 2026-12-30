@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareRefusesAServerThatRunsOtherAccounts
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -145,7 +145,7 @@
+@@ -167,7 +167,7 @@
  		}
  	}
  	if err := g.prove(ctx, now); err != nil {

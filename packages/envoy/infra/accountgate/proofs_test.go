@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/natsproof"
 )
 
@@ -101,6 +102,23 @@ func TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere(t *testing.T)
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "did not answer")
 	require.Equal(t, before, s.Connections(), "the connections that the servers have taken")
+}
+
+// The command compares a hub that has a login level and no accounts, as a repair of it can need. An account
+// that one server has beside the file is found.
+func TestAccountGateCompareCommandReadsAHubWithALoginLevelAndNoAccounts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.WithoutAccounts(natslevel.MetadataKey, "1")
+	s.Roll(text, 0)
+	code, stdout, stderr := s.compareAsJob()
+	require.Zero(t, code, stderr)
+	require.Contains(t, stdout, s.Digest(text))
+	s.Give(0, text+"accounts {\n  EXAMPLE_NEW {}\n}\n")
+	code, _, stderr = s.compareAsJob()
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, accountgatetest.Members[0])
+	require.Contains(t, stderr, "EXAMPLE_NEW")
 }
 
 func TestAccountGateCompareCommandRefusesAnotherCommandLine(t *testing.T) {

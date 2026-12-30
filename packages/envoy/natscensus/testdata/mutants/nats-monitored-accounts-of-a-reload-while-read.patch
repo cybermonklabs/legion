@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsAreReadFromTheMonitoringPort
 --- a/packages/envoy/natscensus/accounts_monitor.go
 +++ b/packages/envoy/natscensus/accounts_monitor.go
-@@ -88,7 +88,7 @@
+@@ -98,7 +98,7 @@
  			return read, err
  		}
  		read.After = last.identity()

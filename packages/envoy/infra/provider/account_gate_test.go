@@ -95,11 +95,14 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	require.Zero(t, hub.Jobs())
 }
 
-// A preview in which the hub's file is not known yet passes the check, and an input of another form does
+// A preview in which the hub's file or the hash of the stores' Job is not known yet passes the check, and an input of another form does
 // not. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	t.Parallel()
 	hub, server := accountgatetest.Start(t), censusServer(t)
+	stores := func(hash property.Value) property.Value {
+		return property.New(property.NewMap(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "hash": hash}))
+	}
 	for _, row := range []struct {
 		input string
 		value property.Value
@@ -109,6 +112,10 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"accounts", property.New(property.Computed), false},
 		{"accounts", property.New("example"), true},
 		{"rollPartition", property.New(-1.0), true},
+		{"storesJob", stores(property.New("example")), false},
+		{"storesJob", stores(property.New(property.Computed)), false},
+		{"storesJob", property.New(property.Computed), false},
+		{"storesJob", stores(property.New("")), true},
 	} {
 		checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub, hub.Digest(hub.File(accountgatetest.Accounts))).Set(row.input, row.value)})
 		require.NoError(t, err)

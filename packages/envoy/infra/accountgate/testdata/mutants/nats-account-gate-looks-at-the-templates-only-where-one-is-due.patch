@@ -1,0 +1,14 @@
+# nats-account-gate-looks-at-the-templates-only-where-one-is-due: a server that came back with the older template passes, where nothing is due.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -140,7 +140,7 @@
+ 	if err != nil {
+ 		return Passed{}, err
+ 	}
+-	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
++	if slices.ContainsFunc(lacking, func(s server) bool { return s.name == "" }) {
+ 		return Passed{}, g.halted(ctx, hub, lacking)
+ 	}
+ 	held, err := g.proofs.Get(ctx)

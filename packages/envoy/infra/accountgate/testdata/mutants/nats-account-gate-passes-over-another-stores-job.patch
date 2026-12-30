@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -196,8 +196,5 @@
+@@ -218,8 +218,5 @@
  	if ended, _ := endOf(job); ended.Type != batchv1.JobComplete {
  		return name + " has not succeeded", nil
  	}

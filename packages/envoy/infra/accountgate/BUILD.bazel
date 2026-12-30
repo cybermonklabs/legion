@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/natscensus",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",
         "//packages/envoy/topology",
         "@io_k8s_api//apps/v1:apps",

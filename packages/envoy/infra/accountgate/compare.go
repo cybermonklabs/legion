@@ -40,12 +40,15 @@ func (h Hub) monitored(ctx context.Context, client kubernetes.Interface, names [
 	}
 	for _, subset := range held.Subsets {
 		for _, address := range slices.Concat(subset.Addresses, subset.NotReadyAddresses) {
-			if address.TargetRef == nil {
-				continue
+			var name string
+			if address.TargetRef != nil {
+				name = address.TargetRef.Name
 			}
-			if i := slices.Index(names, address.TargetRef.Name); i >= 0 {
-				servers[i].URL = "http://" + net.JoinHostPort(address.IP, strconv.Itoa(port))
+			i := slices.IndexFunc(servers, func(server natscensus.MonitoredServer) bool { return server.Name == name })
+			if i < 0 {
+				i, servers = len(servers), append(servers, natscensus.MonitoredServer{Name: name})
 			}
+			servers[i].URL = "http://" + net.JoinHostPort(address.IP, strconv.Itoa(port))
 		}
 	}
 	return servers, nil

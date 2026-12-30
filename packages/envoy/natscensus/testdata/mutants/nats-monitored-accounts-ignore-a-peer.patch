@@ -1,0 +1,16 @@
+# nats-monitored-accounts-ignore-a-peer: a server that is none of those asked for, and to which one of them has a route, is passed over.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAServerThatTheStatefulSetDoesNotDeclare/known_to_its_peers_alone
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -59,7 +59,7 @@
+ 	}
+ 	asks.Wait()
+ 	for _, name := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(peers...)))) {
+-		if !slices.ContainsFunc(servers, func(server MonitoredServer) bool { return server.Name == name }) {
++		if name == "" {
+ 			errs = append(errs, fmt.Errorf("%w: %q is no declared server", ErrPartial, name))
+ 		}
+ 	}

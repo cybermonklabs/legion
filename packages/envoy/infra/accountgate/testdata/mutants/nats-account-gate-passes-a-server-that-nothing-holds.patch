@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -74,7 +74,7 @@
+@@ -83,7 +83,7 @@
  	if err != nil {
  		return err
  	}

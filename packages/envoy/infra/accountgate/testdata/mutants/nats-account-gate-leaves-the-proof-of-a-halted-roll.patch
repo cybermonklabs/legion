@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -67,9 +67,6 @@
+@@ -76,9 +76,6 @@
  }
  
  func (g gate) halted(ctx context.Context, hub *appsv1.StatefulSet, lacking []server) error {

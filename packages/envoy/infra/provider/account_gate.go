@@ -69,7 +69,7 @@ func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infe
 	if err != nil || len(failures) != 0 {
 		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
 	}
-	if input, problem := requestOf(inputs).Refusal(); input != "" && !request.NewInputs.Get(input).IsComputed() {
+	if input, problem := requestOf(inputs).Refusal(); input != "" && !request.NewInputs.Get(input).HasComputed() {
 		failures = append(failures, p.CheckFailure{Property: input, Reason: problem})
 	}
 	return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, nil

@@ -115,8 +115,8 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 }
 
 // The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
-// without the hook left, or that another program wrote. The first case says so. The key of the kinds goes
-// with the proof.
+// without the hook left, that stood while a person restarted the servers, or that another program wrote. The
+// first two look the same, and a line names both. The key of the kinds goes with the proof.
 func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -131,6 +131,7 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 	require.Equal(t, 1, s.Jobs())
 	require.Len(t, s.lines, 2)
 	require.Contains(t, s.lines[0], "transform")
+	require.Contains(t, s.lines[0], "outside")
 	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.last = accountgate.Passed{}

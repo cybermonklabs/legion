@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -103,6 +103,6 @@
+@@ -112,6 +112,6 @@
  		return false, fmt.Errorf("the ConfigMap %s/%s: %w", hub.Namespace, topology.LackingServers, kubeclient.WithoutAddress(err))
  	}
  	first, count := kubeclient.DeclaredRange(hub)

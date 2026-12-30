@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -193,7 +193,7 @@
+@@ -215,7 +215,7 @@
  	if err != nil {
  		return "", fmt.Errorf("the Job %s/%s: %w", stores.Namespace, stores.Name, kubeclient.WithoutAddress(err))
  	}

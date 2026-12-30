@@ -1,13 +1,16 @@
 kind: Added
 body: |-
   The resource `envoy-infra:index:AccountGate` fails a deploy in which a server of a clustered hub does not
-  run the accounts of the hub's file. Place it after the hub and before the Job that makes the stores: then
-  no store opens in a new account, and none gets a new subject, before every server is shown to run that
-  file. It starts one Job where the proof is missing, where the hub's StatefulSet changed or where the
-  stores' Job has not succeeded since, and starts none in a preview or where nothing changed. While
-  `rollPartition` or an entry in `envoy-lacking-servers` holds the roll half way, it passes, compares
-  nothing and names the servers that wait. That Job runs the new command `envoy-infra accounts-compare`,
-  which reads the servers' monitoring ports and signs in nowhere.
+  run the accounts of the hub's file, or in which a server runs that the hub's StatefulSet does not declare.
+  Place it after the hub and before the Job that makes the stores: then a deploy that compares opens no store
+  in a new account, and gives no store a new subject, before every server is shown to run that file. It
+  starts one Job where the proof is missing, where the hub's StatefulSet changed or where the stores' Job has
+  not succeeded since, and starts none in a preview or where nothing changed. While `rollPartition` or an
+  entry in `envoy-lacking-servers` holds the roll half way, it passes, compares nothing and names the servers
+  that wait. The Job that makes the stores still runs then. The comparison's Job runs the new command
+  `envoy-infra accounts-compare`, which reads the servers' monitoring ports and signs in nowhere. Give
+  `AccountGate` the new output `accounts` of `gcp:ClusteredNatsHub`: it is `none` for a hub whose file
+  declares no accounts, and else the digest of the accounts.
   **`gcp:ClusteredNatsHub` now takes the keys `layout` and `apart` out of the ConfigMap
   `envoy-deny-proofs` before each write of its StatefulSet,** with a Pulumi resource hook. A hub without
   that ConfigMap is not touched. A deploy stops before the write where its account may not `get` that

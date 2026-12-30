@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",
         "@com_github_nats_io_nats_go//:nats_go",
