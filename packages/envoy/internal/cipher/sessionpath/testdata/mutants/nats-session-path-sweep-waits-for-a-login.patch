@@ -1,0 +1,14 @@
+# nats-session-path-sweep-waits-for-a-login: the sweep waits for a path that a connection is renewing, and then deletes it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheSweepLeavesAPathThatIsJustBeingUsed
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -485,7 +485,7 @@
+ // that waits for one row while it has others locked could hold up a batch of logins.
+ func (s Store) Sweep(ctx context.Context) error {
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` where session in (select p.session from `+s.table("session_paths")+` p
+-		where not `+counts+` order by p.used_at limit $1 for update skip locked)`)
++		where not `+counts+` order by p.used_at limit $1)`)
+ 	if err != nil {
+ 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
+ 	}
