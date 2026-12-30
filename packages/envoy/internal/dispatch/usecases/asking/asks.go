@@ -72,7 +72,8 @@ type Server interface {
 
 	// CompleteReplies gives the replies what a reader may see of them beside their own rows, in one
 	// round trip, and looks up the routes with it where the read asks for them. tx may be nil. Where
-	// the look-up alone fails, the routes returned say so and the read goes on; tx has ended then.
+	// the look-up alone fails as it runs, the routes returned say so and the read goes on; tx has ended
+	// then. Where PostgreSQL does not prepare it, CompleteReplies fails with RoutesRefused.
 	CompleteReplies(ctx context.Context, tx store.Tx, replies *Replies, completing Completing) (Routes, error)
 }
 

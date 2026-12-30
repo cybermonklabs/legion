@@ -50,7 +50,7 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
-    'legion', 'api', 'api/apicode', 'store', 'processes',
+    'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
 PUBLISH_ORDER = {
     'formal_model_publish_order', 'formal_model_publish_order_small', 'formal_model_publish_order_release',
@@ -60,17 +60,8 @@ PUBLISH_ORDER = {
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
-    '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_held_retry_test',
     '//scripts:parent_waits_released_and_closed_test',
-    '//scripts:parent_waits_reopen_before_close_echo_test',
-    '//scripts:parent_waits_restart_caught_up_listing_test',
-    '//scripts:parent_waits_restart_histories_test',
-    '//scripts:parent_waits_restart_late_testing_echo_test',
-    '//scripts:parent_waits_retry_echo_test',
-    '//scripts:parent_waits_retry_person_test',
-    '//scripts:parent_waits_testing_echoes_test',
 }
 
 

@@ -208,10 +208,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.Deps.GoingFrozenSearch != nil {
-		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
-	}
+	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearch(origin, request.Project, request.Author, caller))
 	err := s.Deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,

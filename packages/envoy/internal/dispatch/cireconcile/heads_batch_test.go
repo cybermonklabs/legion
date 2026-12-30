@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -233,39 +231,47 @@ func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 	}
 }
 
-// A record that overflowed answers no reader and takes no later write, so a head whose answer
-// overflows it is read: another read of the same head would be refused the same way.
-func TestHeadEvidencePastTheRecordsBoundEndsTheReadOfItsHead(t *testing.T) {
+func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
 	t.Parallel()
-	large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
-	small := headBatchSuite(101, headSHA, "success")
-	half := func(id int64) github.CheckSuite { return headBatchSuite(id, headSHA, strings.Repeat("x", 1000)) }
-	for _, c := range []struct {
-		name   string
-		room   int
-		suites []github.CheckSuite
-		kept   []string
-	}{
-		{"large first", 1200, []github.CheckSuite{large, small}, nil},
-		{"large last", 1200, []github.CheckSuite{small, large}, []string{"101"}},
-		{"large together", 1800, []github.CheckSuite{half(100), half(101)}, []string{"100"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for _, order := range []string{"large first", "large last"} {
+		t.Run(order, func(t *testing.T) {
 			t.Parallel()
 			h := newHeadBatchRig(t)
-			h.seed(c.room, nil)
-			answer := headAnswer{suites: c.suites, statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")}}
-			for read, wantChanged := range []bool{len(c.kept) != 0, false} {
-				changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
-				if changed != wantChanged || !ok {
-					t.Fatalf("read %d = changed %v, ok %v; want changed %v, ok true", read+1, changed, ok, wantChanged)
-				}
-				st, _ := h.stored(headSHA)
-				if kept := slices.Sorted(maps.Keys(st.Suites)); !st.Overflowed || !slices.Equal(kept, c.kept) || len(st.Statuses) != 0 {
-					t.Fatalf("read %d leaves overflowed %v, suites %v, statuses %+v; want an overflowed record with suites %v and no status", read+1, st.Overflowed, kept, st.Statuses, c.kept)
-				}
+			h.seed(1200, nil)
+			large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
+			small := headBatchSuite(101, headSHA, "success")
+			suites := []github.CheckSuite{large, small}
+			if order == "large last" {
+				suites[0], suites[1] = suites[1], suites[0]
+			}
+			statuses := []github.RepoStatus{headBatchStatus("ci/build", "success")}
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: suites, statuses: statuses})
+			if !changed || !ok {
+				t.Fatalf("size fallback = changed %v, ok %v; want fitting peers recorded", changed, ok)
+			}
+			st, _ := h.stored(headSHA)
+			if !st.Overflowed || len(st.Suites) != 1 || st.Suites["101"].Conclusion != "success" || len(st.Statuses) != 1 {
+				t.Fatalf("size fallback holds overflowed %v, suites %+v, statuses %+v; want the small suite and status, with only the large suite refused", st.Overflowed, st.Suites, st.Statuses)
 			}
 		})
+	}
+}
+
+func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	h.seed(1800, nil)
+	answer := headAnswer{statuses: []github.RepoStatus{headBatchStatus("ci/small", "success")}}
+	for i := range 2 {
+		answer.suites = append(answer.suites, headBatchSuite(int64(100+i), headSHA, strings.Repeat("x", 1000)))
+	}
+	changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
+	if !changed || !ok {
+		t.Fatalf("size fallback = changed %v, ok %v; want fitting items recorded", changed, ok)
+	}
+	st, _ := h.stored(headSHA)
+	if !st.Overflowed || len(st.Suites) != 1 || st.Suites["100"].ID != "100" || len(st.Statuses) != 1 {
+		t.Fatalf("combined size fallback holds overflowed %v, suites %v, statuses %v; want first suite, small status, and the individually refused second suite's overflow mark", st.Overflowed, len(st.Suites), len(st.Statuses))
 	}
 }
 

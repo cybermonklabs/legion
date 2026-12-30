@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The CI reconcile no longer counts a head as unread because the listener's CI record of it overflowed.
-  Such a record refuses each later commit status, so a head with a commit status was read from GitHub again and again, each time with the same end.
-time: 2026-12-30T05:30:00Z
-custom:
-  Issue: ci-head-past-bound
