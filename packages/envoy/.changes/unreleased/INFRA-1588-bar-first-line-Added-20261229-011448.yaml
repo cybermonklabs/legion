@@ -5,8 +5,17 @@ body: |-
   ask for a question, do for a change, and file for new issues alone. The typed
   decision model reads the words with the line's own questions and the page, and
   the line is ask when it gives no answer within 500 ms. Words that both ask
-  and change get the answer first and the plan after it in the same run. The
-  route answers a person, and refuses a credential that holds no person scope.
+  and change get the answer first and the plan after it in the same run. A do
+  line also names each write that the change planner chose for the words, in
+  the order chosen, in changes: the operation of the bar's catalogue and what
+  it does. planner is true when the words ask for more writes than changes
+  names, so that only the run's full plan holds them all, and more is how
+  many more writes the decision counted; its count stops at four, which
+  stands for four or more. These say what the line
+  understood, not what the run will do: only the run's plan states its
+  changes, and nothing is written before it is approved. A line of another
+  kind, or a choice that takes more than 450 ms, names no change. The route
+  answers a person, and refuses a credential that holds no person scope.
 time: 2026-12-29T01:14:48Z
 custom:
   Issue: INFRA-1588

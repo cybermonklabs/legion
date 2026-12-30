@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,11 +27,14 @@ import (
 type answerer func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision
 
 type standIn struct {
-	server  *httptest.Server
-	calls   atomic.Int64
-	bearer  atomic.Value
-	pages   sync.Map
-	refuses string
+	server    *httptest.Server
+	calls     atomic.Int64
+	bearer    atomic.Value
+	pages     sync.Map
+	linePages sync.Map
+	known     sync.Map
+	refuses   string
+	slow      atomic.Int64
 }
 
 func newStandIn(t *testing.T, delay time.Duration, answer answerer) *standIn {
@@ -58,12 +63,19 @@ func newStandIn(t *testing.T, delay time.Duration, answer answerer) *standIn {
 		words, _ := asked.State["request"].(string)
 		if _, chooses := asked.Questions["group"]; chooses {
 			s.pages.Store(words, asked.State["page"])
+			time.Sleep(time.Duration(s.slow.Load()))
+		}
+		if _, reads := asked.Questions[question.WritesID]; reads {
+			s.linePages.Store(words, asked.State["page"])
 		}
 		if _, refused := asked.Questions[s.refuses]; refused {
 			http.Error(w, "the stand-in refuses", http.StatusInternalServerError)
 			return
 		}
 		c, known := byWords[words]
+		if more, held := s.known.Load(words); !known && held {
+			c, known = more.(bakeoff.Case), true
+		}
 		if !known {
 			c = bakeoff.Case{Words: words, Action: bakeoff.Action{bakeoff.ActionNone}, Asks: new(bool)}
 		}
@@ -108,9 +120,6 @@ func asLabelled(t *testing.T) answerer {
 		case "count":
 			return pick(strconv.Itoa(min(len(changes), 4)))
 		case "group":
-			mu.Lock()
-			delete(given, c.Words)
-			mu.Unlock()
 			if len(changes) == 0 {
 				return pick("nothing")
 			}
@@ -130,6 +139,9 @@ func asLabelled(t *testing.T) answerer {
 		case "route":
 			mu.Lock()
 			defer mu.Unlock()
+			if !strings.Contains(offered["none"], "no other write") {
+				delete(given, c.Words)
+			}
 			for _, change := range changes {
 				if slices.ContainsFunc(change, func(name string) bool { return slices.Contains(given[c.Words], name) }) {
 					continue
@@ -185,19 +197,25 @@ func measured(t *testing.T) (string, *standIn) {
 }
 
 func TestEveryActionOfTheCasesIsAWriteTheCatalogueOffers(t *testing.T) {
-	cases, err := bakeoff.Load(bakeoff.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
 	catalogue, err := api.BuildGoingAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, c := range cases {
-		for _, change := range c.Changes() {
-			for _, name := range change {
-				if operation, held := catalogue.Named(name); !held || !operation.Writes() {
-					t.Errorf("case %d (%q) names %q, which is no write of the catalogue", i, c.Words, name)
+	for _, file := range []string{"cases.json", "three-writes.json"} {
+		data, err := fs.ReadFile(bakeoff.Files, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cases, err := bakeoff.Parse(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range cases {
+			for _, change := range c.Changes() {
+				for _, name := range change {
+					if operation, held := catalogue.Named(name); !held || !operation.Writes() {
+						t.Errorf("%s: case %d (%q) names %q, which is no write of the catalogue", file, i, c.Words, name)
+					}
 				}
 			}
 		}
@@ -227,8 +245,138 @@ func TestARunOfRightAnswersMeetsTheFloorsAndKeepsEveryAnswer(t *testing.T) {
 		t.Fatalf("the saved run holds %d answers of %q, want %d of jev-latest", len(kept.Answers), kept.Model, bakeoff.R13Cases)
 	}
 	several := slices.IndexFunc(kept.Answers, func(a bakeoff.Answer) bool { return len(a.Operations) == 2 })
-	if several < 0 || !kept.Answers[several].Chose {
-		t.Errorf("no kept answer holds the two operations a case of two changes asks for")
+	if several < 0 || !kept.Answers[several].Chose || !slices.Equal(kept.Answers[several].Named, kept.Answers[several].Operations) {
+		t.Errorf("no kept answer holds the two operations a case of two changes asks for, named by its line as chosen")
+	}
+	if named := namedAll(t); !strings.Contains(out, named) ||
+		!strings.Contains(out, "right action, 3 or more changes: no such case, so not measured\n") {
+		t.Errorf("want %q and no case of three changes measured:\n%s", named, out)
+	}
+}
+
+func namedAll(t *testing.T) string {
+	t.Helper()
+	cases, err := bakeoff.Load(bakeoff.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := 0
+	for _, c := range cases {
+		if c.Line() == bakeoff.LineDo {
+			do++
+		}
+	}
+	return fmt.Sprintf("do lines that name their changes: %d of %d, %d of them the action's own writes in its order\n", do, do, do)
+}
+
+func TestADoLineWaitsForTheChangesItNamesAndOtherLinesDoNot(t *testing.T) {
+	no, yes := false, true
+	cases := []bakeoff.Case{
+		{Words: "close DEMO-12", Context: bakeoff.Context{Path: "/"}, Action: bakeoff.Action{"PATCH /api/v2/issues/{key}"}, Asks: &no},
+		{Words: "plans for the week", Context: bakeoff.Context{Path: "/"}, Action: bakeoff.Action{bakeoff.ActionNone}, Asks: &no},
+		{Words: "who owns DEMO-12?", Context: bakeoff.Context{Path: "/"}, Action: bakeoff.Action{bakeoff.ActionNone}, Asks: &yes},
+	}
+	data, _ := json.Marshal(cases)
+	path, saved := filepath.Join(t.TempDir(), "cases.json"), filepath.Join(t.TempDir(), "answers.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		slow time.Duration
+		said string
+	}{
+		{300 * time.Millisecond, "do lines that name their changes: 1 of 1, 1 of them"},
+		{700 * time.Millisecond, "do lines that name their changes: 0 of 1, 0 of them"},
+	} {
+		model := newStandIn(t, 0, asLabelled(t))
+		for _, c := range cases {
+			model.known.Store(c.Words, c)
+		}
+		model.slow.Store(int64(row.slow))
+		code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", path, "--out", saved)
+		if code != 0 || !strings.Contains(out, row.said) {
+			t.Fatalf("a choice of %s: exit %d, want 0 and %q:\n%s", row.slow, code, row.said, out)
+		}
+		kept, err := readRun(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var p95 float64
+		at := max(strings.Index(out, "do lines, with their wait"), 0)
+		if _, err := fmt.Sscanf(out[at:], "do lines, with their wait for the changes they name: p50 %f ms, p95 %f ms", new(float64), &p95); err != nil || p95 < 300 || p95 >= 500 {
+			t.Errorf("a choice of %s: the do lines' p95 reads %.0f (%v); want the one do line's wait of 300 to 500 ms:\n%s", row.slow, p95, err, out)
+		}
+		for _, a := range kept.Answers {
+			if waited := a.Millis >= 300; waited != (a.Line == bakeoff.LineDo) || a.Millis >= 500 {
+				t.Errorf("a choice of %s: the %s line of %q took %.0f ms; want the choice's wait, up to 450 ms, in a do line's time and in no other",
+					row.slow, a.Line, a.Words, a.Millis)
+			}
+		}
+	}
+}
+
+func TestADoLineThatNamesOtherWritesThanTheActionIsNotCountedAsTheActions(t *testing.T) {
+	no := false
+	cases := []bakeoff.Case{{Words: "close DEMO-12", Context: bakeoff.Context{Path: "/"}, Action: bakeoff.Action{"PATCH /api/v2/issues/{key}"}, Asks: &no}}
+	data, _ := json.Marshal(cases)
+	path := filepath.Join(t.TempDir(), "cases.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labelled := asLabelled(t)
+	var counted atomic.Int64
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		if id == "count" && c.Words == cases[0].Words && counted.Add(1) == 1 {
+			return pick("2")
+		}
+		return labelled(c, id, offered)
+	})
+	for _, c := range cases {
+		model.known.Store(c.Words, c)
+	}
+	saved := filepath.Join(t.TempDir(), "answers.json")
+	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", path, "--out", saved)
+	if code != 0 || !strings.Contains(out, "do lines that name their changes: 1 of 1, 0 of them the action's own writes in its order\n") {
+		kept, _ := os.ReadFile(saved)
+		t.Fatalf("a line that hands its one write to the planner while the action does not: exit %d, want 0 with the line named and not the action's own:\n%s\n%s", code, out, kept)
+	}
+}
+
+func TestTheCasesOfThreeChangesAreCountedBesideTheFloor(t *testing.T) {
+	no := false
+	cases := []bakeoff.Case{{Words: "close DEMO-12, comment that it shipped and release my claim", Context: bakeoff.Context{Path: "/issues/DEMO-12", Project: "DEMO", Issue: "DEMO-12"},
+		Action: bakeoff.Action{"PATCH /api/v2/issues/{key}"}, Also: []bakeoff.Action{{"POST /api/v2/issues/{key}/comments"}, {"DELETE /api/v2/issues/{key}/claim"}}, Asks: &no}}
+	data, _ := json.Marshal(cases)
+	path := filepath.Join(t.TempDir(), "cases.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labelled := asLabelled(t)
+	for _, row := range []struct {
+		name   string
+		counts string
+		said   string
+	}{
+		{"all three chosen", "3", "every one chosen 1 of 1 (100.0%), beside the floor of 95%; 0 handed rightly to the planner; writes chosen 3 of 3\n"},
+		{"two chosen of the two counted", "2", "every one chosen 0 of 1 (0.0%), beside the floor of 95%; 0 handed rightly to the planner; writes chosen 2 of 3\n"},
+		{"two chosen of more counted", "4", "every one chosen 0 of 1 (0.0%), beside the floor of 95%; 1 handed rightly to the planner; writes chosen 2 of 3\n"},
+	} {
+		model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+			switch {
+			case id == "count":
+				return pick(row.counts)
+			case id == "more" && row.counts == "4":
+				return pick("none")
+			}
+			return labelled(c, id, offered)
+		})
+		for _, c := range cases {
+			model.known.Store(c.Words, c)
+		}
+		_, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t), "--cases", path)
+		if !strings.Contains(out, "right action, 3 or more changes: "+row.said) {
+			t.Errorf("%s: want %q:\n%s", row.name, row.said, out)
+		}
 	}
 }
 
@@ -256,6 +404,9 @@ func TestTheChoiceIsAskedOnTheCasesPage(t *testing.T) {
 		want := going.Page{Path: c.Context.Path, Project: c.Context.Project, Issue: c.Context.Issue, Block: c.Context.Block}.Words()
 		if said, _ := model.pages.Load(c.Words); said != want {
 			t.Errorf("the choice of operations for %q was asked on %v, want %q", c.Words, said, want)
+		}
+		if said, _ := model.linePages.Load(c.Words); said != want {
+			t.Errorf("the line of %q was read on %v, want %q", c.Words, said, want)
 		}
 	}
 }
@@ -355,14 +506,43 @@ func TestAModelThatChoosesNoWriteMissesTheActionFloor(t *testing.T) {
 func TestAModelThatChoosesOneWriteForTwoChangesMissesTheActionFloor(t *testing.T) {
 	labelled := asLabelled(t)
 	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		switch id {
+		case "several":
+			return yesNo(false)
+		case "count":
+			return pick(strconv.Itoa(min(len(c.Changes()), 1)))
+		}
+		return labelled(c, id, offered)
+	})
+	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
+	if code != 1 || !strings.Contains(out, "right action: 132 of 139 (95.0%)") || !strings.Contains(out, "right action handed to the planner: 0 of 0 handed") {
+		t.Fatalf("one write for two changes: exit %d, want 1 with the 7 cases of two changes wrong:\n%s", code, out)
+	}
+}
+
+func TestOneWriteChosenOfTwoTheModelCountsGoesRightToThePlanner(t *testing.T) {
+	labelled := asLabelled(t)
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
 		if id == "several" {
 			return yesNo(false)
 		}
 		return labelled(c, id, offered)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
-	if code != 1 || !strings.Contains(out, "right action: 132 of 139 (95.0%)") {
-		t.Fatalf("one write for two changes: exit %d, want 1 with the 7 cases of two changes wrong:\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "right action: 139 of 139") || !strings.Contains(out, "right action handed to the planner: 7 of 7 handed") ||
+		!strings.Contains(out, namedAll(t)) {
+		t.Fatalf("one write chosen of the two counted: exit %d, want 0 with the 7 cases of two changes handed right to the planner:\n%s", code, out)
+	}
+	wrong := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
+		if id == "count" && len(c.Changes()) == 1 {
+			return pick("2")
+		}
+		return labelled(c, id, offered)
+	})
+	code, out = runBakeoff(t, "--endpoint", wrong.server.URL, "--key-file", keyFile(t))
+	if code != 1 || !strings.Contains(out, "right action: 73 of 139") || !strings.Contains(out, "right action handed to the planner: 0 of 66 handed") ||
+		!strings.Contains(out, "and the planner") {
+		t.Fatalf("one write chosen of one, counted as two: exit %d, want 1 with the 66 cases of one change handed wrongly to the planner:\n%s", code, out)
 	}
 }
 

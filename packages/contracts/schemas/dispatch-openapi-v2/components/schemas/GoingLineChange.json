@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "operation": {
+      "type": "string"
+    },
+    "says": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "says"
+  ],
+  "type": "object"
+}

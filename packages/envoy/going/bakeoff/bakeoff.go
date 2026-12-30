@@ -2,8 +2,12 @@
 // with two numbers, each with a floor of 95% of the cases. The right line is the right kind of
 // write (none, new issues, or a change) and the right line on top (R2), with 95% of the answers in
 // under 500 ms. The right action is the catalogue's write operations that the planner chooses for
-// the words, against the operations the case names: nothing for a case whose action is none. An
-// unanswered line or action is a wrong one.
+// the words, against the operations the case names: nothing for a case whose action is none. A
+// choice that the planner hands to its full run, as the words ask for more writes than it chose, is
+// right only when the case asks for more changes than were chosen and each write chosen makes one
+// of them. An unanswered line or action is a wrong one. Beside the floors, a report counts the do
+// lines that name the changes they will plan, and how many answers to cases of ManyChanges or more
+// changes chose every one of them, which no floor holds.
 package bakeoff
 
 import (
@@ -25,6 +29,7 @@ const (
 	RightFloor  = 0.95
 	InTimeFloor = 0.95
 	LineTime    = 500 * time.Millisecond
+	ManyChanges = 3
 )
 
 const (
@@ -45,7 +50,7 @@ const (
 	LineFile   = "file"
 )
 
-//go:embed cases.json
+//go:embed cases.json three-writes.json
 var Files embed.FS
 
 type Context struct {
@@ -142,10 +147,24 @@ func (c Case) Line() string {
 // change, and otherwise one distinct operation for each change, each among the operations that
 // make it.
 func (c Case) RightAction(chosen []string) bool {
+	return len(chosen) == len(c.Changes()) && c.fits(chosen)
+}
+
+// RightHandoff reports whether a choice of chosen that went on to the planner's full run, as the
+// words ask for more writes than were chosen, is right: the case asks for more changes than were
+// chosen, at least one was chosen, and each chosen operation makes a change of its own. A choice of
+// no write is never right here, as the bakeoff does not measure the planner's own run.
+func (c Case) RightHandoff(chosen []string) bool {
+	return len(chosen) > 0 && len(chosen) < len(c.Changes()) && c.fits(chosen)
+}
+
+func (c Case) fits(chosen []string) bool {
+	return c.made(chosen) == len(chosen)
+}
+
+func (c Case) made(chosen []string) int {
+	chosen = slices.Compact(slices.Sorted(slices.Values(chosen)))
 	changes := c.Changes()
-	if len(chosen) != len(changes) || len(slices.Compact(slices.Sorted(slices.Values(chosen)))) != len(chosen) {
-		return false
-	}
 	makes := make([]int, len(changes))
 	for i := range makes {
 		makes[i] = -1
@@ -164,12 +183,13 @@ func (c Case) RightAction(chosen []string) bool {
 		}
 		return false
 	}
+	made := 0
 	for operation := range chosen {
-		if !place(operation, make([]bool, len(changes))) {
-			return false
+		if place(operation, make([]bool, len(changes))) {
+			made++
 		}
 	}
-	return true
+	return made
 }
 
 type Answer struct {
@@ -184,8 +204,11 @@ type Answer struct {
 	Error        string   `json:"error,omitempty"`
 	Chose        bool     `json:"chose"`
 	Operations   []string `json:"operations,omitempty"`
+	Planner      bool     `json:"planner,omitempty"`
 	ActionMillis float64  `json:"action_ms,omitempty"`
 	ActionError  string   `json:"action_error,omitempty"`
+	Named        []string `json:"named,omitempty"`
+	NamedPlanner bool     `json:"named_planner,omitempty"`
 }
 
 type Miss struct {
@@ -201,6 +224,7 @@ type Miss struct {
 	GotLine       string   `json:"got_line,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	GotOperations []string `json:"got_operations,omitempty"`
+	GotPlanner    bool     `json:"got_planner,omitempty"`
 	ActionError   string   `json:"action_error,omitempty"`
 }
 
@@ -216,9 +240,21 @@ type Report struct {
 	P50              float64  `json:"p50_ms"`
 	P95              float64  `json:"p95_ms"`
 	RightAction      int      `json:"right_action"`
+	Planner          int      `json:"planner"`
+	RightPlanner     int      `json:"right_planner"`
 	ActionUnanswered int      `json:"action_unanswered"`
 	ActionP50        float64  `json:"action_p50_ms"`
 	ActionP95        float64  `json:"action_p95_ms"`
+	DoLines          int      `json:"do_lines"`
+	DoP50            float64  `json:"do_p50_ms"`
+	DoP95            float64  `json:"do_p95_ms"`
+	NamedLines       int      `json:"named_lines"`
+	NamedAsChosen    int      `json:"named_as_chosen"`
+	Many             int      `json:"many"`
+	RightMany        int      `json:"right_many"`
+	HandedMany       int      `json:"handed_many"`
+	ManyWrites       int      `json:"many_writes"`
+	ManyWritesMade   int      `json:"many_writes_made"`
 	Misses           []Miss   `json:"misses,omitempty"`
 	Repeats          []Report `json:"repeats,omitempty"`
 }
@@ -315,13 +351,21 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 		return Report{}, fmt.Errorf("bakeoff: the cases have from %d to %d answers each, want the same number for every case", slices.Min(per), slices.Max(per))
 	}
 	report := Report{Cases: len(cases), Answers: len(answers)}
-	var times, actionTimes []float64
+	var times, doTimes, actionTimes []float64
 	for _, a := range answers {
 		c := cases[a.Case]
 		answered := a.Decided && a.Error == "" && a.Line != ""
 		writesRight, lineOnTop := answered && a.Writes == c.Writes(), answered && a.Line == c.Line()
 		chose := a.Chose && a.ActionError == ""
-		lineRight, actionRight := writesRight && lineOnTop, chose && c.RightAction(a.Operations)
+		actionRight := chose && c.RightAction(a.Operations)
+		if chose && a.Planner {
+			actionRight = c.RightHandoff(a.Operations)
+			report.Planner++
+			if actionRight {
+				report.RightPlanner++
+			}
+		}
+		lineRight := writesRight && lineOnTop
 		if writesRight {
 			report.RightWrites++
 		}
@@ -337,8 +381,9 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 		if !lineRight || !actionRight {
 			report.Misses = append(report.Misses, Miss{Case: a.Case, Repeat: a.Repeat, Words: c.Words, Changes: c.Changes(),
 				RightLine: lineRight, RightAction: actionRight, WantWrites: c.Writes(), WantLine: c.Line(),
-				GotWrites: a.Writes, GotLine: a.Line, Error: a.Error, GotOperations: a.Operations, ActionError: a.ActionError})
+				GotWrites: a.Writes, GotLine: a.Line, Error: a.Error, GotOperations: a.Operations, GotPlanner: a.Planner, ActionError: a.ActionError})
 		}
+		report.tally(c, a, answered, chose)
 		if chose {
 			actionTimes = append(actionTimes, a.ActionMillis)
 		} else {
@@ -349,12 +394,17 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 			continue
 		}
 		times = append(times, a.Millis)
+		if a.Line == LineDo {
+			doTimes = append(doTimes, a.Millis)
+		}
 		if a.Millis < float64(LineTime/time.Millisecond) {
 			report.InTime++
 		}
 	}
 	slices.Sort(times)
+	slices.Sort(doTimes)
 	slices.Sort(actionTimes)
+	report.DoP50, report.DoP95 = percentile(doTimes, 50), percentile(doTimes, 95)
 	report.P50, report.P95 = percentile(times, 50), percentile(times, 95)
 	report.ActionP50, report.ActionP95 = percentile(actionTimes, 50), percentile(actionTimes, 95)
 	byRepeat := map[int][]Answer{}
@@ -372,6 +422,33 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 		}
 	}
 	return report, nil
+}
+
+func (r *Report) tally(c Case, a Answer, answered, chose bool) {
+	if answered && a.Line == LineDo {
+		r.DoLines++
+		if len(a.Named) > 0 {
+			r.NamedLines++
+			if slices.Equal(a.Named, a.Operations) && a.NamedPlanner == a.Planner {
+				r.NamedAsChosen++
+			}
+		}
+	}
+	if len(c.Changes()) < ManyChanges {
+		return
+	}
+	r.Many++
+	r.ManyWrites += len(c.Changes())
+	if !chose {
+		return
+	}
+	r.ManyWritesMade += c.made(a.Operations)
+	if c.RightAction(a.Operations) {
+		r.RightMany++
+	}
+	if a.Planner && c.RightHandoff(a.Operations) {
+		r.HandedMany++
+	}
 }
 
 // MovedChanges is the control of the right action: the same cases with every change of a case

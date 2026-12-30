@@ -2,6 +2,7 @@ package bakeoff
 
 import (
 	"encoding/json"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,75 @@ func TestTheRightActionIsOneOperationOfEachChangeAndNothingMore(t *testing.T) {
 	}
 }
 
+func TestAChoiceHandedToThePlannerIsRightOnlyWhenTheCaseAsksForMore(t *testing.T) {
+	none := Case{Action: Action{ActionNone}}
+	one := Case{Action: Action{patch, statuses}}
+	two := Case{Action: Action{patch, statuses}, Also: []Action{{comment}}}
+	three := Case{Action: Action{patch}, Also: []Action{{comment}, {claim}}}
+	for _, row := range []struct {
+		name   string
+		c      Case
+		chosen []string
+		right  bool
+	}{
+		{"one of two changes", two, []string{comment}, true},
+		{"two of three changes", three, []string{claim, patch}, true},
+		{"one of three changes", three, []string{comment}, true},
+		{"no write of two changes", two, nil, false},
+		{"no write of no change", none, nil, false},
+		{"a write of no change", none, []string{comment}, false},
+		{"the one change", one, []string{statuses}, false},
+		{"both changes of two", two, []string{patch, comment}, false},
+		{"another write beside one of three", three, []string{patch, statuses}, false},
+		{"one route twice", three, []string{patch, patch}, false},
+		{"both routes of one change", two, []string{patch, statuses}, false},
+	} {
+		if got := row.c.RightHandoff(row.chosen); got != row.right {
+			t.Errorf("%s: RightHandoff(%v) = %t, want %t", row.name, row.chosen, got, row.right)
+		}
+	}
+}
+
+func TestAScoreCountsTheChoicesHandedToThePlanner(t *testing.T) {
+	cases, err := Load(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := slices.IndexFunc(cases, func(c Case) bool { return len(c.Changes()) == 2 })
+	one := slices.IndexFunc(cases, func(c Case) bool { return len(c.Changes()) == 1 && c.Writes() == WritesChange })
+	none := slices.IndexFunc(cases, func(c Case) bool { return c.Writes() == WritesNone })
+	for name, row := range map[string]struct {
+		at    int
+		bend  func(*Answer)
+		right bool
+	}{
+		"the first of two changes":        {two, func(a *Answer) { a.Operations, a.Planner = a.Operations[:1], true }, true},
+		"both of two changes":             {two, func(a *Answer) { a.Planner = true }, false},
+		"no write of two changes":         {two, func(a *Answer) { a.Operations, a.Planner = nil, true }, false},
+		"the one change":                  {one, func(a *Answer) { a.Planner = true }, false},
+		"no write of words of no write":   {none, func(a *Answer) { a.Planner = true }, false},
+		"a failed choice for the planner": {two, func(a *Answer) { a.Operations, a.Planner, a.Chose = a.Operations[:1], true, false }, false},
+	} {
+		answers := rightAnswers(cases)
+		row.bend(&answers[row.at])
+		report, err := Score(cases, answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handed, right := 1, 0
+		if row.right {
+			right = 1
+		}
+		if name == "a failed choice for the planner" {
+			handed = 0
+		}
+		if report.RightAction != len(cases)-1+right || report.Planner != handed || report.RightPlanner != right {
+			t.Errorf("%s: right action %d, handed %d, right of them %d; want %d, %d and %d",
+				name, report.RightAction, report.Planner, report.RightPlanner, len(cases)-1+right, handed, right)
+		}
+	}
+}
+
 func TestAnActionIsOneNameOrAListOfThem(t *testing.T) {
 	cases, err := Parse([]byte(`[{"words":"a","context":{"path":"/"},"action":"PATCH /api/v2/issues/{key}","asks":false},
 		{"words":"b","context":{"path":"/"},"action":["PATCH /api/v2/issues/{key}","POST /api/v2/issues/{key}/status-writes"],"also":["POST /api/v2/issues/{key}/comments"],"asks":false}]`))
@@ -130,6 +200,22 @@ func TestTheCommittedCasesAreTheSetR13Names(t *testing.T) {
 	}
 }
 
+func TestEveryCaseOfTheThreeWritesFileAsksForThreeChangesOrMore(t *testing.T) {
+	data, err := fs.ReadFile(Files, "three-writes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases, err := Parse(data)
+	if err != nil || len(cases) == 0 {
+		t.Fatalf("three-writes.json gives %d cases and %v, want cases", len(cases), err)
+	}
+	for i, c := range cases {
+		if len(c.Changes()) < ManyChanges {
+			t.Errorf("case %d (%q) asks for %d changes, want %d or more", i, c.Words, len(c.Changes()), ManyChanges)
+		}
+	}
+}
+
 func TestACaseThatDoesNotSayWhetherItAsksIsRefused(t *testing.T) {
 	files := fstest.MapFS{"cases.json": {Data: []byte(`[{"words":"close DEMO-1","context":{"path":"/"},"action":"PATCH /api/v2/issues/{key}"}]`)}}
 	if _, err := Load(files); err == nil || !strings.Contains(err.Error(), "asks") {
@@ -160,6 +246,66 @@ func rightAnswers(cases []Case) []Answer {
 		}
 	}
 	return answers
+}
+
+func TestAReportCountsTheDoLinesThatNameTheChangesTheActionChose(t *testing.T) {
+	two := Case{Words: "set P1 and comment", Context: Context{Path: "/"}, Action: Action{patch}, Also: []Action{{comment}}, Asks: no()}
+	search := Case{Words: "plans of the week", Context: Context{Path: "/"}, Action: Action{ActionNone}, Asks: no()}
+	cases := []Case{two, two, two, two, search, two}
+	for i := range cases {
+		cases[i].Words += strings.Repeat(" ", i)
+	}
+	answers := rightAnswers(cases)
+	answers[0].Named = answers[0].Operations
+	answers[1].Named = []string{comment, patch}
+	answers[3].Named, answers[3].NamedPlanner = answers[3].Operations, true
+	answers[4].Named = []string{comment}
+	answers[5].Named, answers[5].Decided = answers[5].Operations, false
+	for i := range answers {
+		answers[i].Millis = float64(100 * (len(answers) - i))
+	}
+	answers[4].Millis = 900
+	report, err := Score(cases, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DoP50 != 400 || report.DoP95 != 600 || report.P95 != 900 {
+		t.Errorf("do lines p50 %.0f and p95 %.0f, all lines p95 %.0f; want 400 and 600 of the four answered do lines, and 900", report.DoP50, report.DoP95, report.P95)
+	}
+	if report.DoLines != 4 || report.NamedLines != 3 || report.NamedAsChosen != 1 {
+		t.Errorf("do lines %d, naming their changes %d, the action's own %d; want 4, 3 and 1: the writes chosen, in their order, with the same handoff",
+			report.DoLines, report.NamedLines, report.NamedAsChosen)
+	}
+}
+
+func TestAReportCountsTheCasesOfThreeChangesThatChoseThemAll(t *testing.T) {
+	three := Case{Words: "set P1, comment and claim", Context: Context{Path: "/"}, Action: Action{patch, statuses}, Also: []Action{{comment}, {claim}}, Asks: no()}
+	two := Case{Words: "set P1 and comment", Context: Context{Path: "/"}, Action: Action{patch}, Also: []Action{{comment}}, Asks: no()}
+	for _, row := range []struct {
+		name                  string
+		bend                  func(*Answer)
+		right, handed, writes int
+	}{
+		{"all three", func(*Answer) {}, 1, 0, 3},
+		{"two to the planner", func(a *Answer) { a.Operations, a.Planner = []string{claim, statuses}, true }, 0, 1, 2},
+		{"two and no planner", func(a *Answer) { a.Operations = []string{claim, statuses} }, 0, 0, 2},
+		{"one right and one wrong", func(a *Answer) { a.Operations, a.Planner = []string{claim, "PUT /api/v2/asks/{id}/state"}, true }, 0, 0, 1},
+		{"one route twice", func(a *Answer) { a.Operations = []string{claim, claim, comment} }, 0, 0, 2},
+		{"both routes of one change and another", func(a *Answer) { a.Operations = []string{patch, statuses, comment} }, 0, 0, 2},
+		{"a failed choice", func(a *Answer) { a.Chose, a.ActionError = false, "the model failed" }, 0, 0, 0},
+	} {
+		cases := []Case{three, two}
+		answers := rightAnswers(cases)
+		row.bend(&answers[0])
+		report, err := Score(cases, answers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Many != 1 || report.ManyWrites != 3 || report.RightMany != row.right || report.HandedMany != row.handed || report.ManyWritesMade != row.writes {
+			t.Errorf("%s: %d of %d cases of three changes chose them all, %d handed rightly, %d of %d writes made; want %d of 1, %d, %d of 3",
+				row.name, report.RightMany, report.Many, report.HandedMany, report.ManyWritesMade, report.ManyWrites, row.right, row.handed, row.writes)
+		}
+	}
 }
 
 func TestAScoreMeetsTheFloorsOnlyAtNinetyFivePercentRightAndInTime(t *testing.T) {

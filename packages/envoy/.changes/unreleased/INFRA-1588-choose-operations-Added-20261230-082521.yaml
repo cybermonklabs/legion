@@ -5,6 +5,7 @@ body: |-
   A second call asks the route among the writes of the groups that answer weighs, with an explicit answer that none fits, and the group of a next write. When the chosen route is of another group than the first answer's, a next group that is the route's own is read as the first answer's group. A third call asks that next route, among the issue group's writes too where the bar posts the write on an issue. Where the words ask for three writes, the next group and its route are asked once more; where they ask for four or more, until no other write is chosen.
   A message to an agent session that works on a named issue is never offered the message to the session itself; the message on the issue stays offered.
   For words of one write, a route chosen with a probability under 0.4 chooses nothing.
+  When at least one write was chosen and the count of writes in the first call is higher than the number chosen, the choice says so: the words go to the planner's full run, which plans every write they ask for and shows each one before anything is written, so that no write is lost unseen in a shorter list. When no write was chosen, the choice says nothing more.
 time: 2026-12-30T08:25:21Z
 custom:
   Issue: INFRA-1588
