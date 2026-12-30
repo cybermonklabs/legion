@@ -53,7 +53,13 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			claim, err := contracts.RoleClaimOf(strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix))
+			if err != nil {
+				t.Errorf("read the role of the publish on %s: %v", input.Topic, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			role := claim.Key
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
 				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
 			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
@@ -151,7 +157,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != contracts.RoleTopicPrefix+role || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
+	if item.Topic != contracts.RoleSubject("TEST", role) || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}
