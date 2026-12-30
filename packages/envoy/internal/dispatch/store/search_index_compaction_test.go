@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const compactedIndex = "search_items_bm25_message"
+const compactedIndex = "search_items_bm25_ask"
 
 func compactionLevels(t *testing.T, s *Store) SearchIndexLevels {
 	t.Helper()
@@ -38,10 +38,10 @@ func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
 	const segments = 9
 	seedSearchItemsExec(t, s, "no join by the writes below", `alter index `+compactedIndex+` set (compaction = 'manual')`)
 	for n := from; n < from+segments; n++ {
-		seedSearchItemsExec(t, s, "a message", `
+		seedSearchItemsExec(t, s, "an ask", `
 			insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-			values ('message', $1, now(), 'message', $1, $2, to_tsvector('english', $2))`,
-			fmt.Sprintf("joined-%d", n), fmt.Sprintf("message %d alpha beta gamma", n))
+			values ('ask', $1, now(), 'ask', $1, $2, to_tsvector('english', $2))`,
+			fmt.Sprintf("joined-%d", n), fmt.Sprintf("ask %d alpha beta gamma", n))
 		seedSearchItemsExec(t, s, "its segment", `select bm25_spill_index('`+compactedIndex+`')`)
 	}
 	seedSearchItemsExec(t, s, "the option as the store builds it", `alter index `+compactedIndex+` reset (compaction)`)

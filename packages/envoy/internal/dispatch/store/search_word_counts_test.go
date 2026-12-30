@@ -422,8 +422,8 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		wordCountRow{"issue", "i10", "WORDA", "alpha late"},
 		wordCountRow{"issue", "i20", "WORDB", "beta late"},
 		wordCountRow{"issue", "i30", "WORDA", "gamma late"},
-		wordCountRow{"message", "m10", "WORDB", "beta late"},
-		wordCountRow{"message", "m20", "WORDC", "gamma late"},
+		wordCountRow{"issue", "m10", "WORDB", "beta late"},
+		wordCountRow{"issue", "m20", "WORDC", "gamma late"},
 	)
 
 	recountWordCounts(t, store, "WORDA", "WORDB")
@@ -461,14 +461,14 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 0:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a00", "WORDA", "alpha behind"},
-				wordCountRow{"message", "m99", "WORDB", "beta ahead"},
+				wordCountRow{"issue", "m99", "WORDB", "beta ahead"},
 				wordCountRow{"ask", "a01", "WORDC", "gamma behind"},
 			)
 			check("an insert on both sides of the cursor")
 		case 1:
 			writeWordCountRows(t, store,
 				wordCountRow{"ask", "a10", "WORDA", "alpha changed behind"},
-				wordCountRow{"message", "m10", "WORDB", "beta changed ahead"},
+				wordCountRow{"issue", "m10", "WORDB", "beta changed ahead"},
 			)
 			check("an update on both sides of the cursor")
 		case 2:
@@ -478,7 +478,7 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		case 3:
 			seedSearchItemsExec(t, store, "a move of a row behind the cursor and of one past it to the other listed project",
 				`update search_items set project_key = case when kind = 'ask' then 'WORDB' else 'WORDA' end
-				  where (kind, id) in (('ask', 'a10'), ('message', 'm99'))`)
+				  where (kind, id) in (('ask', 'a10'), ('issue', 'm99'))`)
 			check("a move of rows on both sides of the cursor")
 		}
 	}

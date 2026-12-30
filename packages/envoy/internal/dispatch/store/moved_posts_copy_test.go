@@ -471,6 +471,57 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	}
 }
 
+// TestTheReleasePassLeavesNoRowOfAMessageInSearchItems writes, as the base's worker does, the
+// search_items rows of messages before this release's migrations, and one again and a new one after
+// them. The writes after the migrations store nothing. The copy is not done while a row stands, and
+// the pass's delete takes every row over several batches, with its words out of the project's counts.
+func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	const baseUpsert = `
+		insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+		select 'message', 'm' || n, 'MOVED', now(), 'message', 'm' || n, $1, to_tsvector('english', $1) from generate_series($2::int, $3::int) n
+		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`
+	words := func() string {
+		return queryOne[string](t, ctx, database, "MOVED's word counts", `
+			select coalesce((select items from search_word_projects where project_key = 'MOVED'), 0) || ' rows' ||
+				coalesce((select string_agg(' ' || word || '=' || items, '' order by word) from search_word_counts where project_key = 'MOVED'), '')`)
+	}
+	const rows = `select count(*) from search_items where kind = 'message'`
+	const held = 9
+	exec("list the project", `insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
+	exec("the base's rows of messages", baseUpsert, "fathom", 1, held)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
+	exec("the base's row of an edited message and of a new one", baseUpsert, "gannet", held, held+1)
+	if got, counted := queryOne[int](t, ctx, database, "the messages' rows", rows), words(); got != held || counted != "9 rows fathom=9" {
+		t.Fatalf("after the base's writes %d rows of messages stand and MOVED counts %q, want the %d of before the migrations", got, counted, held)
+	}
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
+		t.Fatalf("copy the moved posts: %v", err)
+	}
+	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil {
+		t.Error("the copy is marked done while rows of messages stand in search_items")
+	}
+	if deleted, err := database.DeleteMessageSearchItems(ctx); err != nil || deleted != held {
+		t.Fatalf("the delete answers %d rows, %v; want %d", deleted, err, held)
+	}
+	if got, counted := queryOne[int](t, ctx, database, "the messages' rows", rows), words(); got != 0 || counted != "0 rows" {
+		t.Errorf("after the delete %d rows of messages stand and MOVED counts %q, want none and no word", got, counted)
+	}
+	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
+		t.Errorf("mark the copy done after the delete: %v", err)
+	}
+}
+
 // TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld covers one held owner and four holders, none
 // of which holds the copy for the whole of its lock bound. The first post's writer ends before the
 // last holder lets go (storetest.ReleaseInTurn), and every post is copied.

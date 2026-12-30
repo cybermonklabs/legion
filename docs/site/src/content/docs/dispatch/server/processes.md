@@ -269,6 +269,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     The copy's release pass records the text of each block the copy carried before it marks the copy done, so before any process of this build serves (`docs.DrainCopiedBlockTexts`).
 
   - This build finds a moved post by its words alone, as it finds every comment, where the earlier build still finds it by meaning as a message, so what one search answers depends on which build serves it.
+    By its words the earlier build finds the post as its comment alone, once the search items worker has taken the comment, and a search there for messages alone finds none by words: the copy's release pass deletes the messages' rows of `search_items`, and a trigger drops each new one.
     Until the ticks have written the windows of a copied post ([Backfills](/legion/dispatch/server/backfills/)), it ranks here on its words alone.
 
 - **Stored documents.**
