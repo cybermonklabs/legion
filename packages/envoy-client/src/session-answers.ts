@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -687,6 +687,12 @@ export async function readSessionAnswers(
           if (asOf !== undefined && sessionAnswersWereLeftOut(response, cut)) {
             current.noRouteReported = false;
             current.omittedAtCut = true;
+            if (current.cache !== undefined && directory !== undefined) {
+              try {
+                rmSync(join(directory, CACHE_FILE), { force: true });
+              } catch {}
+            }
+            current.cache = undefined;
             return { omittedAt: asOf };
           }
           if (!Array.isArray(response?.items) || typeof response.total !== "number") {

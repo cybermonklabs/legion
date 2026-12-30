@@ -1599,7 +1599,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(reloaded.text).toContain(`Question: left out at ${CUT}`);
   });
 
-  test("a named omission neither shows another cut's list nor overwrites its cache", async () => {
+  test("a named omission clears the previous list; a malformed absent header preserves it", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
@@ -1632,7 +1632,163 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     });
     expect(calls).toHaveLength(4);
     expect(calls.at(-1)?.url.searchParams.has("since")).toBe(false);
-    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("after an omission clears a list, a failed read returns no stale data in one process or across fresh processes", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const omissionResponse = () =>
+      Response.json(missing, {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: later,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+        },
+      });
+    const failureResponse = () =>
+      json({ code: "INTERNAL", error: "database is down" }, 500);
+    let respond: () => Response = () => listed(recent);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    // A fresh read writes the cache file.
+    const fresh = await readSessionAnswers(options);
+    expect(fresh.source).toBe("fresh");
+    expect(fresh.text).toContain("newest words");
+    const file = cacheFile(root, session);
+    const savedCache = readFileSync(file, "utf8");
+
+    // The omission clears the in-memory cache and removes the file.
+    respond = omissionResponse;
+    const omitted = await readSessionAnswers(options);
+    expect(omitted.source).toBe("omitted");
+    expect(existsSync(file)).toBe(false);
+
+    // A subsequent failure in the same process returns no stale data.
+    respond = failureResponse;
+    const inProcess = await readSessionAnswers(options);
+    expect(inProcess.source).toBe("failure");
+    expect(inProcess.text).not.toContain("newest words");
+    expect(inProcess.text).not.toContain("older words");
+
+    // Three fresh processes (new sessions with no saved file) also see no stale data.
+    for (let i = 0; i < 3; i++) {
+      const p = newSession();
+      const r = await readSessionAnswers({ ...options, session: p });
+      expect(r.source).toBe("failure");
+      expect(r.text).not.toContain("newest words");
+    }
+
+    // Control: a fresh process that still has the cache file would use it.
+    const control = newSession();
+    mkdirSync(join(root, "sessions", control), { recursive: true });
+    writeFileSync(cacheFile(root, control), savedCache);
+    const cached = await readSessionAnswers({ ...options, session: control });
+    expect(cached.source).toBe("cache");
+    expect(cached.text).toContain("newest words");
+  });
+
+  test("omission without a prior list has no stale data on a subsequent failure", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    let respond: () => Response = () =>
+      Response.json(missing, {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: later,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+        },
+      });
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    const omitted = await readSessionAnswers(options);
+    expect(omitted.source).toBe("omitted");
+    expect(existsSync(cacheFile(root, session))).toBe(false);
+
+    respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
+    const failed = await readSessionAnswers(options);
+    expect(failed.source).toBe("failure");
+  });
+
+  test("an omission for one session does not affect another session's cache", async () => {
+    const root = stateDir();
+    const sessionA = newSession();
+    const sessionB = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    let respond: () => Response = () => listed(recent);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const baseOptions = { dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    // Both sessions read a fresh list.
+    await readSessionAnswers({ ...baseOptions, session: sessionA });
+    await readSessionAnswers({ ...baseOptions, session: sessionB });
+    expect(existsSync(cacheFile(root, sessionA))).toBe(true);
+    expect(existsSync(cacheFile(root, sessionB))).toBe(true);
+
+    // Session A gets an omission.
+    respond = () =>
+      Response.json(
+        { session_id: sessionA, since: "2026-10-24T11:30:00Z" },
+        {
+          headers: {
+            [DISPATCH_AS_OF_HEADER]: later,
+            [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+          },
+        }
+      );
+    await readSessionAnswers({ ...baseOptions, session: sessionA });
+
+    // Session A's file is gone; session B's is not.
+    expect(existsSync(cacheFile(root, sessionA))).toBe(false);
+    expect(existsSync(cacheFile(root, sessionB))).toBe(true);
+
+    // Session B still uses its cache on a failure.
+    respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
+    const bResult = await readSessionAnswers({ ...baseOptions, session: sessionB });
+    expect(bResult.source).toBe("cache");
+    expect(bResult.text).toContain("newest words");
+  });
+
+  test("an omission of an unrelated field leaves the list available", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    let respond: () => Response = () => listed(recent);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    await readSessionAnswers(options);
+    const file = cacheFile(root, session);
+    expect(existsSync(file)).toBe(true);
+
+    // An omission that does not cover /items and /total is not a list omission.
+    respond = () =>
+      Response.json(
+        { session_id: session, since: "2026-10-24T11:30:00Z", items: recent, total: recent.length },
+        {
+          headers: {
+            [DISPATCH_AS_OF_HEADER]: later,
+            [DISPATCH_AS_OF_ABSENT_HEADER]: "/items/0/ask/question",
+          },
+        }
+      );
+    const withField = await readSessionAnswers(options);
+    expect(withField.source).toBe("fresh");
+    expect(existsSync(file)).toBe(true);
+
+    // A subsequent failure still uses the cached list.
+    respond = () => json({ code: "INTERNAL", error: "database is down" }, 500);
+    const failed = await readSessionAnswers(options);
+    expect(failed.source).toBe("cache");
+    expect(failed.text).toContain("newest words");
   });
 
   test("a fresh omission learns its cut in two requests, and the next read asks at it in one", async () => {
