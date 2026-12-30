@@ -1260,7 +1260,7 @@ func TestAnEnvelopeTheOwedTableRefusesIsAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitAcknowledged(t, natsClient)
-	const lost = "dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost"
+	const lost = "dispatch delivery: could not retain the owed envelope for reconcile"
 	if _, found := logtest.LineWhere(logs(), func(line map[string]any) bool { return line["msg"] == lost }); !found {
 		t.Errorf("no %q line in %v", lost, logs())
 	}
