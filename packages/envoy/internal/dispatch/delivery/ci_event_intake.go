@@ -56,8 +56,6 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 	return startDedicatedCIIntake(ctx, newCIIntakeTuning, connect, pool, leases, met, window)
 }
 
-// startDedicatedCIIntake is StartDedicatedCIIntake with each lane's tuning from tuning, so that a
-// test can give the lanes shorter fetch and bind waits than production's.
 func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {

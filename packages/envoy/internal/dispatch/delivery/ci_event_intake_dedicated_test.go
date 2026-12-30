@@ -37,10 +37,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	// The lanes take the rig's short waits. With production's, each await below waits out a fetch
-	// (5 s) or a bind interval (2 s): the receipt and repair lanes record their acknowledgment floor
-	// at the watch after the next fetch, and a fetch that brings nothing returns only at its wait's
-	// end, while the copy lane tries its bind once each interval. The test then takes 12 s or more.
 	short := func() *ciIntakeTuning {
 		tuning := newCIIntakeTuning()
 		tuning.fetchWait, tuning.bindEvery = r.tuning.fetchWait, r.tuning.bindEvery
