@@ -1621,6 +1621,39 @@ func TestARefusedMintReadsTheGrantAgain(t *testing.T) {
 	}
 }
 
+// A mint GitHub refuses is no *StatusError: the callers that act on GitHub's status of a read
+// through a *StatusError (a commit read refused for good, a verify that stops for good, runs read
+// as gone, a receipt read as denied) would otherwise take the mint's status for the read's. Its
+// log fields still name GitHub's status.
+func TestARefusedMintIsNoStatusErrorAndLogsItsStatus(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeGitHub{
+		t: t, installations: map[string]string{"acme/web": "read"}, installationID: 9,
+		tokenExpiresAt: time.Now().Add(time.Hour),
+		installationGranted: map[string]string{
+			"actions": "read", "checks": "read", "contents": "read", "issues": "read",
+			"metadata": "read", "pull_requests": "read", "statuses": "read",
+		},
+		tokenPermissions: map[string]string{"contents": "read", "metadata": "read"},
+	}
+	client := newTestClient(t, fake)
+	if _, err := client.Installed(ctx, "acme", "web"); err != nil {
+		t.Fatalf("warm the grant cache: %v", err)
+	}
+	fake.installationGranted = map[string]string{"contents": "read", "metadata": "read"}
+	_, err := client.Token(ctx, 9)
+	if err == nil || !strings.Contains(err.Error(), "status 422") {
+		t.Fatalf("Token(9) with a grant that lost reads: error %v, want GitHub's 422", err)
+	}
+	if status := (*StatusError)(nil); errors.As(err, &status) {
+		t.Errorf("a refused mint is a *StatusError of %d: %v", status.Status, err)
+	}
+	var fielder interface{ RefusalLogFields() []any }
+	if !errors.As(err, &fielder) || !reflect.DeepEqual(fielder.RefusalLogFields(), []any{"upstream_status", http.StatusUnprocessableEntity}) {
+		t.Errorf("a refused mint gives no log field upstream_status=422: %v", err)
+	}
+}
+
 func TestNilClientAnswersErrNoAppKey(t *testing.T) {
 	client, err := New(nil, "")
 	if err != nil || client != nil {
