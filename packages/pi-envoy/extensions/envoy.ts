@@ -5564,7 +5564,7 @@ function installDelivery(
                 })
               )
           );
-          await childTookMail(owner, message.key);
+          await writtenLate(childTookMail(owner, message.key));
         },
       },
       sessionOpen: () => relayOpen(owner),
