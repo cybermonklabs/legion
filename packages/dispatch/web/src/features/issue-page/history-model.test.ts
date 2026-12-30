@@ -576,10 +576,14 @@ test("deliveries of a daemon thread and a carried agent note are history lines",
     )
   ).flatMap((entry) =>
     entry.kind === "event" && entry.event.type === "message.delivery"
-      ? [entry.event.payload.message_id]
+      ? [{ id: entry.event.payload.message_id, line: entry.description }]
       : []
   );
-  expect(lines).toEqual(["note", "daemon"]);
+  const line = ["sent a message to ", { sessionId: "tester-7", storedTitle: undefined }];
+  expect(lines).toEqual([
+    { id: "note", line },
+    { id: "daemon", line },
+  ]);
 });
 
 function november(day: number, hour: number, minute = 0): string {
@@ -879,8 +883,8 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
   expect(lines).toEqual([
-    ["delivered a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
-    ["delivered a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
   ]);
 });
 

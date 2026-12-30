@@ -32,6 +32,7 @@ go_library(
         "normalize.go",
         "per_session_form.go",
         "plan_rating.go",
+        "send_target.go",
         "status_answer.go",
         "status_event.go",
         "step_answers.go",

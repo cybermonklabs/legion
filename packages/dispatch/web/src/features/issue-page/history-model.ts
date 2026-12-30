@@ -490,7 +490,7 @@ function historyLine(
     case "message.delivery":
       return {
         description:
-          event.payload.state === "queued"
+          event.payload.state !== "failed"
             ? withPart(
                 line,
                 event.payload.target ?? `session:${event.payload.session_id}`,

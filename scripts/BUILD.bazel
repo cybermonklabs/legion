@@ -773,6 +773,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "plugin-skills.ts",
@@ -789,6 +790,9 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/claude-code-cipher:__pkg__",
+        "//plugins/codex-cipher:__pkg__",
+        "//plugins/pi-cipher:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],

@@ -763,8 +763,12 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   });
   const plan =
     anchorDocument === "plan"
-      ? (await createIssueArtifact(issue.key, { content: "The rollout is ready.", name: "plan.md" }))
-          .artifact
+      ? (
+          await createIssueArtifact(issue.key, {
+            content: "The rollout is ready.",
+            name: "plan.md",
+          })
+        ).artifact
       : undefined;
   const question = await createAsk(
     issue.key,
@@ -772,7 +776,10 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
       anchor:
         anchorDocument === undefined
           ? undefined
-          : { artifact: plan?.slug ?? "spec", quote: plan ? "rollout is ready" : "ready for review" },
+          : {
+              artifact: plan?.slug ?? "spec",
+              quote: plan ? "rollout is ready" : "ready for review",
+            },
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },

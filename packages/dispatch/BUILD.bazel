@@ -481,6 +481,29 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ],
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tools = ["node"],
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
