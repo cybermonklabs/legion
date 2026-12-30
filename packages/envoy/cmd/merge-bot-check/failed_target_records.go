@@ -294,6 +294,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		record = nil
 	}
 	checked, closing, found, message := false, false, 0, false
+	_ = message
 	for _, line := range lines {
 		if biomeChecked.MatchString(line) {
 			checked = true
@@ -330,7 +331,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			paths = append(paths, file)
 		} else if record != nil && biomeBody.MatchString(line) {
 			record, message = append(record, line), biomeMessage.MatchString(line)
-		} else if record != nil && message && biomeWrapped.MatchString(line) {
+		} else if record != nil && biomeWrapped.MatchString(line) {
 			record = append(record, line)
 		} else if line != "" {
 			return nil, nil
