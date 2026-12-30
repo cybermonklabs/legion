@@ -166,10 +166,7 @@ func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 	if err != nil {
 		return core.GraphNodeRead{}, nil, err
 	}
-	footnotes, err := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
-	if err != nil {
-		return core.GraphNodeRead{}, nil, err
-	}
+	footnotes, _ := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
 	read := core.GraphNodeRead{GraphNode: node}

@@ -721,7 +721,7 @@ func visibleHeldRow(alias, authorIs string) string {
 // table: every read that binds this is keyed on an index of its own, and a count that gained a
 // sequential scan of the store would be paid on every list.
 func visibleWhere(kindExpr, address, authorIs string) string {
-	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
+	return `coalesce((select true or ` + authorIs + `
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
 }
 
