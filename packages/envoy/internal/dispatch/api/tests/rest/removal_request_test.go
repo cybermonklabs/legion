@@ -25,8 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -43,10 +42,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -688,16 +687,16 @@ type removalRig struct {
 }
 
 type refusingPublisher struct {
-	*bus.Client
+	*envoybustest.Client
 	refused *sync.Map
 }
 
-func (p refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p refusingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return refusingSender{Sender: p.Client.WindowUntil(deadline), refused: p.refused}
 }
 
 type refusingSender struct {
-	bus.Sender
+	envoybustest.Sender
 	refused *sync.Map
 }
 
@@ -724,10 +723,10 @@ func newRemovalRig(t *testing.T) *removalRig {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision the private-projects bucket: %v", err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
 	rig := &removalRig{
@@ -765,8 +764,8 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 		Store: database, EnvoyURL: rig.front.URL, EnvoyTimeout: apitest.PastAnyRun, BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
 	})
 	web := httptest.NewServer(handler)
-	client := bustest.HeldClient(t, rig.natsURL)
-	holders := roles.NewBuckets(client, roles.Windows{})
+	client := envoybustest.HeldClient(t, rig.natsURL)
+	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
