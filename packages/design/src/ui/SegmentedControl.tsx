@@ -50,13 +50,11 @@ export function SegmentedControl<Value extends string>({
     >
       {parts.map((part) => {
         const chosen = part.value === value;
-        const count =
-          part.count !== undefined && part.count > 0
-            ? part.count.toLocaleString("en-US")
-            : undefined;
+        const counted = part.count !== undefined && part.count > 0;
         const short = narrow ? part.short : undefined;
-        const words = count === undefined ? part.label : `${part.label} ${count}`;
-        const name = part.title ?? (short === undefined ? undefined : words);
+        const name =
+          part.title ??
+          (short === undefined ? undefined : counted ? `${part.label} ${part.count}` : part.label);
         return (
           <button
             aria-label={name}
@@ -71,19 +69,19 @@ export function SegmentedControl<Value extends string>({
             {short === undefined ? (
               <>
                 {part.label}
-                {count === undefined ? null : (
+                {counted ? (
                   <>
                     {" "}
                     <span className="rounded-full bg-surface-muted-strong px-1 text-xs font-semibold tabular-nums">
-                      {count}
+                      {part.count}
                     </span>
                   </>
-                )}
+                ) : null}
               </>
-            ) : count === undefined ? (
-              short
+            ) : counted ? (
+              `${short} · ${part.count}`
             ) : (
-              `${short} · ${count}`
+              short
             )}
           </button>
         );
