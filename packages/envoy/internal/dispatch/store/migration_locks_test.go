@@ -211,6 +211,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		// The approval decode rule: create trigger and enable always trigger on asks, which no read
+		// waits on; a check would take ACCESS EXCLUSIVE.
+		"20261230031032_asks_approval_decodes": {
+			"asks": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

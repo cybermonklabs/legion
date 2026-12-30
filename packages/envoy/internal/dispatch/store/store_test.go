@@ -2104,9 +2104,9 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and ScanAsk still fails on. They are skipped,
-// which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
-// adds the check that refuses them.
+// 20261230031032_asks_approval_decodes (dispatch://INFRA-10391) refuses, under the same name, an
+// approval holding a key that its Go type at that level does not name exactly, or a value that its
+// Go field does not decode: shapes 0053's exact-key test admits and ScanAsk fails on.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2119,11 +2119,30 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	const approval = `{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1}`
-	residual := map[string]bool{
-		"an approval ask repeating version under another case as a fraction":     true,
-		"an approval ask repeating name under another case as a number":          true,
-		"an approval ask repeating version with a long s as a fraction":          true,
-		"an approval ask carrying a value nested past the decoder's depth limit": true,
+	// The rest of an approval the route writes. Each helper writes the fields the route writes and
+	// then extra, and jsonb keeps the last of a repeated key, so extra replaces a field or adds one.
+	// The lead names its first document, so the two are one text.
+	const document = approval
+	verification := func(extra string) string {
+		return `{"artifact_id":"11111111-2222-4333-8444-555555555555","name":"verification.md","version":1,"requested_version":1` + extra + `}`
+	}
+	documents := func(second string) *string {
+		return new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1,"documents":[` + document + `,` + second + `]}`)
+	}
+	origin := func(extra string) string {
+		return `{"host":"h","machine":"m","cwd":"/w","tmux":"t","pane":"%1","session_title":"T"` + extra + `}`
+	}
+	act := func(extra string) string {
+		return `{"session":"s","session_proven":true,"token_id":"t","token_name":"n","scopes":["person"],"agent":"a","run":"r"` + extra + `}`
+	}
+	actor := func(extra string) string {
+		return `{"kind":"session","id":"s","origin":` + origin("") + `,"owner":"alice@d.example","service":"dispatch","project":"CORE","act":` + act("") + `,"proven":true` + extra + `}`
+	}
+	approvedBy := func(by, extra string) string {
+		return `{"version":1,"carries_version":null,"at":"2026-12-30T01:54:31Z","by":` + by + extra + `}`
+	}
+	withApproved := func(approved string) *string {
+		return new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"requested_version":1,"documents":[` + document + `],"approved":` + approved + `}`)
 	}
 	for _, row := range []struct {
 		name     string
@@ -2182,6 +2201,35 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"an approval ask repeating name under another case as a number", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","Name":5,"version":1}`), true},
 		{"an approval ask repeating version with a long s as a fraction", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"verſion":1.5}`), true},
 		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
+		// The same holds at every level below the lead: each document, approved, its approver, and
+		// the approver's origin and act. A document must be an object: 0053's lax path reads a
+		// document wrapped in an array as the document, and ScanAsk fails on the array.
+		{"an approval ask naming a document wrapped in an array", "approval", documents(`[` + verification("") + `]`), true},
+		{"an approval ask naming a document that repeats name under another case", "approval", documents(verification(`,"Name":5`)), true},
+		// 0053 asks of a document's version only that it equal its floor, which 1.0 does; jsonb keeps
+		// the 1.0 as written, and an int does not decode it.
+		{"an approval ask naming a document at version 1.0", "approval", documents(verification(`,"version":1.0`)), true},
+		{"an approval ask naming a document requested at version 1.0", "approval", documents(verification(`,"requested_version":1.0`)), true},
+		{"an approval ask whose approved is a number", "approval", withApproved(`5`), true},
+		{"an approval ask whose approved repeats version with a long s", "approval", withApproved(approvedBy(actor(""), `,"verſion":1.5`)), true},
+		{"an approval ask whose approved version is not a whole number", "approval", withApproved(approvedBy(actor(""), `,"version":1.5`)), true},
+		{"an approval ask whose approved version is past what an int holds", "approval", withApproved(approvedBy(actor(""), `,"version":9223372036854775808`)), true},
+		{"an approval ask whose approved carries a version that is not a whole number", "approval", withApproved(approvedBy(actor(""), `,"carries_version":1.5`)), true},
+		// Keys alone do not bound the depth: at is an allowed key, and a Go string.
+		{"an approval ask whose approval time is nested past the decoder's depth limit", "approval", withApproved(approvedBy(actor(""), `,"at":`+strings.Repeat("[", 10001)+strings.Repeat("]", 10001))), true},
+		{"an approval ask whose approver is a string", "approval", withApproved(approvedBy(`"alice"`, "")), true},
+		{"an approval ask whose approver repeats kind under another case", "approval", withApproved(approvedBy(actor(`,"Kind":"user"`), "")), true},
+		{"an approval ask whose approver id is a number", "approval", withApproved(approvedBy(actor(`,"id":5`), "")), true},
+		{"an approval ask whose approver is proven by a string", "approval", withApproved(approvedBy(actor(`,"proven":"true"`), "")), true},
+		{"an approval ask whose approver's origin is a string", "approval", withApproved(approvedBy(actor(`,"origin":"h"`), "")), true},
+		{"an approval ask whose approver's origin repeats host under another case", "approval", withApproved(approvedBy(actor(`,"origin":`+origin(`,"Host":"h"`)), "")), true},
+		{"an approval ask whose approver's origin host is a number", "approval", withApproved(approvedBy(actor(`,"origin":`+origin(`,"host":5`)), "")), true},
+		{"an approval ask whose approver's act is a string", "approval", withApproved(approvedBy(actor(`,"act":"s"`), "")), true},
+		{"an approval ask whose approver's act repeats scopes under another case", "approval", withApproved(approvedBy(actor(`,"act":`+act(`,"Scopes":["person"]`)), "")), true},
+		{"an approval ask whose approver's act session is a number", "approval", withApproved(approvedBy(actor(`,"act":`+act(`,"session":5`)), "")), true},
+		{"an approval ask whose approver's act proves its session by a string", "approval", withApproved(approvedBy(actor(`,"act":`+act(`,"session_proven":"true"`)), "")), true},
+		{"an approval ask whose approver's act scopes are a string", "approval", withApproved(approvedBy(actor(`,"act":`+act(`,"scopes":"person"`)), "")), true},
+		{"an approval ask whose approver's act scopes hold a number", "approval", withApproved(approvedBy(actor(`,"act":`+act(`,"scopes":["person",5]`)), "")), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
 		// = 'object'), would store this, and ScanAsk would then put an approval on the question.
@@ -2192,12 +2240,15 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// with two digits, and 2147483647 the highest it holds.
 		{"an approval ask at version 10", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":10,"requested_version":10}`), false},
 		{"an approval ask at the highest version a document can have", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":2147483647,"requested_version":2147483647}`), false},
+		// The route's approval on a spec with its Verification document, and on a request that
+		// follows an approval, its approver with every field model.Actor writes, carrying the version
+		// of no review and of one.
+		{"an approval ask naming two documents", "approval", documents(verification("")), false},
+		{"an approval ask following an approval", "approval", withApproved(approvedBy(actor(""), "")), false},
+		{"an approval ask following an approval that carries a version", "approval", withApproved(approvedBy(actor(""), `,"carries_version":1`)), false},
 		{"a question naming none", "question", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if residual[row.name] {
-				t.Skip("0053 admits this shape and ScanAsk fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
-			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)
 				values ('CORE-1', '{"kind":"session","id":"s"}', 'Approve spec.md (version 1)?',
