@@ -309,6 +309,9 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
+Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
+`OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.
+A reader's own record is listed all the same: it holds only what their own search showed them, and a gap in its place would tell them that `OPEN2` exists.
 The `project_count` of such a record also counts each project the key can name that the record does not list, and the rule on who sees a record (`searchRecordSeenSQL`) takes that part off again before it compares the count with the list.
 Keep both parts, though they cancel out in one build: a build that does not judge such a record by its key judges it by the count alone, and without the addition it lists a private project's key to every full member.
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.

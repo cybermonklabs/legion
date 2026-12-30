@@ -47,25 +47,27 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	keyProjects := core.SearchKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
-	ownSession := caller + ` = (` + viewerParam + `::jsonb->>'session')`
 	service := `starts_with(` + caller + `, ` + store.QuoteLiteral(core.ServiceLoginPrefix) + `)`
 	resultsWriter := `starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)`
+	own := `(case
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + caller + ` = (` + viewerParam + `::jsonb->>'session')
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
+			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
+		else false end)`
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
 		else ` + open + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
 	and (not ` + directKey + ` or exists (
-		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `)))
+		select from public.projects of_key where of_key.key in ` + keyProjects + ` and (` + seen("of_key.key") + `))
+		and (` + own + ` or not exists (
+			select from public.projects of_key where of_key.key in ` + keyProjects + ` and not (` + seen("of_key.key") + `))))
 	and (case
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then
-			case when ` + open + ` then ` + access.SessionClause(caller, viewerParam) + `
-			else ` + ownSession + ` end
+		when ` + open + ` and ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
 		when ` + open + ` then true
-		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + ownPerson + `
-		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + ` then
-			` + ownPerson + ` and not (` + service + ` or ` + resultsWriter + `)
-		else false end))`
+		else ` + own + ` end))`
 }
 
 var searchRecordsList = core.ListBoundsForAPI{Default: 100, Max: 500}
