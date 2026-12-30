@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type Versions int
@@ -54,12 +55,6 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
 	return next
-}
-
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
 }
 
 type ResourceKind string
@@ -205,6 +200,7 @@ type RouteRow struct {
 	Pattern      string
 	Caller       CallerRule
 	Sight        SightClassForAPI
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool

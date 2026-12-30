@@ -16,7 +16,7 @@ import (
 )
 
 func withLifeEndGate(gate func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.lifeEndGate = gate })
+	return clientOption(func(o *connectOpts) { o.testHooks.lifeEndGate = gate })
 }
 
 func (c *Client) bindRequest(ctx context.Context) (context.Context, func(error) error) {

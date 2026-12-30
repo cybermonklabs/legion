@@ -147,6 +147,7 @@ func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow
 func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config.Config, clock func() time.Time, log *slog.Logger) *admit.Admission {
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
 	admission.UseClock(clock)
+	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
 	admission.UseExperiments(cfg.ExperimentsDeclared())
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission

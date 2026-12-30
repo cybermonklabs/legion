@@ -202,6 +202,11 @@ const askAuthorsStatement = `
 	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
 	on conflict (artifact_id, block_id_key(block_id)) do nothing`
 
+const chosenAskAuthorsStatement = `
+	insert into doc_ask_block_authors (artifact_id, block_id, actor)
+	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
+	on conflict (artifact_id, block_id_key(block_id)) do update set actor = excluded.actor`
+
 func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []string, error) {
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
@@ -222,12 +227,12 @@ func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []strin
 	return []any{room, blocks, encoded}, blocks, nil
 }
 
-func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor) error {
+func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, statement, room string, authors map[string]model.Actor) error {
 	args, blocks, err := askAuthorsArgs(room, authors)
 	if err != nil || args == nil {
 		return err
 	}
-	plan.queue("record the document's ask block authors", askAuthorsStatement, args...)
+	plan.queue("record the document's ask block authors", statement, args...)
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
 		return nil
@@ -241,8 +246,16 @@ func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room stri
 }
 
 func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[string]model.Actor) error {
+	return writeAskAuthors(ctx, tx, askAuthorsStatement, room, authors)
+}
+
+func recordChosenAskAuthors(ctx context.Context, tx pgx.Tx, room string, chosen map[string]model.Actor) error {
+	return writeAskAuthors(ctx, tx, chosenAskAuthorsStatement, room, chosen)
+}
+
+func writeAskAuthors(ctx context.Context, tx pgx.Tx, statement, room string, authors map[string]model.Actor) error {
 	var plan appendPlan
-	if err := queueAskAuthors(ctx, tx, &plan, room, authors); err != nil {
+	if err := queueAskAuthors(ctx, tx, &plan, statement, room, authors); err != nil {
 		return err
 	}
 	return plan.send(ctx, tx)
