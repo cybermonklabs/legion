@@ -663,8 +663,6 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	job := mergebot.CICheck
 	mainCache := run.Path == mainCacheWorkflowPath
 	if mainCache {
-		// main-cache.yaml uploads part P as bazel-bep-P and records its report as
-		// $GITHUB_JOB$LEGION_REPORT_SUFFIX, which is main-cache-P.
 		part, ok := strings.CutPrefix(name, runner.BazelBEPArtifact+"-")
 		if !ok || part == "" {
 			return nil, fmt.Errorf("artifact %s names no main-cache part", name)

@@ -118,8 +118,6 @@ func TestGoalBindsAMainCachePartToItsOwnReport(t *testing.T) {
 	stream := strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, oneJobFixtureSHA, 1)
 	artifacts := strings.Replace(oneJobFixtureArtifacts, `"bazel-bep"`, `"bazel-bep-rest"`, 1)
 	for _, tc := range []struct{ name, job, want string }{
-		// main-cache.yaml uploads part rest as bazel-bep-rest and records its report as
-		// $GITHUB_JOB$LEGION_REPORT_SUFFIX, main-cache-rest.
 		{"the part's own report", "main-cache-rest", ""},
 		{"a report named for the whole workflow", "main-cache", unbound},
 		{"another part's report", "main-cache-web", unbound},
