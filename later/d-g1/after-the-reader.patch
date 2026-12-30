@@ -1,0 +1,96 @@
+--- /dev/stdin	2026-12-30 07:08:14.881077780 +0000
++++ /legion/scratch/tmp/tester/later/d-g1/host-records-codex-review-cases.ts	2026-12-30 07:08:14.879636385 +0000
+@@ -6,7 +6,6 @@
+   existsSync,
+   mkdirSync,
+   readdirSync,
+-  readFileSync,
+   realpathSync,
+   writeFileSync,
+ } from "node:fs";
+@@ -33,6 +32,8 @@
+ const TAKEN_MS = 20_000;
+ const SHOWN_MS = 120_000;
+ const MODEL_MS = 90_000;
++/** A repeat that the plugin sends back comes again from the listener, which can take a minute and more. */
++const SETTLED_MS = 180_000;
+ 
+ interface Line {
+   readonly thread: string;
+@@ -415,6 +416,8 @@
+       "The worker did not show an ordinary card once from Codex's own queue"
+     );
+ 
++    // The bridge clears its own turn a moment after the conversation shows its end.
++    await Bun.sleep(1_000);
+     model.hold(heldTurn);
+     await asSetup(worker.ask(heldTurn));
+     await reached(
+@@ -504,6 +507,25 @@
+         ),
+       TAKEN_MS
+     );
++    const wasSentBack = (): boolean =>
++      repeats()
++        .flatMap((frame) => relay.answers(frame).map(({ data }) => String(data)))
++        .at(-1) === "nak";
++    for (let tries = 0; tries < 2 && inQueue(cardWords) === 1 && wasSentBack(); tries += 1) {
++      const sent = repeats().length;
++      await asSetup(relay.redeliver(card.delivery));
++      await waitFor(
++        "the repeat that was sent back to be queued or settled",
++        () =>
++          inQueue(cardWords) > 1 ||
++          repeats()
++            .slice(sent)
++            .some((frame) =>
++              relay.answers(frame).some(({ data }) => data === "done" || data === "nak")
++            ),
++        TAKEN_MS
++      );
++    }
+     const offered = look("repeat-offered");
+     note("the-repeat", { isListenersOwn, frames: repeats().length, inQueue: inQueue(cardWords) });
+     await worker.capture("repeat-offered");
+@@ -518,6 +540,11 @@
+       () => linesOf(worker, cardWords).length > 0,
+       SHOWN_MS
+     );
++    await waitFor(
++      "Codex's own queue to give out every copy of the card",
++      () => inQueue(cardWords) === 0,
++      SHOWN_MS
++    );
+     await quiet(worker);
+     const settled = look("after-the-quiet-time");
+     await worker.capture("after-the-quiet-time");
+@@ -530,6 +557,10 @@
+       1,
+       `A Legion worker's card that waited in Codex's own queue over a kill showed ${settled.card.copies} times after the resume`
+     );
++    assert(
++      !settled.queue.includes("card"),
++      "A Legion worker's card showed after the resume, and one more copy of it still waits in Codex's own queue"
++    );
+     assert.equal(
+       settled.ahead.copies,
+       1,
+@@ -538,7 +569,7 @@
+     await waitFor(
+       "the resumed worker to settle the card",
+       () => relay.answered(thread, cardWords, since) !== undefined,
+-      TAKEN_MS
++      SETTLED_MS
+     );
+     assert(
+       relay.answered(thread, cardWords, since),
+@@ -553,6 +584,9 @@
+     } finally {
+       try {
+         await worker.dispose();
++      } catch (error) {
++        if (!hasFailed) throw error;
++        note("dispose-failed", { error: String(error) });
+       } finally {
+         daemon.stop();
+       }

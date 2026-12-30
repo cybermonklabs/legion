@@ -1,0 +1,5 @@
+torn-sent|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back|
+first-311-1|claude|81925484899de66d16a62efc0644ca49889b5685|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+first-311-2|claude|81925484899de66d16a62efc0644ca49889b5685|2.1.311|HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|
+first-pin-1|claude|81925484899de66d16a62efc0644ca49889b5685||HOST_RECORDS_UPGRADE_HALF=first|upgrade/legacy-takeover upgrade/return-and-back|
+first-pin-2|claude|81925484899de66d16a62efc0644ca49889b5685||HOST_RECORDS_UPGRADE_HALF=first|upgrade/cut-command upgrade/pasted-card|

@@ -1,0 +1,34 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "workflow": "4998502f7fece6d3f2697a777f2c49861e4690bf",
+ "branch": "scratch/INFRA-8612-tester-d-controls-5-81925484",
+ "rows": [
+  {
+   "row": 20,
+   "label": "unread-file-counts-as-empty",
+   "on": "H",
+   "rule": "unread-counts-as-empty",
+   "case": "handled/pod-thread-unreadable",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "5f1c55a05719afb33f2d19d293f769e804da3597",
+   "expected": [
+    "told exactly once that its records give no answer",
+    "not told",
+    "does not hold each notice",
+    "showed again"
+   ]
+  },
+  {
+   "row": 33,
+   "label": "no-role-takes-absent",
+   "on": "P",
+   "rule": "no-role-takes-older-mail",
+   "case": "handled/new-thread-role-absent",
+   "commit": "5b2db3ae2dfb51c2ac11c4ca576f9e853f9c0ea0",
+   "expected": [
+    "Without a role, a message of the older session showed before a person resumed it",
+    "Without a role, the plugin gave the new thread a message of the older session"
+   ]
+  }
+ ]
+}

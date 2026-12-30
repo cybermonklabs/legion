@@ -1,0 +1,43 @@
+role-resume|codex||||handled/loaded-role-resume|
+role-new|codex||||handled/new-thread-role-held handled/new-thread-role-absent|
+loaded-resume|codex||||follows/loaded-fork-resume follows/loaded-new-resume|
+fork-new-process|codex||||follows/fork-topics-new-process|
+cut-off-turn|codex||||handled/cut-off-turn|
+identities|codex||||handled/source-collisions|
+turns|codex||||handled/turn-interrupted handled/new-thread-interrupted handled/pod-new-thread-interrupted handled/pod-turn-interrupted|
+handled-1|codex||||handled/after-answer handled/side-question handled/later-attempts handled/over-20000-records|
+handled-2|codex||||handled/answer-waits handled/codex-queue-refused handled/pod-new-thread handled/new-thread-unloaded|
+handled-3|codex||||handled/pod-thread-unloaded handled/pod-thread-unloaded-own-process handled/pod-thread-deleted|
+handled-4|codex||||handled/pod-new-thread-queued handled/new-thread-unloaded-queued handled/pod-thread-unloaded-queued handled/new-thread-unloaded-shared|
+handled-5|codex||||handled/kill-at-the-row handled/retry-in-the-other-mode handled/pod-thread-unloaded-queued-shared|
+burst|codex|||HOST_RECORDS_CODE_MODE=1|handled/burst-admission|
+words|codex||||handled/corrected-words handled/retry-with-its-own-key|
+late|codex||||handled/late-while-dispatch-is-away|
+upgrade|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/legacy-takeover upgrade/return-and-back|
+upgrade-copies|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+torn-sent|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back|
+hook-kill|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/killed-after-the-hook|
+retry-72h|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/attempt-two-after-72h|
+replay-inode|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/replay-inode-follows|
+record-deleted|codex|||HOST_RECORDS_CODE_MODE=1|lost-record/record-deleted|
+quoted-line|codex||||lost-record/quoted-native-line|
+unseen-post|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||lost-record/unseen-post|
+follows|codex||||follows/restart-backlog follows/new-session follows/role-message|
+lost-lane|codex||||follows/lost-controller-lane|
+origin|codex||||origin/session-dispatch-collision|
+expiry|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|
+moved-person|codex||||handled/new-thread-role-person|
+moved-kill|codex||||handled/new-thread-role-moved-kill|
+moved-waiting|codex||||handled/new-thread-role-waiting|
+worker-restart|codex||||handled/worker-plugin-restart|
+source-envelope|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/source-event-under-another-envelope|
+queue-history|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/queue-history-unreadable-once|
+resume-hook-cut|codex||||follows/resume-hook-cut|
+before-the-add|codex||||handled/worker-killed-before-the-add|
+archived-queued|codex||||handled/pod-thread-archived-queued handled/pod-thread-deleted-queued|
+outage-plain-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+outage-line|codex||||handled/outage-line|
+store-unavailable|codex||||conformance/store-unavailable|
+event-restore|codex||||event-restore/database-restore|
+shared-topic|codex||||follows/resume-shared-topic|
+shared-topic-role|codex||||follows/resume-shared-topic-role|

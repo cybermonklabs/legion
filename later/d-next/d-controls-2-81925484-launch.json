@@ -1,0 +1,69 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "workflow": "21fba34f38e6c49ea5e31b1a9241d4bf9f5630c7",
+ "branch": "scratch/INFRA-8612-tester-d-controls-2-81925484",
+ "rows": [
+  {
+   "row": 20,
+   "label": "unread-counts-as-empty",
+   "on": "H",
+   "rule": "unread-counts-as-empty",
+   "case": "handled/pod-thread-unreadable",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "fe50cbb1b10fa061add640d7c18deeaccd400d7e",
+   "expected": [
+    "told exactly once that its records give no answer",
+    "not told",
+    "does not hold each notice"
+   ]
+  },
+  {
+   "row": 26,
+   "label": "same-session-unloaded",
+   "on": "P",
+   "rule": "one-session-for-all-threads",
+   "case": "handled/new-thread-unloaded",
+   "commit": "71af7c1886b0ea8abed11ac787b932f80f22547e",
+   "expected": [
+    "to show HOST-RECORDS",
+    "did not show it once"
+   ]
+  },
+  {
+   "row": 27,
+   "label": "same-session-interrupted",
+   "on": "P",
+   "rule": "one-session-for-all-threads",
+   "case": "handled/new-thread-interrupted",
+   "commit": "71af7c1886b0ea8abed11ac787b932f80f22547e",
+   "expected": [
+    "to show HOST-RECORDS",
+    "did not show it once"
+   ]
+  },
+  {
+   "row": 28,
+   "label": "same-session-queued",
+   "on": "P",
+   "rule": "one-session-for-all-threads",
+   "case": "handled/new-thread-unloaded-queued",
+   "commit": "71af7c1886b0ea8abed11ac787b932f80f22547e",
+   "expected": [
+    "to show HOST-RECORDS",
+    "did not show it once"
+   ]
+  },
+  {
+   "row": 29,
+   "label": "same-session-shared",
+   "on": "P",
+   "rule": "one-session-for-all-threads",
+   "case": "handled/new-thread-unloaded-shared",
+   "commit": "71af7c1886b0ea8abed11ac787b932f80f22547e",
+   "expected": [
+    "to show HOST-RECORDS",
+    "did not show it once"
+   ]
+  }
+ ]
+}

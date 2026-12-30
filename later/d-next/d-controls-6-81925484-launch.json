@@ -1,0 +1,21 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "workflow": "0064d7e61e95a433b6b3ceb52e8659b15a290a14",
+ "branch": "scratch/INFRA-8612-tester-d-controls-6-81925484",
+ "rows": [
+  {
+   "row": 20,
+   "label": "unreadable-file-is-no-file",
+   "on": "H",
+   "rule": "unreadable-file-is-no-file",
+   "case": "handled/pod-thread-unreadable",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "1423c19c9f9d34473471b74a7ca80cfaf8a23ff9",
+   "expected": [
+    "A message showed while the records gave no answer",
+    "A handled message showed again while the records gave no answer",
+    "A message was settled while the records gave no answer"
+   ]
+  }
+ ]
+}

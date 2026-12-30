@@ -1,0 +1,461 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "held": "a21bec7944e23b3b57a82a45167f4a55bc2cc113",
+ "driver": "3a764026ed91fe57385e23c5b275adf1131c7a27",
+ "workflow": "cf1b534882136005f55562c72a6032f445b36ab4",
+ "branch": "scratch/INFRA-8612-tester-d-controls-81925484",
+ "rows": [
+  {
+   "row": 1,
+   "label": "first-refusal",
+   "on": "P",
+   "rule": "notice-at-the-first-refusal",
+   "case": "handled/answer-waits",
+   "env": "",
+   "commit": "1d4989f62e7a1e87e2ecb198577efc47ea224558",
+   "expected": [
+    "told of the waiting answer after"
+   ]
+  },
+  {
+   "row": 2,
+   "label": "later-attempts-by-id",
+   "on": "P",
+   "rule": "retry-by-message-id",
+   "case": "handled/later-attempts",
+   "env": "",
+   "commit": "f1f998a4370085407bdaf01be80c68e53cf31e4c",
+   "expected": [
+    "2 rows for HOST-RECORDS-retry-under-its-own-key"
+   ]
+  },
+  {
+   "row": 3,
+   "label": "new-session-one-list",
+   "on": "P",
+   "rule": "one-list-for-all-sessions",
+   "case": "follows/new-session",
+   "env": "",
+   "commit": "bd8ac24d19e5f234a498505e639c7f614718a5d7",
+   "expected": [
+    "rows for HOST-RECORDS-one-event-to-two-sessions"
+   ]
+  },
+  {
+   "row": 4,
+   "label": "record-before-notice",
+   "on": "H",
+   "rule": "record-before-notice",
+   "case": "handled/answer-not-taken",
+   "env": "",
+   "commit": "d0c9e93f034d814c400c71bafdd3bb9bb88a0c06",
+   "expected": [
+    "whose message is recorded"
+   ]
+  },
+  {
+   "row": 5,
+   "label": "records-told-again",
+   "on": "P",
+   "rule": "records-told-again",
+   "case": "outage/records-damaged",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "cb3d06988ee1b35fec9c19585b71e2d7797e937f",
+   "expected": [
+    "told exactly once that its records give no answer"
+   ]
+  },
+  {
+   "row": 6,
+   "label": "records-told-at-once",
+   "on": "P",
+   "rule": "records-told-at-once",
+   "case": "outage/records-damaged",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "c3159deb3a9638362bd89cdba3b8947eba229521",
+   "expected": [
+    "that its records give no answer",
+    "was told after"
+   ]
+  },
+  {
+   "row": 7,
+   "label": "topic-own-rows",
+   "on": "H",
+   "rule": "own-rows-before-the-start-not-read",
+   "case": "handled/topic-message",
+   "env": "",
+   "commit": "12dc01b1080006affb12c6328485abc480c6132e",
+   "expected": [
+    "A message showed 2 times",
+    "changed the rows of HOST-RECORDS-after-confirmRow"
+   ]
+  },
+  {
+   "row": 8,
+   "label": "unseen-post-no-adopt",
+   "on": "P",
+   "rule": "no-adopted-follows",
+   "case": "lost-record/unseen-post",
+   "env": "",
+   "commit": "b7cc860c5a444b2a1a28e3e9eb3f7bcaa9cef335",
+   "expected": [
+    "rows for HOST-RECORDS-never-shown"
+   ]
+  },
+  {
+   "row": 9,
+   "label": "sign-in-untold",
+   "on": "P",
+   "rule": "sign-in-untold",
+   "case": "handled/answer-waits",
+   "env": "",
+   "commit": "7f41ddfae2ecea347dc6e9a2f3cf1950da32a2d2",
+   "expected": [
+    "not told of the waiting answer as often"
+   ]
+  },
+  {
+   "row": 10,
+   "label": "kill-own-rows",
+   "on": "P",
+   "rule": "own-rows-before-the-start-not-read",
+   "case": "handled/kill-at-the-row",
+   "env": "",
+   "commit": "10b398e71789e6b6145728a0a1b90c8e64635971",
+   "expected": [
+    "showed again",
+    "A message showed 2 times"
+   ]
+  },
+  {
+   "row": 11,
+   "label": "answer-first",
+   "on": "P",
+   "rule": "answer-before-record",
+   "case": "handled/after-answer",
+   "env": "",
+   "commit": "a9e341e3d0df5fd5ac221f7e7badaee359c68472",
+   "expected": [
+    "answered before the completion was in the file"
+   ]
+  },
+  {
+   "row": 12,
+   "label": "thread-is-the-session",
+   "on": "H",
+   "rule": "thread-is-the-session",
+   "case": "handled/pod-restart-and-kills",
+   "env": "",
+   "commit": "dce16e599eca9b5ad991e22153353a168b758be3",
+   "expected": [
+    "Codex plugin registration for"
+   ]
+  },
+  {
+   "row": 13,
+   "label": "current-thread-only",
+   "on": "H",
+   "rule": "current-thread-only",
+   "case": "handled/pod-restart-and-kills",
+   "env": "",
+   "commit": "7ee20354ebed9ccaaf4754c3c44d5823fa3ac9ab",
+   "expected": [
+    "showed again in a new thread after a kill between its line and its record"
+   ]
+  },
+  {
+   "row": 14,
+   "label": "pod-own-rows",
+   "on": "H",
+   "rule": "own-rows-before-the-start-not-read",
+   "case": "handled/pod-restart-and-kills",
+   "env": "",
+   "commit": "12dc01b1080006affb12c6328485abc480c6132e",
+   "expected": [
+    "changed the rows of HOST-RECORDS-after-confirmRow",
+    "A message showed 2 times, expected 1: HOST-RECORDS-after-confirmRow"
+   ]
+  },
+  {
+   "row": 15,
+   "label": "new-thread-new-session",
+   "on": "P",
+   "rule": "new-thread-is-a-new-session",
+   "case": "handled/pod-new-thread",
+   "env": "",
+   "commit": "be4925e5f70bb7d06cfd5a1b14e89bbf62de19c1",
+   "expected": [
+    "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+   ]
+  },
+  {
+   "row": 16,
+   "label": "older-thread-keeps",
+   "on": "P",
+   "rule": "older-thread-keeps-the-mail",
+   "case": "handled/pod-new-thread",
+   "env": "",
+   "commit": "00b3990c59f781ef7e491e51b3b2d629d61dc87f",
+   "expected": [
+    "The thread that has the message did not show it once: HOST-RECORDS-waiting-at-the-new-thread"
+   ]
+  },
+  {
+   "row": 17,
+   "label": "unload-not-seen",
+   "on": "P",
+   "rule": "unload-is-not-seen",
+   "case": "handled/pod-thread-unloaded",
+   "env": "",
+   "commit": "673af7af6c2468ef083da55a016928bc2a19d4dc",
+   "expected": [
+    "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+   ]
+  },
+  {
+   "row": 18,
+   "label": "stops-at-deleted",
+   "on": "P",
+   "rule": "stops-at-a-deleted-thread",
+   "case": "handled/pod-thread-deleted",
+   "env": "",
+   "commit": "ee8783f6791fd278433937b1f064583034392dbe",
+   "expected": [
+    "the session to show HOST-RECORDS-after-the-delete"
+   ]
+  },
+  {
+   "row": 19,
+   "label": "archived-is-deleted",
+   "on": "H",
+   "rule": "archived-is-deleted",
+   "case": "handled/pod-thread-archived",
+   "env": "",
+   "commit": "8ca047f53bf21c2ee63c4f367b15206a7757274a",
+   "expected": [
+    "showed again though an archived thread shows it"
+   ]
+  },
+  {
+   "row": 20,
+   "label": "unreadable-is-deleted",
+   "on": "H",
+   "rule": "unreadable-is-deleted",
+   "case": "handled/pod-thread-unreadable",
+   "env": "HOST_RECORDS_CODE_MODE=1",
+   "commit": "7ce1387b6ad75361da3ea8710a2bdc8fbca3489a",
+   "expected": [
+    "showed again",
+    "showed twice",
+    "more than once"
+   ]
+  },
+  {
+   "row": 21,
+   "label": "taken-from-loaded",
+   "on": "P",
+   "rule": "taken-from-loaded",
+   "case": "handled/pod-new-thread-queued",
+   "env": "",
+   "commit": "4b9588697f7da517d51bed497f4c0b8e21559a60",
+   "expected": [
+    "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-threads-queue"
+   ]
+  },
+  {
+   "row": 22,
+   "label": "interrupted-stays",
+   "on": "P",
+   "rule": "interrupted-stays",
+   "case": "handled/pod-new-thread-interrupted",
+   "env": "",
+   "commit": "48dbf47b8d6cd8bf0e47c45ade2b8a2f8b12c8e3",
+   "expected": [
+    "the session to show HOST-RECORDS-in-the-interrupted-threads-queue"
+   ]
+  },
+  {
+   "row": 23,
+   "label": "unloaded-stays",
+   "on": "P",
+   "rule": "unloaded-stays",
+   "case": "handled/pod-thread-unloaded-queued",
+   "env": "",
+   "commit": "57718a855340e25219152dcda09301056d0ffc80",
+   "expected": [
+    "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+   ]
+  },
+  {
+   "row": 24,
+   "label": "older-end-unmarked",
+   "on": "P",
+   "rule": "older-end-unmarked",
+   "case": "handled/pod-thread-unloaded-queued",
+   "env": "",
+   "commit": "d38d17be3053d602143f0576844f2e31ce219ab9",
+   "expected": [
+    "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+   ]
+  },
+  {
+   "row": 25,
+   "label": "not-asked-own-process",
+   "on": "P",
+   "rule": "not-asked",
+   "case": "handled/pod-thread-unloaded-own-process",
+   "env": "",
+   "commit": "5da518537513059bc12bf9698ca5610d518e3a03",
+   "expected": [
+    "The thread that has the message did not show it once"
+   ]
+  },
+  {
+   "row": 26,
+   "label": "not-asked-outside",
+   "on": "P",
+   "rule": "not-asked",
+   "case": "handled/new-thread-unloaded",
+   "env": "",
+   "commit": "5da518537513059bc12bf9698ca5610d518e3a03",
+   "expected": [
+    "The thread that has the message did not show it once"
+   ]
+  },
+  {
+   "row": 27,
+   "label": "not-asked-interrupted",
+   "on": "P",
+   "rule": "not-asked",
+   "case": "handled/new-thread-interrupted",
+   "env": "",
+   "commit": "5da518537513059bc12bf9698ca5610d518e3a03",
+   "expected": [
+    "The thread that has the message did not show it once: HOST-RECORDS-in-the-interrupted-threads-queue"
+   ]
+  },
+  {
+   "row": 28,
+   "label": "not-asked-queued",
+   "on": "P",
+   "rule": "not-asked",
+   "case": "handled/new-thread-unloaded-queued",
+   "env": "",
+   "commit": "5da518537513059bc12bf9698ca5610d518e3a03",
+   "expected": [
+    "The thread that has the message did not show it once: HOST-RECORDS-in-the-unloaded-threads-queue"
+   ]
+  },
+  {
+   "row": 29,
+   "label": "not-asked-shared",
+   "on": "P",
+   "rule": "not-asked",
+   "case": "handled/new-thread-unloaded-shared",
+   "env": "",
+   "commit": "5da518537513059bc12bf9698ca5610d518e3a03",
+   "expected": [
+    "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue"
+   ]
+  },
+  {
+   "row": 32,
+   "label": "fork-copied",
+   "on": "H",
+   "rule": "fork-copied",
+   "case": "follows/fork-topics",
+   "env": "",
+   "commit": "b872ebed0dd0a1e74f1a966415c49c140a49e26f",
+   "expected": [
+    "The fork showed its copied card again after its repeat"
+   ]
+  },
+  {
+   "row": 33,
+   "label": "role-as-none",
+   "on": "P",
+   "rule": "role-as-none",
+   "case": "handled/new-thread-role-held handled/new-thread-role-absent",
+   "env": "",
+   "commit": "ef25d6ce840d0792567064dbcc77bef241719e5e",
+   "expected": [
+    "A message that Codex did not have at /new did not reach the new session that holds the role"
+   ]
+  },
+  {
+   "row": 34,
+   "label": "role-as-none-person",
+   "on": "P",
+   "rule": "role-as-none",
+   "case": "handled/new-thread-role-person",
+   "env": "",
+   "commit": "ef25d6ce840d0792567064dbcc77bef241719e5e",
+   "expected": [
+    "did not reach the new session",
+    "to show"
+   ]
+  },
+  {
+   "row": 35,
+   "label": "role-as-none-kill",
+   "on": "P",
+   "rule": "role-as-none",
+   "case": "handled/new-thread-role-moved-kill",
+   "env": "",
+   "commit": "ef25d6ce840d0792567064dbcc77bef241719e5e",
+   "expected": [
+    "did not reach the new session",
+    "to show"
+   ]
+  },
+  {
+   "row": 36,
+   "label": "torn-sent",
+   "on": "P",
+   "rule": "torn-sent",
+   "case": "upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back",
+   "env": "",
+   "commit": "1a583121ed98b3ef8415acc010c08583cfb0d919",
+   "expected": [
+    "A torn sent file prevented valid old history and pending mail from migrating"
+   ]
+  },
+  {
+   "row": 37,
+   "label": "archived-queue",
+   "on": "P",
+   "rule": "archived-queue-counts",
+   "case": "handled/pod-thread-archived-queued",
+   "env": "",
+   "commit": "da3dd78e4e9c5e68f1335b660e7789cbcbea55ee",
+   "expected": [
+    "the session to show"
+   ]
+  },
+  {
+   "row": 38,
+   "label": "deleted-queue",
+   "on": "P",
+   "rule": "deleted-queue-counts",
+   "case": "handled/pod-thread-deleted-queued",
+   "env": "",
+   "commit": "b4b676c85b61ac9e0e24a1f924e06d0badb643d8",
+   "expected": [
+    "the session to show"
+   ]
+  },
+  {
+   "row": 39,
+   "label": "no-note",
+   "on": "H",
+   "rule": "no-note",
+   "case": "handled/dropped-hook",
+   "env": "HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_CONTROL=1",
+   "commit": "f0b8c1f0f5756df7f141cb0cbdc5b8bf91801867",
+   "expected": [
+    "The hook gave its message and left no \"finished\" note"
+   ]
+  }
+ ]
+}

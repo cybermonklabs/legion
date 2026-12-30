@@ -1,0 +1,7 @@
+[
+{"op":"replace","find":"the review of this head asks for changes, so it does not merge as it is.","with":"part D is approved at `81925484`. The review of `a4de762f` had asked for changes."},
+{"op":"replace","find":"leads to the next head.","with":"led from one to the other. The bullets from here on are about `a4de762f`."},
+{"op":"replace","find":"No earlier result counts for this head.","with":"No earlier result counted for that head."},
+{"op":"replace","find":"Not run at this head","with":"Not run at `a4de762f`"},
+{"op":"replace","find":"At the next head","with":"After `81925484`"}
+]

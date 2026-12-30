@@ -1,0 +1,2 @@
+pi-losses-file|pi|||HOST_RECORDS_PI_STORAGE=file|expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|d75e229e98b9d56e1505f9558b7535b191385b01
+pi-losses-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|d75e229e98b9d56e1505f9558b7535b191385b01

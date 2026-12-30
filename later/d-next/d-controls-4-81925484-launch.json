@@ -1,0 +1,30 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "workflow": "a4cb2cace32b195cda14d08ccdefa9d7f75f6ff1",
+ "branch": "scratch/INFRA-8612-tester-d-controls-4-81925484",
+ "rows": [
+  {
+   "row": 35,
+   "label": "given-and-gone-kill",
+   "on": "P",
+   "rule": "given-and-gone-waits",
+   "case": "handled/new-thread-role-moved-kill",
+   "commit": "7e104fe9282cbbd9bebe2394ea86bbf5195640b9",
+   "expected": [
+    "the resumed new thread to show the session's and the person's mail",
+    "did not show in the resumed new thread"
+   ]
+  },
+  {
+   "row": 25,
+   "label": "older-end-own-process",
+   "on": "P",
+   "rule": "older-end-ends-the-session",
+   "case": "handled/pod-thread-unloaded-own-process",
+   "commit": "ed319f9284971516b8ff9271cc0aebab14110c85",
+   "expected": [
+    "the session to show HOST-RECORDS"
+   ]
+  }
+ ]
+}

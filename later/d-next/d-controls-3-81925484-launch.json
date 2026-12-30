@@ -1,0 +1,43 @@
+{
+ "product": "81925484899de66d16a62efc0644ca49889b5685",
+ "workflow": "df59ffbf3b7a0f23f96ba7cbde83f1ddfb0a83ca",
+ "branch": "scratch/INFRA-8612-tester-d-controls-3-81925484",
+ "rows": [
+  {
+   "row": 27,
+   "label": "no-role-takes-interrupted",
+   "on": "P",
+   "rule": "no-role-takes-older-mail",
+   "case": "handled/new-thread-interrupted",
+   "commit": "5b2db3ae2dfb51c2ac11c4ca576f9e853f9c0ea0",
+   "expected": [
+    "A message of the older session showed before a person resumed it",
+    "The thread that has the message did not show it once"
+   ]
+  },
+  {
+   "row": 28,
+   "label": "no-role-takes-queued",
+   "on": "P",
+   "rule": "no-role-takes-older-mail",
+   "case": "handled/new-thread-unloaded-queued",
+   "commit": "5b2db3ae2dfb51c2ac11c4ca576f9e853f9c0ea0",
+   "expected": [
+    "A message of the older session showed before a person resumed it",
+    "The thread that has the message did not show it once"
+   ]
+  },
+  {
+   "row": 29,
+   "label": "no-role-takes-shared",
+   "on": "P",
+   "rule": "no-role-takes-older-mail",
+   "case": "handled/new-thread-unloaded-shared",
+   "commit": "5b2db3ae2dfb51c2ac11c4ca576f9e853f9c0ea0",
+   "expected": [
+    "A message of the older session showed before a person resumed it",
+    "The thread that has the message did not show it once"
+   ]
+  }
+ ]
+}
