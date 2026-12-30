@@ -5,6 +5,11 @@ import { installClipboard } from "./clipboard-fixture";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
 
+function copyFromBox(): boolean {
+  document.querySelector<HTMLTextAreaElement>("textarea[readonly]")?.focus();
+  return true;
+}
+
 test("a copy button with words shows them with its icon, keeps its full name and confirms as the icon alone does", async () => {
   const writeText = mock(async (_text: string) => undefined);
   const restore = installClipboard(writeText);
@@ -97,7 +102,7 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
     throw new Error("Clipboard permission denied");
   });
   const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => true });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
   try {
     render(
       <CopyWordsButton
@@ -109,7 +114,7 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
     const button = screen.getByRole("button", { name: "Copy session ID planner-0001" });
     fireEvent.click(button);
     expect(await screen.findByText("Copied")).toBeDefined();
-    expect(document.activeElement).toBe(button);
+    expect(document.activeElement === button).toBe(true);
   } finally {
     if (original === undefined) Reflect.deleteProperty(document, "execCommand");
     else Object.defineProperty(document, "execCommand", original);
@@ -122,7 +127,7 @@ test("a copy the hidden text box takes gives the focus back to a field that held
     throw new Error("Clipboard permission denied");
   });
   const original = Object.getOwnPropertyDescriptor(document, "execCommand");
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => true });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
   try {
     render(
       <>
@@ -135,6 +140,30 @@ test("a copy the hidden text box takes gives the focus back to a field that held
     fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === comment).toBe(true);
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", original);
+    restore();
+  }
+});
+
+test("a copy the hidden text box takes puts the focus on the button where an element above took it, as in Safari", async () => {
+  const restore = installClipboard(async () => {
+    throw new Error("Clipboard permission denied");
+  });
+  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", { configurable: true, value: copyFromBox });
+  try {
+    render(
+      <section aria-label="Details" tabIndex={-1}>
+        <CopyWordsButton label="Copy session ID planner-0001" text="planner-0001" words="ID" />
+      </section>
+    );
+    const button = screen.getByRole("button", { name: "Copy session ID planner-0001" });
+    act(() => screen.getByRole("region", { name: "Details" }).focus());
+    fireEvent.click(button);
+    expect(await screen.findByText("Copied")).toBeDefined();
+    expect(document.activeElement === button).toBe(true);
   } finally {
     if (original === undefined) Reflect.deleteProperty(document, "execCommand");
     else Object.defineProperty(document, "execCommand", original);

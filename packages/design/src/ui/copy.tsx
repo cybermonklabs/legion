@@ -36,13 +36,11 @@ function copyFromSelection(text: string, pressed: HTMLElement): boolean {
   } catch {
     return false;
   } finally {
+    const boxHeldFocus = document.activeElement === field;
     field.remove();
     restoreSelection();
-    const holder =
-      focused instanceof HTMLElement && focused !== document.body && focused.isConnected
-        ? focused
-        : pressed;
-    if (holder.isConnected) holder.focus({ preventScroll: true });
+    const holder = focused instanceof HTMLElement && !focused.contains(pressed) ? focused : pressed;
+    if (boxHeldFocus && holder.isConnected) holder.focus({ preventScroll: true });
   }
 }
 
