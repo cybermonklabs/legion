@@ -32,6 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -297,6 +299,30 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines(reportKeptLine, map[string]any{"event_id": toUnheld.EventID}, 1)
 	kept.terminate()
 	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": toUnheld.EventID, "cause": reportDroppedStopped}, 1)
+
+	endpoints := newEndpointsRig(t)
+	endpoints.harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	endpoints.deps.delivery.logger = endpoints.harness.config.logger
+	endpoints.serve(t)
+	sent := logTextMessage(contracts.LegacyAgentSubject(absent))
+	misnumberedSend := asJSON(t, sent).(map[string]any)
+	misnumberedSend["issued_at"] = json.Number(logTextNumber)
+	for _, row := range []struct {
+		endpoint, refusal string
+		request           map[string]any
+	}{
+		{native.DispatchEndpointSendsResolve, "", resolveRequest(sent, absent)},
+		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": misnumberedSend})},
+		{native.DispatchEndpointInterestsUnfollow, "asker has a kind that names no form",
+			map[string]any{"session_id": absent, "topics": []string{followed}, "asker": map[string]any{"kind": logTextWords}}},
+	} {
+		answer := endpoints.ask(t, row.endpoint, row.request)
+		refusal, _ := answer["error"].(string)
+		if refused := answer["outcome"] == listenerwire.DispatchOutcomeBadRequest; refused != (row.refusal != "") || !strings.Contains(refusal, row.refusal) {
+			t.Errorf("%s answered %v, want the refusal %q", row.endpoint, answer, row.refusal)
+		}
+		awaitLines("listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": row.endpoint, "outcome": answer["outcome"]}, 1)
+	}
 
 	stream, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
