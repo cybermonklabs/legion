@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -117,15 +115,7 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
 	listener := rig.listeners[0]
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), rig.client().Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, rig.client())
 	caller := ciphertokentest.NewCaller(t)
 	const daemonToken = "access-token-of-the-keeping-daemon"
 	broker.Says(daemonToken, daemonAnswer("EXAMPLE", "ada@example.com", caller.JKT()))
