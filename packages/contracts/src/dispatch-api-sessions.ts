@@ -6,7 +6,7 @@ import { lazySchema } from "./lazy-schema";
 export const subscriptionRemovedEventPayloadFields = /* @__PURE__ */ lazySchema(
   "subscriptionRemovedEventPayloadFields",
   () => ({
-    session_id: z.string(),
+    session_id: z.string().optional(),
     by: ActorSchema,
     topics: z.array(z.string()).readonly(),
     pending: z.boolean().optional(),
@@ -28,7 +28,7 @@ export const SubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "SubscriptionRemovedEventPayloadSchema",
   () =>
     z.object({
-      session_id: subscriptionRemovedEventPayloadFields.session_id.optional(),
+      session_id: subscriptionRemovedEventPayloadFields.session_id,
       by: InboundBySchema.optional(),
       topics: subscriptionRemovedEventPayloadFields.topics.optional(),
       pending: subscriptionRemovedEventPayloadFields.pending,

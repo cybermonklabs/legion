@@ -368,6 +368,36 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
   ).toBe(false);
 });
 
+test("a holder whom the reader may not see leaves the claim takeable only once the read says it is gone", () => {
+  const unseen = { actor: { id: "dispatch", kind: "system" as const }, at: claim.at };
+  const registry = stalledRegistry("session-one", undefined);
+  const at = "2026-09-24T07:00:00Z";
+  const taken = (liveness?: ClaimHolderLiveness) =>
+    !claimIsTakeable(unseen, registry, Date.parse(at), liveness);
+  expect(taken({ holder_state: "gone", last_seen: null, takeable_at: at })).toBe(false);
+  expect(taken({ holder_state: "unknown", last_seen: null, takeable_at: null })).toBe(true);
+  expect(taken()).toBe(true);
+});
+
+test("a claim whose holder the reader may not see names no session, and says when anyone may take it", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const view = header(
+    { ...base, claim: { actor: { id: "dispatch", kind: "system" }, at: claim.at } },
+    { holder_state: "gone", takeable_at: claim.at }
+  );
+  try {
+    const chip = await screen.findByTestId("issue-claim");
+    expect(within(chip).getByTestId("issue-claim-lapsed")).toBeDefined();
+    expect(chip.querySelector("[data-agent-name]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Release the claim on CORE-1" })).toBeDefined();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
 const dropped = () => new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
 
 const planner: Subscriber = {

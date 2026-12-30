@@ -316,6 +316,12 @@ test("a message receipt says a sent message was sent, and a queued one waits for
   ]);
 });
 
+test("a message receipt that names neither its target nor its session tells of an agent", () => {
+  expect(
+    activityDescription(messageDelivery("sent", { session_id: "", target: undefined }))
+  ).toEqual(["sent a message to an agent"]);
+});
+
 test("a message receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([

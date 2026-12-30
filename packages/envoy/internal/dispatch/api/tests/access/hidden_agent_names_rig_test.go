@@ -47,6 +47,7 @@ type agentListener struct {
 	onLookup  func()
 	interests map[string][]string
 	holders   map[string]string
+	liveness  map[string]any
 }
 
 func (l *agentListener) set(change func(*agentListener)) {
@@ -63,7 +64,7 @@ func agentOrigin(title string) map[string]any {
 
 func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
-	down, onLookup := l.down, l.onLookup
+	down, onLookup, liveness := l.down, l.onLookup, l.liveness
 	l.mu.Unlock()
 	answer := func(status int, body any) {
 		w.WriteHeader(status)
@@ -71,8 +72,10 @@ func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	record := func(session string) map[string]any {
 		origin := agentOrigin(agentTitles[session])
-		return map[string]any{"session_id": session, "title": agentTitles[session], "dir": origin["cwd"], "machine_id": origin["machine"],
+		body := map[string]any{"session_id": session, "title": agentTitles[session], "dir": origin["cwd"], "machine_id": origin["machine"],
 			"host": origin["host"], "roles": []string{}, "capabilities": []string{"btw"}, "state": "live", "last_seen": time.Now().UnixMilli()}
+		maps.Copy(body, liveness)
+		return body
 	}
 	if down {
 		answer(http.StatusServiceUnavailable, map[string]any{"error": "the listener cannot read " + r.URL.Path})
@@ -124,15 +127,16 @@ type agentWorld struct {
 	*testserver.SightFixture
 	listener     *agentListener
 	problemClaim http.Handler
+	statements   *apitest.PoolStatements
 }
 
 func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	t.Helper()
 	holders := map[string]string{secretRole: secretAgent, openRole: secretAgent}
-	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}}
+	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}, statements: &apitest.PoolStatements{}}
 	server := httptest.NewServer(world.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: world.statements})
 	roles := apitest.HeldRoles{Holders: holders}
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)

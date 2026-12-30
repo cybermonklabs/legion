@@ -23,7 +23,7 @@ export function claimHolds(
   titles: ReadonlyMap<string, string> | undefined,
   liveness: ClaimHolderLiveness = {}
 ): ClaimHolding {
-  if (claim.actor.kind !== "session") {
+  if (claim.actor.kind === "user") {
     return "holds";
   }
   const state = liveness.holder_state;

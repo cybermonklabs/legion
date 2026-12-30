@@ -291,7 +291,9 @@ function describe(
     case "message.created":
       return "sent a message";
     case "message.delivery": {
-      const target = event.payload.target ?? `session:${event.payload.session_id}`;
+      const { session_id } = event.payload;
+      const target =
+        event.payload.target ?? (session_id === "" ? "an agent" : `session:${session_id}`);
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
           ? `kept a message for ${event.payload.target}; ${keptForRoleWait}`
