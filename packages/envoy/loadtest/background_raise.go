@@ -169,27 +169,42 @@ type raiseShortError struct {
 
 func (e *raiseShortError) Error() string { return e.message }
 
+// embeddingDone is a row e of embeddings whose vector is its text's and whose item waits for no other.
+const embeddingDone = `e.embedded_hash = e.content_hash and e.embedding is not null
+	and not exists (select from embedding_queue q where q.kind = e.kind and q.id = e.id)`
+
+// raiseEmbeddings owes embedded rows again. The server embeds the rows of embedding_queue, and deletes
+// one there without a call while the stored vector is still its text's, so both the queue's row and the
+// cleared hash make one call.
 func raiseEmbeddings(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
-	var raised int64
+	var kinds, ids []string
 	if err := tx.QueryRow(ctx, `
 		with pick as (
-			select kind, id from embeddings
-			where embedded_hash = content_hash and not dead and embedding is not null
-			order by kind, id
+			select e.kind, e.id from embeddings e
+			where `+embeddingDone+`
+			order by e.kind, e.id
 			limit $1
-			for update skip locked
-		), marked as (
-			update embeddings e set embedded_hash = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+			for update of e skip locked
+		), cleared as (
+			update embeddings e set embedded_hash = null
 			from pick where e.kind = pick.kind and e.id = pick.id
-			returning 1
+			returning e.kind, e.id
 		)
-		select count(*) from marked`, extra).Scan(&raised); err != nil {
+		select coalesce(array_agg(kind), '{}'), coalesce(array_agg(id), '{}') from cleared`, extra).Scan(&kinds, &ids); err != nil {
+		return 0, "", err
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+		select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.project_key
+		from embeddings e join unnest($1::text[], $2::text[]) k(kind, id) using (kind, id)
+		on conflict (kind, id) do nothing`, kinds, ids)
+	if err != nil {
 		return 0, "", err
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify('dispatch_embeddings', '')`); err != nil {
 		return 0, "", err
 	}
-	return raised, fmt.Sprintf("cleared the embedded hash of %d embedded rows, which the queue embeds again", raised), nil
+	return tag.RowsAffected(), fmt.Sprintf("queued %d embedded rows again with their embedded hash cleared, which the queue embeds again", tag.RowsAffected()), nil
 }
 
 func raiseKeywordFill(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
