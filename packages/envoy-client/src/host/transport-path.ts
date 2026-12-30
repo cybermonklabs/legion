@@ -183,7 +183,6 @@ export function createTransportPath<Context>(
   let active: ActiveConnection | undefined;
   let newest: NatsToken | undefined;
   const stood = new Map<string, NatsToken>();
-  let lastAdmitted: NatsToken | undefined;
   let admitted = options.firstConnectionStands;
   let started = false;
   let tail = Promise.resolve();
@@ -299,14 +298,6 @@ export function createTransportPath<Context>(
     return isSelected;
   }
 
-  function toPresent(answer: NatsToken): NatsToken {
-    if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
-      return answer;
-    }
-    const isAlive = lastAdmitted.token.expiresAt.getTime() > Date.now();
-    return isAlive && areOfSameHolder(lastAdmitted, answer) ? lastAdmitted : answer;
-  }
-
   function newAnswer(
     broker: TransportBroker,
     signal: AbortSignal,
@@ -321,6 +312,14 @@ export function createTransportPath<Context>(
 
   function functionsFor(current: ActiveConnection, broker: TransportBroker): NatsTokenFunctions {
     const { signal: ended } = current.life;
+    let lastAdmitted: NatsToken | undefined;
+    function toPresent(answer: NatsToken): NatsToken {
+      if (lastAdmitted === undefined || isUp(active) || !hasAnotherListOfSameHolder(answer)) {
+        return answer;
+      }
+      const isAlive = lastAdmitted.token.expiresAt.getTime() > Date.now();
+      return isAlive && areOfSameHolder(lastAdmitted, answer) ? lastAdmitted : answer;
+    }
     return {
       tradeBeforeRedial: true,
       trade: async (signal, waitForReady) => {
