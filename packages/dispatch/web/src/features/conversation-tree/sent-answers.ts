@@ -10,7 +10,8 @@ function pressOf(answer: AnswerSent): string {
 /** The read, with each answer the server has taken from the reader drawn on its question at once:
     the answer row stands from that moment and the question shows its options as answered, until
     the next read comes back and holds it. While the answer is out the form stays, so a refusal
-    is said in the form, beside the reader's choice and words. */
+    is said in the form, beside the reader's choice and words. A changed answer keeps the time
+    and the person of the answer it changes, so no row under the question moves. */
 export function useNodesWithSentAnswers(
   nodes: readonly ConversationNode[],
   reader: string | undefined
@@ -34,19 +35,24 @@ export function useNodesWithSentAnswers(
     }
     if (drawn.size === 0) return nodes;
     return nodes.map((node) => {
-      const answer =
-        node.kind === "ask" && node.answer === undefined ? drawn.get(node.id) : undefined;
-      return answer === undefined
-        ? node
-        : {
-            ...node,
-            answer: {
-              at: new Date(answer.at).toISOString(),
-              by: { id: reader, kind: "user" },
-              selected: answer.selected,
-              text: answer.text,
-            },
-          };
+      const answer = node.kind === "ask" ? drawn.get(node.id) : undefined;
+      if (answer === undefined) return node;
+      const at = new Date(answer.at).toISOString();
+      const kept = node.answer ?? {
+        at,
+        by: { id: reader, kind: "user" as const },
+        first_at: at,
+      };
+      return {
+        ...node,
+        answer: {
+          at: kept.at,
+          by: kept.by,
+          first_at: kept.first_at,
+          selected: [...answer.selected],
+          text: answer.text,
+        },
+      };
     });
   }, [nodes, reader, sent]);
 }

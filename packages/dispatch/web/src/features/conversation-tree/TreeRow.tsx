@@ -845,6 +845,14 @@ function TreeRowView({
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} />
+        ) : row.kind === "answer" && answering ? (
+          <TreeAnswer
+            answering
+            askId={row.node.id}
+            change
+            issueKey={issueKey}
+            onClose={() => hands.stopAnswer(row.id)}
+          />
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (

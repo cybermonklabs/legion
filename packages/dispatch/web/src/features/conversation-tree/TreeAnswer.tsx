@@ -9,15 +9,19 @@ import { useAnswersSent } from "../inbox/outstanding-answers";
 
 export const ANSWERING = "data-tree-answering";
 
+/** The question's answer form in the outline's frame. With `change`, the reader's own answer
+    opens in the Inbox's Change answer form, with the earlier pick and words in it. */
 export function TreeAnswer({
   askId,
   issueKey,
   answering,
+  change = false,
   onClose,
 }: {
   readonly askId: string;
   readonly issueKey: string;
   readonly answering: boolean;
+  readonly change?: boolean;
   readonly onClose: () => void;
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
@@ -39,6 +43,30 @@ export function TreeAnswer({
     field?.scrollIntoView({ block: "nearest" });
   }, [answering]);
   if (ask === undefined) return null;
+  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  };
+  if (change) {
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the form's own field or option leaves the answer as it was and hands the focus back to the answer's row
+      <div className="pt-1 pb-2" onKeyDown={keyDown} ref={box} {...{ [ANSWERING]: ask.id }}>
+        <AskCard
+          ask={ask}
+          frame="outline"
+          mode="change"
+          onChangeEnd={onClose}
+          takeInitialChangeFocus={() => true}
+          thread="collapsed"
+        />
+      </div>
+    );
+  }
   if (sent || ask.state !== "open") {
     return (
       <div aria-hidden className="flow-root" style={{ height: held.current }}>
@@ -52,15 +80,6 @@ export function TreeAnswer({
       </div>
     );
   }
-  const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    if (!(event.target instanceof Element) || event.target.closest("textarea, input") === null) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    onClose();
-  };
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the answer's own field or option hands the focus back to the question's row
     <div

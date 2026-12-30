@@ -15,9 +15,10 @@ import {
 } from "react";
 
 import type { WriteRequest } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
+import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -125,6 +126,7 @@ export default function ConversationTreeTab({
     void client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
   }, [client, issueKey]);
   const reader = useQuery(whoAmIQuery()).data?.login;
+  const asks = useQuery(issueAsksQuery(issueKey)).data;
   const treeNow = useRef(assembleTree([]));
   const created = useRef<(key: string, stored: StoredNode) => void>(() => undefined);
   const onCreated = useCallback(
@@ -337,17 +339,27 @@ export default function ConversationTreeTab({
     requestAnimationFrame(() => focusRow(target, true));
   }, [focusRow, target, tree.rows, visible]);
 
+  /** An answer row the reader may change, where the Inbox offers Change answer for it. */
+  const changesAnswer = useCallback(
+    (row: TreeRow): boolean => {
+      if (row.kind !== "answer" || !mayWrite || isRemoved(row.state)) return false;
+      const ask = asks?.find((each) => each.id === row.node.id);
+      return ask !== undefined && mayChangeAnswer(ask, reader);
+    },
+    [asks, mayWrite, reader]
+  );
+
   useLayoutEffect(() => {
     if (answering === null) return;
     const row = tree.rows.get(answering);
-    if (row !== undefined && isOpenQuestion(row)) return;
+    if (row !== undefined && (isOpenQuestion(row) || changesAnswer(row))) return;
     setAnswering(null);
     const lost = document.activeElement === null || document.activeElement === document.body;
     if (row === undefined || !lost) return;
     const id = tree.rows.has(answerRowId(row.id)) ? answerRowId(row.id) : row.id;
     setSelected(id);
     focusRow(id, false);
-  }, [answering, focusRow, tree.rows]);
+  }, [answering, changesAnswer, focusRow, tree.rows]);
 
   const anchor = useRef<{ id: string; top: number } | undefined>(undefined);
   /** The keeper's own last scroll: the box it scrolled and where that box then stood. */
@@ -461,11 +473,13 @@ export default function ConversationTreeTab({
     [acts]
   );
 
-  /** Whose words a press on Edit, or e, opens in place: a proposal, and the reader's own post or
-      question, which Dispatch rewords while the question is still open. */
+  /** Whose words a press on Edit, or e, opens in place: a proposal, the reader's own post or
+      question, which Dispatch rewords while the question is still open, and the reader's own
+      answer, which opens the Inbox's Change answer form in its row. */
   const mayEdit = useCallback(
     (row: TreeRow): boolean => {
       if (!mayWrite || isRemoved(row.state)) return false;
+      if (row.kind === "answer") return changesAnswer(row);
       if (isProposalKind(row.kind)) return row.address !== undefined;
       if (!wroteBy(row, reader)) return false;
       if (row.node.kind === "comment") return true;
@@ -473,12 +487,17 @@ export default function ConversationTreeTab({
         row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
       );
     },
-    [mayWrite, reader]
+    [changesAnswer, mayWrite, reader]
   );
 
   const startEdit = useCallback(
     (row: TreeRow) => {
       if (!mayEdit(row)) return;
+      if (row.kind === "answer") {
+        setSelected(row.id);
+        setAnswering(row.id);
+        return;
+      }
       const own: StoredNode | undefined =
         row.node.kind === "comment" || row.node.kind === "ask"
           ? { id: row.node.id, kind: row.node.kind }

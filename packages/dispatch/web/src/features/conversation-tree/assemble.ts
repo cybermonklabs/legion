@@ -171,7 +171,8 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
-    const answeredAt = parent === null ? undefined : drafts.get(parent)?.node.answer?.at;
+    const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
+    const answeredAt = answer?.first_at;
     if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
       parent = answerRowId(parent);
     }
