@@ -164,7 +164,7 @@ var waitingItemsPublish = []string{
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, []string{"dispatch.session-access.v1"}, consumerRepairsPublish, waitingItemsPublish, []string{"_INBOX_envoy._waiting_edge.*.>"}),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
-var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>", "_INBOX_envoy._waiting_items.>", "envoy.waiting.edge.*.v1 envoy-waiting-edge"}
+var listenerSubscribe = append([]string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "_INBOX_envoy._session_access.>", "_INBOX_envoy._privacy_answer.>", "_INBOX_envoy._waiting_items.>", "envoy.waiting.edge.*.v1 envoy-waiting-edge"}, accountReplies("example-host-a")...)
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 

@@ -135,8 +135,8 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 	rig := &edgeLiveRig{binary: cmdtest.Build(t, "envoy-listener")}
 	rig.edgeLiveHub = startEdgeLiveHub(t, map[string]natsgrant.Permissions{
 		"edge":             edge,
-		"example-dispatch": natsgrant.Dispatch("example-dispatch"),
-		"shared":           natsgrant.ListenerHost("example-shared"),
+		"example-dispatch": natsgrant.Dispatch("example-dispatch", storeWords),
+		"shared":           natsgrant.ListenerHost("example-shared", storeWords),
 		"observer":         {Publish: []string{natsgo.InboxPrefix + ">", natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".>", bus.RelayReplyPrefix + ">"}, Subscribe: []string{bus.DeliverSubjectPrefix + "*"}},
 	}, "example-dispatch", buckets)
 

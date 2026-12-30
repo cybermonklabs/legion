@@ -224,7 +224,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
 		return err
-	}, OwedStart: owedStart}
+	}, OwedStart: OwedStartRow}
 	if tell {
 		req.Notice = resumedNotice
 	}
@@ -367,7 +367,8 @@ func resumedNotice(ended store.Pause) (store.PauseRow, error) {
 		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
 }
 
-func owedStart(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
+// OwedStartRow builds the start row owed to a worker whose issue the project records.
+func OwedStartRow(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(ended.Project)
 	if err != nil {
 		return store.PauseRow{}, err

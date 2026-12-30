@@ -77,6 +77,7 @@ go_test(
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",

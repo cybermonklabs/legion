@@ -126,8 +126,8 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra fanout marks end --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner> <session>...\n",
 		"usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>\n",
 		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
-		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
-		"       envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> <census flags>",
+		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
+		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
