@@ -40,11 +40,15 @@ check "the repository cache holds each listed file, and some" "$( ((listed > 0 &
 
 # Inside a test, Bazel puts its output root under TEST_TMPDIR. The repository rules of the fixture's
 # modules name each archive by digest and URLs; with URLs as no canonical id, the cache serves it by
-# its digest alone, as the sealed nested Bazel of tools/moves/internal/sealedbazel does.
+# its digest alone, as the sealed nested Bazel of tools/moves/internal/sealedbazel does. Bazel keeps
+# no repo contents cache here unless one is named, so each output base would extract every module
+# archive again; the step's base hashes run in an output base of their own, so they reuse the
+# repositories that the baseline extracted from this one.
 unset XDG_CACHE_HOME
 cat > "$HOME/.bazelrc" <<EOF
 startup --host_jvm_args=-Xmx512m
 common --repository_cache=$work/repository-cache
+common --repo_contents_cache=$work/repo-contents-cache
 common --repository_disable_download
 common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0
 EOF
@@ -134,7 +138,7 @@ outcome() {
 }
 
 status=$(run_tests "$work/baseline.log" //...)
-echo "baseline: bazel test //... exit $status"
+echo "baseline: bazel test //... exit $status, ${SECONDS} s into the test"
 check "baseline: bazel test //... exits 0" "$(is "$status" 0)"
 for label in compiler_reader_test direct_reader_test module_reader_test other_test; do
   check "baseline: //:$label passes" "$(is "$(outcome "$work/baseline.log" "//:$label")" PASSED)"
@@ -150,7 +154,7 @@ export LEGION_BASE_SHA TESTED_SHA
 # select_for <edit>: commit the edit on the base, run the step on it, and leave the selection at
 # $work/<edit>.selected.
 select_for() {
-  local edit=$1 status=0
+  local edit=$1 status=0 started
   git checkout -q "$LEGION_BASE_SHA"
   case $edit in
     payload) sed -i '/name = "payload"/s/version = "one"/version = "two"/' MODULE.bazel ;;
@@ -161,7 +165,10 @@ select_for() {
   git commit -q -am "$edit"
   TESTED_SHA=$(git rev-parse HEAD)
   rm -f "$RUNNER_TEMP/affected-targets.txt"
+  echo "$edit: the step starts, ${SECONDS} s into the test"
+  started=$SECONDS
   bash --noprofile --norc -eo pipefail "$work/step.sh" > "$work/$edit.step.log" 2>&1 || status=$?
+  echo "$edit: the step took $((SECONDS - started)) s"
   check "$edit: the selection step exits 0" "$(is "$status" 0)"
   [[ $status == 0 ]] || sed 's/^/    /' "$work/$edit.step.log" | tail -n 20
   cp "$RUNNER_TEMP/affected-targets.txt" "$work/$edit.selected" 2>/dev/null || : > "$work/$edit.selected"
@@ -170,21 +177,21 @@ select_for() {
 
 select_for payload
 status=$(run_tests "$work/payload.test.log" "--target_pattern_file=$work/payload.selected")
-echo "payload: bazel test of the selection exit $status"
+echo "payload: bazel test of the selection exit $status, ${SECONDS} s into the test"
 check "payload: //:compiler_reader_test runs and fails" "$(is "$(outcome "$work/payload.test.log" //:compiler_reader_test)" FAILED)"
 check "payload: it fails on the version it reads, two" "$(is "$(grep -c -x two "$work/payload.test.log")" 1)"
 check "payload: bazel test exits 3, tests failed" "$(is "$status" 3)"
 
 select_for cr
 status=$(run_tests "$work/cr.test.log" "--target_pattern_file=$work/cr.selected")
-echo "cr: bazel test of the selection exit $status"
+echo "cr: bazel test of the selection exit $status, ${SECONDS} s into the test"
 check "cr: //:compiler_reader_test is selected and has no toolchain" "$(contains "$(cat "$work/cr.test.log")" "resolving toolchains for target //:compiler_reader_test .*No matching toolchains found")"
 check "cr: //:compiler_reader_test does not pass" "$(is "$(outcome "$work/cr.test.log" //:compiler_reader_test | grep -c PASSED)" 0)"
 check "cr: bazel test exits 1, the build failed" "$(is "$status" 1)"
 
 select_for comment
 status=$(run_tests "$work/comment.test.log" "--target_pattern_file=$work/comment.selected")
-echo "comment: bazel test of the selection exit $status"
+echo "comment: bazel test of the selection exit $status, ${SECONDS} s into the test"
 check "comment: the selection is bazel-diff's, //:module_reader_test alone" "$(is "$(cat "$work/comment.selected")" //:module_reader_test)"
 check "comment: //:module_reader_test passes" "$(is "$(outcome "$work/comment.test.log" //:module_reader_test)" PASSED)"
 check "comment: bazel test exits 0" "$(is "$status" 0)"
