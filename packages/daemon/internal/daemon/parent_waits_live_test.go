@@ -208,7 +208,7 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	for _, want := range []string{
 		r.key + ": the daemon ended your implementing phase, and the issue is in awaiting_children now",
 		r.child + " (todo)",
-		"A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE).",
+		"A completion of implementing is refused.",
 		"The daemon gives the issue its next task once its children are finished.",
 	} {
 		if !strings.Contains(message, want) {
@@ -262,8 +262,8 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 func (r *parentWaitsLive) endedPhaseRefused() {
 	t := r.t
 	status, failure := r.imp.complete("implemented the parent's own part", parentWaitsHead, "", r.imp.report("implement"))
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE",
+	if status != http.StatusConflict || failure.Code != "HANDOFF_NO_RUN" || !strings.Contains(failure.Error, "does not serve an imported launch") {
+		t.Fatalf("the implementer's completion of implementing at %s with its report = %d %s %s, want 409 HANDOFF_NO_RUN: its claim serves no imported launch",
 			parentWaitsHead, status, failure.Code, failure.Error)
 	}
 	r.note("drove the implementer's POST /legion/v1/handoff/complete at %s with its implement report: %d %s — %s",
