@@ -30,7 +30,7 @@ func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 	if input.PreviousVersion == nil {
 		return true
 	}
-	writer, err := s.RequestWriter(r, input.Actor)
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return false

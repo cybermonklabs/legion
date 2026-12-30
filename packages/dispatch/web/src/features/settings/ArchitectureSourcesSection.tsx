@@ -95,6 +95,10 @@ export function ArchitectureSourcesSection(): ReactNode {
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
+  const refreshing = (source: SourceKey) =>
+    refreshSource.isPending &&
+    refreshSource.variables.project === source.project &&
+    refreshSource.variables.repo === source.repo;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
@@ -211,14 +215,15 @@ export function ArchitectureSourcesSection(): ReactNode {
                               refreshSource.mutate({ project: source.project, repo: source.repo })
                             ).onClick
                           }
-                          pending={formHeld || refreshSource.isPending}
+                          pending={formHeld || refreshing(source)}
+                          refused={
+                            formHeld || !refreshSource.isPending || refreshing(source)
+                              ? undefined
+                              : "Another source is refreshing."
+                          }
                           variant="link"
                         >
-                          {refreshSource.isPending &&
-                          refreshSource.variables.project === source.project &&
-                          refreshSource.variables.repo === source.repo
-                            ? "Refreshing…"
-                            : "Refresh"}
+                          {refreshing(source) ? "Refreshing…" : "Refresh"}
                         </Button>
                         <Button
                           aria-label={`Delete architecture source ${source.repo} for ${source.project}`}

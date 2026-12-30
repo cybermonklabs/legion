@@ -1,23 +1,23 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
+import { PageField } from "./PageField";
 import { HELP_LINES, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
   failure: pageFailedText,
   save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
@@ -157,18 +157,14 @@ function RouteForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
-        {PROPERTY_LABELS.route}
-      </label>
-      <input
-        aria-describedby="issue-route-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-route"
+      <PageField
+        {...heldField(isClosed)}
+        describedBy="issue-route-help"
+        label={PROPERTY_LABELS.route}
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
+        tabIndex={isClosed ? -1 : undefined}
         value={drafts.route}
       />
       <FormActions
@@ -216,18 +212,14 @@ function ParentForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
-        {PROPERTY_LABELS.parent}
-      </label>
-      <input
-        aria-describedby="issue-parent-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-parent"
+      <PageField
+        {...heldField(isClosed)}
+        describedBy="issue-parent-help"
+        label={PROPERTY_LABELS.parent}
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
+        tabIndex={isClosed ? -1 : undefined}
         value={drafts.parent}
       />
       <FormActions
