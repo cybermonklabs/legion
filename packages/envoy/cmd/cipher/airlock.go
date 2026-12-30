@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -595,6 +596,21 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 }
 
 func airlockProxyURL(release *AirlockRelease) (string, error) {
+	return (releasedEnv{}).proxyURL(release)
+}
+
+func airlockCommandUser() string {
+	host, _ := os.Hostname()
+	session := cmp.Or(requestSessionID(), os.Getenv("LEGION_SESSION_ID"))
+	return cipheraddr.AirlockProxyUserFor(session, host, rand.Text())
+}
+
+func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
+	user := url.UserPassword(cmp.Or(r.proxyUser, cipheraddr.AirlockProxyUser), release.ProxyPassword)
+	if r.tlsProxy != "" {
+		direct := url.URL{Scheme: "https", User: user, Host: r.tlsProxy}
+		return direct.String(), nil
+	}
 	parsed, err := url.Parse(release.ProxyURL)
 	if err != nil {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) is not a URL")
@@ -602,16 +618,8 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	if parsed.Host == "" {
 		return "", errors.New("the broker's airlock proxy URL (proxy_url) names no host")
 	}
-	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
+	parsed.User = user
 	return parsed.String(), nil
-}
-
-func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
-	if r.tlsProxy == "" {
-		return airlockProxyURL(release)
-	}
-	direct := url.URL{Scheme: "https", User: url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword), Host: r.tlsProxy}
-	return direct.String(), nil
 }
 
 const (
@@ -1028,6 +1036,7 @@ type releasedEnv struct {
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
 	tlsProxy     string
+	proxyUser    string
 }
 
 func (r releasedEnv) command(environ []string) []string {
