@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
-func TestDiskPeakIsUnknownAfterTransientGrandchildAllocation(t *testing.T) {
+func TestPhaseReportsOpenAllocationLowerBound(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	j := testBuildJob(jobspec.Update)
 	j.request.Engine = publicationEngine()
@@ -51,9 +51,6 @@ sh -eu -c '
 	if !ok || stat.Nlink != 0 || stat.Blocks < 2048 {
 		t.Fatalf("grandchild did not prove an unlinked allocation of at least 1 MiB: %+v", info.Sys())
 	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if err := j.recordEnginePhase(t.Context(), enginePhase{
 		Event: "complete", Name: "parse", WallSeconds: 0.025,
 		Counts: map[string]int64{"cpuMicros": 900, "parsedFiles": 3},
@@ -75,6 +72,15 @@ sh -eu -c '
 	if got.DiskPeak != "UNKNOWN" {
 		t.Fatalf("disk peak = %q, want UNKNOWN after grandchild held %d unlinked allocated bytes: %s",
 			got.DiskPeak, stat.Blocks*512, obj.body)
+	}
+	var allocation struct {
+		Bytes *int64 `json:"diskAllocatedLowerBound"`
+	}
+	if err := json.Unmarshal(obj.body, &allocation); err != nil {
+		t.Fatal(err)
+	}
+	if allocation.Bytes == nil || *allocation.Bytes < 1<<20 {
+		t.Fatalf("completed phase omits the held scratch allocation: %s", obj.body)
 	}
 	for _, key := range []string{"diskFirstFreeBytes", "diskMinFreeBytes", "diskSamples", "diskSampleErrors"} {
 		if _, present := got.Counts[key]; present {
