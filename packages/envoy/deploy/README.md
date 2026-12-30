@@ -266,7 +266,8 @@ nats consumer add ENVOY_NOTIFICATIONS --config new.json
 
 The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
 recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
-inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
+inactive threshold) and subscribes to its deliver subject, or first moves the durable to an
+address of its own where that subject is not one. It keeps the durable's start. The
 durable then delivers again each message past the ack floor that the old durable had acknowledged
 out of order.
 

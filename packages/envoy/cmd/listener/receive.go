@@ -351,7 +351,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		if info.PushBound {
 			take.bound()
-			if anotherBuildsDurable(info) {
+			if r.anothersDurable(info) {
 				beside = false
 				if l != nil {
 					l.SetStaleBinding(status.Term, false)
@@ -380,7 +380,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		if info.PushBound {
 			take.bound()
-			if anotherBuildsDurable(info) {
+			if r.anothersDurable(info) {
 				beside = false
 				if l != nil {
 					l.SetStaleBinding(status.Term, false)

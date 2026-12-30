@@ -28,6 +28,12 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
+	provisionMultiprocessStreams(t, url)
+	return server, url
+}
+
+func provisionMultiprocessStreams(t *testing.T, url string) {
+	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -40,7 +46,6 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	return server, url
 }
 
 const multiprocessSigningKey = "multiprocess-signing-key"
