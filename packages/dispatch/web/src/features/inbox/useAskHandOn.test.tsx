@@ -5,14 +5,20 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api, askHandOnRequest, NetworkError } from "../../api/client";
 import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
@@ -459,6 +465,47 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       writes.clear();
     }
   } finally {
+    listUsers.mockRestore();
+  }
+});
+
+test("a hand-on kept over a reload says outside the Inbox that it may have been made, whoever sends it again and however that ends", async () => {
+  const sent = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  const { key, kept } = await keptBeforeReload({
+    label: "Ask handed to bob",
+    request: askHandOnRequest("ask-1", "bob"),
+    subject: "hand-on:ask-1",
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const view = render(
+    <>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+      <div data-testid="hand-on">
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <AskHandOn ask={issueAsk({ id: "ask-1" })} assignee={null} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </div>
+    </>
+  );
+  try {
+    const place = () => screen.getByTestId("hand-on");
+    await within(place()).findByRole("button", { name: "Retry" });
+    await onFakeClock(() =>
+      walkKeptRefusals({
+        client,
+        doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+        place,
+        sent,
+      })
+    );
+  } finally {
+    view.unmount();
+    writes.clear();
     listUsers.mockRestore();
   }
 });

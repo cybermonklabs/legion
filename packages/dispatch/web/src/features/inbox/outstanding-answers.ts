@@ -64,8 +64,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
     before: InboxRowsBefore,
     focus: WritePress
   ) => void;
-  // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
-  readonly onKeptError?: (error: Error, write: Write) => boolean | void;
+  readonly onKeptError?: (error: Error, write: Write) => boolean;
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;

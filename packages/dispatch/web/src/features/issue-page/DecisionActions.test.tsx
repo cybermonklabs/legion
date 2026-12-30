@@ -4,10 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -20,6 +19,7 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
+import { FROM_PENDING, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Artifact,
@@ -1736,6 +1736,40 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {
       second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+test("a Change kept over a reload says on the issue page that it may have been posted, however often Pending changes sends it again", async () => {
+  const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const view = render(<main>{changePage(client)}</main>);
+    try {
+      await screen.findByText(ANSWER_LINES.change_not_confirmed);
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your change: it may have been posted.",
+          place: () =>
+            screen.getByRole("button", { name: CONTROL_LABELS.send_change })
+              .parentElement as HTMLElement,
+          sent,
+          steps: FROM_PENDING,
+          stopped: ANSWER_LINES.change_not_confirmed,
+          toldAloud: false,
+        })
+      );
+    } finally {
+      view.unmount();
       writes.clear();
     }
   } finally {

@@ -64,18 +64,20 @@ export function IssueClaimControl({
   }, [held, pressedOn, released]);
   const retry = useRetryHandOff(() => (onHeld ? releaseControl.current : null));
   const claimLeft = useFocusHandOff(() => none.current, released);
-  const release = () => {
+  const release = (ending?: unknown) => {
     if (releaseClaim.isPending) return;
     setPressedOn(held);
     press.guard(() => {
       released.current = true;
-      releaseClaim.mutate(issue.key, {
-        onError: (refusal) => {
+      const callbacks = {
+        onError: (refusal: Error) => {
           if (endedWithoutVerdict(refusal)) openUntil.current = openEndingBound();
           else released.current = false;
         },
         onSettled: () => press.release(),
-      });
+      };
+      if (ending instanceof Error) releaseClaim.retryOf(issue.key, ending, callbacks);
+      else releaseClaim.mutate(issue.key, callbacks);
     });
   };
   if (issue.claim === null) {
@@ -99,11 +101,11 @@ export function IssueClaimControl({
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
       </PageButton>
-      {words === undefined ? null : (
+      {failure === null || words === undefined ? null : (
         <DetailsErrorLine
-          failure={failure?.count}
+          failure={failure.count}
           message={words.message}
-          onRetry={words.retryable ? release : undefined}
+          onRetry={words.retryable ? () => release(failure.error) : undefined}
           refused={releaseClaim.isPending ? ANSWER_LINES.saving_release : undefined}
           {...retry}
         />

@@ -33,6 +33,7 @@ import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  NothingSentError,
   notConfirmedRowNote,
   notSentRowNote,
   retryCanHelp,
@@ -75,7 +76,8 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
   if (refusal instanceof SendInterruptedError) {
     return notSentRowNote({ ...row, repeatActsAgain }, refusal);
   }
-  const answer = apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
+  const answer = apiErrorMessage(refusal, unanswered);
   if (endedWithoutVerdict(refusal)) {
     const words = retryWords(row);
     const saysWhy = words === undefined || !retryCanHelp(refusal);

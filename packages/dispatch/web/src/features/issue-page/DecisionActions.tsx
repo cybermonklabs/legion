@@ -250,27 +250,25 @@ function DecisionControls({
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {kept.refused !== undefined
-              ? keptNote(
-                  kept,
-                  DECISION_ACT_WORDS.stopped.change,
-                  DECISION_ACT_WORDS.stopped.change_done
-                )
-              : kept.refusal instanceof SendInterruptedError
-                ? ANSWER_LINES.change_interrupted
-                : ANSWER_LINES.change_not_confirmed}
+            {kept.refusal instanceof SendInterruptedError
+              ? ANSWER_LINES.change_interrupted
+              : kept.refusal instanceof SendStoppedError
+                ? ANSWER_LINES.change_not_confirmed
+                : keptNote(
+                    kept,
+                    DECISION_ACT_WORDS.stopped.change,
+                    DECISION_ACT_WORDS.stopped.change_done
+                  )}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
-            kept.retry === undefined ? null : (
-              <button
-                className={lineButton}
-                {...heldPress(pending, kept.retry)}
-                type="button"
-                {...pageChrome}
-              >
-                {CONTROL_LABELS.retry}
-              </button>
-            )
+            <button
+              className={lineButton}
+              {...heldPress(pending, () => kept.retry?.())}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.retry}
+            </button>
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}

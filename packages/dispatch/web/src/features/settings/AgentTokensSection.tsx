@@ -11,6 +11,7 @@ import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useDrawn } from "../../hooks/useDrawn";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -117,13 +118,7 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const drawn = useDrawn();
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
@@ -284,7 +279,7 @@ export function AgentTokensSection(): ReactNode {
     setReplacement({ candidates, lost });
     try {
       await revokeToken.mutateAsync(token.id);
-      if (!mounted.current || signedInLogin(queryClient) !== login) return;
+      if (!drawn.current || signedInLogin(queryClient) !== login) return;
       await createToken.mutateAsync({
         before: listedIds(),
         expiresAt: token.expires_at,

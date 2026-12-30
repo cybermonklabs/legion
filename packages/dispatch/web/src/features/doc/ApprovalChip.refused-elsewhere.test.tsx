@@ -10,6 +10,7 @@ import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, createArtifactReviewRequest, NetworkError } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -114,21 +115,51 @@ test.each([
   }
 );
 
-test("a kept approval whose Retry was refused before its key was read still says that it may have been made", async () => {
+async function onKeptChip(
+  body: (
+    chip: HTMLElement,
+    client: ReturnType<typeof signedInClient>,
+    reviews: ReturnType<typeof answerArtifactReviews>
+  ) => Promise<void>
+): Promise<void> {
   const reviews = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
     label: "Approval on spec.md",
     request: createArtifactReviewRequest(awaiting.id, { state: "approved" }),
     subject: `review:${awaiting.id}`,
   });
-  reviews.mockImplementation(() => Promise.reject(refusedBeforeKey()));
-  await onChip(reloadWith(key, kept).client, async (chip, user) => {
+  const { client } = reloadWith(key, kept);
+  await onChip(client, async (chip) => {
     expect(chip.textContent).toContain(UNSURE);
+    await body(chip, client, reviews);
+  });
+}
+
+test("an approval kept over a reload says beside the title that it may have been made, whoever sends it again and however that ends", async () => {
+  await onKeptChip(async (chip, client, sent) => {
+    await walkKeptRefusals({ client, doubt: UNSURE, place: () => chip, sent });
+  });
+});
+
+test("a new Approve ends the words about a kept approval that Dispatch refused, and keeps one in doubt in Pending changes", async () => {
+  await onKeptChip(async (chip, client, reviews) => {
+    const user = userOnFakeClock();
+    const refused = new ApiError(422, { code: "REVIEW_INVALID", error: "no review now" });
+    reviews.mockImplementation(() => Promise.reject(refused));
     await user.click(retryIn(chip) as HTMLElement);
     await tick(0);
-    expect(reviews).toHaveBeenCalledTimes(2);
-    expect(within(chip).getByRole("alert").textContent).toBe(
-      `${UNSURE} Dispatch's last answer: "This attempt was forbidden".`
-    );
+    expect(within(chip).getByRole("alert").textContent).toBe("no review now");
+    expect(writesOf(client).rows()).toEqual([]);
+
+    reviews.mockImplementation(() => new Promise<never>(() => {}));
+    await user.click(within(chip).getByRole("button", { name: "Approve" }));
+    await tick(0);
+    expect(within(chip).queryByRole("alert")).toBeNull();
+    expect(chip.textContent).not.toContain("no review now");
+  });
+  await onKeptChip(async (chip, client) => {
+    await userOnFakeClock().click(within(chip).getByRole("button", { name: "Approve" }));
+    await tick(0);
+    expect(writesOf(client).rows()).toHaveLength(2);
   });
 });

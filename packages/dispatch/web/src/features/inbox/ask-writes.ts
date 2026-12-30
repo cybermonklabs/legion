@@ -11,19 +11,25 @@ import {
 
 import type { Ask } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { SendStoppedError } from "../writes/keyed-write";
 import {
-  type HeldRetryRefusal,
+  type HeldRetry,
+  type KeptEnding,
   type KeptRetryHold,
   type KeptRetrySurface,
   type KeyedWriteOptions,
   type SubjectWriteOptions,
   type SubjectWrites,
   type SurfaceHold,
+  takesKeptRefusal,
   useKeyedWrite,
   useSubjectWrites,
 } from "../writes/useKeyedWrite";
-import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
+import {
+  useWriteSelection,
+  useWrites,
+  type WriteOutcome,
+  type Writes,
+} from "../writes/write-store";
 
 export interface AskPress {
   readonly ask: Ask;
@@ -169,21 +175,17 @@ export function useAskWrites<TData, P, TContext = unknown>(
 
 export const InAskRowContext = createContext(false);
 
-interface AskHeldRefusal extends HeldRetryRefusal {
+interface AskRetry {
   readonly ask: string;
+  readonly subject: string;
 }
 
-interface AskKeptRetry {
-  readonly ask: string;
-  readonly refusal: SendStoppedError;
-  readonly subject: string;
-  readonly surface: KeptRetrySurface;
-}
+interface AskHeldRetry extends AskRetry, HeldRetry {}
 
 export class AskRetryRefusals {
   readonly #writes: Writes;
-  readonly #held = new Map<string, AskHeldRefusal>();
-  readonly #retried = new Map<number, AskKeptRetry>();
+  readonly #held = new Map<string, AskHeldRetry>();
+  readonly #retried = new Map<number, AskRetry & { readonly surface: KeptRetrySurface }>();
   readonly #drawn = new Map<string, Set<KeptRetrySurface>>();
   readonly #listeners = new Set<() => void>();
 
@@ -192,27 +194,22 @@ export class AskRetryRefusals {
   }
 
   open(): () => void {
-    const outcomes = this.#writes.onOutcome(this.#decided);
-    const changes = this.#writes.subscribe(this.#changed);
-    return () => {
-      outcomes();
-      changes();
-    };
+    return this.#writes.onOutcome(this.#decided);
   }
 
   forAsk(ask: string): KeptRetryHold {
     return {
       draw: this.#draw,
-      refusalOf: this.#refusalOf,
-      retried: (id, subject, refusal, surface) => {
-        this.#retried.set(id, { ask, refusal, subject, surface });
+      heldOf: this.#heldOf,
+      retried: (id, subject, surface) => {
+        this.#retried.set(id, { ask, subject, surface });
       },
       subscribe: this.subscribe,
     };
   }
 
-  readonly refusalOfAsk = (ask: string): HeldRetryRefusal | undefined => {
-    let newest: AskHeldRefusal | undefined;
+  readonly heldOfAsk = (ask: string): AskHeldRetry | undefined => {
+    let newest: AskHeldRetry | undefined;
     for (const held of this.#held.values()) {
       if (held.ask === ask) newest = held;
     }
@@ -234,7 +231,7 @@ export class AskRetryRefusals {
     return () => this.#listeners.delete(listener);
   };
 
-  readonly #refusalOf = (subject: string): HeldRetryRefusal | undefined => this.#held.get(subject);
+  readonly #heldOf = (subject: string): HeldRetry | undefined => this.#held.get(subject);
 
   readonly #draw = (subject: string, surface: KeptRetrySurface): (() => void) => {
     const surfaces = this.#drawn.get(subject) ?? new Set<KeptRetrySurface>();
@@ -260,66 +257,30 @@ export class AskRetryRefusals {
 
   readonly #decided = (outcome: WriteOutcome): void => {
     const { write } = outcome;
-    const retry = this.#retried.get(write.id);
-    if (retry !== undefined) {
-      this.#retried.delete(write.id);
-      if (outcome.kind === "refused" && !(outcome.refusal instanceof SendStoppedError)) {
-        this.#refused(retry, write, outcome.refusal);
+    const pressed = this.#retried.get(write.id);
+    this.#retried.delete(write.id);
+    const retry = pressed ?? [...this.#held.values()].find(({ id }) => id === write.id);
+    if (retry === undefined) return;
+    const { ask, subject } = retry;
+    const surface = this.#sayerOf(subject, pressed?.surface);
+    this.#held.delete(subject);
+    if (outcome.kind === "refused") {
+      if (takesKeptRefusal(surface?.onKeptError(), outcome.refusal, write)) {
+        this.#writes.supersede(write.id);
+      } else {
+        const alert = pressed === undefined ? undefined : (surface ?? "row");
+        this.#held.set(subject, { alert, ask, id: write.id, subject });
       }
     }
-    if (this.#retried.size === 0) return;
-    const rows = this.#writes.rows();
-    for (const id of this.#retried.keys()) {
-      if (!rows.some((row) => row.id === id)) this.#retried.delete(id);
-    }
-  };
-
-  #refused(retry: AskKeptRetry, write: Write, refused: Error): void {
-    const sayer = this.#sayerOf(retry);
-    const said = sayer?.onKeptError();
-    if (said?.(refused, write) === true) {
-      this.#writes.supersede(write.id);
-      return;
-    }
-    const row = this.#writes.rows().find((each) => each.id === write.id);
-    const request = this.#writes.requestOf(write.id);
-    if (row?.status !== "refused" || row.refusal !== refused || request === undefined) return;
-    this.#held.delete(retry.subject);
-    this.#held.set(retry.subject, {
-      alert: sayer === undefined ? "row" : said === undefined ? sayer : undefined,
-      ask: retry.ask,
-      id: write.id,
-      method: request.method,
-      refusal: retry.refusal,
-      refused,
-      repeatActsAgain: request.repeatActsAgain,
-      subject: retry.subject,
-    });
     this.#publish();
-  }
-
-  #sayerOf(retry: AskKeptRetry): KeptRetrySurface | undefined {
-    const drawn = this.#drawn.get(retry.subject);
-    if (drawn === undefined) return undefined;
-    if (drawn.has(retry.surface)) return retry.surface;
-    for (const surface of drawn) {
-      if (!surface.inRow) return surface;
-    }
-    return undefined;
-  }
-
-  readonly #changed = (): void => {
-    if (this.#held.size === 0) return;
-    const rows = this.#writes.rows();
-    let gone = false;
-    for (const [subject, held] of this.#held) {
-      const row = rows.find((each) => each.id === held.id);
-      if (row?.status === "refused" && row.refusal === held.refused) continue;
-      this.#held.delete(subject);
-      gone = true;
-    }
-    if (gone) this.#publish();
   };
+
+  #sayerOf(subject: string, pressed: KeptRetrySurface | undefined): KeptRetrySurface | undefined {
+    const drawn = this.#drawn.get(subject);
+    if (drawn === undefined) return undefined;
+    if (pressed !== undefined && drawn.has(pressed)) return pressed;
+    return [...drawn].find((surface) => !surface.inRow);
+  }
 
   #publish(): void {
     for (const listener of this.#listeners) listener();
@@ -333,12 +294,33 @@ function useAskRetryRefusals(): AskRetryRefusals {
   return refusals;
 }
 
+export interface HeldRefusal extends KeptEnding {
+  readonly alert: HeldRetry["alert"];
+  readonly subject: string;
+}
+
 export function useHeldRefusalOf(
   refusals: AskRetryRefusals,
   askId: string
-): HeldRetryRefusal | undefined {
-  const read = () => refusals.refusalOfAsk(askId);
-  return useSyncExternalStore(refusals.subscribe, read, read);
+): HeldRefusal | undefined {
+  const writes = useWrites();
+  const read = () => refusals.heldOfAsk(askId);
+  const held = useSyncExternalStore(refusals.subscribe, read, read);
+  const id = held?.id;
+  const row = useWriteSelection(`held:${id ?? ""}`, id === undefined ? [] : [{ id }], (rows) =>
+    rows.find((each) => each.id === id)
+  );
+  if (held === undefined || row?.status !== "refused") return undefined;
+  const request = writes.requestOf(row.id);
+  if (request === undefined) return undefined;
+  const { method, repeatActsAgain } = request;
+  return {
+    alert: held.alert,
+    method,
+    refusal: row.refusal,
+    repeatActsAgain,
+    subject: held.subject,
+  };
 }
 
 export function useInboxSubject<TData>(

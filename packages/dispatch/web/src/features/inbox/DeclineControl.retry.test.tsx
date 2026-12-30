@@ -9,6 +9,7 @@ import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/re
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { declineSubject } from "../ask-body/decline-write";
@@ -220,6 +221,19 @@ test.each(PLACES)(
         expect(screen.queryByTestId("pending-writes")).toBeNull();
         expect(rowIds()).not.toContain("ask-a");
       },
+      { client, declines }
+    );
+  }
+);
+
+test.each(PLACES)(
+  "in %s, a decline kept over a reload says that it may have been made, whoever sends it again and however that ends",
+  async (where) => {
+    const { client, declines } = await keptDecline();
+    await onPage(
+      where,
+      ({ place }) =>
+        walkKeptRefusals({ client, doubt: UNSURE, place, sent: declines, toldAloud: false }),
       { client, declines }
     );
   }

@@ -105,6 +105,8 @@ export class WriteBoundError extends SendStoppedError {
   }
 }
 
+export class NothingSentError extends Error {}
+
 export class WriteDiscardedError extends Error {
   constructor() {
     super("Discarded before it was sent.");
@@ -233,7 +235,9 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
 }
 
 function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
-  return endedWithoutVerdict(refusal) ? stoppedWriteNote(what, made, { anew: next }) : next;
+  if (!endedWithoutVerdict(refusal)) return next;
+  const interrupted = refusal instanceof SendInterruptedError ? { stopped: refusal } : {};
+  return stoppedWriteNote(what, made, { ...interrupted, anew: next });
 }
 
 export interface EndedWrite {

@@ -1135,6 +1135,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
           made: "saved",
           onKeptError: (_error, write) => {
             keptErrors.push({ drawnFor, subject: write.subject });
+            return false;
           },
           onKeptSuccess: (_data, write) => {
             keptSuccesses.push({ drawnFor, subject: write.subject });
@@ -2134,6 +2135,7 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
   );
   try {
     const { client, writes } = await reloadedAnswers(["ask-1", "ask-3"]);
+    const decided = new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" });
     const told: Error[] = [];
     const saying = renderHook(
       () =>
@@ -2141,6 +2143,7 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
           ...ANSWER_OF_ASK_1,
           onKeptError: (error) => {
             told.push(error);
+            return false;
           },
         }),
       { wrapper: providerOf(client) }
@@ -2164,10 +2167,10 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
       act(() => saying.result.current.kept?.retry?.());
       await tick(0);
       await act(async () => {
-        sayingRefused.reject(verdict);
+        sayingRefused.reject(decided);
       });
       await tick(0);
-      expect(told).toEqual([verdict]);
+      expect(told).toEqual([decided]);
       expect(writes.rows().filter((row) => row.subject === "answer:ask-1")).toEqual([]);
 
       const leavingRefused = Promise.withResolvers<never>();
@@ -2175,11 +2178,11 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
       act(() => leaving.result.current.kept?.retry?.());
       await tick(0);
       await act(async () => {
-        leavingRefused.reject(verdict);
+        leavingRefused.reject(decided);
       });
       await tick(0);
       expect(writes.rows()).toMatchObject([
-        { claimed: false, refusal: verdict, status: "refused", subject: "answer:ask-3" },
+        { claimed: false, refusal: decided, status: "refused", subject: "answer:ask-3" },
       ]);
     } finally {
       saying.unmount();

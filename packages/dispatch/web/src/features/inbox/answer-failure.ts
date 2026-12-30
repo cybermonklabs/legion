@@ -1,4 +1,4 @@
-import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
+import { ApiError, apiErrorCodeIn, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
@@ -6,6 +6,7 @@ import {
   type WriteFailure,
   writeFailure,
 } from "../writes/keyed-write";
+import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
 
 const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
@@ -57,6 +58,18 @@ export function answerFailure(answer: {
     "Could not save your answer.",
     decidedReason(answer.error) ?? (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
+}
+
+const DISPATCH_WORDS = new Set(["CAP_EXCEEDED", "SPEC_FORM"]);
+
+export function keptAnswerNote(kept: KeptEnding, closed = false): string {
+  const { method, refusal } = kept;
+  const ownWords =
+    (closed && endedWithoutVerdict(refusal)) ||
+    (decidedReason(refusal) !== undefined && !apiErrorCodeIn(refusal, DISPATCH_WORDS));
+  return ownWords
+    ? answerFailure({ closed, error: refusal, method }).message
+    : keptNote(kept, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
 }
 
 export function clarificationFailure(clarification: {

@@ -96,7 +96,6 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
-import { useKeptRefusal } from "./useKeptRefusal";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
@@ -397,21 +396,15 @@ export function useAskAnswerForm({
     if (!taken) settlePress(at);
     return taken;
   };
-  const keptRefusal = useKeptRefusal(ask.id, refusedAgain);
   const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
-    onKeptError: (error, write) => {
-      const taken = refusedAgain(error, write);
-      if (!taken) keptRefusal.hold(error, write);
-      return taken;
-    },
+    onKeptError: refusedAgain,
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = keptPressOf(write.id);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
-      keptRefusal.clear();
       setFormRefusal(requestRefusalKey(ask.id), undefined);
       replacing.current = undefined;
       endChange(readerHandOff(at));
@@ -742,7 +735,6 @@ export function useAskAnswerForm({
   const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
-      keptRefusal.clear();
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
@@ -873,14 +865,6 @@ export function useAskAnswerForm({
           error: mutation.error,
           method: mutation.method,
         });
-  const keptFailure =
-    keptRefusal.error === undefined
-      ? null
-      : answerFailure({
-          closed: completed !== null,
-          error: keptRefusal.error,
-          method: undefined,
-        });
   const keptAnswer = mutation.kept;
   const retryKept = keptAnswer?.retry;
   const answerMutation =
@@ -904,10 +888,7 @@ export function useAskAnswerForm({
   return {
     answerFailure:
       pressFailure ??
-      (formRefusal === undefined
-        ? null
-        : answerFailure({ error: formRefusal, method: undefined })) ??
-      (keptFailure === null ? null : { ...keptFailure, retryable: false }),
+      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
     answerFieldRef,
     answerOut,
     answerPlaceholder,

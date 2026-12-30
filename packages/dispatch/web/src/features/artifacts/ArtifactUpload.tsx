@@ -38,7 +38,12 @@ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import { dangerText, textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { endedWithoutVerdict, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  NothingSentError,
+  retriesUnderItsKey,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
@@ -94,12 +99,18 @@ export async function captureUploadBase(
   }
 }
 
-export class UploadBaseUnreadableError extends Error {
+export const UPLOAD_BASE_UNREADABLE_REFUSAL =
+  "Could not read the document this upload would replace, so nothing was uploaded.";
+
+export class UploadBaseUnreadableError extends NothingSentError {
   constructor(cause: unknown) {
-    super("the document this upload would replace could not be read", { cause });
+    const said = cause instanceof ApiError ? ` ${cause.message}` : "";
+    super(`${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`, { cause });
     this.name = "UploadBaseUnreadableError";
   }
 }
+
+const basesTried = new WeakMap<UploadBase, UploadBase>();
 
 export async function uploadFile(
   owner: ArtifactOwner,
@@ -107,10 +118,14 @@ export async function uploadFile(
   options: { base: UploadBase; name?: string; summary?: string; uploadSource?: UploadSource },
   bounds: WriteBounds
 ): Promise<UploadResult> {
-  if ("unreadable" in options.base) {
-    throw new UploadBaseUnreadableError(options.base.unreadable);
-  }
-  const { deleteCount, token } = options.base;
+  const tried = basesTried.get(options.base) ?? options.base;
+  const base =
+    "unreadable" in tried && basesTried.has(options.base)
+      ? await captureUploadBase(owner, file, options.name)
+      : tried;
+  basesTried.set(options.base, base);
+  if ("unreadable" in base) throw new UploadBaseUnreadableError(base.unreadable);
+  const { deleteCount, token } = base;
   return api.uploadArtifact(
     owner,
     {
@@ -131,9 +146,6 @@ export const UPLOAD_BASE_REFUSAL =
 export const UPLOAD_BASE_REQUIRED_REFUSAL =
   "The page could not say which text this upload replaces, and Dispatch requires it. Open the document to see what it says now, then upload again.";
 
-export const UPLOAD_BASE_UNREADABLE_REFUSAL =
-  "Could not read the document this upload would replace, so nothing was uploaded.";
-
 const UPLOAD_AGAIN_REFUSAL = "Upload the file again.";
 const ANOTHER_UPLOAD_NOTE =
   "Uploading the file again is a new upload, which Dispatch may store a second time.";
@@ -146,10 +158,7 @@ export function namesTheVersionThatStands(error: ApiError): boolean {
 }
 
 function uploadErrorMessage(error: unknown, uploadAgain: string): string {
-  if (error instanceof UploadBaseUnreadableError) {
-    const said = error.cause instanceof ApiError ? ` ${error.cause.message}` : "";
-    return `${UPLOAD_BASE_UNREADABLE_REFUSAL}${said}`;
-  }
+  if (error instanceof UploadBaseUnreadableError) return error.message;
   if (error instanceof ApiError) {
     const reason = error.message.trim();
     if (error.code === "PRECONDITION_FAILED") {
@@ -288,7 +297,8 @@ export function useDraftUploadWithCounter<Draft = void>({
   settle,
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
-  const retryGuard = useSubmitGuard();
+  const retried = useRef<File | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const drawn = useDrawn();
   const upload = useKeyedWrite<
     UploadResult,
@@ -312,7 +322,9 @@ export function useDraftUploadWithCounter<Draft = void>({
     onError: (error, { owner }) => readListAfterDoubt(queryClient, owner, error),
     onSettled: (landed, _error, { draft, file, owner }) => {
       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
-      retryGuard.release();
+      if (retried.current !== file) return;
+      retried.current = null;
+      setRetrying(false);
     },
   });
   const send = async (
@@ -355,7 +367,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     },
     error: upload.error,
     isError: upload.isError,
-    isPending: upload.isPending,
+    isPending: upload.isPending || retrying,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
     method: upload.method,
@@ -366,20 +378,20 @@ export function useDraftUploadWithCounter<Draft = void>({
     refusedDraft: upload.variables?.draft,
     retry: () => {
       const last = upload.variables;
-      if (last === undefined) {
+      if (last === undefined || retried.current !== null) {
         return;
       }
-      retryGuard.guard(() => {
-        const stopped = retriesUnderItsKey(upload.error ?? undefined)
-          ? upload.stopped((variables) => variables === last)
-          : undefined;
-        if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.uploadSource, upload.error);
-          return;
-        }
-        add(1, last.draft);
-        upload.again(stopped);
-      });
+      retried.current = last.file;
+      setRetrying(true);
+      const stopped = retriesUnderItsKey(upload.error ?? undefined)
+        ? upload.stopped((variables) => variables === last)
+        : undefined;
+      if (stopped === undefined) {
+        void send([last.file], last.owner, last.draft, last.uploadSource, upload.error);
+        return;
+      }
+      add(1, last.draft);
+      upload.again(stopped);
     },
     selectFiles: (event, owner, draft) => {
       const input = event.currentTarget;
@@ -462,7 +474,6 @@ interface StagedUpload {
   readonly base: Promise<UploadBase> | undefined;
   readonly file: File | null;
   readonly passedError: Error | null;
-  readonly pressed: boolean;
   readonly summary: string;
 }
 
@@ -470,7 +481,6 @@ const NOTHING_STAGED: StagedUpload = {
   base: undefined,
   file: null,
   passedError: null,
-  pressed: false,
   summary: "",
 };
 
@@ -493,6 +503,7 @@ export function useArtifactUpload(
   const [staged, setStaged] = useState(NOTHING_STAGED);
   const { file: pendingFile, summary } = staged;
   const setSummary = (value: string) => setStaged((current) => ({ ...current, summary: value }));
+  const [pressed, setPressed] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const pressGuard = useSubmitGuard();
   const drawn = useDrawn();
@@ -503,8 +514,8 @@ export function useArtifactUpload(
     file: ({ file }) => file,
     inline: () => drawn.current,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    onSettled: () => {
-      setStaged((current) => ({ ...current, pressed: false }));
+    onSettled: (_landed, _error, { file }) => {
+      setPressed((current) => (current === file ? null : current));
       pressGuard.release();
     },
     onError: (error) => readListAfterDoubt(queryClient, owner, error),
@@ -541,14 +552,14 @@ export function useArtifactUpload(
     upload.forgetUnanswered();
     const base = captureUploadBase(owner, file, name);
     if (immediate) {
+      setPressed(file);
       void send(file, base);
     } else {
       setStaged((current) => ({
         base,
         file,
         passedError: upload.error,
-        pressed: false,
-        summary: current.pressed ? "" : current.summary,
+        summary: pressed !== null && pressed === current.file ? "" : current.summary,
       }));
     }
   };
@@ -565,10 +576,10 @@ export function useArtifactUpload(
       }
       pressGuard.guard(() => {
         const stopped = upload.stopped((variables) => variables.file === file);
+        setPressed(file);
         setStaged((current) => ({
           ...current,
           base: undefined,
-          pressed: true,
           summary: stopped === undefined ? current.summary : (stopped.variables.summary ?? ""),
         }));
         if (stopped !== undefined) {
@@ -593,7 +604,7 @@ export function useArtifactUpload(
     },
     error: passed ? null : upload.error,
     fileInputRef,
-    isPending: upload.isPending || staged.pressed,
+    isPending: upload.isPending || pressed !== null,
     madeUnanswered:
       upload.unanswered === undefined
         ? null
