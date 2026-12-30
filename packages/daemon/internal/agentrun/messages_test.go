@@ -695,6 +695,36 @@ func TestAMessageThatATurnDidNotReadGetsATurn(t *testing.T) {
 	})
 }
 
+func TestEachMessageThatATurnDidNotReadGetsItsTurnAtTheEndOfTheOneBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		var idle []time.Duration
+		ended := time.Now()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			idle = append(idle, time.Since(ended))
+			turn.Show()
+			if turn.Text() == "Do it." {
+				<-turn.Steers()
+				<-turn.Steers()
+				<-turn.Steers()
+			}
+			time.Sleep(10 * time.Minute)
+			ended = time.Now()
+			return agentruntest.Outcome{}
+		}
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		for _, id := range []string{"m-81", "m-82", "m-83"} {
+			v.steer(id, "Use "+id+".", legionacp.OutcomeInjected)
+		}
+		pass(time.Hour)
+		if len(idle) != 4 || slices.Max(idle) > 10*time.Second {
+			t.Errorf("the agent waited %v before its turns, want 4 turns and never more than 10 seconds", idle)
+		}
+	})
+}
+
 func TestAMessageThatAppearsSoonAfterItsTurnGetsNoTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)

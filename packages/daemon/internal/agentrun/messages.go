@@ -217,10 +217,33 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 			}
 			most = slowestLate
 		}
-		if backoff.Sleep(r.life, wait) != nil {
+		if late < missedLooks {
+			if backoff.Sleep(r.life, wait) != nil {
+				return
+			}
+		} else if r.turnEnds(wait) {
+			late = 0
+		} else if r.life.Err() != nil {
 			return
 		}
 		wait = min(2*wait, most)
+	}
+}
+
+func (r *runner) turnEnds(within time.Duration) bool {
+	ctx, done := context.WithTimeout(r.life, within)
+	defer done()
+	for busy := false; ; {
+		r.mu.Lock()
+		changed, free := r.changed, r.free()
+		r.mu.Unlock()
+		if free && busy {
+			return true
+		}
+		busy = !free
+		if await(ctx, changed) != nil {
+			return false
+		}
 	}
 }
 
