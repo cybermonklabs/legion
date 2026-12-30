@@ -1,0 +1,18 @@
+# service-end-actors-binding-asks-nothing: an actor's binding is registered by a pod that has ended.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/an_actors_binding
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/an_actors_binding
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/an_actor
+--- a/packages/envoy/internal/cipher/oauthstore/actor_bindings.go
++++ b/packages/envoy/internal/cipher/oauthstore/actor_bindings.go
+@@ -45,9 +45,6 @@
+ 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+ 	}
+ 	defer s.Rollback(ctx)
+-	if err := s.Admit(ctx, from); err != nil {
+-		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+-	}
+ 	db := s.db(ctx)
+ 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
+ 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (

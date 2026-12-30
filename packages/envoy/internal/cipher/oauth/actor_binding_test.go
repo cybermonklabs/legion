@@ -2,7 +2,6 @@ package oauth_test
 
 import (
 	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -98,19 +98,19 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	f := pilotPaneFixture(t)
 	jkt := thumbprint(t, newKey(t))
 	pilot, daemon := google.Principal(signInMachine), kubernetes.Principal(daemonAccount)
-	stored, err := f.provider.RegisterPaneSession(t.Context(), pilot, "pilot-pane", jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), pilot, serviceends.Origin{}, "pilot-pane", jkt, 1)
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), pilot) {
 		t.Fatalf("the pilot's pane registration = %+v, %v; want oauth.ErrMachineRefused naming %s", stored, err, pilot)
 	}
 	if bound, _, err := f.store.PaneSessionRegistered(t.Context(), pilot, "pilot-pane"); err != nil || bound != "" {
 		t.Fatalf("the pilot's refused registration left a live row bound to %q (%v); want none", bound, err)
 	}
-	stored, err = f.provider.RegisterPaneSession(t.Context(), daemon, "pilot-pane", jkt, 1)
+	stored, err = f.provider.RegisterPaneSession(t.Context(), daemon, serviceends.Origin{}, "pilot-pane", jkt, 1)
 	if err != nil || !stored.Applied {
 		t.Fatalf("the ordinary registrar's pane registration of the name the pilot was refused = %+v, %v; want it applied", stored, err)
 	}
 	for _, fixed := range []string{pilotSession, fixedSession} {
-		stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixed, jkt, 1)
+		stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, serviceends.Origin{}, fixed, jkt, 1)
 		if !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixed, stored, err)
 		}
@@ -200,7 +200,7 @@ func pilotBinding(t *testing.T, key *ecdsa.PrivateKey, gen int64) oauthstore.Act
 
 func registerPilot(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
 	t.Helper()
-	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, gen))
+	b, err := f.provider.RegisterActorBinding(t.Context(), registrar, serviceends.Origin{}, pilotBinding(t, key, gen))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestPilotRegistrationGrantsNoMoreThanItsRegistrarHolds(t *testing.T) {
 	} {
 		b := pilotBinding(t, key, 1)
 		row.grant(&b)
-		if stored, err := f.provider.RegisterActorBinding(t.Context(), registrar, b); !errors.Is(err, row.want) {
+		if stored, err := f.provider.RegisterActorBinding(t.Context(), registrar, serviceends.Origin{}, b); !errors.Is(err, row.want) {
 			t.Errorf("a registration granting %s = %+v, %v; want %v", row.name, stored, err, row.want)
 		}
 	}
@@ -445,8 +445,6 @@ func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
 	ctx := t.Context()
 	f.registers(t, otherAccount, "other-pod", pilotSession)
-	// Finish the provider's one-time reservation pass before the race, so no subsequent
-	// exchange can restore the hold the sweep is supposed to leave in place.
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), key)
 	expectTrade(t, "unregistered pane", status, body, http.StatusBadRequest, "invalid_grant", "")
@@ -460,7 +458,7 @@ func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, key, 1)); err != nil {
+	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, serviceends.Origin{}, pilotBinding(t, key, 1)); err != nil {
 		t.Fatal(err)
 	}
 	swept := make(chan error, 1)
@@ -509,7 +507,7 @@ func TestTheRegistrationWarnsOfTheHolderAConcurrentTradeRevived(t *testing.T) {
 	binding := pilotBinding(t, newKey(t), 1)
 	registered := make(chan error, 1)
 	go func() {
-		_, err := f.provider.RegisterActorBinding(ctx, registrar, binding)
+		_, err := f.provider.RegisterActorBinding(ctx, registrar, serviceends.Origin{}, binding)
 		registered <- err
 	}()
 	testwait.UntilBeforeAnswer(t, "registration waits on the claim's lock", "registration", registered, func() ([]int32, bool) {
@@ -552,7 +550,7 @@ func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
 	if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
 		t.Fatalf("end before registration: %v", err)
 	}
-	if _, err := f.provider.RegisterActorBinding(t.Context(), registrar, binding); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+	if _, err := f.provider.RegisterActorBinding(t.Context(), registrar, serviceends.Origin{}, binding); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
 		t.Errorf("delayed registration: got %v, want binding unavailable", err)
 	}
 	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
@@ -665,29 +663,7 @@ func waitingOnAnEnd(t *testing.T, f *signInFixture, b oauthstore.ActorBinding, p
 	if _, err := end.Exec(t.Context(), `update oauth_actor_bindings set ended_at = now() where id = $1`, b.ID); err != nil {
 		t.Fatalf("the end's write: %v", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("DPoP", dpopProof(t, key, f.url+path))
-	type answer struct {
-		status int
-		body   map[string]any
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			answered <- answer{err: err}
-			return
-		}
-		defer resp.Body.Close()
-		var body map[string]any
-		err = json.NewDecoder(resp.Body).Decode(&body)
-		answered <- answer{resp.StatusCode, body, err}
-	}()
+	answered := f.sends(t, path, form, key)
 	testwait.UntilBeforeAnswer(t, "the request waits on the end's lock", "the request to "+path, answered, func() ([]int32, bool) {
 		waiting := storetest.LockWaitersBehind(t, f.pool, end.Conn().PgConn().PID())
 		return waiting, len(waiting) > 0

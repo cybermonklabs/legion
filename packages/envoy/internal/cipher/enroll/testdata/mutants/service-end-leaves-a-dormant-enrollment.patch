@@ -1,0 +1,14 @@
+# service-end-leaves-a-dormant-enrollment: an end leaves an enrollment that ended before, with the grants that it keeps for a successor.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/a_pod's_own_enrollments,_in_each_slot_and_state
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -136,7 +136,7 @@
+ 	var enrollments []string
+ 	if end.Kind == serviceends.KindPod {
+ 		rows, err := tx.Query(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1
+-			and (revoked_at is null or dormant_since is not null) order by id for update`, end.Record)
++			and revoked_at is null order by id for update`, end.Record)
+ 		if err == nil {
+ 			enrollments, err = pgx.CollectRows(rows, pgx.RowTo[string])
+ 		}

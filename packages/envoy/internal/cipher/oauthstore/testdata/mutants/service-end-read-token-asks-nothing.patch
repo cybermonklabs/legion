@@ -1,0 +1,17 @@
+# service-end-read-token-asks-nothing: a token for reading is read without its origin, so it outlives the end of its pod.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_narrowed_access_tokens/the_ended_pod
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/pods
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -693,7 +693,7 @@
+ 	return `select a.request, a.active and origin.live as active, origin.origin
+ 		from oauth_access_tokens a cross join lateral ` + originSQL("a.request") + ` origin where a.signature = ` + signature + `
+ 		union all
+-		select n.request, ` + narrowedLive("origin.live") + `, origin.origin
++		select n.request, ` + narrowedLive("true") + `, origin.origin
+ 		from oauth_narrowed_access_tokens n cross join lateral ` + originSQL("n.request") + ` origin where n.signature = ` + signature
+ }
+ 
