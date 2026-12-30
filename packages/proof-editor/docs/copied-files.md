@@ -372,6 +372,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 99. The editor's styles on the scale and the roles of `@legion/design`.
     `src/lib.css`, `src/outliner.css` and `src/nesting-room.css` take their text sizes, spaces, corners, colours and layers from that package's scale and roles, so a host of the editor loads its theme (`@legion/design/theme.css`).
     `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*` and the variables of the provenance colours), and the fork's default colours and font: the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes.
+    The indent of a list stays `1.5em`, as in the fork, since the numbers in it grow with the text.
+    The outer span of deleted or replaced words draws its red only where it holds no `.mark-delete`, which draws the same red.
     The menus, the link address box, the selection bar and the outline handle stand on the layer of the package's popups (`--layer-popup`).
     `src/dispatch-action-bar.ts` rounds the selection bar with the class `rounded-full`, since the theme has no variable for it.
 
