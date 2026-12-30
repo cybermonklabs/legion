@@ -38,6 +38,7 @@ type heldRead struct {
 type silence struct {
 	begun atomic.Bool
 	asked atomic.Int64
+	looks atomic.Bool
 }
 
 type databaseReads struct {
@@ -97,6 +98,12 @@ func (d *databaseReads) take(statement string) *heldRead {
 	return held
 }
 
+// isALook is whether statement, the first one on its connection, is a look for connections to cut. The
+// looks have a pool of their own, and no sign-in begins a connection with a statement on their tables.
+func isALook(statement string) bool {
+	return strings.Contains(statement, `"nats_cut`) || strings.Contains(statement, `"session_list_looks"`)
+}
+
 func (d *databaseReads) relay(t *testing.T, databaseURL string, process int) string {
 	t.Helper()
 	address, _ := storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) { d.pass(ctx, process, client, server) })
@@ -122,12 +129,17 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 	in := bufio.NewReader(client)
 	message, err := postgresMessage(in, false)
 	statements := map[string]string{}
+	var first sync.Once
 	for ; err == nil; message, err = postgresMessage(in, true) {
 		switch message[0] {
 		case 'P':
 			name, rest, _ := bytes.Cut(message[5:], []byte{0})
 			statement, _, _ := bytes.Cut(rest, []byte{0})
 			statements[string(name)] = string(statement)
+			first.Do(func() { silent.looks.Store(isALook(string(statement))) })
+		case 'Q':
+			statement, _, _ := bytes.Cut(message[5:], []byte{0})
+			first.Do(func() { silent.looks.Store(isALook(string(statement))) })
 		case 'B':
 			_, rest, _ := bytes.Cut(message[5:], []byte{0})
 			name, _, _ := bytes.Cut(rest, []byte{0})
@@ -157,7 +169,7 @@ func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.
 			return
 		}
 		answer = append(answer, message...)
-		if message[0] == readyForQuery {
+		if message[0] == readyForQuery && !silent.looks.Load() {
 			d.trips.Add(1)
 		}
 		if read := held.Load(); read != nil {

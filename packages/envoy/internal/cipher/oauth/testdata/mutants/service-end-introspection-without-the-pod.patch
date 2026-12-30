@@ -1,0 +1,14 @@
+# service-end-introspection-without-the-pod: the broker's answer about a token leaves its pod out.
+# package: ./internal/cipher/oauth/
+# must fail: TestEachSignInNamesTheRecordsBehindIt
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -220,7 +220,7 @@
+ 	answer.Records = oauthwire.TokenRecords{
+ 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
+ 		Registration: claims.Registration, Binding: claims.BindingID,
+-		Pod: session.Origin.Pod, Account: session.Origin.Account, Issued: session.Origin.Issued,
++		Account: session.Origin.Account, Issued: session.Origin.Issued,
+ 	}
+ 	person := answer.Person
+ 	if person == "" {

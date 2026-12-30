@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -113,6 +116,50 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			s.requireActLogged(t, map[string]any{"act": "account_ended", "account": cutMachine(name)}, at)
 		})
 	})
+	t.Run("a-session-of-an-ended-pod", func(t *testing.T) {
+		t.Parallel()
+		onEachTransport(t, s.hubs[2], func(t *testing.T, transport, url string) {
+			pod := uuid.NewString()
+			bad, token := s.sessionOfPod(t, "ses_ended_pod_"+transport, pod)
+			good, goodToken := s.sessionOfPod(t, "ses_good_pod_"+transport, uuid.NewString())
+			badConn, goodConn := s.in(t, bad, url, token), s.in(t, good, url, goodToken)
+			ended := time.Now()
+			_, number := s.end(t, map[string]any{"pod_uid": pod})
+			requireCutInTime(t, badConn, ended, bad.name)
+			s.requireSessionOut(t, bad, token)
+			s.awaitCutOf(t, number)
+			if err := goodConn.FlushTimeout(5 * time.Second); err != nil {
+				t.Errorf("a session in another pod lost its connection: %v", err)
+			}
+			s.in(t, good, url, goodToken)
+			s.requireLogged(t, "session/"+bad.name, "pod_ended", "n3")
+		})
+	})
+	t.Run("the-sessions-of-an-ended-account", func(t *testing.T) {
+		t.Parallel()
+		fleet := func(name string, issued time.Time) (pathSession, string) {
+			return s.sessionBy(t, name, machineForm(s.fleetToken(t, issued), name))
+		}
+		tcp, tcpToken := fleet("ses_fleet_tcp", time.Now().Add(-time.Minute))
+		websocket, websocketToken := fleet("ses_fleet_websocket", time.Now().Add(-time.Minute))
+		conns := map[string]*nats.Conn{
+			tcp.name:       s.in(t, tcp, s.hubs[0].URL(), tcpToken),
+			websocket.name: s.in(t, websocket, s.hubs[1].WebSocketURL(), websocketToken),
+		}
+		ended := time.Now()
+		at, number := s.end(t, map[string]any{"account": "google:" + poolFleetAccount})
+		for name, conn := range conns {
+			requireCutInTime(t, conn, ended, name)
+		}
+		s.requireSessionOut(t, tcp, tcpToken)
+		s.awaitCutOf(t, number)
+		issued := at.Truncate(time.Second).Add(time.Second)
+		awaitTime(t, issued)
+		newer, newerToken := fleet("ses_fleet_newer", issued)
+		s.in(t, newer, s.hubs[0].URL(), newerToken)
+		s.requireLogged(t, "session/"+tcp.name, "account_ended", "n1")
+		s.requireLogged(t, "session/"+websocket.name, "account_ended", "n2")
+	})
 	t.Run("an-account-ended-twice", func(t *testing.T) {
 		t.Parallel()
 		onEachTransport(t, s.hubs[0], func(t *testing.T, transport, url string) {
@@ -136,6 +183,55 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 	})
 }
 
+func (s *cutStand) sessionOfPod(t *testing.T, name, pod string) (pathSession, string) {
+	t.Helper()
+	newPlainBroker(s.brokers[0].Addr).registered(t, mintPodToken(t, s.cluster, s.key, podAccount, enrolmentAudience, pod), name,
+		accountToken(t, s.cluster, s.key, registrarAccount))
+	return s.sessionBy(t, name, exchangeForm(mintPodToken(t, s.cluster, s.key, podAccount, exchangeAudience, pod), name))
+}
+
+func (s *cutStand) sessionBy(t *testing.T, name string, form url.Values) (pathSession, string) {
+	t.Helper()
+	p := pathSession{pathStand: s.pathStand, name: name, proof: proofKey(t)}
+	token, _, problem := p.tokenFor(t, s.brokers[0], with(form, oauthwire.FormPaths, "legacy native"))
+	if problem != "" {
+		t.Fatalf("the token of %s names the problem %q, want none", name, problem)
+	}
+	return p, token
+}
+
+func (s *cutStand) fleetToken(t *testing.T, issued time.Time) string {
+	t.Helper()
+	claims := s.google.Claims(poolFleetAccount, machineAudience)
+	claims["email"], claims["email_verified"] = poolFleetAccount, true
+	claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
+	return s.google.Mint(t, s.googleKey, claims)
+}
+
+// requireSessionOut asks with a token that the broker still calls live, so that it is the end which keeps
+// the session out.
+func (s *cutStand) requireSessionOut(t *testing.T, p pathSession, token string) {
+	t.Helper()
+	if answer := newPlainBroker(s.brokers[0].Addr).introspected(t, token, accountToken(t, s.cluster, s.key, apiAccount)); !answer.Active {
+		t.Errorf("the broker calls the token of %s ended, so its refusal at the hub says nothing of the end that the hub's sign-in reads", p.name)
+	}
+	for _, hub := range s.hubs {
+		for _, url := range []string{hub.URL(), hub.WebSocketURL()} {
+			testwait.WithinPolling(t, soon, pathAskEvery, fmt.Sprintf("the refusal of %s at %s", p.name, hub.Name()), func() bool {
+				conn, err := p.signInAt(url, token)
+				closedBeforeTheClientRead := errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+				if err == nil {
+					conn.Close()
+					t.Errorf("the hub's server %s let the ended session %s in", hub.Name(), p.name)
+				} else if !closedBeforeTheClientRead && !errors.Is(err, nats.ErrAuthorization) {
+					t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", p.name, hub.Name(), err)
+				}
+				return !closedBeforeTheClientRead
+			})
+		}
+	}
+}
+
 func (s *cutStand) newerMachineToken(t *testing.T, name string, ended time.Time) string {
 	t.Helper()
 	issued := ended.Truncate(time.Second).Add(time.Second)
@@ -157,23 +253,51 @@ func TestASignInThatWasJudgedBeforeTheEndIsCut(t *testing.T) {
 	t.Parallel()
 	s := newCutStand(t, "late-tcp", "late-websocket")
 	hub := s.hubs[0]
-	for transport, url := range map[string]string{"tcp": hub.URL(), "websocket": hub.WebSocketURL()} {
-		t.Run("its-answer-is-held-across-the-first-look/"+transport, func(t *testing.T) {
+	changed := func(t *testing.T, p pathSession) int64 { return s.changePath(t, p.name, s.nextMove()) }
+	var pod string
+	var accountEnded time.Time
+	for i, row := range []struct {
+		name, url string
+		session   func(t *testing.T, name string) (pathSession, string)
+		end       func(t *testing.T, p pathSession) (number int64)
+	}{
+		{"its-answer-is-held-across-the-first-look/tcp", hub.URL(), s.legacySession, changed},
+		{"its-answer-is-held-across-the-first-look/websocket", hub.WebSocketURL(), s.legacySession, changed},
+		{"its-pod-ends-while-its-answer-is-held", hub.URL(), func(t *testing.T, name string) (pathSession, string) {
+			pod = uuid.NewString()
+			return s.sessionOfPod(t, name, pod)
+		}, func(t *testing.T, _ pathSession) (number int64) {
+			_, number = s.end(t, map[string]any{"pod_uid": pod})
+			return number
+		}},
+		{"its-account-ends-while-its-answer-is-held", hub.WebSocketURL(), func(t *testing.T, name string) (pathSession, string) {
+			issued := time.Now().Add(-time.Minute)
+			if !accountEnded.IsZero() {
+				issued = accountEnded.Truncate(time.Second).Add(time.Second)
+				awaitTime(t, issued)
+			}
+			return s.sessionBy(t, name, machineForm(s.fleetToken(t, issued), name))
+		}, func(t *testing.T, _ pathSession) (number int64) {
+			accountEnded, number = s.end(t, map[string]any{"account": "google:" + poolFleetAccount})
+			return number
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			const hubWaits, looked, beforeTheLook = 1700 * time.Millisecond, 1200 * time.Millisecond, 300 * time.Millisecond
 			tries := 0
 			testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held across the first look and is admitted", func() (string, bool) {
 				tries++
-				p, token := s.legacySession(t, fmt.Sprintf("ses_held_%s_%d", transport, tries))
-				s.in(t, p, url, token).Close()
+				p, token := row.session(t, fmt.Sprintf("ses_held_%d_%d", i, tries))
+				s.in(t, p, row.url, token).Close()
 				_, earlier := s.end(t, map[string]any{"pod_uid": uuid.NewString()})
 				s.awaitRow(t, earlier, "to be found", `found_at is not null`)
 				lastLook := valueOf[time.Time](t, s, `select found_at from nats_cuts where number = $1`, earlier)
 				held := s.door.holdNextAnswer()
 				awaitTime(t, lastLook.Add(lookEvery-beforeTheLook))
-				signing := p.signInMeanwhileAt(url, token)
+				signing := p.signInMeanwhileAt(row.url, token)
 				testwait.Receive(t, "the sign-in to be judged", held.judged)
 				judged := time.Now()
-				number := s.changePath(t, p.name, s.nextMove())
+				number := row.end(t, p)
 				found := testwait.Holds(time.Until(judged.Add(hubWaits-looked)), 5*time.Millisecond, func() bool {
 					return valueOf[bool](t, s, `select found_at is not null from nats_cuts where number = $1`, number)
 				})
