@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -434,6 +435,7 @@ func toPlain(record MarkRecord) (map[string]any, error) {
 
 type anchorTarget struct {
 	table        string
+	from         string
 	artifactID   string
 	clearedIndex string
 	blockIndex   string
@@ -442,11 +444,12 @@ type anchorTarget struct {
 
 var (
 	asksAnchorTarget = anchorTarget{
-		table: "asks", artifactID: store.CanonicalUUID(`anchor->>'artifact_id'`),
-		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "state = 'open'",
+		table: "asks", from: askrows.Unchecked(askrows.ID, askrows.Anchor, askrows.RowOpen, askrows.CreatedAt) + ` a`,
+		artifactID:   store.CanonicalUUID(`anchor->>'artifact_id'`),
+		clearedIndex: "asks_anchor_cleared", blockIndex: "asks_anchor_block_id_idx", open: "row_open",
 	}
 	commentsAnchorTarget = anchorTarget{
-		table: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
+		table: "comments", from: "comments", artifactID: `(anchor->>'artifact_id')::uuid`,
 		clearedIndex: "comments_anchor_cleared", blockIndex: "comments_anchor_block_id_idx", open: "not resolved",
 	}
 
@@ -462,12 +465,12 @@ func (t anchorTarget) anchoredOn() string {
 var (
 	recordedAskMarksQuery = `
 		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
-		from ` + asksAnchorTarget.table + `
+		from ` + asksAnchorTarget.from + `
 		where ` + asksAnchorTarget.anchoredOn() + `
 	`
 	recordedCommentMarksQuery = `
 		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
-		from ` + commentsAnchorTarget.table + `
+		from ` + commentsAnchorTarget.from + `
 		where ` + commentsAnchorTarget.anchoredOn() + `
 	`
 )

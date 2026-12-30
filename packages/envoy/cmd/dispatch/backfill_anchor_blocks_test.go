@@ -184,7 +184,7 @@ func (w *anchorCommandWorld) run(t *testing.T) string {
 	if status := backfillAnchorBlocks(context.Background(), w.url, "", text.Origins{}, &out); status != 0 {
 		t.Fatalf("backfill-anchor-blocks exited %d, want 0:\n%s", status, out.String())
 	}
-	if !strings.Contains(out.String(), "backfill-anchor-blocks: asks=") {
+	if !strings.Contains(out.String(), "backfill-anchor-blocks: comments=") {
 		t.Fatalf("backfill-anchor-blocks wrote no report:\n%s", out.String())
 	}
 	return out.String()
