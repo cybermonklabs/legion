@@ -2777,6 +2777,21 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	}
 }
 
+func TestExplainMigrateErrorNamesTheOwnersRightsOnADatabaseOwnerDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of database dispatch"}
+	original := fmt.Errorf("apply migration 20261230125920: execute migration: migration 20261230125920_one_process_maintenance.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"ALTER DATABASE", "owner's role with INHERIT", "not something retrying the migration fixes"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -2787,6 +2802,10 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
+		),
+		"must be owner of another kind of object": fmt.Errorf(
+			"apply migration 46: execute migration: migration 0046_other.up.sql: %w",
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `must be owner of table widgets`},
 		),
 		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
@@ -2998,15 +3017,13 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	t.Helper()
 	broker := events.NewBroker()
 	issue := textversionstest.Issue
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	ids := make([]int64, 0, count)
 	for written := 0; written < count; {
 		inThisOne := min(count-written, 500)
 		comments := make([]model.Event, 0, inThisOne)
 		for n := range inThisOne {
 			body := fmt.Sprintf("The signing keys of region %d rotate on Monday.", written+n)
-			comments = append(comments, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
-				Payload: map[string]any{"id": uuid.NewString(), "issue_key": issue, "body": body}})
+			comments = append(comments, textversionstest.PostEvent(issue, "comment.created", uuid.NewString(), body, false))
 		}
 		ids = append(ids, textversionstest.CommitEvents(t, database, broker, comments...)...)
 		written += inThisOne
