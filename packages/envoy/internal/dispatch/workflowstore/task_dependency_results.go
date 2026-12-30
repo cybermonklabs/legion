@@ -27,7 +27,6 @@ type dependencyResultsReader struct {
 	closed    map[string]*TaskDependencyResult
 	active    map[DependencyNode]bool
 	blockers  map[string]resolvedTaskDependencies
-	planning  map[string]resolvedTaskDependencies
 	legacy    map[string]map[string]legacyBlockerBasis
 }
 
@@ -41,7 +40,6 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	return &dependencyResultsReader{
 		q: q, workflows: make(map[string]*TaskWorkflow), closed: make(map[string]*TaskDependencyResult),
 		blockers: make(map[string]resolvedTaskDependencies),
-		planning: make(map[string]resolvedTaskDependencies),
 		active:   make(map[DependencyNode]bool),
 		legacy:   make(map[string]map[string]legacyBlockerBasis),
 	}
@@ -398,35 +396,8 @@ func (r *dependencyResultsReader) issueInputs(ctx context.Context, workflow *Tas
 	return slices.Clone(inputs), true, nil
 }
 
-func (r *dependencyResultsReader) planningInputs(ctx context.Context, workflow *TaskWorkflow) ([]TaskDependencyResult, bool, error) {
-	if held, read := r.planning[workflow.Issue]; read {
-		return slices.Clone(held.inputs), held.ready, nil
-	}
-	var inputs []TaskDependencyResult
-	for _, blocker := range workflow.blockedBy {
-		delivery, err := r.issueDelivery(ctx, blocker)
-		if err != nil {
-			return nil, false, err
-		}
-		if len(delivery) == 0 && !r.workflows[blocker].personClosedPlanless() {
-			r.planning[workflow.Issue] = resolvedTaskDependencies{}
-			return nil, false, nil
-		}
-		inputs = append(inputs, delivery...)
-	}
-	r.planning[workflow.Issue] = resolvedTaskDependencies{inputs: inputs, ready: true}
-	return slices.Clone(inputs), true, nil
-}
-
-func (w *TaskWorkflow) personClosedPlanless() bool {
-	return w != nil && w.Plan == nil && !w.Open && w.personClose
-}
-
 func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
 	current, ready, err := r.issueInputs(ctx, workflow)
-	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") && !task.ProducesWork() {
-		current, ready, err = r.planningInputs(ctx, workflow)
-	}
 	if err != nil || !ready {
 		return nil, false, err
 	}
