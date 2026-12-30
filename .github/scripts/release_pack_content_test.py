@@ -69,6 +69,46 @@ _PACK_SKILLS_FAMILIES = frozenset({
 _FRONT_MATTER_RE = re.compile(r'^---\r?\n(.*?)\r?\n---\r?\n', re.DOTALL)
 _PLUGINS_RE = re.compile(r'^metadata:\s*\n\s+plugins:\s+(.+)$', re.MULTILINE)
 
+# ---- Hook fixture: a controlled archive for complete verification ----
+# Every byte below is fixed, so the test can compute expected SHA-256
+# digests without calling any production hook.  The fixture uses the
+# pi-cipher name (no build step in pi-plugin-prepack.sh), but adds a
+# bin/ directory so the test covers executable-mode preservation.
+#
+# A modification to pi-plugin-prepack.sh that adds a file (dist/extra.js),
+# changes existing bytes, alters modes, or adds a skill produces an
+# archive member set, hash set or mode set that differs from the computed
+# expectation, failing the test.
+
+_FIXTURE_PACKAGE_JSON = json.dumps({
+    "name": "@sjawhar/pi-cipher",
+    "version": "0.0.0",
+    "license": "Apache-2.0",
+    "type": "module",
+    "omp": {"skills": ["dist/skills"]},
+    "files": ["dist/skills", "bin"],
+    "scripts": {
+        "prepack": "../../scripts/pi-plugin-prepack.sh",
+        "postpack": "rm -rf dist/skills",
+    },
+}, indent=2, sort_keys=True) + "\n"
+
+_FIXTURE_README = "# pi-cipher fixture\nDeterministic test package.\n"
+
+_FIXTURE_SKILL_MD = (
+    "---\n"
+    "metadata:\n"
+    "  plugins: pi-cipher\n"
+    "---\n"
+    "# Hook-fixture skill\n"
+    "Content verified byte-for-byte by the hook-fixture test.\n"
+)
+
+_FIXTURE_BIN_SCRIPT = "#!/usr/bin/env bash\necho fixture\n"
+
+# Skill name used by the fixture.  Must not collide with a real skill.
+_FIXTURE_SKILL_NAME = "pack-content-fixture"
+
 # Five mutations and the families whose pack changes for each.
 MUTATIONS = [
     {
@@ -703,6 +743,176 @@ for _gn, _gf in _GROUPS.items():
 
 del _gn, _gf, _id_cls, _mi, _mn, _mut_cls
 
+
+class PackContentHookFixtureTest(unittest.TestCase):
+    """Verify the shared prepack hook with a controlled fixture package.
+
+    Creates a minimal pi-cipher fixture with a known skill and a bin/
+    script, packs it through the real ``pi-plugin-prepack.sh``, and
+    checks every member of the resulting archive against the expected
+    paths, SHA-256 digests and modes.  No build step runs (pi-cipher
+    has ``entry=`` in ``pi-plugin-prepack.sh``).
+
+    This covers mutations that fall outside the skills prefix:
+
+      - A file planted in ``dist/`` (e.g. ``dist/extra.js``) is an
+        unexpected archive member.
+      - Changed bytes in any shipped file produce a SHA-256 mismatch.
+      - A mode change (e.g. removing the execute bit on ``bin/cipher``)
+        is a mode mismatch against the expected ``0o755``.
+      - An added skill is an unexpected member under ``dist/skills/``.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        _ensure_stage(stage_families=set())
+        cls._work = _stage["work"]
+        cls._tmpdir = _stage["tmpdir"].name
+
+    def _build_fixture_and_pack(self):
+        """Create the fixture, run the hook, pack, return the tarball path."""
+        work = self._work
+        tmpdir = self._tmpdir
+
+        # Create a fixture skill in the work tree's skills/ directory.
+        skill_dir = work / "skills" / _FIXTURE_SKILL_NAME
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(_FIXTURE_SKILL_MD)
+
+        # Create the fixture package at the same depth as plugins/pi-cipher
+        # so the ../../scripts/ relative path in prepack resolves correctly.
+        fixture_pkg = work / "plugins" / "pi-cipher-fixture"
+        if fixture_pkg.exists():
+            shutil.rmtree(fixture_pkg)
+        fixture_pkg.mkdir(parents=True)
+        (fixture_pkg / "package.json").write_text(_FIXTURE_PACKAGE_JSON)
+        (fixture_pkg / "README.md").write_text(_FIXTURE_README)
+        bin_dir = fixture_pkg / "bin"
+        bin_dir.mkdir()
+        bin_script = bin_dir / "cipher"
+        bin_script.write_text(_FIXTURE_BIN_SCRIPT)
+        bin_script.chmod(0o755)
+
+        # Pack: create an isolated copy (like _pack_family), install,
+        # stamp version, then bun pm pack (which runs the prepack).
+        iso_dir = Path(tmpdir) / "fixture-isolated"
+        if iso_dir.exists():
+            shutil.rmtree(iso_dir)
+        iso_dir.mkdir()
+        subprocess.run(
+            ["bash", "-o", "pipefail", "-c",
+             "tar -cf - --hard-dereference"
+             " --exclude=.git --exclude=node_modules"
+             ' -C "$1" . | tar -xf - -C "$2"',
+             "_", str(work), str(iso_dir)],
+            check=True, capture_output=True)
+
+        # Install so plugin-skills.ts can resolve its imports.
+        subprocess.run(
+            ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+            check=True, capture_output=True,
+            cwd=str(iso_dir), timeout=180)
+
+        iso_pkg = iso_dir / "plugins" / "pi-cipher-fixture"
+
+        # Stamp version (matching _pack_family).
+        manifest = iso_pkg / "package.json"
+        stamp = subprocess.run(
+            ["jq", "--arg", "v", "0.0.1-fixture",
+             '.version = $v'],
+            input=manifest.read_text(),
+            capture_output=True, text=True, check=True)
+        manifest.write_text(stamp.stdout)
+
+        dest = Path(tmpdir) / "fixture-tarballs"
+        dest.mkdir(exist_ok=True)
+        # Clear any previous tarball.
+        for old in dest.glob("*.tgz"):
+            old.unlink()
+
+        result = subprocess.run(
+            ["bun", "pm", "pack", "--destination", str(dest)],
+            capture_output=True, text=True,
+            cwd=str(iso_pkg), timeout=120)
+        self.assertEqual(
+            result.returncode, 0,
+            f"fixture pack failed: {result.stderr}")
+
+        tarballs = list(dest.glob("*.tgz"))
+        self.assertEqual(len(tarballs), 1,
+                         f"expected 1 tarball, got {len(tarballs)}")
+        return tarballs[0]
+
+    def _expected_manifest(self, stamped_package_json_bytes):
+        """Return the expected ``{path: (sha256_hex, mode_octal)}`` dict.
+
+        ``stamped_package_json_bytes`` is the package.json content AFTER
+        the jq version stamp, which the test reads from the isolated tree.
+        """
+        def _h(text_or_bytes):
+            if isinstance(text_or_bytes, str):
+                text_or_bytes = text_or_bytes.encode()
+            return hashlib.sha256(text_or_bytes).hexdigest()
+
+        return {
+            "package/":                             (None,                    "0o755"),
+            "package/package.json":                 (_h(stamped_package_json_bytes), "0o644"),
+            "package/README.md":                    (_h(_FIXTURE_README),     "0o644"),
+            "package/bin/":                         (None,                    "0o755"),
+            "package/bin/cipher":                   (_h(_FIXTURE_BIN_SCRIPT), "0o755"),
+            "package/dist/":                        (None,                    "0o755"),
+            "package/dist/skills/":                 (None,                    "0o755"),
+            f"package/dist/skills/{_FIXTURE_SKILL_NAME}/":
+                                                    (None,                    "0o755"),
+            f"package/dist/skills/{_FIXTURE_SKILL_NAME}/SKILL.md":
+                                                    (_h(_FIXTURE_SKILL_MD),   "0o644"),
+        }
+
+    def test_hook_fixture_complete_archive(self):
+        """The complete archive of a controlled fixture matches the
+        independently computed expected manifest.
+
+        Every member's path, SHA-256 digest (files) and mode is checked.
+        No prefix filtering: a file planted anywhere in the archive by
+        a hook change fails.
+        """
+        tgz_path = self._build_fixture_and_pack()
+        actual = _tarball_manifest(tgz_path)
+
+        # Read the stamped package.json from the isolated tree to get
+        # the expected digest (the jq stamp changes the content).
+        tmpdir = self._tmpdir
+        stamped_pj = (Path(tmpdir) / "fixture-isolated" / "plugins"
+                      / "pi-cipher-fixture" / "package.json").read_bytes()
+
+        expected = self._expected_manifest(stamped_pj)
+
+        # 1. No unexpected members.
+        extra = set(actual) - set(expected)
+        self.assertEqual(
+            extra, set(),
+            f"fixture archive has unexpected members (a hook change "
+            f"planted files outside the expected set): {sorted(extra)}")
+
+        # 2. No missing members.
+        missing = set(expected) - set(actual)
+        self.assertEqual(
+            missing, set(),
+            f"fixture archive is missing expected members: {sorted(missing)}")
+
+        # 3. Every member's digest and mode match.
+        for path in sorted(expected):
+            exp_hash, exp_mode = expected[path]
+            act_hash, act_mode = actual[path]
+            if exp_hash is not None:
+                self.assertEqual(
+                    act_hash, exp_hash,
+                    f"fixture: {path} SHA-256 differs — the hook "
+                    f"changed the file's bytes")
+            self.assertEqual(
+                act_mode, exp_mode,
+                f"fixture: {path} mode {act_mode} differs from "
+                f"expected {exp_mode}")
 
 class PackContentControlTest(unittest.TestCase):
     """Non-mutation checks: path triggers, bun resolution, sentinel, workspace links."""

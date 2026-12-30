@@ -942,6 +942,7 @@ _PACK_CONTENT_TOOLS = [
         ("release_pack_content_mutation_skill_c_test", "PackContentMutationSkillTestC"),
         ("release_pack_content_mutation_skill_d_test", "PackContentMutationSkillTestD"),
         ("release_pack_content_control_test", "PackContentControlTest"),
+        ("release_pack_content_hook_fixture_test", "PackContentHookFixtureTest"),
     ]
 ]
 
