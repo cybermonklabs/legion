@@ -36,6 +36,14 @@ func (s *heldChildSnapshots) at(status string, seq int64) dispatch.WorkflowSnaps
 	return s.snapshot
 }
 
+type heldChildLog struct {
+	*eventLogDispatch
+}
+
+func (d heldChildLog) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(key, after, d.logs[key])
+}
+
 type heldChildRig struct {
 	t     *testing.T
 	w     *workflowRuntime
@@ -45,7 +53,8 @@ type heldChildRig struct {
 
 func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed func(context.Context, pgx.Tx, *record.Postgres) error) heldChildRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", 7, log, nil)
+	w, client, _ := writeBoard(t, "todo", 7, log, nil)
+	w.dispatch = heldChildLog{client}
 	parent := writeRoot
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
 		Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "B",
@@ -128,6 +137,9 @@ func (r heldChildRig) resumed(when string, todo int64) {
 // that stop at writeChild's own 6. The todo at 5 was made before the stop and must leave the hold,
 // whether the issue worker takes the events or the listing hands them over. The notice at 6 records
 // the hold's own sequence though its fence claim is a duplicate, and the todo at 7 clears the hold.
+// A notice does not move writeChild's cursor, so the issue worker that takes the todo at 7 from the
+// listing first reads writeChild's log after its cursor for a stop it missed: the Dispatch stand-in
+// serves that log page by page, as Dispatch does.
 func TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}

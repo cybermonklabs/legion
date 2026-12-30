@@ -23,6 +23,7 @@ import {
   HostedRowContext,
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
+import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -662,7 +663,11 @@ export default function ThreadsTab({
     <div data-issue-threads-list="" tabIndex={-1}>
       {shown.length === 0 ? (
         <div className="flex flex-col gap-3">
-          <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
+          <p
+            className={`text-sm ${textMutedOnCanvas}`}
+            data-issue-threads-empty=""
+            {...{ elementtiming: "issue-panel-empty" }}
+          >
             {emptyWords(view, list.more !== undefined)}
           </p>
           {showMore}
@@ -760,62 +765,64 @@ export default function ThreadsTab({
         : threadRow(openedRow);
   return (
     <InboxAskWrites>
-      <div
-        className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && record !== undefined ? "" : "pt-3"}`}
-        data-issue-threads={columns ? "columns" : "single"}
-        ref={boxRef}
-      >
-        {columns ? (
-          <div
-            className="grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
-            style={{ gridTemplateColumns: columnTemplate(listWidth, pane !== null) }}
-          >
-            <div className="col-span-full row-start-1 mb-4 min-w-0" data-issue-threads-head="">
-              {controls}
-            </div>
+      <PaintMark value="issue-panel-content">
+        <div
+          className={`flex min-w-0 flex-col ${phone ? "h-dvh" : "min-h-0 flex-1"} ${phone && record !== undefined ? "" : "pt-3"}`}
+          data-issue-threads={columns ? "columns" : "single"}
+          ref={boxRef}
+        >
+          {columns ? (
             <div
-              className="col-start-1 row-start-3 min-h-0 min-w-0 overflow-y-auto"
-              data-issue-threads-scroller=""
-              ref={setScroller}
+              className="grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+              style={{ gridTemplateColumns: columnTemplate(listWidth, pane !== null) }}
             >
-              {listBody}
-            </div>
-            {pane === null ? null : (
-              <>
-                <PaneDivider onWidthChange={setListWidth} width={listWidth} />
-                <div className="col-start-3 row-start-3 min-h-0 min-w-0">{pane}</div>
-              </>
-            )}
-          </div>
-        ) : pane === null || readingRow === undefined ? (
-          <>
-            {pane === null ? (
-              <div className="mb-4 min-w-0" data-issue-threads-head="">
+              <div className="col-span-full row-start-1 mb-4 min-w-0" data-issue-threads-head="">
                 {controls}
               </div>
-            ) : null}
-            <div
-              className="min-h-0 flex-1 overflow-y-auto"
-              data-issue-threads-scroller=""
-              ref={setScroller}
-            >
-              {pane ?? listBody}
+              <div
+                className="col-start-1 row-start-3 min-h-0 min-w-0 overflow-y-auto"
+                data-issue-threads-scroller=""
+                ref={setScroller}
+              >
+                {listBody}
+              </div>
+              {pane === null ? null : (
+                <>
+                  <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                  <div className="col-start-3 row-start-3 min-h-0 min-w-0">{pane}</div>
+                </>
+              )}
             </div>
-          </>
-        ) : (
-          <PhoneReadingView
-            backLabel="Back to the issue's threads"
-            itemControlsHost={null}
-            more={more}
-            onBack={back}
-            row={readingRow}
-            selectionShown={false}
-            steps={{ next: step(1), previous: step(-1) }}
-          >
-            {pane}
-          </PhoneReadingView>
-        )}
-      </div>
+          ) : pane === null || readingRow === undefined ? (
+            <>
+              {pane === null ? (
+                <div className="mb-4 min-w-0" data-issue-threads-head="">
+                  {controls}
+                </div>
+              ) : null}
+              <div
+                className="min-h-0 flex-1 overflow-y-auto"
+                data-issue-threads-scroller=""
+                ref={setScroller}
+              >
+                {pane ?? listBody}
+              </div>
+            </>
+          ) : (
+            <PhoneReadingView
+              backLabel="Back to the issue's threads"
+              itemControlsHost={null}
+              more={more}
+              onBack={back}
+              row={readingRow}
+              selectionShown={false}
+              steps={{ next: step(1), previous: step(-1) }}
+            >
+              {pane}
+            </PhoneReadingView>
+          )}
+        </div>
+      </PaintMark>
     </InboxAskWrites>
   );
 }
