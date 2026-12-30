@@ -4,8 +4,9 @@ import { settled } from "@legion/test-fixtures/wait";
 
 /**
  * The guard of a row that starts the service, read workers or a writer process. Such a row's work
- * needs more than Bun's 5000 ms by design, so its waits and Bun's kill of the row share this one
- * guard (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md). It is
+ * can take longer than an ordinary row's guard (the `--timeout` of the package's `test` script), so
+ * its waits and Bun's kill of the row share this one guard
+ * (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md). It is
  * at least twice the slowest such row read on a busy machine; the commit that sets it gives the
  * readings.
  */
