@@ -71,11 +71,6 @@ func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.S
 
 type readerCost struct{ first, later int }
 
-// readerCostNotices keeps the shared buffers of the plans auto_explain reports for each stage's
-// statement. It reads a notice as apitest.ReportedPlans does, once for all three stages in place of
-// once for each, and then reads a plan a stage ran only as far as its top node's counts, where the
-// test read the whole plan tree again. A plan whose text matches several stages counts for each of
-// them, so the one plan a run wants of each stage fails on it.
 type readerCostNotices struct {
 	mu      sync.Mutex
 	sent    []apitest.SentText
@@ -117,8 +112,6 @@ func (n *readerCostNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	}
 }
 
-// topBuffers reads the shared buffers, hit and read, of a plan's top node. EXPLAIN writes a node's
-// own counts before its child plans, so the children are left unread.
 func topBuffers(plan json.RawMessage) (int, error) {
 	decoder := json.NewDecoder(bytes.NewReader(plan))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -154,7 +147,6 @@ func topBuffers(plan json.RawMessage) (int, error) {
 	return counts["Shared Hit Blocks"] + counts["Shared Read Blocks"], nil
 }
 
-// take returns each stage's buffers reported since the last take.
 func (n *readerCostNotices) take(t *testing.T) [][]int {
 	t.Helper()
 	n.mu.Lock()
