@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -147,11 +146,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
-	}
-	waitDeliveries := waitIntakes
-	waitIntakes = func() {
-		waitDeliveries()
-		<-fillDone
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes

@@ -381,25 +381,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Errorf("the delivery settings save read %d workflows, want two", read)
 			}
 		}},
-		{"default_repository_ids_fill", "the boot pass that confirms default repository IDs", "default_repository_ids_fill", func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan struct{})
-			fill := specresults.NewDefaultRepositoryIDsFill(database.Pool, appCtx.GitHub(), slog.Default())
-			go func() {
-				defer close(done)
-				fill.Run(ctx)
-			}()
-			defer func() {
-				cancel()
-				<-done
-			}()
-			testwait.Eventually(t, "the boot pass to confirm the legacy default repository", func() bool {
-				var repoID, ownerID int64
-				return database.Pool.QueryRow(t.Context(), `
-					select repo_id, owner_id from project_default_repo_ids where project = 'CIR' and repo = $1`,
-					ciResultsRepo).Scan(&repoID, &ownerID) == nil && repoID == 7100 && ownerID == 71
-			})
-		}},
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
