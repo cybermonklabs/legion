@@ -56,10 +56,10 @@ func (s *server) queueForUnknownSession(
 	if errors.Is(err, bus.ErrTooLarge) {
 		now, clockErr := s.relayNow(ctx)
 		if clockErr != nil {
-			return sendOutcome{}, clockErr
+			return sendOutcome{sendMade: true}, clockErr
 		}
 		if !now.Before(limit) {
-			return sendOutcome{failure: queueFailure(failure, err)}, nil
+			return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
 		}
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
@@ -67,15 +67,18 @@ func (s *server) queueForUnknownSession(
 		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	}
 	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return sendOutcome{}, err
 		}
-		return sendOutcome{failure: queueFailure(failure, err)}, nil
+		if errors.Is(err, errQueuedPublishWaitAtExit) {
+			return sendOutcome{sendMade: true}, err
+		}
+		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, destination: "session"}, nil
+		return sendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session"}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
 }
 
 var (
