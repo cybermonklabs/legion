@@ -413,38 +413,46 @@ func TestFreshDefaultBranchSurvivesAnUnrelatedRepositoryEvent(t *testing.T) {
 
 func TestDefaultBranchesKeepsNoOverlappingReadThatARepositoryEventCrossed(t *testing.T) {
 	t.Parallel()
-	github := newRepositoryGitHub(t, "main")
-	clock := time.Now()
-	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
-	publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
-	repo := ghrepo.MustParse("acme/widgets")
-	var resumes []func()
-	var answers []chan string
-	for range 2 {
-		started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
-		answered := make(chan string, 1)
-		go func() {
-			got, err := branches.Fresh(t.Context(), repo)
-			if err != nil {
-				t.Errorf("fresh lookup: %v", err)
+	for _, tc := range []struct{ name, event string }{
+		{"the event names the repository and its ID", `{"repository":"acme/widgets","repository_id":"541"}`},
+		{"the event names the repository with another ID", `{"repository":"acme/widgets","repository_id":"999"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			clock := time.Now()
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+			publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+			repo := ghrepo.MustParse("acme/widgets")
+			var resumes []func()
+			var answers []chan string
+			for range 2 {
+				started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
+				answered := make(chan string, 1)
+				go func() {
+					got, err := branches.Fresh(t.Context(), repo)
+					if err != nil {
+						t.Errorf("fresh lookup: %v", err)
+					}
+					answered <- got.DefaultBranch
+				}()
+				testwait.Receive(t, "the fresh request to reach GitHub", started)
+				resumes, answers = append(resumes, resume), append(answers, answered)
 			}
-			answered <- got.DefaultBranch
-		}()
-		testwait.Receive(t, "the fresh request to reach GitHub", started)
-		resumes, answers = append(resumes, resume), append(answers, answered)
-	}
-	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
-	github.mu.Lock()
-	github.defaultBranch = "trunk"
-	github.mu.Unlock()
-	for i, resume := range resumes {
-		resume()
-		if got := testwait.Receive(t, "the fresh lookup", answers[i]); got != "main" {
-			t.Fatalf("fresh lookup %d returned %q; want the main GitHub gave before the event", i+1, got)
-		}
-	}
-	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 3 {
-		t.Fatalf("lookup after the event = %+v, %v after %d reads; want GitHub's trunk after three", got, err, github.reads.Load())
+			publish(repositoryCacheMessage(t, tc.event))
+			github.mu.Lock()
+			github.defaultBranch = "trunk"
+			github.mu.Unlock()
+			for i, resume := range resumes {
+				resume()
+				if got := testwait.Receive(t, "the fresh lookup", answers[i]); got != "main" {
+					t.Fatalf("fresh lookup %d returned %q; want the main GitHub gave before the event", i+1, got)
+				}
+			}
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 3 {
+				t.Fatalf("lookup after the event = %+v, %v after %d reads; want GitHub's trunk after three", got, err, github.reads.Load())
+			}
+		})
 	}
 }
 

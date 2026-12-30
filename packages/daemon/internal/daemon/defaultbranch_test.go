@@ -342,3 +342,51 @@ func TestDefaultBranchesKeepsAHeldBranchOverAnOlderRead(t *testing.T) {
 		t.Fatalf("lookup during the hold = %+v, %v after %d reads; want the held release after two", got, err, github.reads.Load())
 	}
 }
+
+func TestANamedLookupDoesNotWaitOnAReadOlderThanTheKeptAnswer(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	origin := time.Now()
+	var elapsed atomic.Int64
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, 10*time.Minute, func() time.Time { return origin.Add(time.Duration(elapsed.Load())) })
+	repo := ghrepo.MustParse("acme/widgets")
+
+	started, resumeOlder := github.pauseNextRead(t, http.StatusOK, "main", "")
+	older := make(chan string, 1)
+	go func() {
+		got, err := branches.Named(t.Context(), repo)
+		if err != nil {
+			t.Errorf("older named lookup: %v", err)
+		}
+		older <- got.DefaultBranch
+	}()
+	testwait.Receive(t, "the older named read to reach GitHub", started)
+	started, resumeFresh := github.pauseNextRead(t, http.StatusOK, "trunk", "")
+	fresh := make(chan string, 1)
+	go func() {
+		got, err := branches.Fresh(t.Context(), repo)
+		if err != nil {
+			t.Errorf("fresh lookup: %v", err)
+		}
+		fresh <- got.DefaultBranch
+	}()
+	testwait.Receive(t, "the fresh read to reach GitHub", started)
+	github.mu.Lock()
+	github.defaultBranch = "release"
+	github.mu.Unlock()
+	resumeFresh()
+	if got := testwait.Receive(t, "the fresh lookup", fresh); got != "trunk" {
+		t.Fatalf("fresh lookup = %q; want trunk", got)
+	}
+
+	elapsed.Store(int64(11 * time.Minute))
+	lookup, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if got, err := branches.Named(lookup, repo); err != nil || got.DefaultBranch != "release" || github.reads.Load() != 3 {
+		t.Fatalf("lookup after the kept answer's TTL = %+v, %v after %d reads; want its own third read, release, not the older read's answer", got, err, github.reads.Load())
+	}
+	resumeOlder()
+	if got := testwait.Receive(t, "the older named lookup", older); got != "main" {
+		t.Fatalf("older named lookup = %q; want main", got)
+	}
+}
