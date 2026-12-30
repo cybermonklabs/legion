@@ -186,6 +186,8 @@ test("the hits show while the server names the line, and the line follows when i
 
 const PAUSE_AND_LINE_MS = 1_500;
 
+const SERVER_LINE_BOUND_MS = 900;
+
 test("with the decision model 5 s late the hits show at once, the server's line is Ask within its own time, and a key asks no model", async ({
   page,
 }) => {
@@ -224,30 +226,35 @@ test("with the decision model 5 s late the hits show at once, the server's line 
       response.request().method() === "POST" && new URL(response.url()).pathname === LINES,
     { timeout: 4_000 }
   );
-  const typedAt = Date.now();
   await box(page).fill("hull survey");
   const response = await answered;
-  const tookMs = Date.now() - typedAt;
   expect(await response.json(), "the server's line while the decision model is late").toEqual({
     decided: false,
     line: "ask",
   });
-  expect(tookMs, "the pause and the server's own time for the line").toBeLessThan(2_500);
   await expect(lead(page), "the row on top once the server answered").toHaveId("search-option-ask");
   await expect(hit, "the words' hit").toBeVisible();
-  const order = await page.evaluate(() => ({
-    hit: Number(document.documentElement.dataset.hitAt),
-    line: performance
+  const order = await page.evaluate(() => {
+    const line = performance
       .getEntriesByType("resource")
       .filter(
         (entry): entry is PerformanceResourceTiming =>
           entry instanceof PerformanceResourceTiming && entry.name.includes("/api/v2/going-lines")
       )
-      .at(-1)?.responseEnd,
-  }));
-  expect(order.line, "when the line answered").toEqual(expect.any(Number));
+      .at(-1);
+    return {
+      hit: Number(document.documentElement.dataset.hitAt),
+      lineAsked: line?.startTime,
+      lineAnswered: line?.responseEnd,
+    };
+  });
+  expect(order.lineAnswered, "when the line answered").toEqual(expect.any(Number));
+  expect(
+    (order.lineAnswered ?? Number.POSITIVE_INFINITY) - (order.lineAsked ?? 0),
+    "the server's own time for the line, which does not wait for the late decision model"
+  ).toBeLessThan(SERVER_LINE_BOUND_MS);
   expect(order.hit, "the hit, drawn before the server named the line").toBeLessThan(
-    order.line ?? 0
+    order.lineAnswered ?? 0
   );
   expect(asked, "the lines the page asked").toEqual(["hull survey"]);
 });
