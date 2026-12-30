@@ -35,7 +35,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect", ManagingParentPark: true})
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
@@ -101,7 +101,7 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect", ManagingParentPark: true})
 	rig.drain()
 	parked := readIssue(t, rig.pool, doorChild)
 	if parked.Phase != phase.Done || parked.Status != "backlog" || parked.StoppedBy != "" {

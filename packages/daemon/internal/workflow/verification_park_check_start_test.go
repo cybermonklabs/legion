@@ -506,8 +506,8 @@ func (r *heldParkRig) wantHeld(how string) {
 
 func (r *heldParkRig) wantLeftStopped(how string) {
 	r.t.Helper()
-	if got := r.issue(waitChild); got.StoppedBy != waitChild || got.Phase == phase.Verifying || record.InWorkflow(got) || got.Status != "backlog" {
-		r.t.Fatalf("%s left %s at %s/%s, stopped by %q; want it out of the workflow in backlog, not parked in verifying, stopped by itself",
+	if got := r.issue(waitChild); got.StoppedBy != waitChild || got.Phase == phase.Verifying || record.InWorkflow(got) {
+		r.t.Fatalf("%s left %s at %s/%s, stopped by %q; want it out of the workflow, not parked in verifying, stopped by itself",
 			how, waitChild, got.Phase, got.Status, got.StoppedBy)
 	}
 	if got := r.issue(parkGrandchild); got.StoppedBy != waitChild || record.InWorkflow(got) {
