@@ -94,8 +94,8 @@ commit's `added`, `removed` and `modified` lists. It leaves out a pull request's
 `html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
-envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
-fields. The capped `payload` is unchanged.
+envelope, with GitHub's ruleset body whole as `github_body`. Other events, except the four kinds
+below, do not carry these fields. The capped `payload` is unchanged.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
@@ -121,6 +121,27 @@ stream already holds. That lookup reads the body subject only over the time of t
 stored the delivery's own envelope, widened by a minute on each side, for at most 5 seconds; a
 copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
 the line is logged.
+
+With `ENVOY_GITHUB_BODIES=on`, `issues`, `issue_comment`, `pull_request_review_comment` and
+`sub_issues` envelopes also carry `github_event` and `github_body`. Each of the delivery's own
+envelopes (its `issue`, `comment`, `mention` and `sub_issue` topics) carries the fields ctx-memory
+reads to build the delivery's record, so ctx-memory reads none of these objects from GitHub:
+
+- every kind: the action, the repository's `id` and `full_name` (and its `name` and owner's
+  `login`, which identify the delivery), and the installation's `id`
+- an issue: its `number`, `title`, `body`, `html_url`, `state`, `updated_at`, author `login`, `id`
+  and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
+  `created_at`, `updated_at` and author `login`, `id` and `type`
+
+Of a `sub_issues` delivery the body keeps only the issue of the delivery's own repository:
+`parent_issue` for `sub_issue_added` and `sub_issue_removed`, `sub_issue` for `parent_issue_added`
+and `parent_issue_removed`. The other issue can be in a repository whose readers must not see it.
+Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an author of `null`
+stays `null`. A body that lacks one of these fields, other than the repository's and the
+installation's `id`, goes as `github_body_omitted` on each envelope: its `body_omitted` names the
+missing field, and its `number` and `object_id` name the item (the issue's or comment's `id`).
+These kinds get no `body` copy, because their own envelopes carry the whole projection.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
