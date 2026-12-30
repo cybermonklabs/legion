@@ -38,7 +38,7 @@ func (m *sessionRelays) frontGap(sessionID, streamID string, position, first uin
 	return !placed || walk.EarlyDrop || !registered || position+1 < walk.KnownFrom || first > walk.Through+1
 }
 
-func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, told *session.ToldResumePoint) bool {
+func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point session.ToldResumePoint, first uint64, told *session.ToldResumePoint) bool {
 	if told == nil || *told != point {
 		return false
 	}
@@ -46,7 +46,7 @@ func (m *sessionRelays) frontTold(body listenerwire.SubscribeRequest, point sess
 		return true
 	}
 	record, held := m.cfg.known.Get(body.SessionID)
-	return !held || record.Expiry.FrontNoticed(point.StreamID, point.Seq)
+	return !held || record.Expiry.FrontNoticed(point.StreamID, max(point.Seq, max(first, 2)-2))
 }
 
 func (m *sessionRelays) expiryFrameCarries(sessionID string, key session.ExpiryKey) bool {
