@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"net/http"
 	"slices"
@@ -60,59 +57,22 @@ func poolSeriesOf(t *testing.T, registry *metrics.Registry) map[string]poolSerie
 	return read
 }
 
-func poolConstructorNames(t *testing.T) []string {
-	t.Helper()
-	files := token.NewFileSet()
-	names := []string{}
-	for _, file := range []string{"pool.go", "store.go"} {
-		parsed, err := parser.ParseFile(files, file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Body == nil {
-				continue
-			}
-			ast.Inspect(function.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				selector, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				switch selector.Sel.Name {
-				case "separate", "openSeparateLocked", "openPoolLocked":
-					if function.Name.Name == "separate" || function.Name.Name == "openSeparateLocked" {
-						return true
-					}
-					literal, ok := call.Args[2].(*ast.BasicLit)
-					if !ok || literal.Kind != token.STRING {
-						t.Errorf("%s: a pool opened under a name that is no literal", files.Position(call.Pos()))
-						return true
-					}
-					name, _ := strconv.Unquote(literal.Value)
-					names = append(names, name)
-				case "NewWithConfig", "New", "NewPool":
-					if ident, ok := selector.X.(*ast.Ident); !ok || ident.Name != "pgxpool" {
-						return true
-					}
-					switch function.Name.Name {
-					case "open":
-						names = append(names, SharedPoolName)
-					case "openPoolLocked":
-					default:
-						t.Errorf("%s: %s opens a pgxpool of its own, which carries no pool name", files.Position(call.Pos()), function.Name.Name)
-					}
-				}
-				return true
-			})
+// namesOfOpenedPools lists the pools that this package opens, by their names in poolTable, which holds
+// a row for each. The registry's pool and the HNSW freeze's connection are opened elsewhere, the
+// health probe's retirement allowance is no pool, each LISTEN connection comes from the one listener
+// pool, and the request pool has a name and no row.
+func namesOfOpenedPools() []string {
+	names := []string{requestPoolName}
+	for kind, row := range PoolTable() {
+		switch {
+		case row.Field == "listen":
+			names = append(names, "listener")
+		case poolKind(kind) != healthRetirement && poolKind(kind) != registryPool && poolKind(kind) != hnswFreezeConnection:
+			names = append(names, row.Name)
 		}
 	}
 	slices.Sort(names)
-	return names
+	return slices.Compact(names)
 }
 
 // Every pool this package opens observes its waits under a name of its own, once each, whatever
@@ -121,8 +81,8 @@ func poolConstructorNames(t *testing.T) []string {
 // of the shared pool's configuration does not add to the shared pool's series. A wait that ends
 // in a failed acquire is observed too, and so is the wait behind a held connection. A pool another
 // package opens from Pool.Config (the server process registry's) observes nothing. The list of
-// pools is read from pool.go and store.go themselves, so a pool added there without a row here
-// fails by name. The store is a database of its own opened through Open, which storetest.Open's
+// pools is poolTable's, which must hold each pool's field of Pool, so a pool added there without a
+// row here fails by name. The store is a database of its own opened through Open, which storetest.Open's
 // clone is opened through too: storetest imports this package, so its tests cannot use it.
 //
 //nolint:paralleltest // the acquire that waits behind its 200 ms hold of the health pool's connection must begin in the hold's first 100 ms, time the load of tests running beside it could use up.
@@ -150,11 +110,11 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		"document rooms":        func(t *testing.T, p *Pool) func() { pool, err := p.Rooms(); return held(t, pool, err) },
-		"document room appends": func(t *testing.T, p *Pool) func() { pool, err := p.RoomAppends(); return held(t, pool, err) },
-		"health probe":          func(t *testing.T, p *Pool) func() { pool, err := p.healthPool(); return held(t, pool, err) },
-		"document compaction":   func(t *testing.T, p *Pool) func() { pool, err := p.Compaction(); return held(t, pool, err) },
-		"event horizon":         func(t *testing.T, p *Pool) func() { pool, err := p.Horizon(); return held(t, pool, err) },
+		poolTable[roomsPool].Name:       func(t *testing.T, p *Pool) func() { pool, err := p.Rooms(); return held(t, pool, err) },
+		poolTable[roomAppendsPool].Name: func(t *testing.T, p *Pool) func() { pool, err := p.RoomAppends(); return held(t, pool, err) },
+		poolTable[healthPool].Name:      func(t *testing.T, p *Pool) func() { pool, err := p.healthPool(); return held(t, pool, err) },
+		poolTable[compactionPool].Name:  func(t *testing.T, p *Pool) func() { pool, err := p.Compaction(); return held(t, pool, err) },
+		poolTable[horizonPool].Name:     func(t *testing.T, p *Pool) func() { pool, err := p.Horizon(); return held(t, pool, err) },
 		"listener": func(t *testing.T, p *Pool) func() {
 			conn, err := p.Listener(ctx)
 			if err != nil {
@@ -162,7 +122,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return func() { _ = conn.Close(ctx) }
 		},
-		"loop leases": func(t *testing.T, p *Pool) func() {
+		poolTable[leasesPool].Name: func(t *testing.T, p *Pool) func() {
 			callers, err := p.Leases()
 			if err != nil {
 				t.Fatalf("open the lease pool: %v", err)
@@ -177,7 +137,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		"events outbox": func(t *testing.T, p *Pool) func() {
+		poolTable[outboxPool].Name: func(t *testing.T, p *Pool) func() {
 			outbox, err := p.Outbox()
 			if err != nil {
 				t.Fatalf("open the outbox pool: %v", err)
@@ -188,7 +148,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		"display tree fill": func(t *testing.T, p *Pool) func() {
+		poolTable[textTreesPool].Name: func(t *testing.T, p *Pool) func() {
 			fill, err := p.TextTrees()
 			if err != nil {
 				t.Fatalf("open the display tree fill's pool: %v", err)
@@ -199,7 +159,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		"delivery relay": func(t *testing.T, p *Pool) func() {
+		poolTable[relayPool].Name: func(t *testing.T, p *Pool) func() {
 			if err := p.OpenRelay(); err != nil {
 				t.Fatalf("open the delivery relay's pool: %v", err)
 			}
@@ -209,11 +169,18 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		"GitHub bulk GraphQL":     func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(true); return held(t, pool, err) },
-		"GitHub targeted GraphQL": func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(false); return held(t, pool, err) },
+		poolTable[githubGraphQLBulkPool].Name:     func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(true); return held(t, pool, err) },
+		poolTable[githubGraphQLTargetedPool].Name: func(t *testing.T, p *Pool) func() { pool, err := p.githubGraphQLPool(false); return held(t, pool, err) },
+		requestPoolName: func(t *testing.T, p *Pool) func() {
+			request, err := OpenRequestPoolAsOwnerForTest(ctx, p)
+			if err != nil {
+				t.Fatalf("open the request pool: %v", err)
+			}
+			return held(t, request.pool, nil)
+		},
 	}
-	if constructed, listed := poolConstructorNames(t), slices.Sorted(maps.Keys(pools)); !slices.Equal(constructed, listed) {
-		t.Fatalf("pool.go and store.go open pools %q, and this test acquires on %q: each pool needs its row here", constructed, listed)
+	if opened, listed := namesOfOpenedPools(), slices.Sorted(maps.Keys(pools)); !slices.Equal(opened, listed) {
+		t.Fatalf("this package opens pools %q, and this test acquires on %q: each pool needs its row here", opened, listed)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
@@ -255,14 +222,14 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hold the health pool's one connection: %v", err)
 		}
-		before := poolSeriesOf(t, registry)["health probe"]
+		before := poolSeriesOf(t, registry)[poolTable[healthPool].Name]
 		bounded, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		_, err = health.Acquire(bounded)
 		cancel()
 		if err == nil {
 			t.Fatal("an acquire behind the held connection, bounded at 50 ms, succeeded")
 		}
-		failed := poolSeriesOf(t, registry)["health probe"]
+		failed := poolSeriesOf(t, registry)[poolTable[healthPool].Name]
 		if failed.count-before.count != 1 || failed.sum-before.sum < 0.05 {
 			t.Fatalf("the failed acquire added %d observations of %g s, want one of at least its 50 ms bound", failed.count-before.count, failed.sum-before.sum)
 		}
@@ -280,7 +247,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 		if err := testwait.Receive(t, "the waiting acquire to take the released connection", waited); err != nil {
 			t.Fatalf("the waiting acquire: %v", err)
 		}
-		contended := poolSeriesOf(t, registry)["health probe"]
+		contended := poolSeriesOf(t, registry)[poolTable[healthPool].Name]
 		if got, took := contended.count-failed.count, contended.sum-failed.sum; got != 1 || took < (hold/2).Seconds() {
 			t.Fatalf("the contended acquire added %d observations of %g s, want one of at least %s", got, took, hold/2)
 		}
