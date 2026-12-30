@@ -15,7 +15,7 @@
 -- time by its legion.dev/tree label), which takes each pod and each pod's disk, so every issue's
 -- unpushed work is gone and the earlier release provisions its volumes afresh at the next launch.
 -- Push first; for an issue whose push you cannot confirm, carry its work out of the pod before the
--- deletion, as 0033_tree_lifecycle.up.sql's step 2 describes (that release's pods have a container
+-- deletion, as step 2 of 0033_tree_lifecycle.up.sql's rollback block describes (that release's pods have a container
 -- per role and no roles container, so exec into the implementer's, -c implementer). Against the
 -- rollback runbook docs/kubernetes/the-ways-back-a-rollback-runs.md: confirm each push in its step
 -- 1, with this release still running; delete the Sandboxes with every daemon stopped, after its

@@ -209,7 +209,7 @@ It carries:
 
 - the leak guard's answers to a role: a refused write is a command that wrote nothing and one of three lines on standard error:
   `LEAK CHECK: refusing <the write>: <the reason>` names a finding or a source ref that moved.
-  A private-name refusal shows each match with its record, the rule's description and its line: the match cut at 200 bytes, the line a window of at most 120 bytes on each side of the match, and at most 40 such lines, then `… and <k> more matches not shown` (`maxMatchShown`, `maxContextShown` and `maxLinesShown`, `packages/daemon/internal/leakguard/rules.go`).
+  A private-name refusal shows each finding on a line of its own, a line already shown not again, at most 40 lines, then `… and <k> more matches not shown`: a text finding gives its record, the rule's description, the match cut at 200 bytes and at most 120 bytes of its line on each side of the match shown, and a path rule's finding says `matched the path` (`packages/daemon/internal/leakguard/rules.go`).
   It shows the text because the agent that would make the write wrote it.
   `<the write>: GitHub answers 404 for <repo>, …` is a wrong name or a credential that cannot see it.
   `LEAK CHECK SETUP ERROR: <the write>: <what could not be made to run>` means a check or a necessary read failed, not that the write names something private.

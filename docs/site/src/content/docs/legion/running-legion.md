@@ -1826,7 +1826,10 @@ Closing the terminal leaves the project without one, and the daemon logs
    `runtime.kubernetes` block must name a `session_store` that keeps sessions in a database, with
    that store's key — `session_store: postgres` with `session_dsn_secret` and the providers Secret
    holding that key, or `session_store: cloudsql-iam` with `session_database` — before the daemon
-   boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)).
+   boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)). Before rolling that
+   change, follow the copy branch of the drain in the header of
+   `packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql` in the repository, which
+   copies sessions kept as files into the table.
    A later reaping of an older Sandbox-owned volume reads the retiring Sandbox's pod template.
    The providers volume's `OMP_SESSION_SQL_DSN` item under `postgres`, or the launcher's three
    Cloud SQL session flags under `cloudsql-iam`, proves that the Sandbox used the session database

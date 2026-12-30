@@ -52,68 +52,46 @@
 --
 --    b. Save the claims and stop the daemon at once:
 --       `legion claims list --json --operator-token-file <file> > claims.json`, then scale the
---       daemon to 0 straight away and wait for its pod to go, as step 2 of the rollback block
---       below does:
---         kubectl -n <daemon namespace> scale deployment <daemon Deployment> --replicas=0
---         kubectl -n <daemon namespace> wait --for=delete pod -l <daemon pod labels> --timeout=5m
---       (`legion stop` for a daemon outside a Deployment). The scale command returns while the
---       replica is still terminating, and a terminating daemon still launches, resumes and cleans
---       up, so nothing below runs until that wait returns: not the copy in (c), not (d), and not
---       the checks and dump of steps 4 and 5. It stays at 0 through (e) and through steps 4 and 5.
+--       daemon to 0 straight away and wait for its pod to go (`kubectl wait --for=delete pod`, as
+--       step 2 of the rollback block below does), so nothing launches, resumes or cleans up a tree
+--       from here on. It stays at 0 through (e) and through steps 4 and 5.
 --
 --    c. Copy every tree, one tree at a time, from a pod of the worker image with that tree's
---       volume read-only at /legion and nothing else mounted. The two inputs go in separately.
---       `claims.json` from (b) goes in on the import's standard input, which `--claims -` reads;
---       the session database's postgres:// URL goes in a file of its own, which `--dsn-file`
---       names, of mode 0600 in a directory of mode 0700, so no command line holds it.
+--       volume read-only at /legion and nothing else mounted. `claims.json` from (b) goes to the
+--       import's standard input (`--claims -`). The session database's postgres:// URL goes in
+--       first, on the standard input of its own exec, into /tmp/import/dsn, a file of mode 0600 in
+--       a directory of mode 0700 (`umask 077 && mkdir /tmp/import && cat > /tmp/import/dsn`), so
+--       no command line holds it.
 --       Under `postgres` that URL is the value of the providers Secret's `session_dsn_secret` key;
 --       under `cloudsql-iam` it is the operator's to supply, since no pod holds one, and the
 --       import takes it the same way under either, as a `--dsn-file` the machine can reach.
 --       The import, whose own usage is
 --       `legion sessions import --dsn-file <file> --claims <file|-> [--tree <KEY>] [--tree-volume <dir>]`
 --       (packages/daemon/cmd/legion/sessions.go), runs in that pod as
---       `legion sessions import --dsn-file /tmp/import/dsn --claims - --tree <ROOT ISSUE> --tree-volume /legion`.
---       It prints one line per claim of the tree — `copied`, `copied before`, `recorded no
---       session`, `failed` or `refused` — then a `missing` line for every claim of the whole list
---       that records a session FILE the table does not hold (missingSessions), and a summary
---       counting all six. A claim that records a retained session id and no file is never named
---       in a `missing` line, so read its own line instead: its copy runs from the id, and a file
---       it cannot find on the volume comes back as `failed`. The run exits 1 on any `failed` or
---       `refused`, on a `missing` of the claims `--tree` selected, and where `--tree` selects no
---       claim of the list.
+--       `legion sessions import --dsn-file /tmp/import/dsn --claims - --tree <ROOT ISSUE> --tree-volume /legion; rc=$?; rm -rf /tmp/import; exit $rc`,
+--       which removes the URL's directory whatever the import's exit; delete the pod after it.
+--       It prints one line per claim of the tree and a `missing` line for every claim of the whole
+--       list whose recorded session file the table does not hold, and exits 1 on any `failed` or
+--       `refused`, on a `missing` of the claims it was asked to copy, and where `--tree` selects
+--       no claim of the list.
 --
 --    d. Copy every tree again. Each run must print only `copied before` or `recorded no session`
 --       for its tree's claims, except a `failed` line for a claim whose file or retained session
 --       the volume does not hold and you cannot fix (the run exits 1 on it), and its `missing`
 --       lines may name only claims that start fresh at (f): one whose volume was gone before (c),
 --       the cleared controller's or a claim of a tree closed earlier, or that failed claim. A
---       `refused` for a table row with other content means a writer was still running: the session
---       grew on its volume after (c) copied it, and the import never overwrites a row it already
---       holds, so it refuses the file it now finds. Going on would resume the agent from the older
---       row and lose every turn after it. Go back to (a) instead: scale the earlier daemon back
---       up, stop every writer again as (a) does, save the list again, and scale it to 0 and wait
---       for its pod as (b) does. First read the server's version on that same database, with the
---       password in a file and not in the URL or an argument,
---       `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -At -c 'SHOW server_version'` — the
---       `<postgres_url>` of this database is the `--dsn-file` URL with its password taken out,
---       and `<pgpass file>` is a 0600 file holding
---       `<host>:<port>:<database>:<user>:<password>`, deleted when the step is done — and select
---       the complete write message from packages/daemon/internal/ompsessions/open.go by its major:
---       `OpenWrite16` below 17, `OpenWrite17` on 17 and later. Then delete that row and its parts
---       in one transaction opened as the import's own are, on one `psql` connection: `-c` with
---       that whole message as it stands, then
---       `-c "DELETE FROM public.omp_session_files_parts WHERE path = '<path>'"`,
---       `-c "DELETE FROM public.omp_session_files WHERE path = '<path>'"` and `-c COMMIT`, and
---       copy again. A `refused` for several files of one retained session id means the volume
+--       `refused` for a table row with other content means the table holds another copy of that
+--       session than the volume does (the line gives the size and sha256 of each), and the import
+--       leaves the row as it is: stop there and ask the Legion owner, before (e) deletes the
+--       volume's copy. A `refused` for several files of one retained session id means the volume
 --       holds several `*_<session>.jsonl` files for that id, which the import names.
 --
 --    e. Delete the old Sandboxes and their volumes, the daemon still at 0 from (b). Do this only
---       once (d) accounts for every claim of the list: each claim's own line is `copied before`
---       or `recorded no session`, each `failed` and each `missing` line names a claim you have
---       decided starts fresh at (f), and the summary's six counts add up to the claims in
---       `claims.json`. Then go straight to step 4 and complete steps 4, 5 and 6 — the two
---       checks, the dump and the rollout — before (f). Steps 1, 2 and 3 are not run on this
---       branch, (e) having done what they do.
+--       once each token in `claims.json` has a `copied before` or `recorded no session` line from
+--       (d), or is one you have decided starts fresh at (f), comparing the tokens by hand. Then go
+--       straight to step 4 and complete steps 4, 5 and 6 — the two checks, the dump and the
+--       rollout — before (f). Steps 1, 2 and 3 are not run on this branch, (e) having done what
+--       they do.
 --
 --    f. After the new daemon runs, retry the failed architects. A claim whose recorded session (d)
 --       reported `missing` starts a fresh agent at its next launch: its launcher finds no row of
@@ -154,16 +132,13 @@
 -- condition the procedure requires, added here, not recovered from the page. The new release's
 -- census refuses before any store write, so that refusal holds nothing still: by this point the
 -- operator has re-pinned the earlier release's image and its daemon runs and writes freely. On the
--- numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to go, the scale
--- and the `kubectl wait --for=delete pod` of step 2 of the rollback block below; on the copy
--- branch it is already at 0 from (b), where that same wait returned, and stays there, so there is
--- nothing to stop and nothing to start. The wait is the condition, not the scale: the scale
--- command returns while the replica is still terminating, and until that pod is gone the daemon
--- still admits claims, launches pods, resumes sessions and cleans up trees. Only once it has gone
--- do step 4's two checks read a store nothing is changing, and only then is step 5's dump a dump
--- of that same store. Taken while that daemon runs, a check can pass a second before it writes the
--- Sandbox or claim row that the next boot refuses, and the dump can hold a tree the cleanup was in
--- the middle of.
+-- numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to go, as (b) does;
+-- on the copy branch it is already at 0 from (b) and stays there. Either way, from here on nothing
+-- admits a claim, launches a pod, resumes a session or cleans up a tree. Only then do step 4's two
+-- checks read a store nothing is changing, and only then is step 5's dump a dump of that same
+-- store. Taken while that daemon runs, a check can pass a second before it writes the Sandbox or
+-- claim row that the next boot refuses, and the dump can hold a tree the cleanup was in the middle
+-- of.
 --
 -- 4. Check that nothing is left. `<project>` is legion.yaml's `project` lowercased with every
 --    non-alphanumeric character removed (claim.ProjectToken), the value of every Sandbox's
@@ -179,14 +154,13 @@
 --    boot check: on the earlier release every such locator is a per-claim one.
 --
 -- 5. Dump the database, PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files
---    -T omp_session_files_parts -f <dump file> '<postgres_url>', with `<postgres_url>` the
---    daemon's `postgres_dsn` with its password taken out and `<pgpass file>` a 0600 file holding
---    one line, `<host>:<port>:<database>:<user>:<password>`, deleted when the step is done, so
---    that no command line holds the password. It is the only way back. The two
---    -T options leave out Oh My Pi's session tables: where they share the daemon's database under a
---    login of their own, the daemon's login cannot read them and a pg_dump that names them exits 1
---    with `permission denied for table omp_session_files`. A rollback restores the dump into a new
---    database, so the session tables in this one are left as they stand.
+--    -T omp_session_files_parts -f <dump file> '<postgres_url>', with both placeholders as
+--    docs/kubernetes/the-ways-back-a-rollback-runs.md ("Reaching the database") defines them. It
+--    is the only way back. The two -T options leave out Oh My Pi's session tables: where they share
+--    the daemon's database under a login of their own, the daemon's login cannot read them and a
+--    pg_dump that names them exits 1 with `permission denied for table omp_session_files`. A
+--    rollback restores the dump into a new database, so the session tables in this one are left as
+--    they stand.
 --
 -- 6. Roll this release out in one step: the daemon at this release, with its legion.yaml at this
 --    release's shape (`runtime.kubernetes.issue_volume` where the file set `tree_volume`, one
