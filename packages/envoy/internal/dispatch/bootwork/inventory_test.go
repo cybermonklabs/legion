@@ -82,9 +82,8 @@ var bootOut = map[string]string{
 	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":        bootRepair("the content hash of each review stored before its hash"),
 	"bootRepairJobs[parent-status-repair-once-ready].run: api.RunParentStatusRepairAtBoot": bootRepair("in a step-on process with a project in DISPATCH_PARENT_STATUS_RULE_PROJECTS, " +
 		"a parent a process of the earlier list closed over an open issue"),
-	"bootRepairJobs[restore-decided-wordings].run: deps.documents.RestoreDecidedWordings": bootRepair("a decided ask's wording an earlier release's task reworded"),
-	"retirePlainRefreshTokens: people.RetirePlainRefreshTokens":                           bootRepair("a refresh token stored in plain text"),
-	"tryBootRepair: duty.Exclusive":                                                       bootRepair("the lease each boot repair takes, whose record holds no work"),
+	"retirePlainRefreshTokens: people.RetirePlainRefreshTokens": bootRepair("a refresh token stored in plain text"),
+	"tryBootRepair: duty.Exclusive":                             bootRepair("the lease each boot repair takes, whose record holds no work"),
 	"joinRegistry: processes.Register": "the process's own row of server_processes, which registers it: the state of a live process, not work owed " +
 		"(internal/dispatch/processes/processes.go)",
 	"refreshRegistrySchema: registration.RefreshSchema": "the process's own row of server_processes, which records the block schema it serves: the state of a live process, not work owed " +
@@ -212,6 +211,7 @@ var tablesOut = map[string]string{
 	"issue_sessions":                "a projection its triggers keep inside each write (internal/dispatch/store/migrations/20261204124951_events_issue_sessions.up.sql)",
 	"session_titles":                "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261117100015_events_session_titles.up.sql)",
 	"search_items_bm25_terms":       "a projection its triggers keep inside each write; its boot fill is search_items_bm25_terms_fill's (internal/dispatch/store/search_items.go)",
+	"issue_role_holder_revisions":   "the revision of each issue's role holders, which the write that changes them raises, by its statement or by its trigger (internal/dispatch/api/issue_role_holders.go, internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql)",
 	"issue_role_session_holders":    "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261203183106_issue_role_holders_by_session.up.sql)",
 	"legion_current":                "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261117022936_legion_current.up.sql)",
 	"route_roster_session_projects": "a projection its trigger keeps inside each write (internal/dispatch/store/migrations/20261120020130_route_roster_session_projects.up.sql)",
@@ -226,7 +226,6 @@ var tablesOut = map[string]string{
 		"(internal/dispatch/delivery/window_repair.go)",
 	"merge_window_event_gaps": "the stretches of the delivery stream the merge window may have missed, which the window repair reads as owing a whole read of GitHub and deletes once old " +
 		"(internal/dispatch/delivery/window_repair.go)",
-	"owner_lock_legacy_mark":  "the mark of an earlier build's arrival, which only an earlier build stamps and which ages out of the owner lock's fleet window (internal/dispatch/store/ownerlock.go)",
 	"pull_request_reads_owed": "the pull requests owed a read of GitHub, which no loop of this build reads (internal/dispatch/store/migrations/20261130131123_pull_request_reads_owed.up.sql)",
 	"ci_receipt_debts":        "the CI lane deliveries owed a receipt, which only the CI intake's receipt repair settles, asking GitHub (internal/dispatch/cievents/repair_receipts.go)",
 	"ci_loss_recovery": "the CI intake's cursors over the proven stretches of the CI lane's stream, kept open for late receipts, which only its loss repair moves, asking GitHub " +
@@ -247,6 +246,7 @@ var tablesOut = map[string]string{
 	"embeddings": "the embedding queue's rows, which only an embedder clears; seed-finish waits for them through the coverage report, and a server with no embedder embeds nothing " +
 		"(internal/dispatch/embedqueue/coverage.go)",
 	"events":                    "the outbox's record of what each event owes, which only a server with NATS publishes (cmd/dispatch/startup_outbox.go)",
+	"legion_fences":             "each project's Legion fence, which only a daemon's request raises and each daemon write reads (internal/dispatch/api/legion_fence.go, internal/dispatch/legion/fence.go)",
 	"legion_event_cursors":      "the Legion state intake's cursor and the whole read it owes a project, which the intake's events off NATS drive (internal/dispatch/legion/whole_read.go)",
 	"block_index_event_cursors": "one cursor row for each build, whose object pass only that build's ticks clear, so a build that stopped keeps its mark (internal/dispatch/docs/block_index_roll.go)",
 	"search_term_queue": "the term statistics refresh drains it every ten minutes, writes after the boot included: a timer's steady work, which seed-finish waits for through every project's totals, " +
@@ -421,7 +421,7 @@ var tablesOut = map[string]string{
 	"issue_task_progress_rules": schemaState("the rule and version already counted for each issue; the woken reconciliation owes another rule's stamps to task_progress_owed at boot and "+
 		"on membership changes (internal/dispatch/docs/task_progress.go)", "20261209152803_issue_task_progress_rules.up.sql"),
 	"issues":                 schemaState("authored issue records; separate fill and debt tables carry their boot projections", "0001_init.up.sql"),
-	"item_person_mentions":   schemaState("the people each comment, ask or message named, which the item's own write records in its transaction (internal/dispatch/inbox/mentions.go); nothing drains it", "20261223075556_item_person_mentions.up.sql"),
+	"item_person_mentions":   schemaState("the people each comment, ask or message named, which the item's own write records in its transaction (internal/dispatch/inbox/threads/threads.go); nothing drains it", "20261223075556_item_person_mentions.up.sql"),
 	"kept_delivery_expiries": schemaState("delivery-expiry receipts produced by the external message transport", "20261127073000_kept_delivery_expiries.up.sql"),
 	"legion_event_parts":     schemaState("saved parts of external Legion state events consumed by the live intake", "20261118212431_legion_events.up.sql"),
 	"legion_observations":    schemaState("recorded external Legion state observations", "20261103170923_legion_state.up.sql"),
@@ -534,6 +534,10 @@ var tablesOut = map[string]string{
 	"related_checks":              schemaState("saved similarity-check outcomes, not model calls a boot worker owes", "0139_related_checks.up.sql"),
 	"release_pass_receipts":       schemaState("one receipt for each build and release pass that the pass completed, which readiness reads and nothing prunes", "20261222175000_release_pass_receipts.up.sql"),
 	"repo_projects":               schemaState("repository-to-project configuration, not pending repository imports", "0005_repo_projects.up.sql"),
+	"request_invocation_steps": "the request key that each step of a caller's invocation claimed, which a repeat of the step reads, kept until the maintenance sweep of each minute deletes those of an invocation past a day " +
+		"(internal/dispatch/api/request_invocations.go, internal/dispatch/api/maintenance.go)",
+	"request_invocations": "each caller's invocation id with the digest of its request, which its steps read, kept until the maintenance sweep of each minute deletes it past a day, after its steps " +
+		"(internal/dispatch/api/request_invocations.go, internal/dispatch/api/maintenance.go)",
 	"request_key_steps": schemaState("each step of a keyed status change, which a repeat of the key reads back and which goes with its key when the maintenance sweep deletes the key "+
 		"past its window", "20261121043859_request_key_steps.up.sql"),
 	"request_keys": "each Idempotency-Key's lease and stored answer, which a repeat of the key reads, kept for the key's window until the maintenance sweep deletes it " +
@@ -552,6 +556,7 @@ var tablesOut = map[string]string{
 	"search_text_versions":                schemaState("stored keyword text history; search_text_versions_fill carries the event cursor", "20261120021308_search_text_versions.up.sql"),
 	"search_text_versions_spec":           schemaState("recorded spec vectors of indexed keyword versions, not a separate fill cursor", "20261202072449_search_text_versions_spec.up.sql"),
 	"server_build_announcements":          schemaState("live build announcements published only with the message transport", "0135_server_processes.up.sql"),
+	"server_process_fence_protocols":      "the Legion fence protocol each live process checks, written and removed with its registration (internal/dispatch/processes/processes.go)",
 	"server_process_keyword_spec_vectors": schemaState("capabilities of live server processes, removed by registry expiry", "20261206134926_server_process_registrations.up.sql"),
 	"server_process_mergeable_barriers":   schemaState("mergeability-read barriers of live processes, removed by registry expiry", "20261210080924_server_process_mergeable_barriers.up.sql"),
 	"server_process_rank_lock_order":      schemaState("rank-lock ordering capabilities of live processes, removed by registry expiry", "20261217112819_server_process_rank_lock_order.up.sql"),
