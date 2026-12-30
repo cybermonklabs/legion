@@ -27,8 +27,8 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
-    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*)
-        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake'*)
+        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.wake","ack_policy":"explicit"}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *) . "$0.ack" ;;
@@ -123,15 +123,19 @@ esac
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("scoped inbox", result.stderr)
 
-    def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
-        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
+    def test_the_consumer_is_the_reader_of_its_subject(self):
+        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-private-wake"
+        generation = "~0123456789abcdefghijkl"
         read, refused = (3, "candidate scratch database"), (2, "invalid full revision, project pair")
         for (code, reached), options in (
             (read, {"consumer": public}),
             (read, {"consumer": private, "private": True}),
+            (read, {"consumer": private + generation, "private": True}),
             (refused, {"consumer": private}),
             (refused, {"consumer": public, "private": True}),
-            (refused, {"consumer": public + "~0123456789abcdefghijkl"}),
+            (refused, {"consumer": public + "%2", "private": True}),
+            (refused, {"consumer": public + generation}),
+            (refused, {"consumer": private + generation[:-1], "private": True}),
         ):
             with self.subTest(options=options):
                 self.acknowledge(self.refusal(options["consumer"]))
