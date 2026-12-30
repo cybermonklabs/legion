@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Only the project's own proven daemon writes its outage, with the project's outage grant on: the
@@ -196,6 +197,64 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 	if got := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); got != 1 {
 		t.Fatalf("issues = %d, want one outage issue", got)
+	}
+}
+
+// An outage end takes its issue's owner lock before its project's, in the order of every issue
+// write. A status change of the outage's issue between two open statuses takes the issue's lock and
+// then the project's. Held after its issue lock until the end waits for that lock, it goes on: both
+// requests answer 200, where an end that took the project first would close a cycle with it, which
+// Postgres ends as a deadlock (40P01, a 500).
+func TestAnOutageEndLocksItsIssueBeforeItsProject(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewOutageRig(t)
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the join",
+		r.Send(t, "lock-order-join", apitest.OutageJoin(1, 21, "A/x", "launch refused")), http.StatusOK))
+	path := "/api/v1/issues/" + opened.Issue
+	apitest.WantStatus(t, "open the outage's issue", r.AsPerson(t, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	var hold sync.Once
+	(*api.ServerAfterIssueLoadForTest(r.Served)) = func(_ context.Context, key string) {
+		if key == opened.Issue {
+			hold.Do(func() {
+				close(reached)
+				<-resume
+			})
+		}
+	}
+	moved := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		moved <- r.AsPerson(t, http.MethodPatch, path, map[string]any{"status": "in_progress"})
+	}()
+	testwait.Receive(t, "the status change holds the issue's lock", reached)
+	var holders []int32
+	if err := r.Database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(a.pid), '{}') from pg_stat_activity a
+		 where a.datname = current_database() and a.state = 'idle in transaction'
+		   and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted)`).Scan(&holders); err != nil || len(holders) != 1 {
+		t.Fatalf("the backends in a transaction that hold an advisory lock: %v (%v), want the status change's alone", holders, err)
+	}
+	ended := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		ended <- r.Send(t, "lock-order-end", map[string]any{"action": "end", "item": 1, "effect": 22})
+	}()
+	testwait.Until(t, "the outage end waits for a lock the status change holds", func() (int, bool) {
+		var waiting int
+		if err := r.Database.Pool.QueryRow(t.Context(), `
+			select count(*) from pg_stat_activity
+			 where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, holders[0]).Scan(&waiting); err != nil {
+			t.Fatalf("read the backends the status change blocks: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	release()
+	apitest.WantStatus(t, "the status change", apitest.AwaitAnswer(t, moved, "the status change"), http.StatusOK)
+	apitest.WantStatus(t, "the outage end", apitest.AwaitAnswer(t, ended, "the outage end"), http.StatusOK)
+	var status string
+	if err := r.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, opened.Issue).Scan(&status); err != nil || status != "done" {
+		t.Errorf("the outage's issue is %q (%v) after both writes, want done", status, err)
 	}
 }
 
