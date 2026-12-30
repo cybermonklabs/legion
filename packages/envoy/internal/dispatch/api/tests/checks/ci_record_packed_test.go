@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -51,14 +51,14 @@ type ciPackedHead struct {
 	t      *testing.T
 	rig    *apitest.ListenerCIRig
 	runs   []ciPackedRun
-	facts  map[string]cistore.SuiteFacts
+	facts  map[string]cirecord.SuiteFacts
 	nextID uint64
 	listed *ciPackedListing
 }
 
 type ciPackedListing struct {
 	workflows []contracts.SuiteEventObservation
-	runs      cistore.HeadListing
+	runs      cirecord.HeadListing
 }
 
 func (h *ciPackedHead) list(fill func()) {
@@ -97,7 +97,7 @@ func (h *ciPackedHead) workflowRun(suite uint64, path, event string, attempt int
 	id := strconv.FormatUint(suite, 10)
 	facts := h.facts[id]
 	facts.Path, facts.Event, facts.RunID = path, event, strconv.FormatUint(9000+suite, 10)
-	facts.Attempts = append(facts.Attempts, cistore.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
+	facts.Attempts = append(facts.Attempts, cirecord.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
 	h.facts[id] = facts
 }
 
@@ -211,7 +211,7 @@ func (h *ciPackedHead) attemptEnded(suite uint64, attempt int, started, ended ti
 	h.suiteEvent(suite, facts.Path, facts.Event, attempt, started, ended.Format(time.RFC3339))
 }
 
-func (h *ciPackedHead) truth() cistore.State {
+func (h *ciPackedHead) truth() cirecord.State {
 	h.t.Helper()
 	byName := map[string][]ciPackedRun{}
 	for _, run := range h.runs {
@@ -225,14 +225,14 @@ func (h *ciPackedHead) truth() cistore.State {
 	if err != nil {
 		h.t.Fatalf("encode the uncut record: %v", err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(buf, &st); err != nil {
 		h.t.Fatalf("decode the uncut record: %v", err)
 	}
 	return st
 }
 
-func (h *ciPackedHead) recorded() (cistore.State, core.CiRecordedHeadForTest) {
+func (h *ciPackedHead) recorded() (cirecord.State, core.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA)
 	if err != nil || !held {
@@ -250,15 +250,7 @@ func (h *ciPackedHead) wantPacked() {
 
 func (h *ciPackedHead) packed() (packed bool, size int) {
 	h.t.Helper()
-	js, err := h.rig.Conn.JetStream()
-	if err != nil {
-		h.t.Fatalf("open JetStream: %v", err)
-	}
-	kv, err := js.KeyValue(bus.CIStateBucket)
-	if err != nil {
-		h.t.Fatalf("open the CI bucket: %v", err)
-	}
-	entry, err := kv.Get(cistore.Key(ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA))
+	entry, err := h.rig.Bucket().Get(testnats.Context(h.t), cirecord.Key(ciPackedOwner, ciPackedRepo, strconv.Itoa(ciPackedNumber), ciPackedSHA))
 	if err != nil {
 		h.t.Fatalf("read the stored record: %v", err)
 	}
@@ -319,7 +311,7 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 
 func TestAPartialRerunOfAPackedHeadHidesNoneOfTwoJobsThatBothFailed(t *testing.T) {
 	t.Parallel()
-	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 	const suite = 500
 	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
@@ -357,7 +349,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	for _, marks := range []string{`"trimmed_attempt":1,"trimmed_through":1`, `"trimmed_through":1`} {
 		t.Run("a record an earlier build trimmed decides nothing: "+marks, func(t *testing.T) {
-			var st cistore.State
+			var st cirecord.State
 			if err := json.Unmarshal([]byte(`{"runs_whole":true,"checks":{"test":{"check_run_id":2,"app_id":"15368","suite_id":"11","status":"completed","conclusion":"success"}},
 			"suites":{"10":{"id":"10","app_id":"15368","status":"completed","latest_runs":1,`+marks+`}},
 			"suite_facts":{"10":{"path":"`+ciPackedCI+`","event":"push","run_id":"9","attempts":[{"number":1}]}}}`), &st); err != nil {
@@ -372,7 +364,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			}
 		})
 	}
-	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
 	h.workflowRun(500, ciPackedCI, "push", 1, proving)
@@ -426,7 +418,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	if held != all {
 		t.Fatalf("the record holds %d of %d runs, want each of them", held, all)
 	}
-	if state, _ := h.recorded(); !cistore.SettlementReady(state) {
+	if state, _ := h.recorded(); !cirecordtest.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
 	}
 }
@@ -440,7 +432,7 @@ func TestAPackedRecordKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *tes
 	for _, earlier := range []string{"failure", "success"} {
 		t.Run("an earlier "+earlier, func(t *testing.T) {
 			t.Parallel()
-			h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			h := &ciPackedHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cirecord.SuiteFacts{}}
 			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 			h.workflowRun(400, ciPackedCI, "push", 1, base)
 			h.run(400, "deploy", earlier, 1, base.Add(time.Minute), base.Add(2*time.Minute))

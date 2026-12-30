@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -193,7 +193,7 @@ func listenerSettlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number in
 
 func rewriteAsBuildBefore(t *testing.T, rig *testserver.CheckStatesRig, number int, sha string) {
 	t.Helper()
-	key := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
+	key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
 	entry, err := rig.Listener.Bucket().Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("read the record of #%d: %v", number, err)
@@ -337,7 +337,7 @@ func TestTheSettlerReadsUnreadWhereTheRunsAreNotWholeInLegacyMode(t *testing.T) 
 		RunStartedAt: apitest.CiAttemptStartedAt}}, []string{"901"}); err != nil {
 		t.Fatalf("the whole read's workflow runs: %v", err)
 	}
-	if _, err := writer.RecordHeadRuns(testnats.Context(t), head, cistore.HeadListing{Runs: []contracts.CIObservation{{Owner: owner, Repo: name, Number: "70",
+	if _, err := writer.RecordHeadRuns(testnats.Context(t), head, cirecord.HeadListing{Runs: []contracts.CIObservation{{Owner: owner, Repo: name, Number: "70",
 		SHA: apitest.EachHeadH1, CheckName: apitest.CheckStatesJob, CheckRunID: 901, Status: "completed", Conclusion: "success",
 		ObservedAt: apitest.CiRunCompletedAt, StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt,
 		AppID: contracts.GithubActionsAppID, SuiteID: "901"}}}); err != nil {

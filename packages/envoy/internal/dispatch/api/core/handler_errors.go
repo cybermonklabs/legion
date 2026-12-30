@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
@@ -43,13 +44,13 @@ type EditPreconditionError struct {
 	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
 }
 
-func editPreconditionBody(r *http.Request, failed *docs.ErrPreconditionFailed) (EditPreconditionError, int) {
-	body, status := preconditionBody(r, failed.CurrentDocument, failed.Mismatches, failed.Error())
+func editPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
+	body := preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
 	body.UnguardedBlocks = failed.Unguarded
-	return body, status
+	return body
 }
 
-func preconditionBody(r *http.Request, currentDocument string, mismatches []model.EditPreconditionMismatch, message string) (EditPreconditionError, int) {
+func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) EditPreconditionError {
 	currentBlocks := make([]model.EditBlockPrecondition, 0)
 	for _, mismatch := range mismatches {
 		if mismatch.Scope == "block" && mismatch.Current != nil {
@@ -58,13 +59,18 @@ func preconditionBody(r *http.Request, currentDocument string, mismatches []mode
 			})
 		}
 	}
-	code, status := RefusalPair(r, apicode.PreconditionFailed)
 	return EditPreconditionError{
-		Code:       code,
 		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
 		Error:      message,
 		Mismatches: mismatches,
-	}, status
+	}
+}
+
+func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body EditPreconditionError) {
+	WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
+		body.Code = name
+		return body
+	})
 }
 
 type EditLostError struct {
@@ -124,7 +130,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 }
 
 func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
-	code, _ := RefusalPair(r, apicode.EditQueueFull)
+	code, _, _, _ := apirefusal.RenderCode(RequestRefusalForm(r), apicode.EditQueueFull, 0)
 	if r != nil {
 		accesslog.NoteOverloadRefusal(r.Context(), code)
 	}
@@ -227,8 +233,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
-		code, status := RefusalPair(r, apicode.SpecForm)
-		WriteJSON(w, status, formRefusal.body(code))
+		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
+			return formRefusal.body(name)
+		})
 		return
 	}
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
@@ -254,27 +261,28 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		WriteError(w, r, apiErr.Code, apiErr.Message)
-		if name, status, _ := CodePair(RequestAPIVersion(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
+		if name, status, _ := apirefusal.VersionPair(RequestRefusalForm(r), apiErr.Code); status == http.StatusInternalServerError && !unlogged {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
 	}
 	var conflict *ParentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := RefusalPair(r, apicode.ParentStatusConflict)
-		WriteJSON(w, status, conflict.Body(code))
+		WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
+			return conflict.Body(name)
+		})
 		return
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
-		code, status := RefusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, IssueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
+			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.Error()}
+		})
 		return
 	}
 	var fileBase *fileBaseMismatch
 	if errors.As(err, &fileBase) {
-		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.kind, fileBase.name, fileBase.named, fileBase.standing))
 		return
 	}
 	var nodeRefusal *conversationnodes.Refusal
@@ -284,16 +292,18 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
-		code, status := RefusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteBody(w, r, apicode.ArtifactDeleted, 0, func(name string) any {
+			return deleted.body(name)
+		})
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
-		code, status := RefusalPair(r, apicode.ForeignChildOpen)
-		WriteJSON(w, status, open.body(code))
+		WriteBody(w, r, apicode.ForeignChildOpen, 0, func(name string) any {
+			return open.body(name)
+		})
 		return
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
@@ -335,25 +345,25 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 
 	var preconditionFailed *docs.ErrPreconditionFailed
 	if errors.As(err, &preconditionFailed) {
-		body, status := editPreconditionBody(r, preconditionFailed)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, editPreconditionBody(preconditionFailed))
 		return
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
 		lostEdit = s.visibleLostEdit(r, lostEdit)
-		code, status := RefusalPair(r, apicode.EditLostToConcurrentChange)
-		body := EditLostError{
-			Code:         code,
-			Error:        lostEdit.Error(),
-			Participants: participantsOrEmpty(lostEdit.Participants),
-		}
-		if lostEdit.Suggestion != "" {
-			body.Suggestion = &lostEdit.Suggestion
-		} else {
-			body.LostOps = &lostEdit.Ops
-		}
-		WriteJSON(w, status, body)
+		WriteBody(w, r, apicode.EditLostToConcurrentChange, 0, func(name string) any {
+			body := EditLostError{
+				Code:         name,
+				Error:        lostEdit.Error(),
+				Participants: participantsOrEmpty(lostEdit.Participants),
+			}
+			if lostEdit.Suggestion != "" {
+				body.Suggestion = &lostEdit.Suggestion
+			} else {
+				body.LostOps = &lostEdit.Ops
+			}
+			return body
+		})
 		return
 	}
 	var invalidPrecondition *docs.ErrInvalidPrecondition
@@ -520,8 +530,8 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 
 func (s *Server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if site := handlerSite(); site != "" {
-		args = append(args, "site", site)
+	if frame, ok := apirefusal.CallerFrame(); ok {
+		args = append(args, "site", handlerSite(frame))
 	}
 	if r != nil {
 		if route := accesslog.RouteOf(r.Context()); route != "" {
@@ -531,25 +541,29 @@ func (s *Server) logHandlerError(r *http.Request, level slog.Level, message stri
 	s.Log().Log(context.Background(), level, message, args...)
 }
 
-var HandlerErrorWriters = map[string]bool{}
+func init() {
+	apirefusal.Forwards(
+		(*Server).WriteHandlerError,
+		(*Server).logHandlerError,
+		(*Server).WriteAuthenticationError,
+		(*Server).WriteEnvoyError,
+		(*Server).WriteMissingMessage,
+		(*Server).WriteUploadDocumentError,
+		(*Server).WriteTextRefusal,
+		(*Server).WriteUploadNoTokenError,
+		(*Server).WriteRoundTrip,
+		(*Server).RefuseKeyed,
+		AskKit.Refuse,
+		refuseFullQueue,
+		WriteError,
+		writeErrorAt,
+		WriteBody,
+		writeNodeRefusal,
+	)
+}
 
-func handlerSite() string {
-	var callers [32]uintptr
-	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
-	writing := false
-	for {
-		frame, more := frames.Next()
-		switch {
-		case HandlerErrorWriters[frame.Function]:
-			writing = true
-		case writing:
-			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
-			return function + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return ""
-		}
-	}
+func handlerSite(frame runtime.Frame) string {
+	return frame.Function[strings.LastIndexByte(frame.Function, '/')+1:] + ":" + strconv.Itoa(frame.Line)
 }
 
 func refusalWords[T error](err, sentinel error) (string, bool) {
@@ -568,6 +582,8 @@ type ErrorAnswer struct {
 	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
 	Status       int                 `json:"-" dispatch:"private"`
 	Body         bytes.Buffer        `json:"-" dispatch:"private"`
+	Code         apicode.Code        `json:"-" dispatch:"private"`
+	CallStatus   int                 `json:"-" dispatch:"private"`
 	CallerLogs   bool                `json:"-" dispatch:"private"`
 }
 
@@ -582,6 +598,10 @@ func (a *ErrorAnswer) Write(p []byte) (int, error) { return a.Body.Write(p) }
 
 func (a *ErrorAnswer) WriteHeader(status int) { a.Status = status }
 
+func (a *ErrorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	a.Code, a.CallStatus = code, callStatus
+}
+
 func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
 
 type AmbiguousTargetError struct {
@@ -591,11 +611,12 @@ type AmbiguousTargetError struct {
 }
 
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
-	code, status := RefusalPair(r, apicode.TargetAmbiguous)
-	WriteJSON(w, status, AmbiguousTargetError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      message,
+	WriteBody(w, r, apicode.TargetAmbiguous, 0, func(name string) any {
+		return AmbiguousTargetError{
+			Candidates: candidates,
+			Code:       name,
+			Error:      message,
+		}
 	})
 }
 
