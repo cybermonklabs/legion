@@ -1207,6 +1207,7 @@ What each part is for:
   `daemon/-/-` with `scoped_nats_intake: true`.
   A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
+  Roll out the broker before a scoped daemon of the same release: the daemon's consumer of its own project's private events filters on `project.*`, and a broker of an earlier release refuses that filter, so the daemon's intake does not open.
   Of the two consumers of its own project's wakes, one for each subject, the scoped grant lets the daemon delete neither.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed

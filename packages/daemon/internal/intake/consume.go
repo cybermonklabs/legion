@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -403,7 +404,11 @@ func consumerDeleteSubject(name string) string {
 func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>"}
+	private := "private." + spec.Project + "."
+	filters := []string{"notifications.dispatch.issue.>", private + "notifications.dispatch.issue.>"}
+	for _, eventType := range projectRankEventTypes {
+		filters = append(filters, private+projectEventSubject(spec.Project, eventType))
+	}
 	for _, project := range slices.Compact(keys) {
 		for _, eventType := range projectRankEventTypes {
 			filters = append(filters, projectEventSubject(project, eventType))
@@ -1342,12 +1347,11 @@ func (c *Consumers) wantsDelivery(subject string) bool {
 }
 
 func intakeSubject(project, subject string) string {
-	if private, found := strings.CutPrefix(subject, "private."); found {
-		if key, plain, _ := strings.Cut(private, "."); key == project {
-			return plain
-		}
+	plain, found := strings.CutPrefix(subject, "private."+project+".")
+	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy {
+		return subject
 	}
-	return subject
+	return plain
 }
 
 type issueNames struct {

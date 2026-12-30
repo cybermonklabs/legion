@@ -33,12 +33,14 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 	patterns := bus.StreamCarriedSubjects()
 	twoForms := map[string]bool{}
 	for _, pattern := range patterns {
-		prefix, wildcard := strings.CutSuffix(pattern, ">")
-		if !wildcard {
-			t.Fatalf("the stream subject %q is no prefix followed by >", pattern)
+		subjects := []string{pattern}
+		if prefix, wildcard := strings.CutSuffix(pattern, ">"); wildcard {
+			subjects = nil
+			for _, tail := range tails {
+				subjects = append(subjects, prefix+tail)
+			}
 		}
-		for _, tail := range tails {
-			subject := prefix + tail
+		for _, subject := range subjects {
 			forms := contracts.TopicForms(subject)
 			family := eventline.SubjectFamily(subject)
 			if family == eventline.OtherFamily {

@@ -40,8 +40,15 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - JetStream stream `ENVOY_NOTIFICATIONS`, whose retention is `bus.streamDuplicateWindow`, for non-role notification replay on listener restart, and an optional byte limit (`ENVOY_STREAM_MAX_BYTES`) past which it refuses new publishes (`DiscardNew`; the sender gets the retryable `bus.ErrStreamFull`, which the webhook answers 503) and drops no stored message to make room, so the limit is sized above the stream's volume over that retention. It runs limits retention unless `ENVOY_NOTIFICATIONS_RETENTION=interest` on the session listener; under interest retention a GitHub CI copy (`notifications.github.*.*.ci.>`) is stored only while a consumer covers it and leaves once every consumer that covers it acknowledged it, or with the last deleted consumer that wanted it, and every other message stays for `bus.streamDuplicateWindow` because the session listener keeps `keep-to-max-age-g<stream generation>`, a durable nothing reads over every other subject; per-machine durable consumers carry the inactive threshold `consumerInactiveThreshold` (`cmd/listener/durable.go`) so the server garbage-collects consumers of decommissioned listeners. A restart resumes the machine's durable at its cursor. A durable the listener creates (under a new machine id, or after its durable was deleted) starts at deliver policy new, so it replays nothing stored before the create: it reports no wake and forwards no role message for an older message, and a deleted durable's unacknowledged messages are skipped (`packages/envoy/deploy/README.md`, "Recreating a listener's durable")
 - Role lanes and delivery-exception lanes for role topics use core NATS; they have no durable consumer, retention, or replay. Stream reconciliation excludes role subjects and purges any role message captured while that configuration is updated. The listener forwards a role message to its holder's agent subject, which the stream stores, so a holder on consumer delivery gets the forward through its session consumer also after a restart.
 - Session consumers: a session that asks at registration (`delivery`) gets a durable pull consumer `s-<session id>` on the stream, filtered on its stored followed topics and its own subjects (`bus.SessionOwnSubjects`: its agent subject in both forms and each per-session form that names it, Dispatch's `notifications.dispatch.agent.*.<session id>`, the merge-state copy, the broker's wake lane and the notice lane, which it names whether or not the stream captures them yet); the listener that owns the session relays it in stream order on `notifications.envoy.deliver.<session id>` (core NATS, not stored) and acks a message only on the session's `done`.
-  The listener hands the bus the followed topics alone, and the bus adds the own subjects (`bus.SessionConsumerFilters`): the followed topics and the agent subject, each in both forms, are reduced to filters that do not overlap, and the per-session forms join them as they are, less any filter that another contains.
-  So outside the four forms' lanes the consumer takes exactly what its follows take.
+  The listener hands the bus the followed topics alone, and the bus adds the own subjects (`bus.SessionConsumerFilters`).
+  It takes the followed topics and the agent subject in both forms, and with each form that reaches Dispatch's issue, project or document events or Legion's records the filters for those of private projects (`contracts.PrivateDispatchFilters`).
+  A private issue event has one subject, `private.<PROJECT>.notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`, so both forms of one issue's follow give one private filter.
+  A private project or document event and a private Legion record have one subject too, the public one after `private.<PROJECT>.`.
+  A `*` straight after `issue.` can stand for a key or for a project, so a follow with one can give two.
+  It drops duplicates and each filter that another contains.
+  Two public filters that overlap in part merge into filters that cover both, which can take public messages that no follow takes.
+  Two private filters that overlap in part both stay, so the consumer takes no private event beyond what they take one by one.
+  The per-session forms join the rest as they are, less any filter that another contains.
   A follow may overlap a form in part, such as `notifications.dispatch.*.INFRA.>` beside `notifications.dispatch.agent.*.<session id>`: nats-server delivers a message that both match once, and refuses only a filter that another contains.
   It takes a partial overlap from v2.12.5 on, so the listener refuses to start against an older server (`natsversion.ListenerRefusal`); the release to run is v2.15.0 or later, since an earlier server can lose a message while the listener restarts, and v2.12.5 can lose consumers of a cluster.
   While a consumer is behind, its `num_pending` can count such a message once for each filter, until the consumer reads it.
@@ -2329,6 +2336,8 @@ The file reports each consumer left out for a message on a `left_out` row of its
 The sender counts as any other recipient: a session's own consumer, whose filter holds every topic of its row, delivers its own message on a topic it follows, and that delivery is work.
 The fan-out's echo refusal (`judgeFollowedTopic`) is no delivery.
 The listener makes ClickHouse's durable with `bus.ClickHouseFilters` but never updates one that exists, so the report names any difference between those filters and the ones the reads show.
+At each start it writes one line, `ClickHouse's durable at listener start`, with the durable's filters and the stream's subjects as the server holds them.
+`private_record_lane_captured` says whether the stream takes Legion's private records, and `filters_take_private` whether a filter of the durable takes any subject under `private.`; the line is a warning where one does, since the event store takes none.
 
 ### The ClickHouse count
 
@@ -4077,7 +4086,13 @@ A repeat reads no stored copy for its wake key; `requestRecord.held` identifies 
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
 The event id of every report is made of its key (`id.Keyed`).
 
-Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
+A message on a subject under `private.` raises no followed-topic wake, because `notifications.legion.wake` and each project's copy beside it are public and the report names the message's subject.
+The private wake subject `private.<PROJECT>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`) is in the stream and in the daemon's intake, but no program publishes on it, so the wakes for private events are missing until the listener reports on it.
+The listener counts each wake it leaves out on `envoy_listener_private_wakes_unsent_total{reason}`, at most once for a session, a subject and a five-minute interval: `stopped` for a session whose row keeps its topics for its return, and `gone` for one of its own sessions past the gone horizon.
+It warns once for a project and interval, with the project and no issue, and its durable acknowledges the message.
+An edge listener counts none, as it reports no followed-topic wake.
+
+Every public wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 

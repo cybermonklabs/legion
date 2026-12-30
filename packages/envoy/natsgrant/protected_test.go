@@ -446,6 +446,7 @@ func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 	grant := natsgrant.Host("hub-a")
 	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
 	require.Contains(t, grant.PublishDeny, "private.*.notifications.legion.*.wake")
+	require.Contains(t, grant.PublishDeny, "private.*.notifications.legion.wake")
 	for _, project := range []string{"INFRA", "AB2"} {
 		for _, private := range []bool{false, true} {
 			subject, err := listenerwire.ProjectWakeSubject(project, private)

@@ -339,6 +339,8 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
 Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
+Generation 11 also captures the issue, project, document and record subjects under `private.<PROJECT>.notifications.dispatch.` and the wake subject `private.<PROJECT>.notifications.legion.wake`.
+An owning listener creates `keep-to-max-age-g11`, which keeps those subjects too, before it raises the stream, and retires `keep-to-max-age-g10` after that.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts

@@ -20,7 +20,7 @@ const (
 	TaskChangedEvent = "workflow.task.changed"
 )
 
-const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
+const TaskDependencyChangedEvent = contracts.TaskDependencyChangedEvent
 
 const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
 

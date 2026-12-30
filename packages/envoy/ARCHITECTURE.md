@@ -593,6 +593,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
+- A private project's Dispatch events and Legion records have subjects of their own, the public ones after `private.<PROJECT>.`, and the stream captures each family by name, never `private.>`.
+  A filter or a follow of a public subject takes no message under `private.`: a session's consumer gets a private filter beside each public one, and the relay shows a private message only to a session that the private-project rule lets read its project.
+  The subject, the envelope and the event must name one project and one item, and a frame in which they differ is not shown.
+  The listener's own durable acknowledges each private message and reports nothing of it on a public subject.
+  So a stopped session gets no wake for a private event: these wakes are missing until the listener reports on the private wake subject, `private.<PROJECT>.notifications.legion.wake`, which the stream and the daemon's intake already take and on which no program publishes.
+  `envoy_listener_private_wakes_unsent_total` counts them.
+
+- ClickHouse's durable takes no subject under `private.`, because a row of the event store is read without a project check.
+  A shared listener logs the durable's filters at its start as the server holds them, and warns where one takes a private subject.
+
 - `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
@@ -851,7 +861,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The shared listener-id rule refuses a reserved durable on the broker, hub and listener-start paths, even without an inventory.
 
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
-  Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
+  Some of these denies are in a builder too: `Host` holds the public and the private project wake lanes, and `listenerGrant` both stream barriers.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.

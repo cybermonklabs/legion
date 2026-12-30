@@ -489,7 +489,7 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return slices.DeleteFunc(families, func(family string) bool { return family == bus.PrivateLegionWakeSubjects() })
 }
 
 type writerFamily struct{ account, stream, subject string }

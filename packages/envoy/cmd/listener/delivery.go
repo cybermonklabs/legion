@@ -70,6 +70,7 @@ type listenerDeliveryHandlerConfig struct {
 	followedWakes              *followedWakeMemo
 	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
+	privateWakesUnsent         *metrics.FixedCounter
 	known                      *session.KnownSessions
 	machineID                  string
 	dedupeCache                *dedupe.Cache[bus.MsgKey]
@@ -326,6 +327,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			message.finalize(false)
 			return
 		}
+		if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
+			endPrivateEvent(cfg, message, msg.Subject)
+			return
+		}
 		if durableLaneRefused(cfg, message) {
 			return
 		}
@@ -526,6 +531,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
+		case strings.HasPrefix(item.Topic, contracts.PrivatePrefix):
+			endPrivateEvent(cfg, message, item.Topic)
 		default:
 			fanoutDelivery(cfg, message, item)
 		}

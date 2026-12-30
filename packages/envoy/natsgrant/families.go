@@ -14,6 +14,8 @@ import (
 
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
+var privateProjectWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -84,6 +86,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.KeptTopicPrefix+"fence.>", nil, nil),
 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore, writerRoleStorage}, nil),
 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
+		listenerWritten(privateProjectWakes, nil, []string{writerFanout, writerRoleStorage}),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
 	}
 }

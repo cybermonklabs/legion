@@ -100,7 +100,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	notice := expiredKeptNotice()
 	noticeSent := publishKeptNotice(t, adminJS, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	publishKeptNotice(t, adminJS, notice.subject, "a-stored-notice-of-another-project", []byte(notice.body))
-	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
+	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
 	const infoSubject = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
@@ -264,7 +264,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	}
 	stopRecovery := runConsumers(t, recovered, handler)
 	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), later)
-	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated",
+	private := publish(t, adminJS, "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated",
 		envelopeJSON(t, "dispatch-2001", "dispatch", `{"id":2001,"issue_key":"CAPTURE-3","seq":27,"type":"issue.updated","payload":{"status":"todo"}}`))
 	const privateDispatch = "legion-go-CAPTURE-private-dispatch"
 	offered := testwait.Receive(t, "the private Dispatch lane to offer its event to the task receiver", offers)
@@ -601,6 +601,8 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 				{"notifications.dispatch.project.PEER.project.updated", test.wantPeer},
 				{"notifications.dispatch.project.PEER.project.access_changed", test.wantPeer},
 				{"private.ACME.notifications.dispatch.project.ACME.project.updated", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.access_changed", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.created", false},
 				{"notifications.dispatch.project.ACME", false},
 				{"notifications.dispatch.project.ACME.project.invalid", false},
 				{"notifications.dispatch.project.PEER.project.updated.extra", false},
@@ -630,7 +632,11 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := stream.CreateConsumer(ctx, dispatchConsumerConfig(spec, []string{spec.Project}))
+	legacy := dispatchConsumerConfig(spec, []string{spec.Project})
+	legacy.FilterSubjects = slices.DeleteFunc(legacy.FilterSubjects, func(subject string) bool {
+		return strings.HasPrefix(subject, "private.")
+	})
+	old, err := stream.CreateConsumer(ctx, legacy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,8 +647,8 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := []struct{ name, subject string }{
-		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
-		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.access_changed"},
 		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
 	}
 	for _, row := range rows {

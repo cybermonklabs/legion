@@ -432,7 +432,7 @@ func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", unrelatedLagSubject,
 		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 		"notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed",
-		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"}
+		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"}
 	taken := 0
 	for _, filter := range filters {
 		for _, subject := range subjects {

@@ -1332,7 +1332,8 @@ Legion's daemon reads Dispatch events, the Envoy listener's wake reports and not
 role messages through three durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
-  the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
+  the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on,
+  and the issue events and those two project events of its own project under `private.<project>.`.
 - `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
@@ -1371,8 +1372,14 @@ Each listener counts each no-project wake it decides, whether or not the publish
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 The shared subject carries every wake and `listener_ready`.
+A message on a subject that begins with `private.` raises no followed-topic wake, because every
+subject the listener reports a wake on is public. The listener counts each wake it leaves out on
+`envoy_listener_private_wakes_unsent_total`, by `reason`: `stopped` for a session whose record
+keeps its topics for its return, and `gone` for one past that time. It writes one warning for a
+project in each five minutes.
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+It also refuses each topic that does not begin with `notifications.`, so a private wake subject too.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
