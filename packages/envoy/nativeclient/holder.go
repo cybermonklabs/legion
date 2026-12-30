@@ -1020,10 +1020,7 @@ func (h *holder) finish(until time.Time, bound time.Duration) {
 	h.lookPause = min(h.s.times.PauseLeast, bound/4)
 	h.releaseBy = h.within(h.releaseBy)
 	h.newWish(wish{})
-	switch c := h.asking; {
-	case c != nil && c.verb == native.RoleCallVerbClaim && c.open != 0:
-		h.arriving, h.asking = c, nil
-	case c != nil && c.verb != native.RoleCallVerbRelease:
+	if c := h.asking; c != nil && c.verb != native.RoleCallVerbRelease {
 		c.stop()
 		h.asking = nil
 	}
