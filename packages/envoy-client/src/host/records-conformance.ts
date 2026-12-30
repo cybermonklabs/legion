@@ -1,10 +1,12 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import type { SessionGiven, SessionItem, SessionNews, TopicChange } from "../native/host";
 import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
-import { createDeliveryCoordinator } from "./record-delivery";
+import { createDeliveryCoordinator, createStoreHold } from "./record-delivery";
 import {
   type Binding,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
+  type DurableEffect,
   type HostRead,
   type HostRecord,
   projectRecords,
@@ -14,6 +16,15 @@ import { missingSince, type NativeSessionPayload, replacedChain } from "./record
 import { optional } from "./records-test-fixtures";
 import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
 import { savedFollows } from "./saved-follows";
+import {
+  type HostMessage,
+  NeverShownError,
+  type OpenSessionMail,
+  openSessionMailHost,
+  type SessionMailHarness,
+} from "./session-mail-host";
+import { personsMessage } from "./session-mail-host-test-fixtures";
+import { FOLLOWS_GONE, refusedWords, takenOnWords } from "./session-mail-words";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -67,6 +78,19 @@ export const RECORDS_CONFORMANCE_CASES = [
   "library changes before the host's own",
   "missing mail after a kill",
   "native news whole or not at all",
+  "a removal that ends its follow and leaves the saved list",
+  "a removal while a follow without the mark waits",
+  "follows that are gone",
+  "follows that are gone, beside one that waits",
+  "the whole list of a session that the program left",
+  "a topic that another program ended while a follow of it waits",
+  "removals that name a topic twice, or one of another program",
+  "a topic that is taken on again while its removal is saved",
+  "a topic that another program changes while an answer is saved",
+  "the library's own follow out of an answer",
+  "an end beside the library's own follow",
+  "a host that ends beside a handled, a refused and an open message",
+  "a host that ends inside a hand-over",
   "records that a fork copied",
   "torn tail predecessors",
   "two appenders",
@@ -82,6 +106,69 @@ export type RecordsConformanceCoverage = {
 function value<T>(read: HostRead<T>): T {
   if (read.kind !== "found") throw new Error(`Expected found, got ${read.kind}`);
   return read.value;
+}
+
+async function startMailHost(
+  harness: RecordsConformanceHarness,
+  show: (message: HostMessage) => Promise<DurableEffect> = () => new Promise(() => undefined)
+) {
+  const records = await harness.open();
+  const never = new Promise<never>(() => undefined);
+  const reached = Promise.withResolvers<void>();
+  let stop: "before" | "after" | undefined;
+  const mail = await openSessionMailHost({
+    binding: harness.binding,
+    records: {
+      ...records,
+      async append(binding, batch) {
+        if (stop === undefined) return records.append(binding, batch);
+        if (stop === "after") await records.append(binding, batch);
+        reached.resolve();
+        return never;
+      },
+    },
+    harness: {
+      note: () => ({ admitted: never, effect: never, takeBack: async () => "seen" }),
+      show: (message: HostMessage) => ({
+        admitted: Promise.resolve(),
+        effect: show(message),
+        takeBack: async () => "seen",
+      }),
+      isPersonsTurn: () => false,
+      isCommand: () => false,
+      mayHaveSeen: async () => false,
+      wasRead: async () => true,
+    } as unknown as SessionMailHarness,
+    hold: createStoreHold({
+      awaitRetry: async (reason) => {
+        throw new Error(reason);
+      },
+    }),
+    storeSilentMs: () => 0,
+    clock: { now: Date.now, setTimer: () => () => undefined },
+    log: () => undefined,
+    startsFirst: false,
+    record: "kept",
+  });
+  return {
+    ...mail,
+    give(item: SessionItem): Promise<unknown> {
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      void mail.host.give({ ...item, answer: resolve } as SessionGiven);
+      return promise;
+    },
+    async stopInSave(when: "before" | "after", news: SessionNews) {
+      stop = when;
+      const saved = mail.host.save(news);
+      saved.catch(() => undefined);
+      const first = await Promise.race([
+        saved.then(() => "saved"),
+        reached.promise.then(() => "stopped"),
+      ]);
+      mail.close();
+      expect(first).toBe("stopped");
+    },
+  };
 }
 
 export function recordsConformance(factory: RecordsConformanceFactory): RecordsConformanceCoverage {
@@ -588,6 +675,392 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const { native } = view;
       expect(native.list).toEqual(numbered);
       expect(native.changes.size).toBe(0);
+    });
+    const kept = "notifications.team.kept";
+    const noNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
+    const listOf = (...topics: readonly string[]): SessionNews => ({
+      ...noNews,
+      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 5n } },
+    });
+    const topicsOf = (changes: Iterable<{ readonly topic: string }>) =>
+      [...changes].map(({ topic }) => topic);
+    const savedOn = async (harness: RecordsConformanceHarness, about: string) => {
+      const view = value(await (await harness.open()).read(harness.binding));
+      const words = [...view.native.notices.values()].map(({ text }) => text);
+      return {
+        waiting: topicsOf(view.native.changes.values()),
+        follows: savedFollows(view).state?.topics,
+        list: view.native.list,
+        lines: words.filter((text) => text.includes(about)),
+      };
+    };
+    const savedListOf = (...topics: readonly string[]) => ({
+      topics,
+      leavesOut: [],
+      at: { logId: "log-a", listSeq: "5" },
+    });
+    register("a removal that ends its follow and leaves the saved list", async (harness) => {
+      for (const when of ["before", "after"] as const) {
+        const topic = `notifications.team.stopped-${when}`;
+        const removal = { topic, reason: "no_right" };
+        const removed = { ...noNews, takenOff: [removal] };
+        const first = await startMailHost(harness);
+        await first.host.save(listOf(kept, topic));
+        await first.host.wholeList();
+        await first.stopInSave(when, removed);
+
+        const second = await startMailHost(harness);
+        const stood = when === "before" ? [kept, topic] : [kept];
+        expect(topicsOf(second.options.changes)).toEqual(stood);
+        expect(second.options.savedList?.topics).toEqual(stood);
+        await second.host.save(removed);
+        const given = await second.host.wholeList();
+        expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept]);
+        second.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [kept],
+          follows: [kept],
+          list: savedListOf(kept),
+          lines: (when === "before" ? [removal] : [removal, removal]).map(refusedWords),
+        });
+      }
+      const topic = "notifications.team.ended-elsewhere";
+      const third = await startMailHost(harness);
+      await third.host.save(listOf(kept, topic));
+      await third.host.wholeList();
+      const reason = "changed_elsewhere";
+      await third.host.save({ ...noNews, takenOff: [{ topic, reason }] });
+      third.close();
+      expect(await savedOn(harness, topic)).toMatchObject({
+        waiting: [kept, topic],
+        follows: [kept, topic],
+        list: savedListOf(kept, topic),
+      });
+    });
+    register("a removal while a follow without the mark waits", async (harness) => {
+      for (const end of ["refused", "stored"] as const) {
+        const topic = `notifications.team.${end}`;
+        const removal = { topic, reason: "no_right" };
+        const first = await startMailHost(harness);
+        await first.host.save(listOf(kept, topic));
+        let made: readonly TopicChange[] = [];
+        const wishes = (["unfollow", "follow"] as const).map((kind) => ({ topic, kind }));
+        await first.change(wishes, (changes) => {
+          made = changes;
+        });
+        await first.host.save({ ...noNews, takenOff: [removal] });
+        first.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [topic, topic],
+          follows: [kept, topic],
+          list: savedListOf(kept),
+          lines: [],
+        });
+
+        const second = await startMailHost(harness);
+        expect(second.options.changes).toEqual(made);
+        await second.host.save({
+          ...listOf(kept, ...(end === "stored" ? [topic] : [])),
+          answered: made.map(({ id }) => id),
+          refused: end === "refused" ? [removal] : [],
+        });
+        second.close();
+        expect(await savedOn(harness, topic)).toEqual(
+          end === "refused"
+            ? {
+                waiting: [],
+                follows: [kept],
+                list: savedListOf(kept),
+                lines: [refusedWords(removal)],
+              }
+            : {
+                waiting: [],
+                follows: [kept, topic],
+                list: savedListOf(kept, topic),
+                lines: [],
+              }
+        );
+      }
+    });
+    for (const [name, wished] of [
+      ["follows that are gone", []],
+      ["follows that are gone, beside one that waits", ["notifications.team.wished"]],
+    ] as const)
+      register(name, async (harness) => {
+        const { binding } = harness;
+        const leavesOut = [{ topic: kept, what: ["private_projects"] }];
+        const listed = optional(binding, "listed", "native-session", {
+          list: { ...savedListOf(kept, "notifications.team.lost"), leavesOut },
+        });
+        expect((await (await harness.open()).append(binding, [listed])).kind).toBe("committed");
+        const first = await startMailHost(harness);
+        let made: readonly TopicChange[] = [];
+        const wishes = wished.map((topic) => ({ topic, kind: "follow" as const }));
+        await first.change(wishes, (changes) => {
+          made = changes;
+        });
+        expect(await first.host.wholeList()).toBe("not-known");
+        await first.host.save({ ...noNews, followsGone: true });
+        first.close();
+
+        const second = await startMailHost(harness);
+        expect(second.options.savedList).toEqual({
+          topics: [],
+          at: { logId: "log-a", listSeq: 5n },
+        });
+        expect(second.options.changes).toEqual(made);
+        expect(await second.host.wholeList()).toEqual(made);
+        second.close();
+        expect(await savedOn(harness, FOLLOWS_GONE)).toEqual({
+          waiting: [...wished],
+          follows: [...wished],
+          list: savedListOf(),
+          lines: [FOLLOWS_GONE],
+        });
+      });
+    register("the whole list of a session that the program left", async (harness) => {
+      const mail = await startMailHost(harness);
+      await mail.host.save(listOf(kept));
+      await harness.rebind();
+      const asked = mail.host.wholeList();
+      if (factory.family === "entries") await expect(asked).rejects.toThrow();
+      else {
+        const given = await asked;
+        expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept]);
+      }
+      mail.close();
+    });
+    const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" as const });
+    const changeOf = async (mail: OpenSessionMail, topic: string, kind: TopicChange["kind"]) => {
+      let made: readonly TopicChange[] = [];
+      await mail.change([{ topic, kind }], (changes) => {
+        made = changes;
+      });
+      return made;
+    };
+    register("a topic that another program ended while a follow of it waits", async (harness) => {
+      for (const when of ["before", "after"] as const) {
+        const topic = `notifications.team.off-${when}`;
+        const changed = { ...listOf(kept), takenOff: [elsewhere(topic)] };
+        const first = await startMailHost(harness);
+        await first.host.save(listOf(kept, topic));
+        const made = await changeOf(first, topic, "follow");
+        await first.stopInSave(when, changed);
+
+        const second = await startMailHost(harness);
+        expect(second.options.changes).toEqual(made);
+        if (when === "before") await second.host.save(changed);
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [topic],
+          follows: [kept, topic],
+          list: savedListOf(kept),
+          lines: [refusedWords(elsewhere(topic))],
+        });
+        await second.host.save({ ...listOf(kept, topic), answered: made.map(({ id }) => id) });
+        second.close();
+      }
+    });
+    register("removals that name a topic twice, or one of another program", async (harness) => {
+      const removalOf = (topic: string) => ({ topic, reason: "no_right" });
+      const twice = "notifications.team.twice";
+      const unknown = "notifications.team.unknown";
+      const mail = await startMailHost(harness);
+      await mail.host.save(listOf(kept, twice));
+      const [given] = await Promise.all([
+        mail.host.wholeList(),
+        mail.host.save({ ...noNews, takenOff: [removalOf(twice)] }),
+        mail.host.save({ ...noNews, takenOff: [removalOf(twice), removalOf(unknown)] }),
+      ]);
+      expect(given === "not-known" ? given : topicsOf(given)).toEqual([kept, twice]);
+      mail.close();
+      expect(await savedOn(harness, "notifications.team.")).toEqual({
+        waiting: [kept],
+        follows: [kept],
+        list: savedListOf(kept),
+        lines: [twice, twice, unknown].map((topic) => refusedWords(removalOf(topic))),
+      });
+    });
+    register("a topic that is taken on again while its removal is saved", async (harness) => {
+      const topic = "notifications.team.back";
+      const removal = { topic, reason: "no_right" };
+      const mail = await startMailHost(harness);
+      await mail.host.save(listOf(kept, topic));
+      const [made] = await Promise.all([
+        changeOf(mail, topic, "follow"),
+        mail.host.save({ ...noNews, takenOff: [removal] }),
+        mail.host.save({ ...listOf(kept, topic), takenOn: [elsewhere(topic)] }),
+      ]);
+      mail.close();
+      expect(made).toMatchObject([{ topic, wasFollowed: true }]);
+      expect(await savedOn(harness, topic)).toEqual({
+        waiting: [],
+        follows: [kept, topic],
+        list: savedListOf(kept, topic),
+        lines: [refusedWords(removal), takenOnWords(topic)],
+      });
+    });
+    register("a topic that another program changes while an answer is saved", async (harness) => {
+      for (const kind of ["follow", "unfollow"] as const) {
+        const topic = `notifications.team.${kind}`;
+        const isFollow = kind === "follow";
+        const later = isFollow ? [kept] : [kept, topic];
+        const mail = await startMailHost(harness);
+        await mail.host.save(listOf(...later));
+        const answered = (await changeOf(mail, topic, kind)).map(({ id }) => id);
+        await Promise.all([
+          mail.host.save({ ...listOf(...(isFollow ? [kept, topic] : [kept])), answered }),
+          mail.host.save({
+            ...listOf(...later),
+            ...(isFollow ? { takenOff: [elsewhere(topic)] } : { takenOn: [elsewhere(topic)] }),
+          }),
+        ]);
+        mail.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [],
+          follows: later,
+          list: savedListOf(...later),
+          lines: [isFollow ? refusedWords(elsewhere(topic)) : takenOnWords(topic)],
+        });
+      }
+    });
+    register("the library's own follow out of an answer", async (harness) => {
+      for (const when of ["before", "after"] as const) {
+        const topic = `notifications.team.made-${when}`;
+        const made = follow(`made-${when}`, topic);
+        const answer = { ...listOf(kept), changes: [made] };
+        const first = await startMailHost(harness);
+        await first.host.save(listOf(kept, topic));
+        await first.stopInSave(when, answer);
+
+        const second = await startMailHost(harness);
+        expect(second.options.changes).toEqual(when === "before" ? [] : [made]);
+        expect(second.options.savedList?.topics).toEqual(
+          when === "before" ? [kept, topic] : [kept]
+        );
+        await second.host.save(answer);
+        second.close();
+
+        const third = await startMailHost(harness);
+        expect(third.options.changes).toEqual([made]);
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [topic],
+          follows: [kept, topic],
+          list: savedListOf(kept),
+          lines: [],
+        });
+        await third.host.save({ ...listOf(kept, topic), answered: [made.id] });
+        third.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [],
+          follows: [kept, topic],
+          list: savedListOf(kept, topic),
+          lines: [],
+        });
+      }
+    });
+    register("an end beside the library's own follow", async (harness) => {
+      for (const order of ["before", "after"] as const) {
+        const topic = `notifications.team.ended-${order}`;
+        const made = follow(`ended-${order}`, topic);
+        const first = await startMailHost(harness);
+        await first.host.save(listOf(kept, topic));
+        const answer = { ...listOf(kept), changes: [made] };
+        const early = order === "before" ? changeOf(first, topic, "unfollow") : undefined;
+        const saved = first.host.save(answer);
+        const ended = await (early ?? changeOf(first, topic, "unfollow"));
+        await saved;
+        first.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [topic, topic],
+          follows: [kept],
+          list: savedListOf(kept),
+          lines: [],
+        });
+
+        const second = await startMailHost(harness);
+        expect(second.options.changes).toEqual([made, ...ended]);
+        await second.host.save({ ...listOf(kept, topic), answered: [made.id] });
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [topic],
+          follows: [kept],
+          list: savedListOf(kept, topic),
+          lines: [],
+        });
+        await second.host.save({ ...listOf(kept), answered: ended.map(({ id }) => id) });
+        second.close();
+        expect(await savedOn(harness, topic)).toEqual({
+          waiting: [],
+          follows: [kept],
+          list: savedListOf(kept),
+          lines: [],
+        });
+      }
+    });
+    const messageTo = ({ binding }: RecordsConformanceHarness, name: string, post: string) =>
+      personsMessage(name, name, {}, { post, to: binding.sessionId });
+    const rowOf = async (harness: RecordsConformanceHarness, { identity }: HostMessage) => {
+      const { row } = await harness.show(identity, true);
+      return value(await (await harness.open()).confirmRow(harness.binding, row));
+    };
+    register(
+      "a host that ends beside a handled, a refused and an open message",
+      async (harness) => {
+        const shown = messageTo(harness, "shown", "019c0000-0000-7000-8000-000000000011");
+        const refused = messageTo(harness, "refused", "019c0000-0000-7000-8000-000000000012");
+        const open = messageTo(harness, "open", "019c0000-0000-7000-8000-000000000013");
+        const handedOver: (string | undefined)[] = [];
+        const start = async () => {
+          const reached = Promise.withResolvers<void>();
+          const mail = await startMailHost(harness, async (message) => {
+            const name = message.rendered.delivery?.body;
+            handedOver.push(name);
+            if (name === "shown") return rowOf(harness, message);
+            if (name === "refused") throw new NeverShownError("the harness cannot show it");
+            reached.resolve();
+            return new Promise<never>(() => undefined);
+          });
+          return { ...mail, reached: reached.promise };
+        };
+        const first = await start();
+        expect(await first.give(shown)).toBe("handled");
+        expect(await first.give(refused)).toBe("never");
+        const waiting = first.give(open);
+        await first.reached;
+        first.close();
+        expect(await waiting).toBe("not-now");
+
+        const second = await start();
+        expect(await second.give(shown)).toBe("handled-before");
+        expect(await second.give(refused)).toBe("never");
+        const again = second.give(open);
+        await second.reached;
+        second.close();
+        expect(await again).toBe("not-now");
+        expect(handedOver).toEqual(["shown", "refused", "open", "open"]);
+      }
+    );
+    register("a host that ends inside a hand-over", async (harness) => {
+      const item = messageTo(harness, "last", "019c0000-0000-7000-8000-000000000014");
+      const saved = Promise.withResolvers<void>();
+      const ending = Promise.withResolvers<() => void>();
+      const first = await startMailHost(harness, async (message) => {
+        const end = await ending.promise;
+        end();
+        const effect = await rowOf(harness, message);
+        saved.resolve();
+        return effect;
+      });
+      ending.resolve(first.close);
+      expect(await first.give(item)).toBe("not-now");
+      await saved.promise;
+      let handOvers = 0;
+      const second = await startMailHost(harness, (message) => {
+        handOvers += 1;
+        return rowOf(harness, message);
+      });
+      expect(await second.give(item)).toBe("handled");
+      second.close();
+      expect(handOvers).toBe(0);
     });
     if (factory.family === "entries") {
       const name = "records that a fork copied";
