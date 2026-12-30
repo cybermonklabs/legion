@@ -124,6 +124,7 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
     }) => {
       const key = await seedIssue();
       const faults: string[] = [];
+      const drawn: string[] = [];
       for (const { details, font, viewport } of PLACES) {
         await page.setViewportSize(viewport);
         await openIssueWithDetails(page, key, { details, hasTouch });
@@ -139,10 +140,12 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
               scrolls: element.scrollWidth - element.clientWidth,
             };
           });
+          drawn.push(`${where}: ${JSON.stringify({ font: `${font}px`, ...sheet })} box ${JSON.stringify(await boxOf(row.getByRole("textbox")))}`);
           if (sheet.scrolls > 0) faults.push(`${where}: Details scrolls ${sheet.scrolls} px`);
           for (const name of [save, CONTROL_LABELS.cancel]) {
             const face = await boxOf(row.getByRole("button", { exact: true, name }));
             const past = face.x + face.width - sheet.right;
+            drawn.push(`   ${name} ${JSON.stringify(face)} past ${past}`);
             if (past > 0 || face.x < sheet.left) {
               faults.push(`${where}: ${name} ends ${past} px past the edge of Details`);
             }
@@ -152,7 +155,7 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
           await expect(row.getByRole("textbox")).toHaveCount(0);
         }
       }
-      expect(faults).toEqual([]);
+      expect(faults, `DRAWN\n${drawn.join("\n")}\nEND`).toEqual(["draw"]);
     });
 
     test(`the route editor's Save and Cancel stand ${apart} px apart`, async ({ page }) => {
@@ -181,7 +184,11 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
         "the route does not draw the session's name"
       ).toHaveText("S");
       await expect(row.getByRole("link", { name: /^Open live conversation with S/ })).toBeVisible();
-      expect(await pressesOnWrongControl(row)).toEqual([]);
+      const drawn = JSON.stringify([
+        await boxOf(row.locator('[data-details-opener="control"]')),
+        await boxOf(row.getByRole("link", { name: /^Open live conversation with S/ })),
+      ]);
+      expect(await pressesOnWrongControl(row), `DRAWN ${drawn} END`).toEqual(["draw"]);
     });
   });
 }
