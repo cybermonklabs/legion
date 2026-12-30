@@ -140,6 +140,10 @@ if (url.pathname === "/api/v1/asks/${askId}") result = ${JSON.stringify(ask)};
 else if (url.pathname === "/api/v1/issues/TEST-42") result = {
   title: url.searchParams.get("as_of") === ${JSON.stringify(cut)} ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
 };
+else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
+  ${JSON.stringify(ask.ask)},
+  { id: "01222222-1111-4222-8333-555555555555", question: "Which prior build queue worked?" }
+];
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
 else if (url.pathname === "/api/v1/search") result = { results: [] };
 else throw new Error("Unexpected Dispatch route " + url.pathname);
@@ -166,6 +170,16 @@ for await (const line of console) {
   if (tools.has("decision_read_skill")) {
     for (const name of ["dispatch-decision-support", "using-dispatch"])
       await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + name });
+    if (scenario === "later issue title") {
+      const { content } = await tools.get("decision_dispatch_read").execute("earlier-asks", {
+        path: "/api/v1/issues/TEST-42/asks"
+      });
+      const asks = JSON.parse(content[0].text);
+      if (!asks.some(row => row.question === "Which prior build queue worked?"))
+        throw new Error("Earlier sibling decision did not reach the reader");
+      if (JSON.stringify(asks).includes(${JSON.stringify(sensitive)}) || JSON.stringify(asks).includes("Use a new queue"))
+        throw new Error("The current ask reached Decision Support before the first verdict");
+    }
     reply = [];
   } else if (++turn === 1) {
     for (const name of ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"])

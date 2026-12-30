@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
+import { withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { field, stringField } from "./json.ts";
 import { dispatchGet } from "./judge-packet.ts";
 
@@ -92,6 +93,7 @@ export default function readerTools(host: ReaderHost): void {
   const cut = process.env.OWNER_PROXY_READER_CUT ?? "";
   const checkout = process.env.OWNER_PROXY_READER_CHECKOUT;
   const owner = process.env.OWNER_PROXY_READER_OWNER;
+  const askId = process.env.OWNER_PROXY_READER_ASK;
   const directory = process.env.OWNER_PROXY_JUDGE_DIRECTORY;
   if (!directory) throw new Error("The reader needs its own directory");
   if (Number.isNaN(Date.parse(cut)) || !checkout || !owner)
@@ -172,7 +174,9 @@ export default function readerTools(host: ReaderHost): void {
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
-      return dispatchGet(decisionReadPath(path, cut));
+      const evidence = await dispatchGet(decisionReadPath(path, cut));
+      if (!askId) return evidence;
+      return withoutCurrentAsk(evidence, askId) ?? { withheld: true };
     }
   );
   register(

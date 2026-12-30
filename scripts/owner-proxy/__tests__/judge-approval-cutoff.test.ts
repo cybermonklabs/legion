@@ -117,6 +117,12 @@ test.each([
         body: "Use the existing queue.",
       },
       {
+        id: "same-instant",
+        created_at: handedBack,
+        author: { id: "owner" },
+        body: "The request was just handed back.",
+      },
+      {
         id: "subsequent",
         created_at: "2026-04-01T06:00:00Z",
         author: { id: "owner" },
@@ -127,12 +133,16 @@ test.each([
       const url = new URL(path, "http://dispatch.test");
       if (url.pathname === `/api/v2/issues/${issue}/events`) return eventPage(url, log);
       if (path === askPath) return { ask };
-      if (path === `/api/v1/issues/${issue}`) return { title: "Approve the queue policy" };
+      const atRequest = cut === undefined || Date.parse(cut) >= Date.parse(handedBack);
+      if (path === `/api/v1/issues/${issue}`)
+        return { title: atRequest ? "Later issue title" : "Approve the queue policy" };
       if (path === `/api/v1/issues/${issue}/comments`)
-        return comments.filter((comment) => cut === undefined || comment.created_at <= cut);
+        return comments.filter(
+          (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
+        );
       if (path === `/api/v1/artifacts/${specId}/versions/2`)
         return { number: 2, markdown: "The proposed queue policy." };
-      if (path === `/api/v1/artifacts/${verificationId}/versions/3`)
+      if (path === `/api/v1/artifacts/${verificationId}/versions/3` && atRequest)
         return { number: 3, markdown: "The verification for the queue policy." };
       throw new Error(`Unexpected read ${path}`);
     };
@@ -145,6 +155,7 @@ test.each([
       `dispatch://${issue}/artifact/${verificationId}@v3`,
       `dispatch://${issue}/comment/eligible`,
     ]);
+    expect(facts.evidence[0]?.text).toContain("Approve the queue policy");
     expect(work.arrived).toBe(handedBack);
     expect(JSON.stringify(facts)).not.toContain("The author recommends the new queue.");
     expect(await dispatchArgument(work, get)).toBe(question);
@@ -185,7 +196,8 @@ test("a project document uses its original request from a legacy single-document
       return { id: specId, issue_key: null, project, name: "spec.md", slug: "spec-md" };
     if (path === `${documentPath}/versions/2` && cut === opened)
       return { number: 2, markdown: "The project queue policy." };
-    if (path === `${documentPath}/comments` && cut === opened) return [];
+    if (path === `${documentPath}/comments` && cut && Date.parse(cut) < Date.parse(opened))
+      return [];
     throw new Error(`Unexpected read ${path}`);
   };
   const work = await describeDispatchItem(

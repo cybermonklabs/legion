@@ -149,6 +149,7 @@ export async function decisionContext(
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
+        OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
       },
     },
   });

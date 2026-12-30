@@ -1,5 +1,6 @@
 import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
+import { withoutAskBlocks } from "./decision-read-evidence.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 
@@ -120,7 +121,7 @@ async function readDocument(
     throw new Error(`Cannot read ${document.name} at version ${document.version}`);
   }
   const link = `dispatch://${scope}/artifact/${document.artifact_id}@v${document.version}`;
-  return { link, text: text.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1\s*$/gm, "") };
+  return { link, text: withoutAskBlocks(text) };
 }
 
 export async function dispatchFacts(
@@ -128,14 +129,15 @@ export async function dispatchFacts(
   owner: string,
   get = dispatchGet
 ): Promise<JudgeFacts> {
-  const cut = work.kind === "questions" ? decisionEvidenceCut(work) : work.evidence_at;
+  const cut = decisionEvidenceCut(work);
+  const documentCut = work.kind === "questions" ? cut : work.evidence_at;
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    const { ask, document } = await readAsk(work, get, cut);
+    const { ask, document } = await readAsk(work, get, documentCut);
     const scope = work.issue ?? work.project;
     const link = `dispatch://${scope}${document ? `/artifact/${stringField(document, "slug")}` : ""}`;
     const path = document
@@ -163,7 +165,7 @@ export async function dispatchFacts(
       evidence.push({ link, text: JSON.stringify(fields) });
     }
     for (const item of documents) {
-      evidence.push(await readDocument(item, scope, cut, get));
+      evidence.push(await readDocument(item, scope, documentCut, get));
     }
     const result = await get(`${path}/comments`, cut);
     if (Array.isArray(result)) {
