@@ -216,9 +216,7 @@ func TestOneWriterStandsInLineForALockOfAnotherProcess(t *testing.T) {
 		writers = append(writers, process.start(turnRequestContext(t), fmt.Sprintf("writer %d", index), lockEach(issues[0])))
 	}
 	process.awaitCounts("30 writers behind another process", turnCounts{inMemory: 29, inLine: 1})
-	if got := backendsAtAnAdvisoryLock(t, database, process.name); got != 1 {
-		t.Errorf("%d backends of the process wait at the lock, want 1", got)
-	}
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
 	release()
 	commitEach(t, process, writers)
 	process.requireNobodyLeft()
@@ -232,6 +230,17 @@ func backendsAtAnAdvisoryLock(t *testing.T, database *Store, name string) int {
 		t.Fatalf("count the backends at a lock: %v", err)
 	}
 	return waiting
+}
+
+func awaitBackendsAtAnAdvisoryLock(t *testing.T, database *Store, name string, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d backends of %s to wait at a lock", want, name), func() (int, bool) {
+		got := backendsAtAnAdvisoryLock(t, database, name)
+		return got, got >= want
+	})
+	if got := backendsAtAnAdvisoryLock(t, database, name); got > want {
+		t.Errorf("%d backends of %s wait at a lock, want %d", got, name, want)
+	}
 }
 
 func TestBusyOwnersShareEightPlacesAndANinthStillGetsItsTurn(t *testing.T) {
@@ -251,9 +260,7 @@ func TestBusyOwnersShareEightPlacesAndANinthStillGetsItsTurn(t *testing.T) {
 		waiting := process.pool.turns.byLock[turnLock{owner: issues[8]}]
 		return len(waiting) == 1 && waiting[0].waits[turnLock{owner: issues[8]}]
 	})
-	if got := backendsAtAnAdvisoryLock(t, database, process.name); got != 8 {
-		t.Errorf("%d backends of the process wait at a lock, want 8", got)
-	}
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 8)
 	requireTurnCommit(t, process.begin(turnRequestContext(t), "a write to a free issue", issues[9]))
 	releaseNinth()
 	requireTurnCommit(t, process.granted(ninth, "the writer of the ninth issue"))
