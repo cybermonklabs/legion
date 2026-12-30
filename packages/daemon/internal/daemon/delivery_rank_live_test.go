@@ -304,7 +304,7 @@ func (r *rankProject) todo(issues ...scratchIssue) {
 func (r *rankProject) wait(what string, want func(api.State) bool) api.State {
 	r.t.Helper()
 	var s api.State
-	if !testwait.Holds(testwait.Bounded(r.t, 25*time.Second, 5*time.Second), 50*time.Millisecond, func() bool { s = r.d.state(); return want(s) }) {
+	if !testwait.Holds(testwait.Bounded(r.t, 25*time.Second, 5*time.Second), 50*time.Millisecond, r.d.stateMeets(func(read api.State) bool { s = read; return want(s) })) {
 		r.t.Fatalf("waited for %s: %s, active %v, waiting %v, blocked %v", what, rankStateText(s), s.Admission.Active, s.Admission.Waiting, s.Admission.Blocked)
 	}
 	r.board.note("%s: active %v, waiting %v, %s", what, s.Admission.Active, s.Admission.Waiting, rankStateText(s))

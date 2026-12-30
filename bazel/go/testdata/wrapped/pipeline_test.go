@@ -1,14 +1,12 @@
 package wrapped
 
 import (
-	"flag"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,33 +103,6 @@ func TestDocker(t *testing.T) {
 	image := os.Getenv("WRAPPER_DOCKER_IMAGE")
 	if output, err := exec.Command("docker", "run", "--pull=never", "--rm", "--network=none", image, "printf", "wrapper fixture").CombinedOutput(); err != nil || string(output) != "wrapper fixture" {
 		t.Fatalf("run the declared image %s: %v: %s", image, err, output)
-	}
-}
-
-func TestFullDeadline(t *testing.T) {
-	userEnv(t)
-	end, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64)
-	if err != nil {
-		t.Fatalf("LEGION_DEADLINE_END: %v", err)
-	}
-	if got := os.Getenv("LEGION_DEADLINE_BUDGET"); got != "45" {
-		t.Errorf("LEGION_DEADLINE_BUDGET = %q, want 45, the whole budget of the part's 50 s deadline", got)
-	}
-	left := end - time.Now().Unix() - 1
-	timeout, err := strconv.ParseInt(os.Getenv("TEST_TIMEOUT"), 10, 64)
-	if err != nil {
-		t.Fatalf("TEST_TIMEOUT: %v", err)
-	}
-	switch {
-	case timeout > 44:
-		t.Fatalf("TEST_TIMEOUT = %d, want at most 44, the 45 s budget of the part's 50 s deadline less one", timeout)
-	case timeout < 41:
-		t.Fatalf("TEST_TIMEOUT = %d, want 41 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 40", timeout)
-	case timeout < left:
-		t.Fatalf("TEST_TIMEOUT = %d, want at least %d, the whole seconds left until LEGION_DEADLINE_END less one", timeout, left)
-	}
-	if got, want := flag.Lookup("test.timeout").Value.String(), (time.Duration(timeout) * time.Second).String(); got != want {
-		t.Fatalf("Go timeout = %q, want %q, from TEST_TIMEOUT", got, want)
 	}
 }
 

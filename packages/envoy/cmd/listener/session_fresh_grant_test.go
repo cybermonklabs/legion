@@ -34,7 +34,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("connect the listener's client: %v", err)
 		}
 		t.Cleanup(client.Close)
-		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
 		if err != nil {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}

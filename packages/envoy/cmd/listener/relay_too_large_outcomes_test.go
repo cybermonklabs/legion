@@ -283,7 +283,8 @@ func TestALateDoneToAForgottenTooLargeNoticeCountsItsRefusal(t *testing.T) {
 //     pending after its publish, which the nak no longer clears.
 //   - A late nak to an earlier notice, forgotten when a registration of a new delivery epoch
 //     restarted the relay, while the notice the restart sent is unanswered: one refusal at the end.
-//     Control: a nak that clears every notice of the message.
+//     The relay sends no fence while that notice waits, so the nak's own count shows the relay read
+//     it. Control: a nak that clears every notice of the message.
 func TestANoticeCountsItsRefusalAtTheRelaysEndOnlyWhileItIsUnanswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -327,16 +328,18 @@ func TestANoticeCountsItsRefusalAtTheRelaysEndOnlyWhileItIsUnanswered(t *testing
 			if row.answer != "" {
 				rig.standIn.reply(notice, row.answer)
 				nak = 1
-				if row.early {
+				if row.early || row.restarted {
 					awaitCounts(t, met, outcomeCounts{nakOutcome: rig.warmedUp[nakOutcome] + nak})
 				}
 			}
 			if row.early {
 				paused.letGo()
 			}
-			fence, _ := rig.storeNext(t)
-			rig.standIn.reply(fence, bus.RelayReplyDone)
-			awaitCounts(t, met, outcomeCounts{doneOutcome: rig.warmedUp[doneOutcome] + 1})
+			if !row.restarted {
+				fence, _ := rig.storeNext(t)
+				rig.standIn.reply(fence, bus.RelayReplyDone)
+				awaitCounts(t, met, outcomeCounts{doneOutcome: rig.warmedUp[doneOutcome] + 1})
+			}
 			requireCounts(t, met, rig.after(outcomeCounts{nakOutcome: nak}).of(refusedOutcome, tooLargeRefusal, nakOutcome))
 
 			moveElsewhere(t, rig.counted, rig.sessionID)

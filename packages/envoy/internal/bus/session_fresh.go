@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,11 +23,10 @@ const SessionConsumerNamePrefix = consumernames.SessionPrefix
 const SessionIDMetadataKey = consumernames.SessionIDMetadataKey
 
 type freshSessions struct {
-	names        *consumernames.Names
-	store        *consumernames.KVStore
-	observe      atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
-	storeRefusal atomic.Pointer[error]
-	key          atomic.Pointer[keyRefusal]
+	names   *consumernames.Names
+	store   *consumernames.KVStore
+	observe atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
+	key     atomic.Pointer[keyRefusal]
 }
 
 type keyRefusal struct {
@@ -121,6 +121,15 @@ func (s *SessionConsumers) GateOnMarker(converted func(error)) {
 
 func (s *SessionConsumers) Fresh() bool { return s.fresh != nil }
 
+// MarkerStall reports how long the sessions' connection has owed its read of the cutover marker, and
+// the error of the last read that failed. It is zero where GateOnMarker has set no such read.
+func (s *SessionConsumers) MarkerStall() (time.Duration, error) {
+	if s.client.marker.Load() == nil {
+		return 0, nil
+	}
+	return s.client.HookStall()
+}
+
 func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, consumernames.Outcome)) {
 	if s.fresh != nil {
 		s.fresh.observe.Store(&observe)
@@ -128,23 +137,26 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 }
 
 // SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
-// session consumer handles deleted by finishing a delete an earlier call left open, a delete the
-// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
-// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
-// once the selection step that finished it has returned, whatever the call answers after it, and
-// SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
-// carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c tells this one
-// hook, so no handle the client makes for itself finishes a delete that no hook decides. finished
+// session consumer handles deleted by finishing a delete an earlier call left open, with the
+// messages that consumer still owed (as SessionConsumerDelete.Owed), a delete the server accepted
+// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info, Position,
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, RestartAtFloorDroppingUnfollowed,
+// KeepListed and CleanRetired, each once the selection step that finished it has returned, whatever
+// the call answers after it, and SessionReadFloor, whose Info is made on a handle of c's own, unless
+// ReadSessionConsumersThrough gave c another client's, whose hook it then tells. Delete is not among
+// them: its answer carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c
+// tells this one hook, so no handle the client makes for itself finishes a delete that no hook
+// decides. finished
 // runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
 // delete finished before the hook is set is told to none, so a caller sets it before its first
 // call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.
-func (c *Client) SetDeleteFinished(finished func(sessionID string)) {
+func (c *Client) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
 	c.deleteFinished.Store(&finished)
 }
 
 // SetDeleteFinished sets the hook of s's client (Client.SetDeleteFinished), which every handle on
 // that client tells.
-func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
+func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string, owed uint64)) {
 	s.client.SetDeleteFinished(finished)
 }
 
@@ -153,7 +165,7 @@ func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernam
 		return
 	}
 	if finished := s.client.deleteFinished.Load(); finished != nil {
-		(*finished)(sessionID)
+		(*finished)(sessionID, owedBy(deleted.Info))
 	}
 }
 
@@ -161,10 +173,8 @@ func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
 	}
-	if s.fresh.storeRefusal.Load() != nil {
-		if err := s.CheckSelection(ctx); err != nil {
-			return err
-		}
+	if err := s.CheckSelection(ctx); err != nil {
+		return err
 	}
 	if refusal := s.fresh.key.Load(); refusal != nil {
 		return refusal.err
@@ -172,36 +182,31 @@ func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	return nil
 }
 
+// SelectionState reads the session selection bucket on the sessions' current connection.
+func (s *SessionConsumers) SelectionState(ctx context.Context) (consumernames.StoreState, error) {
+	return s.client.SelectionStore().State(ctx)
+}
+
 func (s *SessionConsumers) CheckSelection(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
 	}
-	state, err := s.fresh.store.State(ctx)
-	if err == nil {
-		err = consumernames.Admit(state)
+	state, err := s.SelectionState(ctx)
+	if err != nil {
+		return err
 	}
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
-	}
-	return err
+	return consumernames.Admit(state)
 }
 
 func (s *SessionConsumers) freshAnswer(sessionID string, err error) error {
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
+	if err == nil {
 		if refusal := s.fresh.key.Load(); refusal != nil && refusal.sessionID == sessionID {
 			s.fresh.key.CompareAndSwap(refusal, nil)
 		}
 		return nil
-	case errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrMalformedRecord):
-		s.fresh.storeRefusal.Store(nil)
+	}
+	if errors.Is(err, consumernames.ErrRecordDeleted) || errors.Is(err, consumernames.ErrMalformedRecord) {
 		s.fresh.key.Store(&keyRefusal{sessionID: sessionID, err: err})
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
 	}
 	switch {
 	case errors.Is(err, consumernames.ErrInvalidKey):
@@ -539,8 +544,8 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 	}
 	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
 	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
-	if deleted.Deleted && deleted.Info != nil {
-		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)
+	if deleted.Deleted {
+		answer.Owed = owedBy(deleted.Info)
 	}
 	return answer, s.freshAnswer(sessionID, err)
 }

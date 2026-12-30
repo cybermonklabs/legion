@@ -35,6 +35,34 @@ func (l consumerLook) foundNone() bool {
 	return slices.ContainsFunc(l.steps, func(step bus.SessionConsumerStep) bool { return step.Kind == bus.ConsumerMissing })
 }
 
+type lookEnd uint8
+
+const (
+	lookEndsUnknown lookEnd = iota
+	lookEndsWithNone
+	lookEndsWithOne
+)
+
+func (l consumerLook) ends() lookEnd {
+	switch {
+	case !l.start.CreatedAt.IsZero():
+		return lookEndsWithOne
+	case l.pauses:
+		return lookEndsWithNone
+	}
+	for _, step := range slices.Backward(l.steps) {
+		switch {
+		case step.Kind == bus.ConsumerMissing:
+			return lookEndsWithNone
+		case step.Kind == bus.ConsumerReplaced:
+			return lookEndsUnknown
+		case step.Kind == bus.ConsumerFound && !step.CreatedAt.IsZero():
+			return lookEndsWithOne
+		}
+	}
+	return lookEndsUnknown
+}
+
 func (l consumerLook) relayID() string {
 	if l.relay == nil {
 		return ""
@@ -284,12 +312,8 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	if !relay.running() {
 		relay = l.latest[sessionID]
 	}
-	missing := false
 	find := func(name string, created time.Time) {
-		if created.IsZero() {
-			return
-		}
-		if missing = false; !finds {
+		if created.IsZero() || !finds {
 			return
 		}
 		if relay.running() {
@@ -312,7 +336,6 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 			find(step.Name, step.CreatedAt)
 			continue
 		}
-		missing = missing || step.Kind == bus.ConsumerMissing
 		if seen != nil {
 			seen.step(look, step)
 		}
@@ -325,7 +348,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	case !finds:
 	case look.pauses:
 		seen.none, seen.missing, seen.began = true, true, nil
-	case missing && look.by == lookRestart:
+	case look.by == lookRestart && look.ends() == lookEndsWithNone:
 		seen.none = true
 	}
 }

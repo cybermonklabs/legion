@@ -133,6 +133,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.lease.Unsettle(t.leaseTerm)
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
+	r.relays.waitCleanStopWrites(budget, handBackRelayWritesWait)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()
