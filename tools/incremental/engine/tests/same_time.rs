@@ -6,16 +6,25 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, drive};
+use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
+use incremental::facts::{NoteNo, Notes};
 use incremental::file::write_records;
-use incremental::message::{Asked, Claim, Complete, Kept, Output, Own, Question, Ran, Unit, Verdict, Why};
+use incremental::message::{
+    Answer, Asked, Claim, Complete, Ended, Kept, Output, Own, Question, Ran, Unit, Verdict, Why,
+};
 use incremental::store::{Maker, Record, Store};
 use incremental::world::World;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Barrier;
+use std::sync::mpsc::channel;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -34,7 +43,7 @@ fn reads(scratch: &Scratch, unit: &str, files: &[&str]) -> Ran {
     ran
 }
 
-fn text(outputs: &std::collections::BTreeMap<String, Kept>) -> &str {
+fn text(outputs: &BTreeMap<String, Kept>) -> &str {
     match &outputs["text"] {
         Kept::Text(text) => text,
         Kept::Path(..) => unreachable!(),
@@ -77,6 +86,18 @@ impl Runs {
         let first = named.collect::<Vec<_>>().into_iter().chain(one.notes[0][2..].iter().copied()).collect();
         let notes = std::iter::once(first).chain(one.notes[1..].iter().cloned()).collect();
         Record { unit: unit.to_owned(), notes, ..Record::clone(&one) }
+    }
+
+    /// Lets this store write a record of these, as the engine that has it open does.
+    fn write_by(&self, store: &mut Store, record: Record) {
+        let made = self.made.borrow();
+        let mut in_store = |note: &NoteNo| {
+            let note = made.facts.notes.get(*note);
+            store.facts.note(made.facts.questions.get(note.question).clone(), note.answer.clone())
+        };
+        let notes = record.notes.iter().map(|list| list.iter().map(&mut in_store).collect()).collect();
+        let maker = record.maker.clone();
+        store.write(&maker, vec![Record { notes, ..record }]).unwrap();
     }
 
     /// Writes a file of records, and gives its path.
@@ -394,6 +415,147 @@ fn no_file_that_an_engine_writes_has_two_records_of_one_unit() {
     let [last, first] = store.records("u") else { panic!("{:?}", store.records("u")) };
     assert_eq!([text(&last.outputs), text(&first.outputs)], ["c=1", "b=1"]);
     assert!(last.at_ms > first.at_ms, "{} and {}", last.at_ms, first.at_ms);
+}
+
+/// Two engines have the store open. The first one writes its record, the clock is set back by an hour, and the second one writes.
+/// Its run came last, whatever the clock says. The unit rests on its last run, so the store holds with what that one saw alone.
+#[test]
+fn who_writes_later_has_the_later_time_also_where_the_clock_went_back() {
+    let runs = Runs::new();
+    let hour_ahead =
+        u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap() + 3_600_000;
+    let there = |store: &Path| -> Vec<(String, u64)> {
+        let store = Store::open(store).unwrap();
+        store.records("u").iter().map(|one| (text(&one.outputs).to_owned(), one.at_ms)).collect()
+    };
+    let said = |all: &[(&str, u64)]| -> Vec<_> { all.iter().map(|(text, at)| ((*text).to_owned(), *at)).collect() };
+    // The first one wrote as an engine that leaves no time behind.
+    let store = runs.store(1);
+    let mut second = Store::open(&store).unwrap();
+    runs.write(&store, hour_ahead, &[runs.of("u", "b=1")]);
+    runs.write_by(&mut second, runs.of("u", "c=1"));
+    assert_eq!(there(&store), said(&[("c=1", hour_ahead + 1), ("b=1", hour_ahead)]), "the newest first");
+    // One that wrote before, and one that knew of an hour more when it did.
+    let store = runs.store(2);
+    let mut second = Store::open(&store).unwrap();
+    runs.write_by(&mut second, runs.of("u", "c=1"));
+    runs.write(&store, hour_ahead, &[runs.of("u", "b=1")]);
+    runs.write_by(&mut Store::open(&store).unwrap(), runs.of("u", "b=1"));
+    runs.write_by(&mut second, runs.of("u", "c=1"));
+    let all = [("c=1", hour_ahead + 2), ("b=1", hour_ahead + 1), ("b=1", hour_ahead)];
+    assert_eq!(there(&store)[..3], said(&all), "the newest first");
+}
+
+/// Each of these writes many records while the others do, as engines at once can, and knows of none of theirs.
+#[test]
+fn no_two_that_write_at_once_give_one_time() {
+    let runs = Runs::new();
+    let store = runs.store(1);
+    let start = Barrier::new(4);
+    thread::scope(|scope| {
+        for number in 0..4 {
+            let (store, start) = (&store, &start);
+            scope.spawn(move || {
+                let mut own = Store::open(store).unwrap();
+                start.wait();
+                for turn in 0..50 {
+                    let unit = format!("{number} {turn}");
+                    let named = [Question::MayKeep(unit.clone()), Question::Asks(unit.clone())];
+                    let named = named.map(|question| own.facts.note(question, Answer::Found("yes".to_owned())));
+                    let one = Record {
+                        id: String::new(),
+                        of: None,
+                        unit,
+                        maker: Rc::default(),
+                        at_ms: 0,
+                        standpoint: None,
+                        under: 0,
+                        took_ms: 0,
+                        ended: Ended::Done,
+                        complete: Complete::Yes,
+                        observed_by: None,
+                        outputs: BTreeMap::new(),
+                        notes: vec![Notes::from(named)],
+                        sees: None,
+                        carried: Vec::new(),
+                    };
+                    own.write(&one.maker.clone(), vec![one]).unwrap();
+                }
+            });
+        }
+    });
+    let there = Store::open(&store).unwrap();
+    let times: BTreeSet<u64> = there.units().map(|unit| there.records(unit)[0].at_ms).collect();
+    assert_eq!((there.units().count(), times.len()), (200, 200), "each has a time of its own");
+}
+
+/// One that was stopped while it wrote keeps what it had locked. The others wait for it for a short time, and that once. Then
+/// they go by the time that it left, and leave theirs for who comes after them.
+#[test]
+fn one_that_stands_still_while_it_writes_holds_up_nobody() {
+    let runs = Runs::new();
+    let store = runs.store(1);
+    let mut before = Store::open(&store).unwrap();
+    runs.write_by(&mut before, runs.of("u", "b=1"));
+    let last_time = fs::File::options().write(true).open(store.join("last-time")).unwrap();
+    last_time.lock().unwrap();
+    let hour_ahead = now() + 3_600_000;
+    last_time.write_all_at(&hour_ahead.to_le_bytes(), 0).unwrap();
+    let (through, ended) = channel();
+    let one = thread::spawn(move || {
+        let is_through = ended.recv_timeout(Duration::from_secs(15)).is_ok();
+        drop(last_time);
+        is_through
+    });
+    let mut own = Store::open(&store).unwrap();
+    for _ in 0..20 {
+        runs.write_by(&mut own, runs.of("u", "c=1"));
+    }
+    let _ = through.send(());
+    assert!(one.join().unwrap(), "20 files took more than 15 seconds");
+    assert_eq!(own.records("u")[0].at_ms, hour_ahead + 20);
+    runs.write_by(&mut before, runs.of("u", "b=1"));
+    assert_eq!(before.records("u")[0].at_ms, hour_ahead + 21);
+}
+
+/// Who wants to know whether a run wrote something can go by the names and times of what is in the store. So one that writes no
+/// record leaves the last time as it is, and makes no file for it. A look needs no right to make one.
+#[test]
+fn a_run_that_changes_nothing_leaves_the_last_time_alone() {
+    assert!(unsafe { libc::geteuid() } != 0, "UNKNOWN: root may write whatever the mode is");
+    let scratch = Scratch::new();
+    scratch.write("a", "1");
+    let mut plugin = Closures::new(vec![u(1)], |_, asked| yes(asked), |unit| reads(&scratch, unit, &["a"]));
+    plugin.root = Some(scratch.path(""));
+    let store = scratch.store_dir();
+    let there = || {
+        let file = fs::metadata(store.join("last-time")).ok()?;
+        Some((file.ino(), file.mtime(), file.mtime_nsec(), file.ctime(), file.ctime_nsec()))
+    };
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    let first = there();
+    assert!(first.is_some());
+    runs_nothing(&scratch, &mut plugin);
+    assert_eq!(there(), first);
+    fs::remove_file(store.join("last-time")).unwrap();
+    runs_nothing(&scratch, &mut plugin);
+    assert_eq!(there(), None);
+    let may_write = |may: bool| {
+        let dirs = fs::read_dir(&store).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir());
+        for dir in dirs.chain([store.clone()]) {
+            fs::set_permissions(dir, fs::Permissions::from_mode(if may { 0o755 } else { 0o555 })).unwrap();
+        }
+    };
+    may_write(false);
+    let is_this_one = Store::open_for_look(&store).map(|(_, apart)| apart.is_none());
+    let said = status(&mut scratch.engine(&mut plugin), &[]);
+    may_write(true);
+    assert!(is_this_one.unwrap());
+    assert!(matches!(said.unwrap()["u"], Now::Holds(_)));
+    assert_eq!(there(), None);
+    scratch.write("a", "2");
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    assert!(there().is_some());
 }
 
 /// Puts a record of `u` by another engine into the store: a copy of the newest one with this output, made so many milliseconds
