@@ -14,6 +14,8 @@ go_library(
         "limits.go",
         "maintenance.go",
         "metrics_horizon.go",
+        "operating_limits.go",
+        "owed_indexes.go",
         "push_subscriptions.go",
         "push_waits.go",
         "request_key_received.go",
@@ -52,6 +54,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/usecases/asking",
+        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

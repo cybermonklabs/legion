@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/going-runs", Caller: core.CallerRule{Kind: core.CallerPersonalCredentialForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightOwnForAPI,
-		OwnerRules:  []store.OwnerRule{store.OwnerRecordsGoingRunGrant},
+		OwnerRules:  []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
 		Handler:     (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},

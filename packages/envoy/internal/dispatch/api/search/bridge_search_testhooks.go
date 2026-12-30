@@ -35,6 +35,10 @@ var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
+const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
+
+const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
+
 var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
 
 var ParseSearchKindsForTest = parseSearchKinds
@@ -48,6 +52,14 @@ var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
 
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
+
+const SearchIndexBuildDeferredLineForTest = searchIndexBuildDeferredLine
+
+const SearchIndexBuildFailedLineForTest = searchIndexBuildFailedLine
+
+const SearchIndexReadyFailedLineForTest = searchIndexReadyFailedLine
+
+const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 

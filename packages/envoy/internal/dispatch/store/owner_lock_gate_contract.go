@@ -16,6 +16,11 @@ const ownerLockGateContractMigration = "20261229070052_owner_lock_gate_contract.
 
 const ownerLockGateDrainPause = time.Second
 
+var deferredIndexVersions = [...]int64{
+	20261221100612, 20261221120305, 20261221211037,
+	20261222175303, 20261222175305, 20261222175310,
+}
+
 const ownerLockGateRetiredByQuery = `
 	select coalesce(min(later.applied_at), now())
 	from public.schema_migrations retired

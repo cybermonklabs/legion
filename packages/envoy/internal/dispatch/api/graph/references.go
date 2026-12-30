@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"bytes"
 	"context"
 
 	"errors"
@@ -104,7 +105,11 @@ func (s *Server) readReferences(
 				s.WriteHandlerError(w, r, err)
 				return core.GraphReferencesRead{}, false
 			}
-			footnotes := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes, err := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return core.GraphReferencesRead{}, false
+			}
 			reader := s.ReadDisplayTrees(r.Context(), trees)
 			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.Shape(reader, footnotes, prefixes)
@@ -173,7 +178,11 @@ func (s *Server) readReferences(
 		s.WriteHandlerError(w, r, err)
 		return core.GraphReferencesRead{}, false
 	}
-	footnotes := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return core.GraphReferencesRead{}, false
+	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	answer := core.GraphReferencesRead{
 		Node:         core.GraphNodeRead{GraphNode: node},
@@ -279,7 +288,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
+	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(trees, kind, canonicalID, who)) {
 		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
