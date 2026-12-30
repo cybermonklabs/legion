@@ -23,7 +23,8 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme Public"}`)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIV","name":"Private Project"}`)
@@ -73,6 +74,7 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/asks", `{"question":"Ship census?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/artifacts", `{"name":"verification.md","content":":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it.\"}\nCheck passes.\n:::\n"}`)
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/results", `{"check":"k1","surface":"cli","run":"go test ./...","observed":"PASS","commit":"0123456789abcdef0123456789abcdef01234567","negative_control":"FAIL when broken","verdict":"pass"}`)
+	stopBeforePlanting(t, ctx, database, stop)
 
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_titles (session_id, title, titled_at) values ('ses-1', 'Alpha session', now()), ('ses-2', 'Beta session', now());

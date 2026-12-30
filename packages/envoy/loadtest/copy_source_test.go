@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -33,6 +34,15 @@ func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handl
 	return handler, stop
 }
 
+func stopBeforePlanting(t *testing.T, ctx context.Context, database *store.Store, stop func()) {
+	t.Helper()
+	stop()
+	var owed int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil || owed != 0 {
+		t.Fatalf("the stopped server left %d documents to settle, and a settlement deletes rows a test plants: %v", owed, err)
+	}
+}
+
 func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
 	t.Helper()
 	handler, background, stop := startCopyTestServer(t, database, set)
@@ -49,6 +59,7 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 		Store:    database,
 		Events:   broker,
 		Identity: ident,
+		Settle:   time.Hour,
 	})
 	input := dispatchapi.DepsInput{
 		Store:    database,
