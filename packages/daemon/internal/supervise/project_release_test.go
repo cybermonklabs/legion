@@ -315,3 +315,61 @@ func TestAReleaseRestartKeepsItsMarkUntilTheProcessCheck(t *testing.T) {
 		t.Fatalf("the process check did not retire its tentative release restart: %+v", stored)
 	}
 }
+
+func TestAnUnfinishedReleaseRestartKeepsTheClaimQueuedForItsTaskImport(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	h.pace = pacedDeps(wakeRate)
+	h.pace(&h.deps)
+	var pending, native atomic.Bool
+	h.deps.PendingTaskImport = func(_ context.Context, c Claim) (bool, error) {
+		return c.Token == h.token && pending.Load(), nil
+	}
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+		return token == h.token && native.Load(), nil
+	}
+	var roster atomic.Int32
+	h.deps.TaskStartDue = func(c Claim) {
+		if c.Token == h.token && c.ProjectReleased() {
+			roster.Add(1)
+		}
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+	h.must(RequestSpawn{Claim: h.token, ReleaseStart: &ReleaseStart{Generation: released.Generation, Row: 12}})
+	h.wantWaitingWake(WakeLaunch)
+	h.restart()
+	if requeued, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !requeued {
+		t.Fatalf("the boot did not requeue the interrupted release start: %t, %v", requeued, err)
+	}
+	if got := h.store.load(h.token); !got.ProjectReleased() || !got.BootRelaunchOwed {
+		t.Fatalf("the replay control did not set up a queued released architect with an unfinished launch: %+v", got)
+	}
+
+	pending.Store(true)
+	wake := RequestSpawn{Claim: h.token, Unfinished: true, UnfinishedGeneration: new(released.Generation)}
+	err := h.m.Handle(h.ctx, wake)
+	if !errors.Is(err, ErrRetryOwedRelaunch) {
+		t.Errorf("the unfinished release wake must remain owed until import: %v", err)
+	}
+	if got := h.store.load(h.token); !got.ProjectReleased() || !got.BootRelaunchOwed ||
+		got.Generation != released.Generation || got.Session != released.Session {
+		t.Fatalf("the unfinished release wake must leave the same claimed process queued: %+v", got)
+	}
+
+	if err := h.m.ReserveTaskClaim(func(Claim) error {
+		native.Store(true)
+		pending.Store(false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.must(wake)
+	h.wantStarts(h.token, 1)
+	if got := h.store.load(h.token); !got.ProjectReleased() || got.BootRelaunchOwed ||
+		got.Generation != released.Generation || got.Session != released.Session || roster.Load() != 1 {
+		t.Fatalf("the recovery wake did not yield the same session to the native roster: %+v, roster wakes=%d", got, roster.Load())
+	}
+}
