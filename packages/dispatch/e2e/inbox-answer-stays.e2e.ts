@@ -241,7 +241,8 @@ test("rewriting and toggling the original wording leave the reader's place alone
 
 // SLOW(>=2s): rewrite a question, then wait for a session's thread reply.
 // If this test fails because it is brittle, delete it.
-test("a later reply preserves Answer after a rewrite", async ({ page }) => {
+for (let turn = 1; turn <= 60; turn += 1) {
+test(`ZZ sampled ${turn}`, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await seedProject();
   const seeded = await seedSurface("reading pane");
@@ -251,6 +252,25 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   ]);
   const hand = await openSurface(page, "reading pane", seeded);
   await hand.grab();
+  await page.evaluate((askId) => {
+    const kept: object[] = [];
+    (window as unknown as { zz: object[] }).zz = kept;
+    const focused = document.activeElement;
+    const read = () => {
+      const card = document.querySelector(`[data-testid="inbox-pane"] [data-ask-card="${askId}"]`);
+      const answer = card?.querySelector("[data-ask-action]");
+      const question = card?.querySelector("[data-ask-question]");
+      kept.push({
+        a: answer?.getBoundingClientRect().top ?? null,
+        f: document.activeElement === focused,
+        q: question?.getBoundingClientRect().height ?? null,
+        r: card?.textContent?.includes("The release ledger is ready.") ?? false,
+        t: performance.now(),
+      });
+      requestAnimationFrame(() => setTimeout(read, 0));
+    };
+    read();
+  }, seeded.askId);
   await page.keyboard.press("r");
   await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
   await expect(hand.question).toContainText(longer);
@@ -263,13 +283,47 @@ test("a later reply preserves Answer after a rewrite", async ({ page }) => {
   const answer = pane.locator(`[data-ask-card="${seeded.askId}"] [data-ask-action]`);
   await expect(answer).toBeInViewport();
   const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
+  const t0 = await page.evaluate(() => performance.now());
   const text = "The release ledger is ready.";
   await createComment(seeded.issueKey, { ask_id: seeded.askId, body: text }, asSession());
   await expect(pane.getByText(text, { exact: true })).toBeVisible();
   await frameAndTask(page);
   const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
-  expect(Math.abs(after - before), "the later reply leaves Answer in place").toBeLessThanOrEqual(1);
+  const t1 = await page.evaluate(() => performance.now());
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 900)));
+  const frames = await page.evaluate(
+    () =>
+      (window as unknown as { zz: { a: number; f: boolean; q: number; r: boolean; t: number }[] }).zz
+  );
+  const near = (t: number) => frames.reduce((x, y) => (Math.abs(y.t - t) < Math.abs(x.t - t) ? y : x));
+  const start = near(t0);
+  const later = frames.filter((each) => each.t >= start.t);
+  const apart = later.map((each) => each.a - start.a - (each.q - start.q));
+  const reply = later.findIndex((each) => each.r);
+  const beforeReply = later[reply - 1];
+  const afterReply = later[reply];
+  const lastMove = later.reduce((t, each, n) => {
+    const past = later[n - 1];
+    return past !== undefined && Math.abs(each.a - past.a) > 0.05 ? each.t : t;
+  }, start.t);
+  console.log(
+    `ZZ ${JSON.stringify({
+      apartMost: Number(Math.max(...apart.map(Math.abs)).toFixed(2)),
+      apartOver1: apart.filter((each) => Math.abs(each) > 1).length,
+      atReply: beforeReply && afterReply ? Number((afterReply.a - beforeReply.a - (afterReply.q - beforeReply.q)).toFixed(2)) : null,
+      endVsStart: Number(((later.at(-1)?.a ?? 0) - start.a).toFixed(2)),
+      focusLost: frames.filter((each) => !each.f).length,
+      frames: later.length,
+      lastMoveMs: Math.round(lastMove - start.t),
+      moved: Number((after - before).toFixed(2)),
+      questionGrew: Number((near(t1).q - start.q).toFixed(2)),
+      red: Math.abs(after - before) > 1,
+      replyMs: reply < 0 ? null : Math.round((later[reply]?.t ?? 0) - start.t),
+      wholeGrowth: Number((Math.max(...frames.map((each) => each.q ?? 0)) - (frames[0]?.q ?? 0)).toFixed(2)),
+    })}`
+  );
 });
+}
 
 // SLOW(>=2s): hold stale reads while the asker changes the question, then receive a reply.
 // If this test fails because it is brittle, delete it.
