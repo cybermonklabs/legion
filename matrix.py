@@ -24,7 +24,7 @@ q = lambda v: u.quote(v, safe='')
 latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
 old_docs = f"a.kind = 'doc' and a.created_at <= {OLD}"; docs = f"{old_docs} and a.project_key is distinct from 'PADDOC'"; added = f"{old_docs} and a.project_key = 'PADDOC'"  # the typical and the largest document are the generator's, which have asks and blocks; the largest of those that documents.sql adds, which have a text alone, is one more of the worst
 by_issue = lambda table, more='': f"select t.issue_key, count(*) from {table} t join issues o on o.key = t.issue_key and o.created_at <= {OLD} where t.created_at <= {OLD} {more} group by 1"
-text_of = [f"select a.id::text, coalesce({latest}, 0) from artifacts a where {docs}", f"select a.id::text, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} group by 1"]; blocks = picked(*text_of); text = picked(*text_of, f"select a.id::text, coalesce({latest}, 0) from artifacts a where {added}")  # the letters of an added text are exchanged, its markup too, so the server refuses its blocks with 409 DOC_SCHEMA: with blocks=true the generator's documents alone are read
+text_of = [f"select a.id::text, coalesce({latest}, 0) from artifacts a where {docs}", f"select a.id::text, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} group by 1"]; blocks = picked(*text_of); text = picked(*text_of, f"select a.id::text, coalesce({latest}, 0) from artifacts a where {added}")  # the letters of an added text are exchanged, its markup too, so the server refuses its blocks with 409 (DOC_NEWER_CONTENT: it cannot read an element of the document): with blocks=true the generator's documents alone are read
 issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'), f"select c.parent_key, count(*) from issues c join issues o on o.key = c.parent_key and o.created_at <= {OLD} where c.created_at <= {OLD} group by 1", by_issue('asks'))
 of_issue = picked(f"select a.issue_key, a.slug, coalesce({latest}, 0) from artifacts a where {docs} and a.issue_key is not null", f"select a.issue_key, a.slug, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} and a.issue_key is not null group by 1, 2")
 session = f"select session_id, count(*) from (select session_id from comment_deliveries where created_at <= {OLD} union all select session_id from message_deliveries where created_at <= {OLD}) d where session_id is not null and session_id <> '' group by 1"
@@ -65,7 +65,8 @@ if dry:
     print('picks', picked("select * from (values ('a', 3), ('b', 9), ('c', 5), ('d', 4)) v", "select * from (values ('x', 1), ('y', 2)) v"), picked("select * from (values ('k', 's1', 3), ('k', 's2', 9), ('l', 's3', 5)) v"))
     for route, shape, chosen, target in ROUTES: print(route, shape, {k: target(*v) for k, v in chosen.items()})
     print(project, newest, oldest, early, label, children); sys.exit(0)
-out, servers, counts = open(sys.argv[2], 'a'), [a.split('=') for a in sys.argv[3:]], {}
+out, servers, counts, written = open(sys.argv[2], 'w'), [a.split('=') for a in sys.argv[3:]], {}, 0
+out.write(json.dumps(dict(kind='about', **dict(w.split('=', 1) for w in os.environ.get('ABOUT', '').split()))) + '\n')
 newest, oldest, early = (datetime.datetime.fromisoformat(t) for t in (newest, oldest, early)); stamp = lambda t: t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 CUTS = [('an hour', newest - datetime.timedelta(hours=1)), ('the oldest of production', newest - (newest - oldest) * (OLDEST / SPAN))]
 LIST_CUTS = CUTS[:1] + [('a day', newest - datetime.timedelta(days=1))] + CUTS[1:] + [('a quarter of the log', early)]
@@ -91,6 +92,7 @@ def ask(name, port, target, who):
     return (DEADLINE * 1000 if status == 'closed' else seen['elapsed']), status, len(body)
 slowest = {}
 def measure(kind, route, shape, size, at, cut, target, who='alice'):
+    global written
     target += ('&' if '?' in target else '?') + 'as_of=' + q(stamp(cut)); line = []
     huge = False
     for name, port in sorted(servers, key=lambda s: s[0] == 'main') if kind == 'list' else servers:
@@ -104,7 +106,7 @@ def measure(kind, route, shape, size, at, cut, target, who='alice'):
                 plain = get(port, target, who, 600); size_of = len(plain[1]) if plain[0] == 200 else 0; packed = len(get(port, target, who, 600, {'Z-Encoding': 'gzip'})[1]) if size_of else 0
             huge = size_of > 77_496 and packed > 77_496
         counts[name] += 0; json.loads(get(port, f'/_elapsed?after={counts[name]}')[1]); counts[name] = json.loads(get(port, '/_count')[1])['count']
-        out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who)) + '\n'); out.flush()
+        out.write(json.dumps(dict(kind=kind, gzip_bytes=packed, route=route, shape=shape, size=size, at=at, server=name, ms=ms, status=status, bytes=size_of, target=target, who=who)) + '\n'); out.flush(); written += 1
         line.append(f"{name} {'/'.join(f'{m}' for m in ms)} ms{'' if status == ['200'] else f' STATUS {status}'}")
         key = (name, route, shape if kind == 'route' else 'every kind of list', 'typical' if size == 'typical' else 'worst'); slowest[key] = max(slowest.get(key, (0,)), (ms[-1], at, shape, size, size_of))
     print(f"MATRIX {route} | {shape} | {size} | {at} | {size_of} bytes, {packed} with gzip | " + ' | '.join(line), flush=True)
@@ -124,4 +126,5 @@ for at, cut in LIST_CUTS:
     if label: kinds.update({'open, one label': P + '&open=true&label=' + q(label), 'one label, every project': 'label=' + q(label)})
     if children: kinds.update({'children, the most': 'parent=' + q(children['worst'][0]), 'children, a usual number': 'parent=' + q(children['typical'][0])})
     for shape, query in kinds.items(): measure('list', '/api/v1/issues', shape, 'typical' if shape == 'page of 50' else 'worst', at, cut, '/api/v1/issues?' + query)
+out.write(json.dumps(dict(kind='end', rows=written)) + '\n'); out.close()  # the verdict takes no file that lacks this line
 for (name, route, shape, size), one in sorted(slowest.items()): print(f'MATRIX SLOWEST {name} {route} | {shape} | {size}: {one[0]} ms, {one[4]} bytes, {one[2]}, {one[3]}, {one[1]} back')

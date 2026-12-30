@@ -3,6 +3,8 @@ import collections, json, sys
 same, old, reference, heads = sys.argv[1], sys.argv[2], sys.argv[3], dict(a.split(':', 1) for a in sys.argv[4:]); broken = []
 key = lambda x: (x['at'], x['shape'], x['words'], x['query']); pairs = list(map(json.loads, open(same)))
 if len(pairs) != 368 or len({key(x) for x in pairs}) != 368: broken.append(f'{len(pairs)} searches of real words, not 368')
+for name in ('exact', *heads):
+    failed = [key(x) for x in pairs if x['status'].get(name) != 200 or name in x['degraded']]; failed and (broken.append(f'{name} gives {len(failed)} searches of real words no whole answer'), print(f'TRUTH {name}: {len(failed)} searches of real words are no 200 or degraded: {failed[:3]}'))
 for name in heads:
     unlike = [key(x) for x in pairs if not x['sha'].get('exact') or x['sha'].get(name) != x['sha']['exact']]; print(f'TRUTH {name}: {len(pairs) - len(unlike)} of {len(pairs)} searches of real words as the reference build answers them; others {unlike[:3]}'); unlike and broken.append(f'{name} answers {len(unlike)} searches of real words otherwise')
 if old != 'none':

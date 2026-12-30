@@ -8,6 +8,8 @@ if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact buil
     if not exact or any(len(v) != 1 or min(v)[0] != '200' for v in exact.values()): print('PROVES NOTHING: the oracle did not answer every row in one way', [n for n, v in exact.items() if len(v) != 1 or min(v)[0] != '200'][:20]); rc = 1
     for name, held in shas.items():
         unlike = [n for n in exact if held.get(n) != exact[n]]; print(f"ORACLE {name}: {len(exact) - len(unlike)} of {len(exact)} rows answer as main made exact, byte for byte, in every pass; others: {unlike}")
+        cut = [n for n in unlike if held.get(n) and {a for a in held[n] if a[0] != 'closed'} <= exact[n]] if os.environ.get('CUT') == 'time' else []; unlike = [n for n in unlike if n not in cut]
+        if cut: print(f'CUT OFF {name}: {len(cut)} rows have a search that its limit of time cut off, and no other answer than the oracle: {cut[:20]}')
         if unlike and name != 'main': print(f'PROVES NOTHING: {name} answers otherwise than the oracle in {len(unlike)} rows, row {unlike[0]} first'); rc = 1
     sys.exit(rc)
 if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <out.jsonl>: the record's steps of each row's searches
@@ -34,10 +36,11 @@ def get(port, path, timeout=900, headers={}):
     try:
         with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, a.read().decode(), a.headers.get('Z-Elapsed')
     except r.HTTPError as e: return e.code, e.read().decode(), e.headers.get('Z-Elapsed')
-    except (TimeoutError, OSError): return 'closed', '', None
+    except TimeoutError: return 'closed', '', None
+    except OSError as e: return ('closed' if isinstance(getattr(e, 'reason', None), TimeoutError) else 'gone'), '', None  # cut off by the client's own limit, or a server that is not there
 def ask(name, port, target, row, embed=None):
     status, body, ms = get(port, target + '&' + u.urlencode({'as_of': row['as_of']}), DEADLINE if mode == 'time' else 900, {'Z-Embed': str(row['embedding_ms'] if embed is None else embed)} if row['mode'] == 'meaning' and 'keywords_only' not in target else {})
-    return (DEADLINE * 1000 if status == 'closed' or ms is None else round(float(ms))), status, body
+    return (DEADLINE * 1000 if status in ('closed', 'gone') or ms is None else round(float(ms))), status, body
 def hits(body):
     try: return [(h['kind'], h['id']) for h in json.loads(body)['results']]
     except Exception: return None
@@ -51,7 +54,8 @@ if mode == 'count':  # count <replay.json> <out.jsonl> <name=port>: the real cou
         key = (row['target'], row['as_of'])
         if key not in done:
             _, status, body = ask(name, port, row['target'], row, 0); words = body
-            if row['mode'] == 'meaning': _, _, words = ask(name, port, row['target'] + '&keywords_only=true', row, 0)
+            if row['mode'] == 'meaning':
+                _, worded, words = ask(name, port, row['target'] + '&keywords_only=true', row, 0); status = status if worded == 200 else worded
             done[key] = (status, total(body), total(words), '"degraded"' in body)
         status, found, words, degraded = done[key]; row.update(status=status, total=found, total_by_words=words, degraded=degraded)
         under = 0 if extra(row) else max([0] + [(want - have) / want for want, have in ((row['by_words'], words or 0), (row['matching'] if row['union_known'] else 0, found or 0)) if want])

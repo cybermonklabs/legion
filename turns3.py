@@ -115,7 +115,7 @@ if mode in ('time', 'same'):
                             held[name] = (status, absent, body)
                     if mode == 'same':
                         pairs += 1; found += held[servers[0][0]][2].count('"kind":'); same = len(set(held.values())) == 1; different += not same
-                        out.write(json.dumps(dict(at=at_name, shape=shape, words=words, query=query, same=same, ms={n: took[n][-1] for n in took}, unlike=[n for n in held if held[n] != held[servers[0][0]]], bytes=len(held[servers[0][0]][2]), comments=[r['id'] for r in json.loads(held[servers[0][0]][2].replace(',}', '}')).get('results', []) if r['kind'] == 'comment'][:1], sha={n: hashlib.sha256(repr(v).encode()).hexdigest()[:16] for n, v in held.items()}, answers=None if same else held)) + '\n')
+                        out.write(json.dumps(dict(at=at_name, shape=shape, words=words, query=query, same=same, ms={n: took[n][-1] for n in took}, unlike=[n for n in held if held[n] != held[servers[0][0]]], bytes=len(held[servers[0][0]][2]), comments=[r['id'] for r in json.loads(held[servers[0][0]][2].replace(',}', '}')).get('results', []) if r['kind'] == 'comment'][:1], sha={n: hashlib.sha256(repr(v).encode()).hexdigest()[:16] for n, v in held.items()}, status={n: v[0] for n, v in held.items()}, degraded=[n for n, v in held.items() if '"degraded":"' in v[2]], answers=None if same else held)) + '\n')
                         if EXACT and not words and shape != 'documents alone' and os.environ.get('PLANS') and (not same or os.environ['PLANS'] == 'all'):
                             ways = {}
                             for n, port in servers:

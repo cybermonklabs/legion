@@ -1,6 +1,6 @@
 """verdict.py: R6 on the measured workload, by the rules of c-past-reads-finish, Verification v42.
 search <replay.json> <count.jsonl> <server> <together>:<time.jsonl>:<report.txt> ...: the lanes of one head
-reads <past-time-reads.tsv> <matrix.jsonl or none> <server>: production's 12,107 reads, each with its own time or a measured one"""
+reads <past-time-reads.tsv> <matrix.jsonl or none> <server> <full commit of the judged head>: production's 12,107 reads, each with its own time or a measured one"""
 from twice import counted_twice
 import collections, csv, json, math, sys
 at = lambda held, share: sorted(held)[max(0, math.ceil(len(held) * share) - 1)]
@@ -42,10 +42,17 @@ else:
     REPAIRED = {LIST, '/api/v1/issues/{key}/comments', '/api/v1/agents/{session_id}/answers', '/api/v1/asks/open', '/api/v1/artifacts/{id}/text', '/api/v1/asks/{id}', '/api/v2/me/inbox'}
     EXEMPT = {'/api/v1/projects/{key}/artifacts'}
     lost = lambda s: str(s) in ('499', 'closed') or str(s)[:1] == '5'
+    if len(rows) != 12_107: broken.append(f'production has 12,107 reads, not {len(rows)}'); print(f'FAIL {len(rows)} reads of production, not 12,107')
     if sys.argv[3] == 'none': judged = [(r['route'], float(r['elapsed_ms']), r['status'], r) for r in rows]
     else:
         typical, worst, left, lists, sides, main_lists = {}, {}, [], {}, collections.defaultdict(dict), {}
-        for c in map(json.loads, open(sys.argv[3])):
+        cases = [json.loads(l) for l in open(sys.argv[3])]; about, end = [c for c in cases if c['kind'] == 'about'], [c for c in cases if c['kind'] == 'end']; cases = [c for c in cases if c['kind'] in ('route', 'list')]; print('MEASURED', about)
+        if len(about) != 1 or len(sys.argv) < 6 or about[0].get('head') != sys.argv[5]: broken.append('the file is not of the judged head'); print('FAIL the file does not name the judged head, once')
+        if len(end) != 1 or end[0]['rows'] != len(cases): broken.append('the file is not whole'); print(f'FAIL the file is not whole: {len(cases)} cases, its end says {[e["rows"] for e in end]}')
+        for c in cases:
+            odd = [s for s in c['status'] if s != '200' and not lost(s)]
+            if odd: broken.append(f"{c['route']} {c['size']} is no read on {c['server']}"); print(f"FAIL {c['route']} | {c['shape']} | {c['size']}, {c['at']} back: {c['server']} answers {odd}, which is no read")
+        for c in cases:
             if c['kind'] == 'route' and c['size'] != 'typical': sides[(c['route'], c['shape'], c['size'], c['at'])][c['server']] = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'))
             if c['kind'] == 'list' and c['server'] == 'main': main_lists[(c['shape'], c['at'])] = (max(c['ms']), next((s for s in c['status'] if s != '200'), '200'))
             if c['server'] != server: continue

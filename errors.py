@@ -1,6 +1,6 @@
 """errors.py <port> <log of its server> <matrix.jsonl> <dsn>: the first read of each route that gave no 200, once more, with what the server logs about it, and what the database holds of that document."""
 import json, os, re, subprocess, sys, time, urllib.request as r
-port, log, rows, dsn = sys.argv[1], sys.argv[2], [json.loads(l) for l in open(sys.argv[3])], sys.argv[4]; seen = set()
+port, log, rows, dsn = sys.argv[1], sys.argv[2], [x for x in map(json.loads, open(sys.argv[3])) if 'target' in x], sys.argv[4]; seen = set()
 ask = lambda text: subprocess.run(['psql', dsn, '-qXAt', '-F', ' ', '-v', 'ON_ERROR_STOP=1', '-c', text], capture_output=True, text=True, check=True).stdout.strip()
 RULE = "coalesce(issue_key, project_key, 'agent/' || session_id) || '/' || slug"; empty, other, every = map(int, ask(f"select count(*) filter (where ref_key is null), count(*) filter (where ref_key is distinct from {RULE}), count(*) from public.artifacts").split()); print(f'REF_KEY of {every} documents and files: {empty} empty, {other} other than the server writes it')
 cut = next(x['target'].split('as_of=')[1].split('&')[0] for x in rows if 'as_of=' in x['target']); added = [l.split() for l in ask("select id, slug from public.artifacts where project_key = 'PADDOC' order by id limit 3").splitlines()]

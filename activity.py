@@ -1,10 +1,11 @@
 """activity.py <name> <activity.tsv>: the statements and workers of a lane, twice a second, and the CPU that PostgreSQL's container used."""
 import sys
 name, looks = sys.argv[1], [l.rstrip('\n').split('|') for l in open(sys.argv[2])]; looks = [x for x in looks if len(x) == 7]
-if not looks: print(f'NAMED {name} ACTIVITY PROVES NOTHING: {open(sys.argv[2]).read()[:200]!r}'); sys.exit(0)
+if not looks: print(f'NAMED {name} ACTIVITY PROVES NOTHING: {open(sys.argv[2]).read()[:200]!r}'); sys.exit(1)
 at, work, workers = [float(x[0]) for x in looks], [int(x[1]) for x in looks], [int(x[2]) for x in looks]; mean = lambda h: sum(h) / len(h)
 print(f'NAMED {name} ACTIVITY {len(looks)} looks in {at[-1] - at[0]:.0f} s | statements at work: mean {mean(work):.1f}, most {max(work)} | parallel workers: mean {mean(workers):.1f}, most {max(workers)}, 8 in use in {100 * mean([w >= 8 for w in workers]):.0f}% of the looks')
-if not looks[0][4]: print(f'NAMED {name} CPU not readable'); sys.exit(0)
+if not looks[0][4]: print(f'NAMED {name} CPU not readable'); sys.exit(1)
+if len(sys.argv) > 3 and at[-1] - at[0] < 0.9 * int(sys.argv[3]) - 2: print(f'NAMED {name} CPU was read over {at[-1] - at[0]:.0f} of the {sys.argv[3]} s of the lane'); sys.exit(1)
 used = [int(x[4]) / 1e6 for x in looks]
 def most(span):
     best = 0
