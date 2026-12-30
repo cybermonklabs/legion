@@ -3,10 +3,11 @@
 The action lays out the declared sources in a new directory and runs the tool in packages/envoy,
 offline: its modules come from @go_module_proxy. The tool prints one finding a line on standard
 output, `<file>:<line>:<column>: <what>`, with the file's path from packages/envoy. The action
-prints each finding, with the time and the memory that the run took, and fails on a finding or
-where the tool itself fails. So a flag that lets the tool pass over a finding, such as
-golangci-lint's --issues-exit-code=0, hides none, and a file that does not compile fails the
-action: deadcode exits 1 on it, and golangci-lint prints it as a finding of `typecheck`.
+prints each finding, with the time that the run took and the largest of the samples of its memory,
+one a second, and fails on a finding or where the tool itself fails. So a flag that lets the tool
+pass over a finding, such as golangci-lint's --issues-exit-code=0, hides none, and a file that does
+not compile fails the action: deadcode exits 1 on it, and golangci-lint prints it as a finding of
+`typecheck`.
 
 The output holds the tool's whole report, also the findings of the directories of `pending`, which
 fail nothing. A finding of `typecheck` fails the action in those directories too.
@@ -53,11 +54,11 @@ sampler=$!
 
 status=0
 "$tool" "$@" >"$report" || status=$?
-echo "$label: ${SECONDS} s, at most $(sort -n "$work/memory" | tail -n 1) MB in all its processes" >&2
+echo "$label: ${SECONDS} s, largest sample $(sort -n "$work/memory" | tail -n 1) MB in all its processes" >&2
 
 found=$(awk '
   FILENAME == ARGV[1] { pending[$0]; next }
-  / unreachable func: | \\(unused\\)$/ && match($0, /^[^:]*\\//) && substr($0, 1, RLENGTH - 1) in pending { next }
+  / unreachable func: | \\(unused\\)$/ && !/\\(typecheck\\)$/ && match($0, /^[^:]*\\//) && substr($0, 1, RLENGTH - 1) in pending { next }
   { print }
 ' "$pending" "$report")
 if [ -n "$found" ]; then
@@ -72,10 +73,10 @@ fi
 def _memory_4000(_os, _inputs_size):
     return {"cpu": 1, "memory": 4000}
 
-def _memory_6000(_os, _inputs_size):
-    return {"cpu": 1, "memory": 6000}
+def _memory_7000(_os, _inputs_size):
+    return {"cpu": 1, "memory": 7000}
 
-_MEMORY = {4000: _memory_4000, 6000: _memory_6000}
+_MEMORY = {4000: _memory_4000, 7000: _memory_7000}
 
 def _dead_code_report_impl(ctx):
     for file in ctx.files.srcs:
@@ -119,7 +120,7 @@ dead_code_report = rule(
         "memory": attr.int(
             mandatory = True,
             values = _MEMORY.keys(),
-            doc = "The MB the run holds at its peak on 4 CPUs, reserved from Bazel's local resources.",
+            doc = "The MB reserved from Bazel's local resources: more than the run holds at its peak on 4 CPUs.",
         ),
         "pending": attr.string_list(doc = "The directories, from packages/envoy, whose own findings fail nothing. A subdirectory needs a line of its own."),
         "srcs": attr.label_list(

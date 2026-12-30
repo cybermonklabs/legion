@@ -1433,10 +1433,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
-- Dispatch's server gains no dead code: `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test` fails on it.
+- Two checks refuse new dead code in Dispatch's server: `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test`.
   Both checks read the build with no tag and without the test files, so code that only a test or a file under `testhooks` uses counts as dead.
-  `deadcode` names each function of the server that no program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) can reach.
-  A new program that imports the server goes into that list, unless it is itself a test, CI or seed program.
+  `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
+  It does not find a package that none of them imports.
+  It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
+  It does not read the module `packages/envoy/infra`, so it also names a function that only that module calls.
+  A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
   golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
   Both leave out generated files.
   `_PENDING` in the same file lists the packages whose dead code is still on `main`: a line goes with the last finding of its package, and none is added.

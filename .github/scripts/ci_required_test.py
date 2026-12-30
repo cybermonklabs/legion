@@ -806,18 +806,18 @@ service_test rule {target}
         self.write(server + '/main.go')
         head = self.commit()
         tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        added = f'//{order}:a_run_that_the_base_lacks_test'
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
-        rows += ''.join(f'sh_test rule {label}\n' for label in tests + [f'//{order}:subject_order_testhooks_test'])
+        rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
-        result = self.select(head, rows)
-        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+        result = self.select(head, rows + f'sh_test rule {added}\n')
+        self.assertEqual(sorted(tests + [added, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
                          result.stdout.splitlines())
 
     def test_the_dead_code_and_import_checks_follow_the_changed_envoy_package(self):
-        related = runpy.run_path(str(SCRIPT))['related_targets']
-        definitions = dict.fromkeys(('packages/envoy/checks/dead-code', 'packages/envoy/checks/subject-order'), '100644')
-        module = {'//packages/envoy/checks/dead-code:deadcode_test',
-                  *(f'//packages/envoy/checks/subject-order:subject_order_{run}test' for run in ('', 'darwin_', 'windows_'))}
+        selector = runpy.run_path(str(SCRIPT))
+        definitions = {'packages/envoy/checks/dead-code': '100644'}
+        module = {'//packages/envoy/checks/dead-code:deadcode_test'}
         server = module | {'//packages/envoy/checks/dead-code:unused_test'}
         for changed, expected in (
             ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
@@ -826,7 +826,8 @@ service_test rule {target}
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
         ):
             with self.subTest(changed=changed):
-                self.assertEqual(expected, related({changed}, definitions, set()))
+                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set()))
+                self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
 
     def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

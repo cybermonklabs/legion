@@ -68,7 +68,6 @@ ENVOY = 'packages/envoy'
 DISPATCH = 'packages/envoy/internal/dispatch'
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
-IMPORT_RULE = {'subject_order_test', 'subject_order_darwin_test', 'subject_order_windows_test'}
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -200,6 +199,10 @@ def within(package, tree):
     return package == tree or package.startswith(tree + '/')
 
 
+def changes_envoy_module(changed):
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
 def related_targets(changed, definitions, script_tests):
     targets = {}
     if script_tests:
@@ -213,11 +216,10 @@ def related_targets(changed, definitions, script_tests):
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
-    if any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed):
-        targets[SUBJECT_ORDER] = IMPORT_RULE
+    if changes_envoy_module(changed):
         targets[DEAD_CODE] = {'deadcode_test'}
     if any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH)):
-        targets[DEAD_CODE] = {'deadcode_test', 'unused_test'}
+        targets[DEAD_CODE].add('unused_test')
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -405,15 +407,17 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
+    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
+        previous = base_tests(base, before | (order & old_tree.keys()),
+                              related_targets(changed, old_tree, script_tests), gazelle)
     guards = ()
     if workspace_changed(base, head):
         guards = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages, mode, related=related, extra_tests=guards, gazelle=gazelle)
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=guards, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
