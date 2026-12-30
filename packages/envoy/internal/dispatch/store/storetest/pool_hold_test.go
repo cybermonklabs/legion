@@ -182,7 +182,7 @@ func runPoolHoldChild(t *testing.T) {
 	t.Parallel()
 	ready(t)
 	ctx := testwait.Context(t)
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout="+poolHoldTimeout.String(), "-test.v")
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"NoSuchRow$", "-test.timeout="+poolHoldTimeout.String(), "-test.v")
 	child.Env = append(os.Environ(), poolHoldEnv+"=1")
 	var output bytes.Buffer
 	child.Stdout, child.Stderr = &output, &output
