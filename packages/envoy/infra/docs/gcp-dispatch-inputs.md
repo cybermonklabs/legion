@@ -1108,6 +1108,8 @@ Use an `envoyImage` that supports broker-backed GitHub reads, including for depl
 only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
 Leave the primary App private-key inputs unset.
 The URL must name a DNS host or IP address. Use HTTPS, or use HTTP on a loopback host.
+Use the ASCII Punycode spelling of an internationalized hostname if its Unicode spelling produces different names for DNS lookup and the HTTP `Host` header.
+An IPv6 zone identifier must use ASCII characters.
 Omit the port for the scheme's default, or specify a port from 1 to 65535.
 Kubernetes environment substitutions in the URL are refused.
 Use a token audience without whitespace or control characters.

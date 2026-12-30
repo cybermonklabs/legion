@@ -246,6 +246,10 @@ func TestDispatchGitHubReaderBrokerURLPorts(t *testing.T) {
 		{"IPv6 loopback with scope", "http://[::1%25lo]:8765", false},
 		{"named loopback", "http://localhost", false},
 		{"internationalized host", "https://bücher.example", false},
+		{"internationalized host with port", "https://bücher.example:8443", false},
+		{"supplementary Unicode host", "https://\U00020061.example", false},
+		{"supplementary Unicode host with combining mark", "https://\U00020061\u0315.example", false},
+		{"ASCII Punycode host", "https://xn--bcher-kva.example", false},
 		{"private DNS name with underscore", "https://broker_read.internal", false},
 		{"absolute DNS name", "https://BROKER.example.", false},
 		{"IPv4 HTTPS", "https://192.0.2.1:443", false},
@@ -286,10 +290,18 @@ func TestDispatchGitHubReaderBrokerURLAuthority(t *testing.T) {
 		{"soft hyphen normalizes to no host", "https://\u00ad:443"},
 		{"zero width space normalizes to no host", "https://\u200b:443"},
 		{"Unicode dot normalizes to DNS root", "https://\u3002:443"},
+		{"soft hyphen changes the DNS name", "https://\u00adbroker.example"},
+		{"zero width space changes the DNS name", "https://bro\u200bker.example"},
+		{"Unicode capitals change the DNS name", "https://BÜCHER.example:8443"},
+		{"decomposed Unicode changes the DNS name", "https://bu\u0308cher.example"},
+		{"Unicode dot changes the DNS name", "https://broker\u3002example"},
+		{"runtime recomposition changes the DNS name", "https://\U00020061\u0301.example"},
+		{"runtime recomposition changes a second DNS name", "https://\U00020065\u0301.example:8443"},
 		{"empty DNS label", "https://broker..example"},
 		{"unmatched closing bracket", "https://broker]:443"},
 		{"extra closing bracket in IPv6 scope", "https://[::1%25eth]]:443"},
 		{"escaped closing bracket in IPv6 scope", "https://[::1%25eth%5D]:443"},
+		{"non-ASCII IPv6 zone changes the HTTP host", "http://[::1%25é]:8765"},
 		{"quote in IPv6 scope", "http://[::1%25eth%22]:8765"},
 		{"space in IPv6 scope", "http://[::1%25eth%20]:8765"},
 		{"opening angle bracket in IPv6 scope", "http://[::1%25eth%3C]:8765"},
@@ -323,7 +335,7 @@ func TestDispatchGitHubReaderBrokerURLAuthority(t *testing.T) {
 
 func TestDispatchRelayOnlyRetainsItsBrokerURLInputs(t *testing.T) {
 	t.Parallel()
-	for _, legacyURL := range []string{"https://:443", dispatchBrokerURL + ":0", "http://secrets.default.svc.cluster.local:65536"} {
+	for _, legacyURL := range []string{"https://:443", dispatchBrokerURL + ":0", "http://secrets.default.svc.cluster.local:65536", "https://\u00adbroker.example"} {
 		t.Run(legacyURL, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
 			inputs["agentSecretsUrl"] = property.New(legacyURL)

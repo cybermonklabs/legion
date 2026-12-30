@@ -1,7 +1,12 @@
 package gcp
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -11,7 +16,6 @@ import (
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"golang.org/x/net/http/httpguts"
-	"golang.org/x/net/idna"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -120,7 +124,7 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must not contain Kubernetes environment expansion syntax for broker-backed GitHub reads (not echoed)")
 	}
 	if !validDispatchGitHubReadBrokerHost(parsed) {
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address for broker-backed GitHub reads (not echoed)")
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
 	}
 	if !cipherclient.TrustedBrokerURL(raw) {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
@@ -134,21 +138,15 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
 }
 
 func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
-	authority, err := httpguts.PunycodeHostPort(parsed.Host)
-	if err != nil || !httpguts.ValidHostHeader(authority) {
-		return false
-	}
 	host := parsed.Hostname()
 	if strings.HasPrefix(parsed.Host, "[") {
 		_, _, err := net.SplitHostPort(net.JoinHostPort(host, "0"))
-		return err == nil && strings.Count(host, "%") <= 1
+		return err == nil && httpguts.ValidHostHeader(parsed.Host) && strings.Count(host, "%") <= 1
 	}
 	if strings.ContainsFunc(host, func(c rune) bool { return c > unicode.MaxASCII }) {
-		ascii, err := idna.Lookup.ToASCII(host)
-		if err != nil {
-			return false
-		}
-		host = ascii
+		host = dispatchGitHubReadBrokerDNSHost(parsed)
+	} else if !httpguts.ValidHostHeader(parsed.Host) {
+		return false
 	}
 	host = strings.TrimSuffix(host, ".")
 	if len(host) > 253 {
@@ -160,6 +158,44 @@ func validDispatchGitHubReadBrokerHost(parsed *url.URL) bool {
 		}
 	}
 	return true
+}
+
+type dispatchBrokerDialAddress string
+
+func (dispatchBrokerDialAddress) Error() string {
+	return "stopped before connecting to the Dispatch broker"
+}
+
+func dispatchGitHubReadBrokerDNSHost(parsed *url.URL) string {
+	request := &http.Request{
+		Method: http.MethodGet,
+		URL:    &url.URL{Scheme: parsed.Scheme, Host: parsed.Host},
+		Header: make(http.Header),
+	}
+	var wire bytes.Buffer
+	if err := request.Write(&wire); err != nil {
+		return ""
+	}
+	written, err := http.ReadRequest(bufio.NewReader(&wire))
+	if err != nil {
+		return ""
+	}
+	wireHost := (&url.URL{Host: written.Host}).Hostname()
+	transport := &http.Transport{
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			return nil, dispatchBrokerDialAddress(address)
+		},
+	}
+	_, err = transport.RoundTrip(request)
+	dial, ok := errors.AsType[dispatchBrokerDialAddress](err)
+	if !ok {
+		return ""
+	}
+	dialHost, _, err := net.SplitHostPort(string(dial))
+	if err != nil || dialHost != wireHost {
+		return ""
+	}
+	return dialHost
 }
 
 func refuseDispatchGitHubProfile(input, profile string) error {
