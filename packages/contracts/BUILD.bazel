@@ -583,7 +583,7 @@ exports_files(
 
 exports_files(
     ["fixtures/envoy-native/delivery-mode.json"],
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+    visibility = ["//packages/envoy/listenerwire/native:__pkg__"],
 )
 
 # keep
