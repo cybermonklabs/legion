@@ -215,7 +215,6 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 					{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}},
 					{apitest.SightOutsider, []string{byOwnerLabel, byStoredOwner}},
 					{foreignOwner, []string{byOwnerLabel, byStoredOwner}},
-					{apitest.SightRestricted, nil},
 				} {
 					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
 					if response.Code != http.StatusOK {

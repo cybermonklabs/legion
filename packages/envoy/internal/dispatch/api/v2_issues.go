@@ -783,7 +783,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerNotModified(w, r, etag) {
+	if core.AnswerNotModified(w, r, core.SightedTag(r.Context(), etag)) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

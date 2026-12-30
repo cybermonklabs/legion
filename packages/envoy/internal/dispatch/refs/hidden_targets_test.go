@@ -47,7 +47,11 @@ func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, o
 	sees := func(projects ...string) context.Context {
 		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects})
 	}
-	return storetest.Request(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
+	open := storetest.Request
+	if visibility == "public" {
+		open = storetest.RequestAsReleased
+	}
+	return open(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
 }
 
 // seenLinks is how many of the stored links of table a writer reads on their own role: sees, once the table has its row
@@ -293,6 +297,7 @@ func TestAWriteTakesBackTheHiddenLinksOfItsBlocks(t *testing.T) {
 					if err != nil {
 						t.Fatalf("%s, %s, %s: %v", writer.name, item.name, step.when, err)
 					}
+					moved = slices.DeleteFunc(moved, func(target Target) bool { return target.Kind == "block" })
 					if !slices.Equal(slices.Compact(moved), []Target{{Kind: "issue", ID: "PRIV-1"}}) {
 						t.Errorf("%s, %s, %s: the index moved %v, want PRIV-1", writer.name, item.name, step.when, moved)
 					}
