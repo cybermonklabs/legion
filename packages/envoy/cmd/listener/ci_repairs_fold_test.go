@@ -107,7 +107,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 	}{
 		{name: "a write that succeeded", data: repairAnswer(t, nil), writes: written, want: eventline.AckAck},
 		{name: "a write a record's bounds refused", err: bus.ErrTooLarge, data: repairAnswer(t, nil), writes: written, want: eventline.AckGiveUp},
-		{name: "a copy that cannot be served yet", err: kvwatch.ErrRefilling, data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
+		{name: "a held write that failed", err: kvwatch.ErrRefilling, data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
 		{name: "any other failed write", err: errors.New("the CI bucket did not answer"), data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
 		{name: "a message that is no envelope", data: []byte("{"), writes: unwritten, want: eventline.AckGiveUp},
 		{name: "an envelope with no repair message", data: []byte(`{"payload":"{}"}`), writes: unwritten, want: eventline.AckGiveUp},

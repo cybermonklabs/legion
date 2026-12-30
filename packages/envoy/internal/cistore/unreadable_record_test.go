@@ -479,7 +479,7 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 	}
 	lines := logtest.JSONLines(t, logged.String())
 	if got := slices.DeleteFunc(lines, func(line map[string]any) bool {
-		return line["key"] != broken.key() || line["msg"] != "ci record of a job's commit does not decode, so the job's attempt is not noted on it"
+		return line["key"] != broken.key() || line["msg"] != "ci record of a commit does not decode, so an event of the commit is not written onto it"
 	}); len(got) != 2 {
 		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
 	}

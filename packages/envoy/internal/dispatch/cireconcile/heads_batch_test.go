@@ -177,8 +177,48 @@ func headBatchSuite(id int64, sha, conclusion string) github.CheckSuite {
 	}
 }
 
+func (h *headBatchRig) recordSuites(items ...github.CheckSuite) (changed, ok bool) {
+	h.t.Helper()
+	return h.r.recordEvidence(h.t.Context(), h.writer, h.head, h.r.completedSuites(h.head, items), nil)
+}
+
 func headBatchStatus(name, state string) github.RepoStatus {
 	return github.RepoStatus{Context: new(name), State: new(state), CreatedAt: &github.Timestamp{Time: headBatchTime}}
+}
+
+func TestHeadEvidenceReportsChangeOnAnotherCommit(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+	changed, ok := h.recordSuites(headBatchSuite(100, otherSHA, "success"))
+	st, _ := h.stored(otherSHA)
+	if st.Suites["100"].Conclusion != "success" {
+		t.Fatalf("other commit holds suites %+v, want suite 100 recorded", st.Suites)
+	}
+	if !changed || !ok {
+		t.Fatalf("record after writing a suite for another commit = changed %t, ok %t; want true, true", changed, ok)
+	}
+}
+
+func TestHeadEvidenceAcceptsRefusalFromOverflowedRecord(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	h.seed(1200, nil)
+	if _, ok := h.recordSuites(headBatchSuite(100, headSHA, strings.Repeat("x", 2048))); !ok {
+		t.Fatal("could not record the initial overflow")
+	}
+	st, revision := h.stored(headSHA)
+	if !st.Overflowed {
+		t.Fatal("the initial oversized suite did not mark the record overflowed")
+	}
+
+	changed, ok := h.recordSuites(headBatchSuite(101, headSHA, "success"))
+	if changed || !ok {
+		t.Fatalf("record after a permanent size refusal = changed %t, ok %t; want false, true", changed, ok)
+	}
+	if _, after := h.stored(headSHA); after != revision {
+		t.Fatalf("size refusal rewrote the record at revision %d, want %d", after, revision)
+	}
 }
 
 func TestHeadEvidenceBatchUsesOneWriteAfterCheckRuns(t *testing.T) {

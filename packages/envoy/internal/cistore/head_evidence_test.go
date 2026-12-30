@@ -17,6 +17,27 @@ func evidenceHead(h head) contracts.CIHead {
 	return contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 }
 
+func TestHeadEvidenceDoesNotCountRefusedSuiteAsChanged(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, standingFake())))
+	h := statusHead
+	suite := h.suite("100", "completed", strings.Repeat("x", maxRecordBytes), "2026-12-01T00:05:00Z")
+	changed, err := writer.RecordHeadEvidence(t.Context(), evidenceHead(h), []contracts.CIObservation{suite}, nil)
+	if err != nil {
+		t.Fatalf("recording an oversized suite returned %v, want an overflow marker", err)
+	}
+	st := getRecord(t, s, h.key()).state
+	if !st.Overflowed || len(st.Suites) != 0 {
+		t.Fatalf("stored overflowed %t with %d suites, want only the overflow marker", st.Overflowed, len(st.Suites))
+	}
+	if changed {
+		t.Fatal("recording only an overflow marker reported that suite evidence changed")
+	}
+}
+
 func TestHeadEvidenceBatchRefusedStatusLeavesSuiteAndExistingStatuses(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
