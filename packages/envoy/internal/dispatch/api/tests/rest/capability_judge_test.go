@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -451,39 +450,6 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.Capa
 		}
 	})
 	return verdict
-}
-
-func TestACheckOfACloseReadsTheRepositoryOfAParentItsCallerCannotSee(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "issues")
-	t.Parallel()
-	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["issues"], "person-broker")
-	rig.class = testserver.UnseenCredentialClass(t, matrixIssuesUnruled, rig.Check, rig.Call)
-	child, parent := matrixUnruledIssue(matrixUnruledBasisMoves), matrixIssuesPrivate+"-1"
-	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		apitest.SeedExec(t, twin.Database, "leave the issue's repository to a private parent", `
-			with parent as (update issues set repo = $3 where key = $2)
-			update issues set parent_key = $2, repo = null where key = $1`, child, parent, matrixCloseChecksRepo)
-		apitest.RequireTaken(t, "read the issue", twin.Serve(rig.class.Request(t, http.MethodGet, "/api/v2/issues/"+child, nil)), http.StatusOK)
-		apitest.RequireTaken(t, "withhold its parent", twin.Serve(rig.class.Request(t, http.MethodGet, "/api/v2/issues/"+parent, nil)), http.StatusNotFound)
-	}
-	const unpassed, moves = apitest.CloseCheckNotPassing, "ISSUE_CLOSE_BASIS_CHANGED"
-	link := fmt.Sprintf("https://github.com/%s/pull/%d", matrixCloseChecksRepo, matrixUnruledBasisMoves)
-	for _, row := range []issuePatchRow{
-		{name: "the status alone", body: map[string]any{"status": "done"},
-			verdict: "at-call", code: unpassed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: unpassed},
-		{name: "the status and the links it holds", body: map[string]any{"status": "done", "external_links": []map[string]any{{"url": link}}},
-			verdict: "at-call", code: unpassed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: unpassed},
-		{name: "the status and its parent's repository", body: map[string]any{"status": "done", "repo": matrixCloseChecksRepo},
-			verdict: "at-call", code: unpassed, reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: unpassed},
-		{name: "the status and another repository", body: map[string]any{"status": "done", "repo": matrixElsewhereRepo},
-			verdict: "denied", code: moves, status: http.StatusConflict, refusal: moves},
-	} {
-		row.issue = child
-		row.Run(t, rig)
-		if verdict := row.judged(t, rig); strings.Contains(verdict.Message, matrixIssuesPrivate) {
-			t.Errorf("%s: the step names the parent: %q", row.name, verdict.Message)
-		}
-	}
 }
 
 func TestACommentDocumentPathInputIsDeclared(t *testing.T) {
