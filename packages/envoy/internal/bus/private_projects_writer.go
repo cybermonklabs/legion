@@ -279,7 +279,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 			delete(pass.Entries, project)
 			failed = append(failed, fmt.Errorf("write %s in KV bucket %s: %w", project, PrivateProjectsBucket, err))
 			if _, answered := errors.AsType[*nats.APIError](err); !answered {
-				pass.Again = pass.Again || writeCtx.Err() != nil
+				pass.Again = pass.Again || outOfTime(writeCtx, err)
 				break
 			}
 		}
@@ -301,7 +301,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 				pass.Compared, pass.Again = false, true
 				return pass, nil
 			}
-			pass.Again = pass.Again || writeCtx.Err() != nil
+			pass.Again = pass.Again || outOfTime(writeCtx, err)
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
 		return pass, nil
@@ -310,6 +310,10 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 		p.listed = &privateProjectsListed{began: began, named: standing.named(), projects: standing.projects, entries: pass.Entries, state: standing.state}
 	}
 	return pass, nil
+}
+
+func outOfTime(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)
 }
 
 func entryOf(says ProjectPrivacy) privacyentry.Entry {

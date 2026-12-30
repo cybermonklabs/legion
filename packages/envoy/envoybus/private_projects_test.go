@@ -275,6 +275,9 @@ func TestASyncLeavesAnUnexplainedProjectsKeyAndAnswersItsRevision(t *testing.T) 
 				entry, err := hub.bucket(t).Get("X1")
 				require.NoError(t, err)
 				want.Revision = entry.Created().UnixMicro()
+				message, err := hub.admin.GetLastMsg("KV_"+topology.PrivateProjectsBucket, testnats.KVSubject(topology.PrivateProjectsBucket, "X1"))
+				require.NoError(t, err)
+				require.Equal(t, want.Revision, message.Time.UnixMicro(), "the leader's own read of the key gives another number")
 			}
 			for what, stands := range map[string]database{"unexplained": {"X1": {}}, "not in the database": {}} {
 				if row.key == "" && len(stands) == 0 {

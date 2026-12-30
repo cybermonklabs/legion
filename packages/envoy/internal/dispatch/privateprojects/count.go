@@ -30,9 +30,10 @@ const (
 )
 
 const (
-	countLine      = "dispatch: the count of a project that goes private begins"
-	privateLine    = "dispatch: a project's switch to private has ended: it is private"
-	unfinishedLine = "dispatch: a project's switch to private was not ended; the next pass tries again"
+	countLine       = "dispatch: the count of a project that goes private begins"
+	privateLine     = "dispatch: a project's switch to private has ended: it is private"
+	unfinishedLine  = "dispatch: a project's switch to private was not ended; the next pass tries again"
+	unconfirmedLine = "dispatch: Envoy did not confirm a project's entry at the end of its switch to private; the next pass asks again"
 )
 
 const (
@@ -40,13 +41,18 @@ const (
 	envoyNamedAfter = 30 * time.Minute
 )
 
-var errNotCompared = errors.New("Envoy's list was not compared with the database")
+var (
+	errNotCompared = errors.New("Envoy's list was not compared with the database")
+	errStoppedLate = errors.New("the waiting time stopped while the switch ended")
+)
 
 // CountConfig is what a Count asks before it ends a switch. A part that is nil or zero has not
 // answered, so no switch ends without it, but for Clock and Logger, which then are the real clock
-// and the default logger.
+// and the default logger. A process that keeps no Bucket says why in NoEnvoy: it ends no switch,
+// and its Run only names the projects that have been going private for too long.
 type CountConfig struct {
 	Bucket     *envoybus.PrivateProjects
+	NoEnvoy    string
 	DB         *store.Pool
 	Events     *events.Broker
 	Wait       time.Duration
@@ -74,6 +80,7 @@ type Count struct {
 	mu         sync.Mutex
 	going      []string
 	compared   bool
+	lost       map[string]int64
 	quiet      quiet
 	unread     error
 	counts     map[string]*counted
@@ -90,6 +97,8 @@ type counted struct {
 	reason  string
 	missing []string
 	failed  bool
+
+	unconfirmed error
 }
 
 // NewCount makes a Count that has begun nothing.
@@ -99,7 +108,7 @@ func NewCount(config CountConfig) *Count {
 	return &Count{
 		config: config, copies: config.Bucket.Copies, confirm: config.Bucket.Confirm, lockWait: lockWait,
 		serversWake: make(chan struct{}, 1), eventStoreWake: make(chan struct{}, 1),
-		counts: map[string]*counted{}, stopped: map[string]string{},
+		counts: map[string]*counted{}, stopped: map[string]string{}, lost: map[string]int64{},
 	}
 }
 
@@ -166,6 +175,32 @@ func (c *Count) Compared() bool {
 	return c.compared
 }
 
+// Lost reports whether a pass found the entry of the project's row revision missing from Envoy's
+// list and no pass since has found it there. Until a newer row's entry is, a listener can take the
+// project for public, whatever the row says.
+func (c *Count) Lost(project string, revision int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return revision != 0 && c.lost[project] == revision
+}
+
+func (c *Count) noteLost(projects []envoybus.MissingProject) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, project := range projects {
+		c.lost[project.Project] = project.Revision
+	}
+}
+
+func (c *Count) noteStanding(entries map[string]envoybus.StoredPrivateProject) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.lost, func(project string, revision int64) bool {
+		entry, listed := entries[project]
+		return listed && entry.Entry.Revision == revision
+	})
+}
+
 // Missing names what a project that goes private still waits for, sinceClick after its newest
 // switch by the database's time. revision is that switch's newest row: a count of an earlier row
 // answers nothing for it. Before its count is through that is nothing, or Envoy from 30 minutes
@@ -197,6 +232,8 @@ func (c *Count) isThrough(count *counted) bool {
 
 func (c *Count) envoyTrouble(project string, count *counted) string {
 	switch {
+	case c.config.NoEnvoy != "":
+		return c.config.NoEnvoy
 	case c.config.Wait <= 0:
 		return "no waiting time is set"
 	case c.unread != nil:
@@ -363,7 +400,10 @@ func (c *Count) finish(ctx context.Context, project string, count *counted, wait
 			Events: c.config.Events, Stores: c.config.Stores, Checks: c.checks(count),
 			Confirm: func(ctx context.Context) (bool, error) {
 				confirmed, err := c.confirm(ctx, project, count.storeID, count.entry)
-				return confirmed && c.stillThrough(count), err
+				if err == nil && confirmed && !c.stillThrough(count) {
+					return false, errStoppedLate
+				}
+				return confirmed, err
 			},
 		})
 		return err
@@ -381,7 +421,10 @@ func (c *Count) finish(ctx context.Context, project string, count *counted, wait
 		count.failed, count.missing = true, []string{missingOwnCheck}
 		return
 	}
-	count.failed, count.missing = false, ended.Missing
+	if ended.Unconfirmed != nil && count.unconfirmed == nil {
+		c.config.Logger.Warn(unconfirmedLine, "project", project, "error", ended.Unconfirmed)
+	}
+	count.failed, count.missing, count.unconfirmed = false, ended.Missing, ended.Unconfirmed
 	if (ended.Finished || ended.Superseded) && c.counts[project] == count {
 		delete(c.counts, project)
 	}

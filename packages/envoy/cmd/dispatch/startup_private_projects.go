@@ -17,11 +17,19 @@ import (
 const privateProjectsWait = 5 * time.Second
 
 func (state *startupState) openPrivateProjects() (closeBucket func()) {
+	count := privateprojects.CountConfig{
+		DB: state.database.Pool, Events: state.broker,
+		Stores: slices.Compact(slices.Sorted(maps.Values(state.boot.PrivacyStores))),
+	}
 	if state.natsClient == nil {
+		count.NoEnvoy = "Dispatch runs without NATS"
+		state.privateSwitches = privateprojects.NewCount(count)
 		state.refusePrivateSwitch("Dispatch runs without NATS, so it cannot write Envoy's list of private projects")
 		return func() {}
 	}
 	if state.boot.NATSCredential.StaticUser() {
+		count.NoEnvoy = "Dispatch connects as a static NATS user"
+		state.privateSwitches = privateprojects.NewCount(count)
 		state.refusePrivateSwitch("Dispatch connects as a static NATS user, which may not write Envoy's list of private projects")
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
@@ -34,21 +42,17 @@ func (state *startupState) openPrivateProjects() (closeBucket func()) {
 	if state.boot.PrivateSwitch {
 		state.checkPrivateProjectsGrant(bucket)
 	}
-	eventStore := privateprojects.NoEventStore
+	count.Bucket, count.EventStore = bucket, privateprojects.NoEventStore
 	if clickHouse := state.boot.ClickHouse; clickHouse.Enabled() {
 		store, err := privateprojects.NewEventStore(clickHouse.URL, cmp.Or(clickHouse.Read, clickHouse.Schema))
 		if err != nil {
 			slog.Error("dispatch: read the event store's public projects", "error", err)
 			state.exitBoot()
 		}
-		eventStore = store.Public
+		count.EventStore = store.Public
 	}
 	state.privateProjects = bucket
-	state.privateSwitches = privateprojects.NewCount(privateprojects.CountConfig{
-		Bucket: bucket, DB: state.database.Pool, Events: state.broker,
-		Stores:     slices.Compact(slices.Sorted(maps.Values(state.boot.PrivacyStores))),
-		EventStore: eventStore,
-	})
+	state.privateSwitches = privateprojects.NewCount(count)
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }
 
@@ -78,6 +82,7 @@ func (state *startupState) checkPrivateProjectsGrant(bucket *envoybus.PrivatePro
 
 func (state *startupState) startPrivateProjects() {
 	if state.privateProjects == nil {
+		state.runner.startJob(jobPrivateProjects, func() { state.privateSwitches.Run(state.ctx) })
 		return
 	}
 	compared := make(chan error, 1)

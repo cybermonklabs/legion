@@ -778,7 +778,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A missing committed entry starts a newer preparation before any entry is written, and a restore preserves the entry's historical row before adding its newer preparation.
   A preparation ends only after the process has read its exact stored entry and observed thirty uninterrupted minutes of current copies in one leader term, with a fresh quiet answer at the end.
   The process then checks the event store and database prerequisites and confirms the entry again under the project's lock before appending its committed row.
-  Missing prerequisites leave the switch unfinished, and every process runs the overdue-switch timer independently of the comparison pass.
+  Missing prerequisites leave the switch unfinished, and every process runs the overdue-switch timer independently of the comparison pass, one that keeps no list of its own among them.
+  A committed project whose entry a pass finds missing reads as going private again from then on, until a newer switch replaces the row, because a listener that reads the list takes the project for public meanwhile.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.

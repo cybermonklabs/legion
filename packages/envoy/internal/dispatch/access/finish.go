@@ -1,7 +1,9 @@
 package access
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -28,13 +30,16 @@ type SwitchConditions struct {
 
 // FinishedSwitch reports completion, its unmet conditions and its event to publish after commit.
 // Superseded means that revision is no longer the project's current private preparation, so no
-// later call can finish it.
+// later call can finish it. Unconfirmed says why Confirm did not verify the entry.
 type FinishedSwitch struct {
-	Finished   bool
-	Superseded bool
-	Missing    []string
-	Event      model.Event
+	Finished    bool
+	Superseded  bool
+	Missing     []string
+	Unconfirmed error
+	Event       model.Event
 }
+
+var errEntryChanged = errors.New("the entry on Envoy's list is not the one that was counted")
 
 // UnacknowledgedStoresSQL selects, in order, each of stores that has not acknowledged revision of
 // the project key. Each argument is an SQL expression, never a value.
@@ -102,10 +107,13 @@ func FinishSwitch(ctx context.Context, tx pgx.Tx, key string, revision int64, co
 	}
 	confirmCtx, cancel := context.WithTimeout(ctx, time.Second)
 	confirmed, err := conditions.Confirm(confirmCtx)
-	ended := confirmCtx.Err()
+	err = cmp.Or(err, confirmCtx.Err())
 	cancel()
-	if err != nil || ended != nil || !confirmed {
-		result.Missing = []string{"Envoy"}
+	if err == nil && !confirmed {
+		err = errEntryChanged
+	}
+	if err != nil {
+		result.Missing, result.Unconfirmed = []string{"Envoy"}, err
 		return result, nil
 	}
 	if err := addSwitch(ctx, tx, key, switchCommitted, restorer); err != nil {

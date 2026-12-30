@@ -2038,9 +2038,13 @@ For a project that was made private after the database's backup, the bucket is t
 4. Start this release or a later one.
    `legion-envoy-v51.1.1` deletes the bucket's entry of each project that the restored database calls public.
    If you must run it first, give it a NATS login that cannot write the bucket.
-5. Look for the last line of the table below in Dispatch's log.
-   Without that line, Dispatch made each project of the bucket private again before it served a request.
-   With it, Dispatch serves although a private project can be public: stop it, repair the `reason` that the line gives, and start it again.
+5. Look in Dispatch's log for `dispatch: compared the list of private projects with the database before serving`.
+   With that line, Dispatch made each project of the bucket private again before it served a request, but for those that the third line of the table below names.
+   With the last line of the table in its place, Dispatch serves although a private project can be public: stop it, repair the cause, and start it again.
+   The cause is the line's `reason`, or, where the `reason` is `no comparison ended in time`, in the lines before it.
+   With neither line, Dispatch compared nothing, because it runs without NATS or connects as a static NATS user: stop it, give it the NATS login that writes the bucket, and start it again.
+6. For each project that the log names with `found="no project"`, an administrator sets its default repository again.
+   Until then the event store's views show everybody the project's rows from GitHub and CI, and about a minute after it they hide them.
 
 Then read these warnings in Dispatch's log:
 
