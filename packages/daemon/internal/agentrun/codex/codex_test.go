@@ -227,7 +227,7 @@ func TestConversationShowsAMessage(t *testing.T) {
 		acp.TextBlock("  Second text.\n"),
 	}
 	at := time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)
-	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Message: "item_3", At: time.Date(2026, 12, 30, 5, 37, 5, 810_000_000, time.UTC)}
+	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Message: "item_3"}
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
 		want   bool
@@ -267,16 +267,15 @@ func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
 func TestPlaceCountsTheMessagesAfterIt(t *testing.T) {
 	t.Parallel()
 	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
-	at := time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)
 	for name, tc := range map[string]struct {
 		rows []string
 		want agentrun.Place
 	}{
-		"two messages later":        {[]string{question, shown, surroundings, everything, steered, shownSteered}, agentrun.Place{Row: "msg_1", Message: "item_1", At: at, Later: 2}},
+		"two messages later":        {[]string{question, shown, surroundings, everything, steered, shownSteered}, agentrun.Place{Row: "msg_1", Message: "item_1", Later: 2}},
 		"before a compaction":       {[]string{question, shown, compacted, steered}, agentrun.Place{}},
-		"again after it":            {[]string{question, compacted, question, shown}, agentrun.Place{Row: "msg_1", Message: "item_1", At: at}},
-		"its ID is not written":     {[]string{question}, agentrun.Place{Row: "msg_1", At: at}},
-		"only the next one's ID is": {[]string{question, steered, shownSteered}, agentrun.Place{Row: "msg_1", At: at, Later: 1}},
+		"again after it":            {[]string{question, compacted, question, shown}, agentrun.Place{Row: "msg_1", Message: "item_1"}},
+		"its ID is not written":     {[]string{question}, agentrun.Place{Row: "msg_1"}},
+		"only the next one's ID is": {[]string{question, steered, shownSteered}, agentrun.Place{Row: "msg_1", Later: 1}},
 	} {
 		program, settings := prepare(t)
 		keep(t, settings, first, tc.rows...)

@@ -76,7 +76,7 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 			place = agentrun.Place{}
 		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID), sought.ID == "" && line.is(sought):
 			message, _ := line.message()
-			place = agentrun.Place{Row: line.ID, Message: message, At: line.Timestamp}
+			place = agentrun.Place{Row: line.ID, Message: message}
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
 				place.Later++

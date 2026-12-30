@@ -66,8 +66,10 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {
-						turn.ShowSteered(<-turn.Steers())
-						turn.ShowSteered(<-turn.Steers())
+						first, second := <-turn.Steers(), <-turn.Steers()
+						time.Sleep(time.Minute)
+						turn.ShowSteered(first)
+						turn.ShowSteered(second)
 					}
 					turn.Say("Done.")
 					return agentruntest.Outcome{}
@@ -87,9 +89,9 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				went("m-2", "Use main.", ben)
 				pass(time.Second)
-				a.steer("m-3", "Use main.", legionacp.OutcomeInjected)
-				went("m-3", "Use main.", ana)
-				pass(time.Second)
+				a.steer("m-3", "Use Go.", legionacp.OutcomeInjected)
+				went("m-3", "Use Go.", ana)
+				pass(2 * time.Minute)
 				a.ended(began, `{"stopReason":"end_turn"}`)
 				many.asked++
 				many.send(map[string]any{"id": many.asked, "method": acp.AgentMethodSessionPrompt, "params": written(many, "m-4", "Use main.", map[string]any{legionacp.KeyActingFor: other})})

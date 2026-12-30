@@ -21,7 +21,7 @@ type written struct {
 	Message      string    `json:"message"`
 	Delivery     string    `json:"delivery,omitempty"`
 	Actor        string    `json:"actor,omitempty"`
-	At           time.Time `json:"at"`
+	At           time.Time `json:"at,omitzero"`
 }
 
 func (r *runner) writersFile() string {
@@ -47,7 +47,7 @@ func (r *runner) keepWriter(message written, sought Sought) {
 	}
 	place, err := r.program.Place(message.Conversation, sought)
 	if err == nil && place.Message != "" {
-		message.Message, message.At = place.Message, place.At
+		message.Message = place.Message
 		err = r.addWriter(message)
 	}
 	if err != nil {

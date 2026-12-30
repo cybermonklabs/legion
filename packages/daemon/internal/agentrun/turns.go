@@ -393,7 +393,7 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 func (r *runner) prove(id string, message written, sought Sought) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	proven := r.journal.Message(message.Delivery).State == journal.MessageStarted
+	before := r.journal.Message(message.Delivery)
 	if err := r.failure(r.journal.Shown(id, message.Delivery)); err != nil {
 		r.log.Error("the proof of a message is not saved", "turn", id, "error", err)
 		return false
@@ -403,7 +403,8 @@ func (r *runner) prove(id string, message written, sought Sought) bool {
 			t.shown = true
 		}
 	}
-	if !proven {
+	if before.State != journal.MessageStarted {
+		message.At = before.Went
 		r.hub.MessageState(message.Delivery, legionacp.MessageSaved)
 		message.Actor = cmp.Or(message.Actor, r.writer(message.Delivery))
 		r.watchers.Go(func() { r.keepWriter(message, sought) })

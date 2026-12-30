@@ -60,7 +60,7 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 		case line.Type == "compacted":
 			place = agentrun.Place{}
 		case line.is(sought):
-			place = agentrun.Place{Row: line.Payload.ID, At: line.Timestamp}
+			place = agentrun.Place{Row: line.Payload.ID}
 		case place.Row != "" && place.Message == "" && place.Later == 0 && line.Payload.Item.ID != "":
 			place.Message = line.Payload.Item.ID
 		case place.Row != "" && line.isMessage():

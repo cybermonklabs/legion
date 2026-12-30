@@ -231,13 +231,14 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
 // Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
 // it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
-// no turn completed since.
+// no turn completed since. Went is when a message without a proof went to the program first.
 type Message struct {
 	State   MessageState
 	Turn    string
 	Proof   launcherwire.Proof
 	Window  Window
 	Dropped bool
+	Went    time.Time
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -443,7 +444,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -463,7 +464,7 @@ func (j *Journal) Steer(message string) error {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Since: cmp.Or(m.Since, now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Since: cmp.Or(m.Since, now), Went: m.went(now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
 		return nil
 	})
 }
@@ -728,9 +729,9 @@ func (j *Journal) Message(id string) Message {
 	case m.Proof != "":
 		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped}
+		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
 	default:
-		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped}
+		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
 	}
 }
 

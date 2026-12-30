@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,8 +49,16 @@ type entry struct {
 	Stopped   bool               `json:"stopped,omitempty"`
 	Dropped   bool               `json:"dropped,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
+	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
+}
+
+func (m entry) went(now time.Time) time.Time {
+	if m.Dropped {
+		return now
+	}
+	return cmp.Or(m.Went, now)
 }
 
 func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }

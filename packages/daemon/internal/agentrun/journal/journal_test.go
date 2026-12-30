@@ -85,7 +85,7 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
 	stateOf := func(j *Journal) Message {
 		got := j.Message(message)
-		got.Window, got.Dropped = Window{}, false
+		got.Window, got.Dropped, got.Went = Window{}, false, time.Time{}
 		return got
 	}
 	if got := stateOf(r.Journal); got != want {
