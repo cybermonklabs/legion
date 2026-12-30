@@ -345,19 +345,6 @@ var copyWrittenAfter = map[string][]string{
 	"check_state_serials":           {"artifact_reviews"},
 }
 
-// copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
-// those that keep a table (KeptBy): the rename writes the rows of each table they write itself. The
-// scope marks tell a reader who kept a comment list that a row beside a comment changed, and nobody
-// reads the copy while it is written.
-var copyPausedTriggers = map[string][]string{
-	"artifacts":   {"artifacts_scope_marks"},
-	"asks":        {"asks_scope_marks"},
-	"comments":    {"comments_scope_marks"},
-	"graph_nodes": {"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_update"},
-	"messages":    {"messages_scope_marks"},
-	"embeddings":  {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
-}
-
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
 	var tables []string
 	for name, rule := range copyRules {
@@ -1166,12 +1153,19 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 	return copyColumn{}
 }
 
+// columnExpr is the value a replica takes for a column, and false for one the insert leaves out. A
+// transaction's number (xid8) is left out, since another writes the replica's row, but for the two
+// of check_state_serials, which say that the issue owes its check states a settle.
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
-	if c.Generated || c.UDT == "xid8" {
+	if c.Generated {
 		return "", false
 	}
 	col := "t." + quoteIdent(c.Name)
 	switch {
+	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
+		return "case when " + col + " is not null then " + copyOwedToken + " end", true
+	case c.UDT == "xid8":
+		return "", false
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
 	case c.Serial:
