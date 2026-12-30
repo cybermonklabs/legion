@@ -743,13 +743,16 @@ func TestAnEpochThatArrivesAfterNotAllowedGoesBackAtOnce(t *testing.T) {
 func TestOnlyTheFirstLookThatNamesAnEpochCounts(t *testing.T) {
 	t.Parallel()
 	h, now := loneHolder(), time.Now()
-	h.looked(now, 5)
+	noteLook(h, now)
+	h.looked(now, h.looks[0].could, 5)
 	h.out = []try{{number: 1, went: now.Add(time.Second)}}
-	h.looked(now.Add(2*time.Second), 5)
+	noteLook(h, now.Add(2*time.Second))
+	h.looked(now.Add(2*time.Second), h.looks[len(h.looks)-1].could, 5)
 	if len(h.out) != 1 {
 		t.Error("a claim is settled by a look that names an epoch from before it")
 	}
-	h.looked(now.Add(3*time.Second), 6)
+	noteLook(h, now.Add(3*time.Second))
+	h.looked(now.Add(3*time.Second), h.looks[len(h.looks)-1].could, 6)
 	if len(h.out) != 0 {
 		t.Error("a claim is not settled by a look that names a new epoch")
 	}
@@ -1361,4 +1364,35 @@ func TestAnUnansweredEndingLookIsNeverSentTwice(t *testing.T) {
 	}
 	h.disconnected(true)
 	h.s.work.Wait()
+}
+
+func TestALateAnswerToAClaimSettlesItUnderThePresentRightsAlone(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.link = &link{s: h.s}
+	h.claimed(false)
+	c := h.newClaim(routine)
+	c.open, h.asking = 2, c
+	h.out = []try{{number: 1, went: now}, {number: 2, went: now.Add(5 * time.Second)}}
+	answers := func(a native.RoleClaimAnswer) {
+		raw, err := native.EncodeRoleClaimAnswer(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.answeredLate(c, h.out[0], h.link, raw, nil)
+	}
+	h.s.changes = 1
+	answers(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: 9})
+	if got := numbers(h.out); h.held || !slices.Equal(got, []uint64{1, 2}) {
+		t.Errorf("after an answer under replaced rights the role is held %t, and the claims %d can win, want no hold and both", h.held, got)
+	}
+	h.s.changes = 0
+	answers(native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000})
+	if got := numbers(h.out); !slices.Equal(got, []uint64{1, 2}) {
+		t.Errorf("after unavailable the claims %d can win, want both", got)
+	}
+	answers(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther})
+	if got := numbers(h.out); !slices.Equal(got, []uint64{2}) || !h.wish.open || h.asking != c || len(h.row.words) != 0 {
+		t.Errorf("after a late refusal the claims %d can win, the wish is open %t, and the host hears %v, want the repeat to decide", got, h.wish.open, h.row.words)
+	}
 }

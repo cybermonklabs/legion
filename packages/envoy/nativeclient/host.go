@@ -109,7 +109,7 @@ const (
 	// WordNewerFormat says that a message of the role waits for a newer release of this library.
 	WordNewerFormat WordKind = "newer_format"
 	// WordUnreadable says that a message of the role could not be read. The session has refused it, so its sender
-	// hears of it too.
+	// hears of it too. It comes once for each message, also where a later hold of the role refuses it again.
 	WordUnreadable WordKind = "unreadable"
 	// WordStill says that nothing of the role, or the session's heartbeat, has had an answer since
 	// Word.Since, two minutes ago or longer.

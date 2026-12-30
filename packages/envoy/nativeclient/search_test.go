@@ -47,15 +47,15 @@ func TestAClaimCanWinUntilItIsSettled(t *testing.T) {
 			want  bool
 		}{
 			{"no epoch of ours", 0, func(*holder) {}, c.other},
-			{"one that an answer named", 5, func(h *holder) { h.answeredEpoch = 5 }, c.other},
-			{"one that an earlier look named", 5, func(h *holder) { h.looked(start.Add(-time.Minute), 5) }, c.other},
+			{"one that an answer named", 5, func(h *holder) { h.namedEpoch = 5 }, c.other},
+			{"one that an earlier look named", 5, func(h *holder) { answerLook(h, start.Add(-time.Minute), 5) }, c.other},
 			{"a new one", 5, func(*holder) {}, c.ofOurs},
 		} {
 			h := loneHolder()
 			seen.set(h)
 			h.out = out
 			if c.asked != never {
-				h.looked(start.Add(c.asked), seen.epoch)
+				answerLook(h, start.Add(c.asked), seen.epoch)
 			}
 			if got := len(h.out) > 0; got != seen.want {
 				t.Errorf("%s, and it names %s: a claim can win %t, want %t", c.name, seen.name, got, seen.want)
@@ -78,7 +78,7 @@ func TestASightingBelongsToTheClaimsThatWereOut(t *testing.T) {
 		then func(*holder)
 		want []uint64
 	}{
-		"the first is settled by its age":    {func(h *holder) { h.looked(start.Add(10*time.Second), 0) }, []uint64{2}},
+		"the first is settled by its age":    {func(h *holder) { answerLook(h, start.Add(10*time.Second), 0) }, []uint64{2}},
 		"the first is refused":               {func(h *holder) { h.claimAnswered(1, 0) }, nil},
 		"the first has won the epoch":        {func(h *holder) { h.claimAnswered(1, 7) }, []uint64{2}},
 		"the first has won an earlier epoch": {func(h *holder) { h.claimAnswered(1, 6) }, nil},
@@ -91,7 +91,7 @@ func TestASightingBelongsToTheClaimsThatWereOut(t *testing.T) {
 			t.Parallel()
 			h := loneHolder()
 			h.out = []try{{number: 1, went: start}, {number: 2, went: start.Add(5 * time.Second)}}
-			h.looked(start.Add(6*time.Second), 7)
+			answerLook(h, start.Add(6*time.Second), 7)
 			run.then(h)
 			if got := numbers(h.out); !slices.Equal(got, run.want) {
 				t.Errorf("the claims %d can still win, want %d", got, run.want)
@@ -99,9 +99,9 @@ func TestASightingBelongsToTheClaimsThatWereOut(t *testing.T) {
 		})
 	}
 	h := loneHolder()
-	h.looked(start.Add(12*time.Second), 0)
+	answerLook(h, start.Add(12*time.Second), 0)
 	h.out = []try{{number: 1, went: start.Add(3 * time.Second)}}
-	h.looked(start.Add(4*time.Second), 7)
+	answerLook(h, start.Add(4*time.Second), 7)
 	if len(h.out) != 1 {
 		t.Error("a claim is settled by the late answer to a look that is older than another one")
 	}
@@ -112,10 +112,10 @@ func TestAClaimIsSettledByTheSameTimeWhateverTheHostsBound(t *testing.T) {
 	h, now := loneHolder(), time.Now()
 	h.s.times.End = 2 * time.Second
 	h.out = []try{{number: 1, went: now}}
-	if h.looked(now.Add(claimSettles-1), 0); len(h.out) != 1 {
+	if answerLook(h, now.Add(claimSettles-1), 0); len(h.out) != 1 {
 		t.Error("a claim is settled before its time")
 	}
-	if h.looked(now.Add(claimSettles), 0); len(h.out) != 0 {
+	if answerLook(h, now.Add(claimSettles), 0); len(h.out) != 0 {
 		t.Error("a claim is not settled after its time")
 	}
 }
@@ -202,5 +202,168 @@ func TestTheEndingHonorsOnlyThePauseNamedForRead(t *testing.T) {
 		if got := h.nextLook().Sub(now); got != want {
 			t.Errorf("the service paused %s: the next look goes after %s, want %s", verb, got, want)
 		}
+	}
+}
+
+func forgetLooks(h *holder) {
+	h.looks = nil
+}
+
+func noteLook(h *holder, asked time.Time) *call {
+	c := h.newAsk(atEnd)
+	c.went = asked
+	h.goesOut(c)
+	h.looks = append(h.looks, c)
+	return c
+}
+
+func answerLook(h *holder, asked time.Time, epoch uint64) {
+	c := noteLook(h, asked)
+	h.looked(asked, c.could, epoch)
+	h.forget(c)
+}
+
+type step int
+
+const (
+	nothingYet step = iota
+	goesOut
+	arrives
+	answers
+)
+
+type move struct {
+	what step
+	call int
+}
+
+const (
+	theLeasesAreLost = iota
+	anotherTakesTheRole
+)
+
+func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
+	t.Parallel()
+	const margin = int(claimSettles / time.Second)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	played := 0
+	for _, times := range [][4]int{{0, 5, 2, 7}, {0, 5, 2, 11}, {0, 5, 8, 16}, {0, 5, 11, 13}, {0, 12, 2, 11}, {0, 12, 13, 23}} {
+		h := loneHolder()
+		play := func(order []move) {
+			played++
+			h.out, h.unowned, h.lookedAt, h.namedEpoch = nil, nil, time.Time{}, 0
+			forgetLooks(h)
+			var lease, last, known uint64
+			var named [4]uint64
+			var done [4]step
+			var settled [2]bool
+			taken := false
+			var looks [4]*call
+			var candidates [4][2]bool
+			var fresh [4]bool
+			var overtaken [4]bool
+			for i, m := range order {
+				c, went := m.call, start.Add(time.Duration(times[m.call])*time.Second)
+				if m.what != nothingYet {
+					done[c] = m.what
+				}
+				switch {
+				case m.what == nothingYet:
+					lease, taken = 0, m.call == anotherTakesTheRole
+				case m.what == goesOut && c < 2:
+					h.goesOut(&call{verb: native.RoleCallVerbClaim, open: uint64(c), went: went})
+					for look := 2; look < 4; look++ {
+						if done[look] != nothingYet && done[look] != answers {
+							overtaken[look] = true
+						}
+					}
+				case m.what == goesOut:
+					looks[c] = noteLook(h, went)
+					for i := range settled {
+						candidates[c][i] = done[i] != nothingYet && !settled[i]
+					}
+				case m.what == arrives:
+					if lease == 0 && c < 2 && !taken {
+						last++
+						lease = last
+					}
+					named[c] = lease
+				case m.what == answers && c < 2:
+					h.claimAnswered(uint64(c), named[c])
+					settled[c], known = true, max(known, named[c])
+				case m.what == answers:
+					h.looked(went, looks[c].could, named[c])
+					h.forget(looks[c])
+					fresh[c] = !overtaken[c] && named[c] > known && (c == 3 || done[3] != answers)
+					for i := range settled {
+						settled[i] = settled[i] || done[i] != nothingYet && times[c] >= times[i]+margin
+					}
+					known = max(known, named[c])
+				}
+				for look := 2; look < 4; look++ {
+					if !fresh[look] {
+						continue
+					}
+					left, count := -1, 0
+					for candidate := range settled {
+						if done[candidate] == answers && named[candidate] == named[look] {
+							count = 2
+							break
+						}
+						if candidates[look][candidate] && done[candidate] != answers {
+							left, count = candidate, count+1
+						}
+					}
+					if count == 1 {
+						settled[left] = true
+					}
+				}
+				for c := range settled {
+					isOut := slices.ContainsFunc(h.out, func(t try) bool { return t.number == uint64(c) })
+					canWin := done[c] == goesOut || done[c] == arrives && named[c] == lease && lease > known
+					switch {
+					case canWin && !isOut:
+						t.Fatalf("claim %d can still win and counts as settled after %v, sent and asked at %d", c, order[:i+1], times)
+					case isOut && settled[c]:
+						t.Fatalf("claim %d is settled and still looked for after %v, sent and asked at %d", c, order[:i+1], times)
+					}
+				}
+			}
+		}
+		var goOn func(order []move, done [4]step, lost bool)
+		goOn = func(order []move, done [4]step, lost bool) {
+			if done == [4]step{answers, answers, answers, answers} {
+				play(order)
+				return
+			}
+			last := move{goesOut, -1}
+			if len(order) > 0 {
+				last = order[len(order)-1]
+			}
+			if !lost {
+				if max(done[0], done[1]) >= arrives {
+					goOn(append(order[:len(order):len(order)], move{nothingYet, theLeasesAreLost}), done, true)
+				}
+				goOn(append(order[:len(order):len(order)], move{nothingYet, anotherTakesTheRole}), done, true)
+			}
+			for c, at := range times {
+				if done[c] == answers || done[c] == nothingYet && slices.ContainsFunc([]int{0, 1, 2, 3}, func(o int) bool {
+					return times[o] < at && done[o] == nothingYet || o < 2 && at >= times[o]+margin && done[o] < arrives
+				}) {
+					continue
+				}
+				next := done
+				next[c]++
+				atTheService := last.what == arrives || last.what == nothingYet
+				if next[c] != arrives && atTheService && !(last.what == arrives && (c == last.call || next[c] == goesOut && last.call < 2 && at >= times[last.call]+margin)) {
+					continue
+				}
+				goOn(append(order[:len(order):len(order)], move{next[c], c}), next, lost)
+			}
+		}
+		goOn(nil, [4]step{}, false)
+	}
+	if t.Logf("%d orders", played); played < 20000 {
+		t.Error("these are not all")
 	}
 }

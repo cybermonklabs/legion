@@ -42,6 +42,7 @@ type holder struct {
 	wantedAt time.Time
 	wish     wish
 	previous string
+	letGo    bool
 
 	link     *link
 	rightsAt time.Time
@@ -61,21 +62,21 @@ type holder struct {
 	saidAt   time.Time
 	movedAt  time.Time
 
-	claimDue      bool
-	claimAt       time.Time
-	claimWhy      purpose
-	claimSent     time.Time
-	found         newest
-	heard         sighting
-	lookedAt      time.Time
-	renewed       time.Time
-	out           []try
-	answeredEpoch uint64
-	leaseGone     bool
-	lastAgain     time.Time
-	agains        int
-	pends         int
-	pending       bool
+	claimDue   bool
+	claimAt    time.Time
+	claimWhy   purpose
+	claimSent  time.Time
+	unowned    []find
+	heard      sighting
+	lookedAt   time.Time
+	renewed    time.Time
+	out        []try
+	namedEpoch uint64
+	leaseGone  bool
+	lastAgain  time.Time
+	agains     int
+	pends      int
+	pending    bool
 
 	releasing   bool
 	releasesOut int
@@ -102,6 +103,7 @@ type holder struct {
 	startedAt  time.Time
 	doneSince  map[string]bool
 	newer      map[string]bool
+	unreadable map[string]bool
 	savedGap   time.Time
 
 	told      WordKind
@@ -128,7 +130,7 @@ func newHolder(s *Session, role Role) *holder {
 	h := &holder{
 		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{}, silent: map[string]time.Time{}, unheard: map[string]time.Time{},
 		releaseMode: native.RoleReleaseModeRelease,
-		doneSince:   map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
+		doneSince:   map[string]bool{}, newer: map[string]bool{}, unreadable: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
 	h.row = newRow(s.cfg.Host, s.clock, s.times.PutOff, h.wake, func(gap time.Time) {
 		h.post(func() {
@@ -803,7 +805,10 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			continue
 		case err != nil:
 			h.log().Error("a message cannot be read and is refused", "copy", c.Copy)
-			h.row.say(Word{Kind: WordUnreadable, Role: h.role})
+			if !h.unreadable[c.Copy] {
+				h.unreadable[c.Copy] = true
+				h.row.say(Word{Kind: WordUnreadable, Role: h.role})
+			}
 			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody}, now)
 			continue
 		}
@@ -827,11 +832,15 @@ func (h *holder) tell(w Word) {
 	if w.Holder != nil {
 		loser = native.RoleLeaseHolder{Session: w.Holder.Session, ClientInstanceID: w.Holder.ClientInstanceID}
 	}
-	if h.told == w.Kind && (w.Holder == nil || loser == h.loser) && (!h.owed || h.wish.open) {
+	switch {
+	case h.told == w.Kind && (w.Holder == nil || loser == h.loser) && (!h.owed || h.wish.open):
+		return
+	case h.letGo && h.wish.open && (w.Kind == WordLost || w.Kind == WordPending):
 		return
 	}
 	h.told, h.loser, h.owed = w.Kind, loser, false
 	w.Role = h.role
+	h.letGo = false
 	h.row.say(w)
 }
 
@@ -865,6 +874,7 @@ func (h *holder) claims() bool {
 func (h *holder) released(mode string) {
 	h.newWish(wish{})
 	h.wanted, h.told, h.checkOwn, h.releaseMode = false, "", len(h.out) > 0, mode
+	h.letGo = true
 	h.knowsHolder()
 	switch {
 	case h.epoch <= h.dead:

@@ -46,6 +46,7 @@ type call struct {
 	tries  int
 	at     time.Time
 	open   uint64
+	could  []try
 	cancel context.CancelFunc
 }
 
@@ -147,7 +148,7 @@ func (h *holder) send(c *call, now time.Time) {
 		if c.why != afterNoLease && h.leaseGone && h.quiet(now) {
 			h.agains = 0
 		}
-		if c.why == afterNoLease || h.leaseGone {
+		if c.why == afterNoLease || h.leaseGone && !h.wish.open {
 			h.lastAgain = now
 		}
 	}
@@ -160,27 +161,52 @@ func (h *holder) send(c *call, now time.Time) {
 		return
 	}
 	h.tries++
+	c.open = h.tries
+	h.goesOut(c)
+	lasts := wait
 	if c.verb == native.RoleCallVerbClaim {
-		h.claimSent = now
-		h.out = append(h.out, try{number: h.tries, went: now})
+		lasts = h.s.times.ClaimLate
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
 	if c.why == atEnd || c.why == afterLoss {
 		ctx, cancel = context.WithCancel(h.s.ctx)
 	} else {
-		ctx, cancel = h.s.clock.WithTimeout(h.s.ctx, wait)
+		ctx, cancel = h.s.clock.WithTimeout(h.s.ctx, lasts)
 	}
-	c.open, c.cancel = h.tries, cancel
+	if c.verb != native.RoleCallVerbClaim {
+		c.cancel = cancel
+	}
 	if c.verb == native.RoleCallVerbRelease {
 		h.releasesOut++
 	}
-	mine := c.open
+	sent, over := try{number: c.open, went: now}, h.link
 	h.s.work.Go(func() {
 		defer cancel()
 		raw, err := pending.Answer(ctx)
-		h.post(func() { h.answered(c, mine, raw, err) })
+		h.post(func() {
+			if c.verb == native.RoleCallVerbClaim && c.open != sent.number {
+				h.answeredLate(c, sent, over, raw, err)
+				return
+			}
+			h.answered(c, sent.number, raw, err)
+		})
 	})
+}
+
+func (h *holder) answeredLate(c *call, sent try, over *link, raw []byte, err error) {
+	if err != nil || over.replaced() {
+		return
+	}
+	a, err := native.DecodeRoleClaimAnswer(raw)
+	switch letsGo := h.releasing && a.HolderEpoch == h.epoch; {
+	case err != nil || a.Result == native.RoleClaimResultUnavailable:
+	case a.HolderEpoch > h.dead && !letsGo:
+		c.open, c.went = sent.number, sent.went
+		h.answered(c, sent.number, raw, nil)
+	default:
+		h.claimAnswered(sent.number, a.HolderEpoch)
+	}
 }
 
 func (h *holder) needless(c *call) bool {
@@ -302,9 +328,10 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	h.movedAt = now
 	switch c.verb {
 	case native.RoleCallVerbRead:
-		h.looked(c.went, v.epoch)
+		h.looked(c.went, c.could, v.epoch)
 		if a, err := native.DecodeRoleLeaseRead(raw); err == nil && a.Result != native.LeaseResultNotAllowed {
 			h.sees(c.went, a.Holder)
+			h.dead = max(h.dead, max(a.HolderEpoch, 1)-1)
 		}
 	case native.RoleCallVerbClaim:
 		h.renewed = c.went
@@ -516,6 +543,7 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 	c.react = func(v verdict) {
 		if v.do == settled {
 			delete(h.ends, id)
+			delete(h.unreadable, id)
 			if h.reading != nil {
 				h.doneSince[id] = true
 			}
