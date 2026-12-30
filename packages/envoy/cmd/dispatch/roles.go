@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -314,5 +315,5 @@ func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process 
 		slog.Int("lease_callers", callers),
 		slog.String("process", process),
 	)
-	slog.LogAttrs(ctx, slog.LevelInfo, "dispatch: roles", fields...)
+	slog.LogAttrs(ctx, slog.LevelInfo, accesslog.RolesMessage, fields...)
 }

@@ -571,7 +571,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.Compaction} {
+	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.DocumentChecks, r.pool.Compaction} {
 		separate, err := open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)

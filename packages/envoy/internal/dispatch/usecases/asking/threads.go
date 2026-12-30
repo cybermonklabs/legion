@@ -72,7 +72,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		}
 	}
 	shown := Shown{UndatedBlocks: map[string]bool{}}
-	leaveOut := func(asks.Ask, string) bool { return false }
+	leaveOut := func(model.Ask, string) bool { return false }
 	var err error
 	shown.Answer, err = reads.ReadWith(ctx, first, reader, c, func(b *store.ReadBatch, answer *asks.Answer, ids []string) {
 		if show.Threads {
@@ -92,7 +92,7 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
-			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Ask, show.AskAt(index))
+			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Wire(), show.AskAt(index))
 		}
 	}
 	if shown.Threads != nil {

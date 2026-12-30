@@ -11,30 +11,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
+func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (stored historyHead, deletes int64, err error) {
 	var q store.Queryer
 	if tx, joined := txFromContext(ctx); joined {
 		q = tx
 	} else {
-		rooms, err := s.store.Pool.Rooms()
+		checks, err := s.store.Pool.DocumentChecks()
 		if err != nil {
-			return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+			return historyHead{}, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
-		q = rooms
+		q = checks
 	}
-	head, deletes, err = currentHeadAndDeletes(ctx, q, artifactID)
+	stored, deletes, err = currentHistoryHead(ctx, q, artifactID)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, 0, ctxErr
+			return historyHead{}, 0, ctxErr
 		}
-		return 0, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return historyHead{}, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	return head, deletes, nil
+	return stored, deletes, nil
 }
 
-func (s *Service) roomHoldsHead(live *crdt.Doc, head int64) bool {
+func (s *Service) roomHoldsHead(live *crdt.Doc, stored historyHead) bool {
 	cursor := s.cursorOf(live)
-	return cursor == nil || cursor.heldThrough() >= head
+	return cursor == nil || (cursor.historyGeneration() >= stored.generation && cursor.heldThrough() >= stored.head)
 }
 
 func (s *Service) roomHeld(room string) bool {

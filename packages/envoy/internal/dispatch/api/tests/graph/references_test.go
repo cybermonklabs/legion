@@ -281,7 +281,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	apitest.HoldLock(t, database, "lock table refs in access exclusive mode")
-	acquired := database.Pool.Stat().AcquiredConns()
+	acquired := storetest.AcquiredConns(database)
 	held, release := trace.holdBegin(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
@@ -300,7 +300,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 		LockWaiters   int
 	}
 	testwait.Until(t, fmt.Sprintf("the read to give its connection back and its backend to stop waiting: the pool's acquired connections down to the %d it held before the request, and no backend of the test's database waiting on a lock", acquired), func() (freed, bool) {
-		reading := freed{AcquiredConns: database.Pool.Stat().AcquiredConns(), LockWaiters: apitest.LockWaiters(t, database)}
+		reading := freed{AcquiredConns: storetest.AcquiredConns(database), LockWaiters: apitest.LockWaiters(t, database)}
 		return reading, reading.AcquiredConns <= acquired && reading.LockWaiters == 0
 	})
 }
@@ -449,7 +449,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	testserver.AwaitBackgroundWrites(t, served)
 
 	apitest.HoldLock(t, database, "lock table events in access exclusive mode")
-	acquired := database.Pool.Stat().AcquiredConns()
+	acquired := storetest.AcquiredConns(database)
 	held, release := trace.holdRead(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
@@ -464,7 +464,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	}
 	requireReadEndedAtItsBudget(t, trace, "references with events locked")
 	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
-		conns := database.Pool.Stat().AcquiredConns()
+		conns := storetest.AcquiredConns(database)
 		return conns, conns == acquired
 	})
 }

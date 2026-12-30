@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -330,7 +331,7 @@ type endedAtCommit struct {
 
 func (e *endedAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	switch {
-	case data.SQL == apitest.BeginSnapshot && e.armed.Load():
+	case strings.HasPrefix(data.SQL, apitest.BeginSnapshot) && e.armed.Load():
 		e.snapshot.Store(conn)
 	case data.SQL == apitest.CommitRead && e.snapshot.Load() == conn && e.armed.CompareAndSwap(true, false):
 		e.end(conn.PgConn().PID())
@@ -414,7 +415,7 @@ func TestAFailedStatementOfTheReplyStageFailsTheRead(t *testing.T) {
 					t.Errorf("%s with no readable deliveries answers %d, want 500: %s", target, response.Code, response.Body.String())
 				}
 				testwait.Until(t, "the failed read to give its connection back", func() (int32, bool) {
-					acquired := lists.database.Pool.Stat().AcquiredConns()
+					acquired := storetest.AcquiredConns(lists.database)
 					return acquired, acquired == 0
 				})
 			}

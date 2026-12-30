@@ -253,7 +253,7 @@ func TestAPlanHoldersSuggestionsWaitForTheHoldersIssueWithNoConnection(t *testin
 			answered := rig.send(t, test.method, test.path, nil)
 			rig.awaitInMemory(t, test.name, answered)
 			testwait.Until(t, "only the transaction that holds the holder's issue to use a connection", func() (int32, bool) {
-				used := rig.Database.Pool.Stat().AcquiredConns()
+				used := storetest.AcquiredConns(rig.Database)
 				return used, used == 1
 			})
 			commitHeld(t, held)

@@ -453,6 +453,12 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			for queued, call := range []string{"reply", test.first, test.second} {
 				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
 				apitest.WaitForDatabaseLocks(t, holder, queued+1)
+				if call == test.first {
+					testwait.Until(t, "the "+call+" to hold the message row", func() (error, bool) {
+						free, err := database.Pool.Exec(ctx, `select 1 from messages where id = $1 for no key update skip locked`, root.ID)
+						return err, err == nil && free.RowsAffected() == 0
+					})
+				}
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)

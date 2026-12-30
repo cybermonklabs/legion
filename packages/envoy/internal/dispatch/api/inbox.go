@@ -103,7 +103,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller, admitted model.Actor
 
 func inboxAskOf(read asks.Shown) core.InboxAsk {
 	var ask core.InboxAsk
-	ask.Ask, ask.LastReply = read.Ask, read.LastReply
+	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
 		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
 	}

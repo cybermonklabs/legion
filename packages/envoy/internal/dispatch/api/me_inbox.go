@@ -332,7 +332,8 @@ func meInboxAskPlaces(entries []inbox.Entry) func(int) string {
 func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]core.InboxAskRead, []*meInboxPriorityRank, error) {
 	reads := make([]core.InboxAskRead, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
-	pointers := make([]*model.Ask, len(rows))
+	shown := make([]asks.Shown, len(rows))
+	pointers := make([]*asks.Ask, len(rows))
 	beside := asks.Beside{Opened: make(map[string]int64, len(rows)), Mentions: map[string]int{}, Reworded: map[string]model.TextRewrite{}}
 	parts := refs.AskPartRows{}
 	var failed []core.FailedAttempt
@@ -378,20 +379,29 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 		for reply := range thread.Replies {
 			failed = core.AppendFailedCommentAttempts(failed, thread.Replies[reply].Deliveries)
 		}
-		reads[index] = core.InboxAskRead{Ask: inboxAskOf(read), Thread: thread}
+		shown[index], reads[index].Thread = read, thread
 	}
 	if err := core.LoadCommentAttemptTimes(ctx, s.Deps.Store.Pool, failed); err != nil {
 		return nil, nil, err
 	}
-	for index := range reads {
-		pointers[index] = &reads[index].Ask.Ask
-	}
 	if atCut {
 		beside.Mentions = nil
 	} else {
-		beside.Parts = parts.IDs(pointers)
+		beside.Parts = make([]refs.AskIDs, len(shown))
 	}
-	return reads, ranks, beside.Give(pointers)
+	for index := range shown {
+		pointers[index] = &shown[index].Ask
+		if beside.Parts != nil {
+			beside.Parts[index] = parts.IDs(shown[index].Wire())
+		}
+	}
+	if err := beside.Give(pointers); err != nil {
+		return nil, nil, err
+	}
+	for index := range shown {
+		reads[index].Ask = inboxAskOf(shown[index])
+	}
+	return reads, ranks, nil
 }
 
 func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread, error) {

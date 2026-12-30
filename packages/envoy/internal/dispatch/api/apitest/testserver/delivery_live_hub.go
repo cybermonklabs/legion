@@ -180,7 +180,7 @@ func (r *HubRig) observeHub() {
 	}
 }
 
-func (r *HubRig) HubAcquires() int64 { return r.hubStore.Pool.Stat().AcquireCount() }
+func (r *HubRig) HubAcquires() int64 { return apitest.Acquires(r.hubStore) }
 
 func (r *HubRig) ChangeCursor() int64 {
 	core.DeliveryHubMuForTest(r.Hub).Lock()

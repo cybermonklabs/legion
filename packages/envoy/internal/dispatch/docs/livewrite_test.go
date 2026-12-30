@@ -536,7 +536,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	}
 }
 
-func prepareClose(ctx context.Context, service *Service, ledger *Ledger) ([]model.Ask, error) {
+func prepareClose(ctx context.Context, service *Service, ledger *Ledger) ([]asks.Ask, error) {
 	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
 		return nil, err
 	}
@@ -548,7 +548,7 @@ func prepareClose(ctx context.Context, service *Service, ledger *Ledger) ([]mode
 	if err != nil {
 		return nil, err
 	}
-	var moved []model.Ask
+	var moved []asks.Ask
 	for _, document := range documents {
 		moved = slices.AppendSeq(moved, maps.Values(ledger.Asks.Blocks(document)))
 	}
@@ -912,14 +912,14 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 		t.Fatalf("projected repeated block = %+v, want a freshly identified ask credited to its paster", projected)
 	}
 	closer := model.Actor{Kind: "user", ID: "closer"}
-	shown := []model.Ask{original, projected[0]}
+	shown := []asks.Ask{original, projected[0]}
 	for index := range shown {
 		shown[index].State = "resolved"
 	}
 	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, false); err != nil {
 		t.Fatalf("prepare both block withdrawals: %v", err)
 	}
-	for _, ask := range []model.Ask{original, projected[0]} {
+	for _, ask := range []asks.Ask{original, projected[0]} {
 		withdrawn := asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Issue closed.", closer, time.Now()))
 		if _, err := settleAsk(ctx, ledger.tx, service.events, artifactID, ask.ID, withdrawn); err != nil {
 			t.Fatalf("queue a block withdrawal: %v", err)

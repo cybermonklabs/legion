@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -48,7 +49,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 		sizes := database.Pool.Sizes()
 		request, system := database.Pool.SharedParts()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "shared_requests", request, "shared_system", system, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"shared", sizes.Shared, "shared_requests", request, "shared_system", system, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
@@ -228,12 +229,8 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
-		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			pause.Stop()
+		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
-		case <-pause.C:
 		}
 	}
 }

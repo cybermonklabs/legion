@@ -454,7 +454,7 @@ type decodedAskEventPayload struct {
 }
 
 func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
-	asks := []model.Ask{}
+	shells := []asks.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {
 		if !askEventKinds[events[index].Type] {
@@ -481,22 +481,22 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 		if err != nil {
 			return err
 		}
-		asks = append(asks, shell)
+		shells = append(shells, shell)
 		payloads = append(payloads, decodedAskEventPayload{event: &events[index], payload: payload})
 	}
-	askPointers := make([]*model.Ask, len(asks))
-	for index := range asks {
-		askPointers[index] = &asks[index]
+	pointers := make([]*asks.Ask, len(shells))
+	for index := range shells {
+		pointers[index] = &shells[index]
 	}
-	if err := s.AskReads().Describe(ctx, who, askPointers); err != nil {
+	if err := s.AskReads().Describe(ctx, who, pointers); err != nil {
 		return err
 	}
 	for index := range payloads {
-		payloads[index].payload["opened_event_id"] = *asks[index].OpenedEventID
-		if count := asks[index].ReferencedByCount; count != nil {
+		payloads[index].payload["opened_event_id"] = *shells[index].OpenedEventID
+		if count := shells[index].ReferencedByCount; count != nil {
 			payloads[index].payload[model.ReferencedByCountKey] = *count
 		}
-		attachAskEventPartIDs(payloads[index].payload, asks[index])
+		attachAskEventPartIDs(payloads[index].payload, shells[index])
 	}
 	if err := s.attachAskDocumentArtifacts(ctx, payloads); err != nil {
 		return err
@@ -511,18 +511,18 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
+func askEventShell(askID string, raw json.RawMessage) (asks.Ask, error) {
 	var shell struct {
 		Options []model.AskOption `json:"options"`
 		Answer  *model.AskAnswer  `json:"answer"`
 	}
 	if err := json.Unmarshal(raw, &shell); err != nil {
-		return model.Ask{}, fmt.Errorf("decode the options and answer of ask %s: %w", askID, err)
+		return asks.Ask{}, fmt.Errorf("decode the options and answer of ask %s: %w", askID, err)
 	}
-	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
+	return asks.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
+func attachAskEventPartIDs(payload map[string]any, ask asks.Ask) {
 	if ask.Revision > 0 {
 		payload["revision"] = ask.Revision
 	}

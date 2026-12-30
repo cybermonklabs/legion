@@ -278,7 +278,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 // row. Every other event, and a reader the rule does not judge or a context that names no caller,
 // reads nothing.
 func (d *socketEventDelivery) directConversationEventVisible(event model.Event) (bool, error) {
-	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") {
+	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") && (event.ArtifactID != nil || !strings.HasPrefix(event.Type, "comment.")) {
 		return true, nil
 	}
 	caller, all, named := d.eventReader()

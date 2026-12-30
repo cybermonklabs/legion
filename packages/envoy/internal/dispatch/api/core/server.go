@@ -1568,77 +1568,30 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
-// errorBody is the body of every refusal writeError answers, on every route.
-type ErrorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
+type ErrorBody = apirefusal.ErrorBody
 
-// writeError is the error writer of both API versions: it answers code as the version the
-// mount put on the request names it (requestAPIVersion), with its v1 name and status on a
-// /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
-// zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
-// (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL with the site that wrote
-// it logged (renderCode). So a v2-only code written on a /api/v1 route answers 500: a handler or
-// helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
-// likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
+// writeError is the error writer of both API versions: it answers code in the refusal form of the
+// request's route (requestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
+// ones on a /api/v2 route, as {code, error} or as the problem the route declares. A code the
+// version does not answer - the zero Code, a code of the other version alone, or AnswerNotKept,
+// whose status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
+// with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
+// /api/v1 route answers 500: a handler or helper both versions share must never return or write a
+// v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
+// decided on a path only /api/v2 takes.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	WriteVersionedError(w, RequestAPIVersion(r), code, 0, message)
+	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	WriteVersionedError(w, RequestAPIVersion(r), code, status, message)
+	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
-// writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
-// request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
-// no request, and the mount builds it with the route's version (drainingWriter.begin). status is
-// the call's status for a code that takes one, and 0 for every other.
-func WriteVersionedError(w http.ResponseWriter, version ApiVersion, code apicode.Code, status int, message string) {
-	name, answered := RenderCode(version, code, status)
-	WriteJSON(w, answered, ErrorBody{Code: name, Error: message})
-}
-
-// refusalPair is the name and status the request's version answers code with, for a refusal
-// whose body carries more than errorBody does (editPreconditionError, issueClaimedError and the
-// like): the handler writes that body with this name and status, as writeError would write its
-// own.
-func RefusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return RenderCode(RequestAPIVersion(r), code, 0)
-}
-
-// codePair is the name and status code answers with under version, and whether that version
-// answers it at all. A code whose status is the call's answers with status 0 here.
-func CodePair(version ApiVersion, code apicode.Code) (string, int, bool) {
-	if version == ApiV2 {
-		return code.Name(), code.Status(), code.InV2()
-	}
-	return code.V1Name(), code.V1Status(), code.InV1()
-}
-
-// renderCode is the name and status code answers with under version. callStatus is the status
-// of a code that takes its status from the call, and 0 for any other. A code the version does
-// not answer, or one given a status it does not take (or not given the one it does), renders as
-// INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
-// since only the server's own code can be at fault.
-func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, int) {
-	name, status, answers := CodePair(version, code)
-	if code.StatusFromCall() {
-		status = callStatus
-	}
-	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", apirefusal.CallerSite())
-		name, status, _ = CodePair(version, apicode.InternalError)
-	}
-	return name, status
-}
-
-func init() {
-	apirefusal.Forwards(RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError)
+func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 
 func EncodeJSON(value any) ([]byte, error) {
@@ -1780,6 +1733,10 @@ func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error)
 
 func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	return RefusedBatch{Err: q.err}
+}
+
+func (q refusedQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, fn func(store.Queryer) error) error {
+	return fn(q)
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

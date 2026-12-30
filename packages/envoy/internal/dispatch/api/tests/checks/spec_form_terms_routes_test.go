@@ -399,7 +399,7 @@ func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing
 		wg.Go(func() {
 			inbox = apitest.DispatchRequest(t, tree.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", answer, "alice")
 		})
-		wg.Go(func() { version = reviewFormVersion(t, tree.Handler, b.PrimaryArtifactID, 1, "approved") })
+		wg.Go(func() { version = apitest.ReviewFormVersion(t, tree.Handler, b.PrimaryArtifactID, 1, "approved") })
 		wg.Wait()
 		if inbox.Code == http.StatusOK && version.Code == http.StatusCreated {
 			both++

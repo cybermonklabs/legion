@@ -71,20 +71,10 @@ func countIdleInTransaction(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
-func acquiredConns(database *store.Store) int32 {
-	var acquired int32
-	for _, pool := range database.Pool.Stats() {
-		if pool.Name == "system" || pool.Name == "requests" {
-			acquired += pool.Stat.AcquiredConns()
-		}
-	}
-	return acquired
-}
-
 func requireStreamPoolClean(t *testing.T, database *store.Store, baseAcquired int32) {
 	t.Helper()
 	testwait.Until(t, "pool acquired connections to return to baseline", func() (struct{}, bool) {
-		return struct{}{}, acquiredConns(database) <= baseAcquired
+		return struct{}{}, storetest.AcquiredConns(database) <= baseAcquired
 	})
 	testwait.Until(t, "no backend idle in transaction", func() (struct{}, bool) {
 		return struct{}{}, countIdleInTransaction(t, database.Pool) == 0
@@ -1195,6 +1185,71 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	requireStreamPoolClean(t, db, 0)
 }
 
+//nolint:paralleltest // it captures the default access logger.
+func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
+	for _, name := range []string{"issues", "artifacts"} {
+		t.Run(name, func(t *testing.T) {
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			const project = "SBDY"
+			target := "/api/v1/issues?project=" + project
+			if name == "issues" {
+				seedSmallStreamIssues(t, database, project, 6)
+				setIssueStreamBlockSize(served, 2)
+			} else {
+				seedProjectArtifactStreamHistory(t, handler, database, project)
+				target = "/api/v1/projects/" + project + "/artifacts"
+			}
+			const bound = 2 * time.Second
+			setIssueStreamBound(served, bound)
+			requireStreamPoolClean(t, database, 0)
+			logged := apitest.CaptureLog(t)
+			ts := httptest.NewServer(handler)
+			defer ts.Close()
+
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial the list server: %v", err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String()); err != nil {
+				t.Fatalf("write the list request: %v", err)
+			}
+
+			testwait.Eventually(t, "the stream to hold its database connection", func() bool {
+				return storetest.AcquiredConns(database) > 0 && countIdleInTransaction(t, database.Pool) == 1
+			})
+			if _, err := io.Copy(io.Discard, conn); err != nil {
+				t.Fatalf("the server did not end the list before the client deadline: %v (acquired=%d)", err, storetest.AcquiredConns(database))
+			}
+			requireStreamPoolClean(t, database, 0)
+
+			path, _, _ := strings.Cut(target, "?")
+			line := testwait.Until(t, "the stream deadline in the request log", func() (string, bool) {
+				for _, candidate := range accesslogtest.Lines(logged.String()) {
+					if loggedPath, _ := horizontest.Field(candidate, "path"); loggedPath == path {
+						return candidate, true
+					}
+				}
+				return "", false
+			})
+			end, _ := horizontest.Field(line, "stream_end")
+			aborted, _ := horizontest.Field(line, "aborted")
+			if end != "timeout" || aborted != "true" {
+				t.Errorf("list request log = %s, want stream_end=timeout and aborted=true", line)
+			}
+			hold, _ := horizontest.Field(line, "stream_hold_ms")
+			ms, err := strconv.ParseInt(hold, 10, 64)
+			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			}
+		})
+	}
+}
+
 // TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
 // the large scale, on the unpaged listing of the corpus's largest project: a database error (its
 // backend ended), a statement timeout and a write error that is not the client's close, each made
@@ -2217,7 +2272,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
 		t.Fatalf("seed the final issue's component reason: %v", err)
 	}
-	baseAcquired := acquiredConns(database)
+	baseAcquired := storetest.AcquiredConns(database)
 	lockTx, err := rawDB.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the text_trees lock transaction: %v", err)
@@ -2236,7 +2291,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
 			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
-		if got := acquiredConns(database); got != baseAcquired+1 {
+		if got := storetest.AcquiredConns(database); got != baseAcquired+1 {
 			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
 		}
 		return nil
@@ -2319,7 +2374,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	if got := apitest.TreeText(t, json.RawMessage(final.ComponentsReasonTree)); got != reason {
 		t.Errorf("final reason tree text=%q, want %q", got, reason)
 	}
-	if got := acquiredConns(database); got != baseAcquired {
+	if got := storetest.AcquiredConns(database); got != baseAcquired {
 		t.Errorf("completed stream acquired=%d while text_trees stayed locked, want %d", got, baseAcquired)
 	}
 	lines := accesslogtest.Lines(logged.String())
@@ -2869,7 +2924,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	seedSmallStreamIssues(t, database, "LAST", 5)
-	base := acquiredConns(database)
+	base := storetest.AcquiredConns(database)
 	for _, c := range []struct {
 		name           string
 		first, largest int
@@ -2881,7 +2936,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 		setIssueStreamBlocks(served, c.first, c.largest)
 		var held []int32
 		writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
-			held = append(held, acquiredConns(database)-base)
+			held = append(held, storetest.AcquiredConns(database)-base)
 		}}
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -2908,7 +2963,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	setIssueStreamBlockSize(served, 2)
 	logged := apitest.CaptureLog(t)
 
-	baseAcquired := acquiredConns(database)
+	baseAcquired := storetest.AcquiredConns(database)
 	w1, w2 := newPausingWriter(), newPausingWriter()
 	done1, done2 := make(chan struct{}), make(chan struct{})
 
@@ -2926,7 +2981,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	testwait.Receive(t, "first stream to make its first body write", w1.wrote)
 	testwait.Receive(t, "second stream to make its first body write", w2.wrote)
 
-	if got := acquiredConns(database); got != baseAcquired+2 {
+	if got := storetest.AcquiredConns(database); got != baseAcquired+2 {
 		close(w1.release)
 		close(w2.release)
 		t.Fatalf("while two streams are paused mid-body: AcquiredConns=%d, want %d (base %d + 2)", got, baseAcquired+2, baseAcquired)

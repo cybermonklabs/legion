@@ -528,10 +528,6 @@ type StatusChangeConflictForTest = StatusChangeConflict
 
 type StatusChangeMoveForTest = StatusChangeMove
 
-type StatusChangeRecoveryForTest = StatusChangeRecovery
-
-type StatusChangeRefusalForTest = StatusChangeRefusal
-
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
 var StatusGroupForTest = StatusGroup

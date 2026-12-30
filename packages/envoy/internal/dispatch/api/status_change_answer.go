@@ -61,9 +61,10 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	var conflict *core.ParentStatusConflict
 	if errors.As(err, &conflict) {
-		code, status := core.RefusalPair(r, apicode.ParentStatusConflict)
-		body := conflict.Body(code)
-		core.WriteJSON(w, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		core.WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {
+			body := conflict.Body(name)
+			return core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed}
+		})
 		return
 	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
@@ -74,7 +75,9 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
-	core.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
+		return core.StatusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
+	})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

@@ -54,6 +54,7 @@ For each other pool, the log takes the name from `store.PoolTable`, and the `poo
 | `listener` | `listen` |
 | `delivery relay` | `relay` |
 | `room appends` | `room-appends` |
+| `document checks` | `document-checks` |
 | `event horizon` | `horizon` |
 | `display tree fill` | `text-trees` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |
