@@ -25,7 +25,7 @@ export function expectReplaced(message: string): void {
 export function expectNothingActsAtOnce(): void {
   expect(document.body).not.toHaveFocus();
   const acts =
-    "[data-acts-at-once], [type='submit'], [role='switch'], [type='checkbox'], [type='radio']";
+    "[data-acts-at-once], [type='submit'], [role='switch'], [role='checkbox'], [role='radio'], [type='checkbox'], [type='radio']";
   const { activeElement: focused } = document;
   expect(focused?.matches(acts) === true ? focused.outerHTML : "nothing acts at once").toBe(
     "nothing acts at once"

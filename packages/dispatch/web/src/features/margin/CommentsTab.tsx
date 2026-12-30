@@ -227,12 +227,9 @@ export const MarginAskCard = memo(function MarginAskCard({
 
 export function CommentsTab({
   actionFailure,
-  answeredAsksReads,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsFailure,
-  decisionsFailure,
   commentsPending,
   expandedThreadKey,
   editingCommentId,
@@ -252,16 +249,20 @@ export function CommentsTab({
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  foldedAskCount,
   selectedItemId,
   showResolved,
   viewerLogin,
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
+  const asksRefused = current.answeredAsksReads.some(({ kind }) => kind === "refused");
   const { decisions, resolvedThreads, threads } = ownerRefused ? current : drawn;
-  const asksRefused = answeredAsksReads.some(({ kind }) => kind === "refused");
-  const { historicalAsks, needsYou } = ownerRefused || asksRefused ? current : drawn;
+  const { answeredAsksReads, foldedAskCount, historicalAsks, needsYou } =
+    ownerRefused || asksRefused ? current : drawn;
+  const { commentsFailure } =
+    ownerRefused || current.commentsFailure?.kind === "refused" ? current : drawn;
+  const { decisionsFailure } =
+    ownerRefused || current.decisionsFailure?.kind === "refused" ? current : drawn;
   const decided =
     commentsFailure !== undefined
       ? []

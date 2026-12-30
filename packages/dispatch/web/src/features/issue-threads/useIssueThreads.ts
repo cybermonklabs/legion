@@ -1,11 +1,12 @@
 import {
   infiniteQueryOptions,
   type QueryKey,
+  replaceEqualDeep,
   useInfiniteQuery,
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
 import { readFailed, usePageReads } from "../../api/page-error";
@@ -144,6 +145,10 @@ function neverRead(query: RetriedQuery): boolean {
   return readFailed(query) && query.data === undefined;
 }
 
+function unanswered(query: RetriedQuery): boolean {
+  return query.data === undefined && !readFailed(query);
+}
+
 function useFailedReads(retriable: readonly KeyedRead[]): ReadRetry {
   const failing = retriable.filter(({ query }) => readFailed(query));
   const reads = usePageReads(
@@ -278,6 +283,7 @@ export function useIssueThreads(
     read.data !== undefined && isClosedComment(read.data.comment) ? [read.data.comment.id] : []
   );
   type PostRead = typeof comments | typeof messages | typeof asks;
+  type PostReadName = "asks" | "comments" | "messages";
   const messagesRead = { query: messages, queryKey: messagesQuery.queryKey };
   const posted: readonly KeyedRead<PostRead>[] =
     section === "waiting"
@@ -319,35 +325,51 @@ export function useIssueThreads(
       ),
     [comments.data, project]
   );
-  const streams = useMemo((): IssueThreadStream[] | undefined => {
-    if (section === "waiting" || (section === "mine" && mine === undefined)) return undefined;
-    const messageStream: IssueThreadStream | undefined =
-      messages.data === undefined
-        ? undefined
-        : {
-            more: messages.hasNextPage,
-            sources: messages.data.pages.flatMap((page) =>
-              (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "message", row }))
-            ),
-          };
-    if (section === "agents") return messageStream === undefined ? undefined : [messageStream];
-    if (commentSources === undefined || messageStream === undefined || asks.data === undefined) {
+  const waitingOn = reads.some(unanswered);
+  const streamed = useMemo(():
+    | {
+        readonly from: readonly PostReadName[];
+        readonly streams: readonly IssueThreadStream[];
+      }
+    | undefined => {
+    if (section === "waiting" || (section === "mine" && mine === undefined) || waitingOn) {
       return undefined;
     }
-    return [
-      {
-        more: comments.hasNextPage,
-        reach: comments.data?.pages.flatMap((page) => page.threads ?? []).at(-1)?.last_activity_at,
-        sources: commentSources,
-      },
-      messageStream,
-      {
-        more: asks.hasNextPage,
-        sources: asks.data.pages.flatMap((page) =>
-          (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "ask", row }))
-        ),
-      },
-    ];
+    const drawn: { from: PostReadName; stream: IssueThreadStream }[] = [];
+    if (section !== "agents" && commentSources !== undefined) {
+      drawn.push({
+        from: "comments",
+        stream: {
+          more: comments.hasNextPage,
+          reach: comments.data?.pages.flatMap((page) => page.threads ?? []).at(-1)
+            ?.last_activity_at,
+          sources: commentSources,
+        },
+      });
+    }
+    if (messages.data !== undefined) {
+      drawn.push({
+        from: "messages",
+        stream: {
+          more: messages.hasNextPage,
+          sources: messages.data.pages.flatMap((page) =>
+            (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "message", row }))
+          ),
+        },
+      });
+    }
+    if (section !== "agents" && asks.data !== undefined) {
+      drawn.push({
+        from: "asks",
+        stream: {
+          more: asks.hasNextPage,
+          sources: asks.data.pages.flatMap((page) =>
+            (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "ask", row }))
+          ),
+        },
+      });
+    }
+    return { from: drawn.map(({ from }) => from), streams: drawn.map(({ stream }) => stream) };
   }, [
     asks.data,
     asks.hasNextPage,
@@ -358,7 +380,10 @@ export function useIssueThreads(
     messages.hasNextPage,
     mine,
     section,
+    waitingOn,
   ]);
+  const postReads: Record<PostReadName, PostRead> = { asks, comments, messages };
+  const streamReads = (streamed?.from ?? []).map((name) => postReads[name]);
   const markRows = Array.isArray(marks.data) ? undefined : marks.data?.rows;
   const askRows = useMemo(
     () =>
@@ -380,12 +405,17 @@ export function useIssueThreads(
   );
   const handoffRows = handoffs.data;
   const handoffsLost = section === "agents" && neverRead(handoffs);
-  const handoffsWaiting = section === "agents" && handoffRows === undefined && !handoffsLost;
+  const handoffsWaiting = section === "agents" && unanswered(handoffs);
+  const streams = streamed?.streams;
   const merged = useMemo(():
-    | { readonly next: readonly number[]; readonly rows: readonly IssueThreadsEntry[] }
+    | {
+        readonly boundary: string | undefined;
+        readonly next: readonly number[];
+        readonly rows: readonly IssueThreadsEntry[];
+      }
     | undefined => {
     if (section === "waiting") {
-      return waiting === undefined ? undefined : { next: [], rows: waiting };
+      return waiting === undefined ? undefined : { boundary: undefined, next: [], rows: waiting };
     }
     if (streams === undefined || handoffsWaiting) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
@@ -398,6 +428,7 @@ export function useIssueThreads(
       };
     });
     return {
+      boundary: threads.boundary,
       next: threads.next,
       rows: placeHandoffs(
         posts,
@@ -409,38 +440,141 @@ export function useIssueThreads(
     };
   }, [askRows, handoffRows, handoffsWaiting, issue, markRows, section, streams, waiting]);
   const closedRootKey = closedRoots.join(" ");
-  const closed = useMemo(
-    () =>
-      new Set([
-        ...closedComments(commentSources ?? []),
-        ...closedRootKey.split(" ").filter(Boolean),
-      ]),
-    [closedRootKey, commentSources]
-  );
   const next = merged?.next ?? [];
-  const moreReads = reads.map(({ error, fetchStatus, isFetchingNextPage, isPaused }) =>
+  const moreReads = streamReads.map(({ error, fetchStatus, isFetchingNextPage, isPaused }) =>
     nextPageRead({ error: error as Error | null, fetchStatus, isFetchingNextPage, isPaused })
   );
-  const failed = section === "waiting" ? [replies, inbox].some(neverRead) : reads.some(neverRead);
+  const loadingMore = moreReads.some(readOut);
+  const moreFailed = !loadingMore && streamReads.some((read) => read.isFetchNextPageError);
+  const lost = reads.filter(neverRead).length + (handoffsLost ? 1 : 0);
+  const asked = reads.length + (section === "agents" ? 1 : 0);
+  const failed =
+    section === "waiting" ? [replies, inbox].some(neverRead) : lost > 0 && lost === asked;
+  const fetchNext = () => {
+    for (const index of next) void streamReads[index]?.fetchNextPage();
+  };
+  const reach =
+    merged === undefined || section === "waiting" || reads.some(neverRead)
+      ? undefined
+      : streamReads.reduce<string | null>((latest, read) => {
+          const before = read.hasNextPage ? (read.data?.pages.at(-1)?.before ?? null) : null;
+          return before !== null && (latest === null || comparePositions(before, latest) > 0)
+            ? before
+            : latest;
+        }, null);
+  const holding = useRefill(
+    `${key} ${section} ${mine ?? ""}`,
+    reach,
+    loadingMore || moreFailed || reads.some((read) => read.isFetching),
+    fetchNext
+  );
+  const rows = useSteadyEntries(merged?.rows, holding);
+  const closed = useSteadyClosed(commentSources, closedRootKey, holding);
   return {
     closed,
     detailFailed: rootReads.some(neverRead),
     detailRetry,
     error: failed,
-    more:
-      next.length === 0
-        ? undefined
-        : () => {
-            for (const index of next) void reads[index]?.fetchNextPage();
-          },
-    moreFailed: !moreReads.some(readOut) && reads.some((read) => read.isFetchNextPageError),
+    more: next.length === 0 ? undefined : fetchNext,
+    moreFailed,
     moreReads,
-    partFailed: !failed && handoffsLost,
+    partFailed: !failed && lost > 0,
     pending: merged === undefined && !failed,
     retry,
-    rows: merged?.rows ?? [],
+    rows,
     waiting: waiting?.length,
   };
+}
+
+const NO_ENTRIES: readonly IssueThreadsEntry[] = [];
+
+function comparePositions(one: string, two: string): number {
+  const [oneAt = "", oneId = ""] = one.split(",", 2);
+  const [twoAt = "", twoId = ""] = two.split(",", 2);
+  return compareTimestamps(oneAt, twoAt) || (oneId < twoId ? -1 : oneId > twoId ? 1 : 0);
+}
+
+function useSteadyEntries(
+  rows: readonly IssueThreadsEntry[] | undefined,
+  holding: boolean
+): readonly IssueThreadsEntry[] {
+  const held = useRef(new Map<string, IssueThreadsEntry>());
+  const drawn = useRef<readonly IssueThreadsEntry[]>(NO_ENTRIES);
+  return useMemo(() => {
+    if (rows === undefined) {
+      drawn.current = NO_ENTRIES;
+      return NO_ENTRIES;
+    }
+    const kept = new Map<string, IssueThreadsEntry>();
+    const steady = rows.map((entry) => {
+      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+      const same = replaceEqualDeep(held.current.get(id), entry);
+      kept.set(id, same);
+      return same;
+    });
+    if (holding) {
+      for (const entry of drawn.current) {
+        const id = `${entry.row.kind} ${entryRecord(entry)}`;
+        if (kept.has(id)) continue;
+        kept.set(id, entry);
+        steady.push(entry);
+      }
+    }
+    held.current = kept;
+    drawn.current = steady;
+    return steady;
+  }, [holding, rows]);
+}
+
+function useSteadyClosed(
+  sources: readonly IssueThreadSource[] | undefined,
+  roots: string,
+  holding: boolean
+): ReadonlySet<string> {
+  const was = useRef<ReadonlySet<string>>(new Set());
+  return useMemo(() => {
+    const listed = new Set(
+      (sources ?? []).flatMap((source) =>
+        source.kind === "comment" ? [source.row.comment.id] : []
+      )
+    );
+    const closed = new Set([...closedComments(sources ?? []), ...roots.split(" ").filter(Boolean)]);
+    if (holding) {
+      for (const id of was.current) if (!listed.has(id)) closed.add(id);
+    }
+    was.current = closed;
+    return closed;
+  }, [holding, roots, sources]);
+}
+
+function useRefill(
+  view: string,
+  reach: string | null | undefined,
+  busy: boolean,
+  fetchNext: () => void
+): boolean {
+  const reached = useRef<{ readonly at: string | null; readonly view: string } | undefined>(
+    undefined
+  );
+  const pushedPast = (held: { readonly at: string | null } | undefined) =>
+    held !== undefined &&
+    reach !== undefined &&
+    reach !== null &&
+    (held.at === null || comparePositions(reach, held.at) > 0);
+  useEffect(() => {
+    if (reach === undefined) return;
+    const held = reached.current?.view === view ? reached.current : undefined;
+    const older =
+      held !== undefined &&
+      held.at !== null &&
+      (reach === null || comparePositions(reach, held.at) < 0);
+    if (held === undefined || older) {
+      reached.current = { at: reach, view };
+      return;
+    }
+    if (pushedPast(held) && !busy) fetchNext();
+  });
+  return pushedPast(reached.current?.view === view ? reached.current : undefined);
 }
 
 function newestAt(turns: readonly { readonly created_at: string }[]): string | undefined {

@@ -13,7 +13,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { savePriority } from "../../__tests__/save-priority";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
-import { type ApiError, api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Ask, Comment, DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -414,13 +414,81 @@ test("a pressed card keeps its turn while the reads of its issue, questions and 
     const answered: Ask = { ...anchoredAsk, id: "ask-2", state: "answered" };
     await act(async () => listAsks(client, [anchoredAsk, answered]));
     await failReads(client, noAnswer(), ["asks", "decisions", "issue"]);
-    expect(screen.getByText("Could not load this document's asks.")).toBeInTheDocument();
+    expect(screen.queryByText("Could not load this document's asks.")).toBeNull();
     expect(drawnItems()).toEqual(EVERY_ITEM);
     await user.pointer({ keys: "[/MouseLeft]", target: opener });
     expect(cardOf(first)).toHaveAttribute("aria-expanded", "true");
     await waitFor(() =>
       expect(drawnItems()).toEqual([anchoredAsk.id, answered.id, first.id, ...DECISIONS])
     );
+    expect(screen.getByText("Could not load this document's asks.")).toBeVisible();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const failed of [
+  {
+    key: ["asks", issue.key],
+    read: "listIssueAsks",
+    words: "Could not load this document's asks.",
+  },
+  {
+    key: issueMarginCommentsKey(issue.key, specArtifact.id),
+    read: "listCommentThreads",
+    words: "Could not load this document's comments.",
+  },
+] as const) {
+  test(`a failed read whose error says "${failed.words}" during a press is drawn once the press has ended`, async () => {
+    const { client, user, view } = drawMargin([first, second]);
+    const read = spyOn(api, failed.read).mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    try {
+      const listed = drawn();
+      const opener = openerOf(second);
+      await user.pointer({ keys: "[MouseLeft>]", target: opener });
+      await act(() => client.refetchQueries({ queryKey: [...failed.key], type: "active" }));
+      expect(read).toHaveBeenCalled();
+      expect(screen.queryByText(failed.words)).toBeNull();
+      expect(drawn()).toEqual(listed);
+      await user.pointer({ keys: "[/MouseLeft]", target: opener });
+      expect(await screen.findByText(failed.words)).toBeVisible();
+    } finally {
+      read.mockRestore();
+      view.unmount();
+    }
+  });
+}
+
+test("a question withdrawn during a press adds Resolved under the cards once the press has ended", async () => {
+  const { client, user, view } = drawMargin([first]);
+  try {
+    const resolved = () => screen.queryByRole("button", { name: /^Resolved/ });
+    expect(resolved()).toBeNull();
+    const opener = openerOf(first);
+    await user.pointer({ keys: "[MouseLeft>]", target: opener });
+    const withdrawn: Ask = {
+      ...anchoredAsk,
+      id: "ask-2",
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-10-25T00:00:00Z",
+        kind: "withdrawn",
+        reason: "Withdrawn by the close of CORE-1.",
+      },
+      state: "resolved",
+    };
+    await act(async () => {
+      client.setQueryData(["asks", issue.key], [withdrawn]);
+      client.setQueryData(
+        ["asks", issue.key, "document", specArtifact.id, "include-open"],
+        [withdrawn]
+      );
+    });
+    expect(resolved()).toBeNull();
+    await user.pointer({ keys: "[/MouseLeft]", target: opener });
+    expect(await screen.findByRole("button", { name: "Resolved (1)" })).toBeVisible();
   } finally {
     view.unmount();
   }

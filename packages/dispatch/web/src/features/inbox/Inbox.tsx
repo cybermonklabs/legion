@@ -443,7 +443,7 @@ function rowAround(node: Element | null): HTMLElement | null {
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = 'input[type="checkbox"]';
+const MARK_SELECTOR = '[role="checkbox"]';
 
 function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
   const more = useReadButton({
