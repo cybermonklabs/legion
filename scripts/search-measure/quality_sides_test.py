@@ -709,6 +709,13 @@ class GateSidesTest(SidesTest):
             self.run_command(mode=mode, out=step[mode])
         out, _ = self.gate(paths, *option, *marks)
         self.assertIn("Gate verdict: pass", out)
+        self.rewrite(step["keywords_only"], lambda run: run.header.update(url="https://example.invalid"))
+        _, err = self.gate(paths, *option, *marks, status=1)
+        self.assertIn("gate: a run was made against another server than the gate reads\n", err)
+        self.rewrite(step["keywords_only"], lambda run: run.header.update(url=self.url))
+        self.rewrite(step["full"], lambda run: run.header["healthz"]["after"].update(commit=AFTER))
+        _, err = self.gate(paths, *option, *marks, status=1)
+        self.assertIn("gate: a run's /healthz names another commit than the run's own\n", err)
 
     def test_a_run_of_another_server_than_the_gate_reads_is_refused(self):
         paths = self.paired_runs()
@@ -850,12 +857,16 @@ class SeparateRunsTest(SidesTest):
         self.assertEqual(self.record()["sides"]["items"]["late"], 1)
 
     def test_an_item_that_answers_404_keeps_its_place_on_both_sides_and_is_counted(self):
-        paths = self.separate_runs([GONE, ITEM], [ITEM], lambda: self.client.routes.pop(issue_route(GONE)))
+        def lose():
+            for key in (GONE, EDITED):
+                self.client.routes.pop(issue_route(key))
+
+        paths = self.separate_runs([GONE, ITEM], [EDITED, GONE, ITEM], lose)
         out, _ = self.gate(paths, *SEPARATE)
         self.assertIn("Items removed: 0 created after the first run began, 0 deleted\n", out)
-        self.assertIn("Items kept that answer 404 to this reader: 1 in a run's first ten, 0 only in the pool\n", out)
-        self.assertIn("Items that answer 404 in a query's first ten: main 1, change 0\n", out)
-        self.assertEqual(self.record()["sides"]["items"]["not_found_first_ten"], {"main": 1, "change": 0})
+        self.assertIn("Items kept that answer 404 to this reader: 2 in a run's first ten, 0 only in the pool\n", out)
+        self.assertIn("Items that answer 404 in a query's first ten: main 1, change 2\n", out)
+        self.assertEqual(self.record()["sides"]["items"]["not_found_first_ten"], {"main": 1, "change": 2})
         self.assertIn("Warning: Dispatch answers 404 also to a reader who may not see the item's project", out)
         self.assertGreater(self.means()["full"]["failed_as_misses"], 0)
 
