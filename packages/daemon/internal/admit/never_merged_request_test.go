@@ -45,7 +45,9 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			admission := quiet(t, 2)
+			// No slot: the pass that settles the fact admits nothing, so the row shows the fact's own
+			// decision (a root given a slot would move on to in_progress).
+			admission := quiet(t, 0)
 			closed := record.Issue{
 				Key: tc.key, Tree: tc.key, Project: testProject, Title: tc.key, Rank: "B", HandedOver: true,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -72,7 +74,10 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 			}`, tc.key, eventParent))
 			ctx := context.Background()
 			hint := intake.IssueHint{Issue: tc.key, Revision: 18, Event: 118, Kind: "issue.updated", Lifecycle: true}
-			change, fact, err := intake.ReadTaskIssueLifecycle(ctx, func(context.Context, string, int64) (json.RawMessage, bool, error) {
+			change, fact, err := intake.ReadTaskIssueLifecycle(ctx, func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+				if key != hint.Issue || id != hint.Event {
+					t.Fatalf("read event %d of %s, want event %d of %s", id, key, hint.Event, hint.Issue)
+				}
 				return event, true, nil
 			}, hint)
 			if err != nil || !change.Reopened || fact.Key != tc.key || fact.Status != "todo" {
@@ -81,7 +86,7 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 			if fact.Parent == "" {
 				ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 			}
-			if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-118", fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, ctx, pool, "dispatch", intake.DispatchEventID(hint.Event), fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", tc.key, err)
 			}
 
