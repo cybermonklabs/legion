@@ -28,6 +28,8 @@ const (
 	BarrierListenerBeforeOwnershipDrain          = "listener-before-ownership-drain"
 	BarrierRelayStartAfterJudgmentBeforeRecord   = "relay-start-after-judgment-before-record"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	BarrierPresenceObserverBeforeExit            = "presence-observer-before-exit"
+	BarrierListenerBeforeDrain                   = "listener-before-drain"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -41,6 +43,8 @@ var Barriers = []string{
 	BarrierListenerBeforeOwnershipDrain,
 	BarrierRelayStartAfterJudgmentBeforeRecord,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierPresenceObserverBeforeExit,
+	BarrierListenerBeforeDrain,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -65,6 +69,8 @@ const (
 	EventRunExit = "run-exit"
 	// EventBindHolderRead: an acquisition read found another process holding the binding.
 	EventBindHolderRead = "bind-holder-read"
+	// EventKVLoopsWait: the ordered stop came to its wait for the key-value loops.
+	EventKVLoopsWait = "kv-loops-wait"
 )
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
@@ -92,7 +98,7 @@ type Hold struct {
 
 // Boundary is what a relay's consumer start read, as relay-after-restart-before-pull's events
 // report it. LastSeq is the stream's last sequence the start read, the reading the relay's
-// boundary takes.
+// boundary takes, unless the start had messages put back and read a later delivered position.
 type Boundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`

@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags testhooks
+
 workspace_sources(name = "tree")
 
 go_library(
@@ -10,9 +12,11 @@ go_library(
         "check_rows.go",
         "clones.go",
         "elsewhere.go",
+        "event_recipients.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
+        "later_release.go",
         "leases.go",
         "linked.go",
         "locks.go",
@@ -22,6 +26,9 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "race_disabled.go",
+        "race_enabled.go",
+        "restore.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -30,6 +37,7 @@ go_library(
         "server_template.go",
         "statement_timeout.go",
         "storetest.go",
+        "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
         "version_form.go",
@@ -39,7 +47,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
@@ -65,9 +75,14 @@ go_test(
         "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
+        "read_role_histories_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
+        "template_clock_test.go",
+        "template_lock_timeout_hooks_test.go",
+        "template_lock_timeout_test.go",
+        "template_restore_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
@@ -76,7 +91,10 @@ go_test(
     race = "on",  # keep
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

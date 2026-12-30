@@ -148,6 +148,26 @@ case_historical() (
   grep -qxF 'declare -x DISPATCH_METRICS_ADDR="127.0.0.1:10005"' "$ROOT/launch.env" || fail 'historical metrics address was dropped'
 )
 
+case_step_name() (
+  export LOADTEST_ROOT=$work/step-name LOADTEST_SRC=$here
+  unset LOADTEST_DIE_FILE
+  local length name output status
+  for length in 184 185 200 212 214; do
+    printf -v name '%*s' "$length" ''
+    name=${name// /s}
+    status=0
+    output=$(bash "$here/run-step.sh" "$name" --unknown value 2>&1) || status=$?
+    ((status != 0)) || fail "run-step.sh accepted a step with unknown flags"
+    if ((length == 184)); then
+      [[ $output == *"unknown flag '--unknown'"* ]] ||
+        fail "the boundary name did not reach flag validation: $output"
+    else
+      [[ $output == *"step name"* && $output == *"184"* && $output != *"unknown flag"* ]] ||
+        fail "the $length-byte name was not refused before launch: $output"
+    fi
+  done
+)
+
 case_record_without_key() (
   rig record-without-key
   cp -- "$fixtures/build-record-before-migrate-step.json" "$BIN/envoy-dispatch.json"
@@ -198,7 +218,6 @@ case_record_readers() (
   commit=$(jq -er .dispatch_commit "$record")
   fixture_migration=$(jq -er .newest_migration "$record")
   fixture_versions=$(jq -ec .migrations "$record")
-  json_set "$record" '.boot_fills = "none"'
   launch
   local pprof=DISPATCH_PPROF_PORT
   if jq -e '.dispatch_pprof_overlay == true' "$record" >/dev/null; then pprof=LOADTEST_DISPATCH_PPROF_PORT; fi
@@ -239,7 +258,6 @@ BASH
       "select count(*) from pg_database where datname = "*)
         if [[ $2 == *"'$REPLAY_SEED_DB'" ]]; then echo 1; else echo 0; fi
         ;;
-      *search_coverage_filled*) echo 0 ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
@@ -250,8 +268,7 @@ BASH
   }
   loadgen() {
     case $1 in
-      seed | seed-refs | replay-seed) : ;;
-      seed-finish) [ "${2:-}" != -h ] || echo '  -boot-fills string' ;;
+      seed | seed-refs | seed-finish | replay-seed) : ;;
       replay-check-seed) printf '{"passed":true}\n' >"${*: -1}" ;;
       *) fail "unexpected loadgen command: $*" ;;
     esac
@@ -304,9 +321,79 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
-case_replay_fills() (
-  rig replay-fills
-  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command creator
+case_nats_module() (
+  local layout=$1 repo=$work/nats-$1 real_go
+  real_go=$(command -v go)
+  mkdir -p "$repo/packages/envoy/cmd" "$repo/packages/envoy/internal/testnats/cmd/fixturebuckets" \
+    "$repo/packages/envoy/loadtest" "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/natssrc" "$repo/pgbin"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  export LOADTEST_SRC=$repo LOADTEST_DISPATCH_SRC=$repo LOADTEST_ROOT=$repo/stack LOADTEST_PG_BINDIR=$repo/pgbin
+  unset LOADTEST_DISPATCH_COMMIT
+  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
+  unset LOADTEST_PG_PORT LOADTEST_PROXY_PORT LOADTEST_PROXY_STATS_PORT LOADTEST_NATS_PORT LOADTEST_NATS_MONITOR_PORT
+  unset LOADTEST_LISTENER_PORT LOADTEST_DISPATCH_PORT LOADTEST_PPROF_PORT LOADTEST_METRICS_PORT LOADTEST_ENVOY_PROXY_PORT
+  export LOADTEST_PORT_RANGE_FILE=$repo/ephemeral-ports
+  printf '32768 60999\n' >"$LOADTEST_PORT_RANGE_FILE"
+  case $layout in
+    nested)
+      cat >"$repo/packages/envoy/go.mod" <<'EOF'
+module github.com/sjawhar/envoy
+
+go 1.21
+
+require (
+	github.com/nats-io/nats-server/v2 v2.15.4
+)
+
+replace github.com/nats-io/nats-server/v2 => ../../natssrc
+EOF
+      ;;
+    root)
+      cat >"$repo/go.mod" <<'EOF'
+module github.com/cybermonklabs/legion
+
+go 1.21
+
+require github.com/nats-io/nats-server/v2 v2.15.4
+
+replace github.com/nats-io/nats-server/v2 => ./natssrc
+EOF
+      ;;
+    *) fail "unknown NATS fixture layout: $layout" ;;
+  esac
+  printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$repo/natssrc/go.mod"
+  cat >"$repo/natssrc/main.go" <<'EOF'
+package main
+
+func main() { println("fixture nats-server v2.15.4") }
+EOF
+  local package
+  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+    mkdir -p "$repo/packages/envoy/$package"
+    printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
+  done
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  printf '#!/usr/bin/env bash\nprintf "postgres (PostgreSQL) 18.6\\n"\n' >"$repo/pgbin/postgres"
+  chmod +x "$repo/pgbin/postgres"
+  source "$here/stack.sh"
+  check_pg_bindir() { :; }
+  build_commit() { printf 'fixture\n'; }
+  build_dirty() { printf 'true\n'; }
+  mkdir -p "$PGDATA"
+  printf '18\n' >"$PGDATA/PG_VERSION"
+  local module_file checksum
+  module_file=$(GOWORK=off "$real_go" -C "$ENVOY_SRC" env GOMOD)
+  checksum=$(sha256sum <"$module_file")
+  cmd_setup
+  [[ $("$BIN/nats-server" --version 2>&1) == 'fixture nats-server v2.15.4' ]] ||
+    fail "$layout setup did not build the NATS version its module selects"
+  [[ $(sha256sum <"$module_file") == "$checksum" ]] || fail "$layout setup changed module metadata"
+)
+
+case_replay_reuse() (
+  rig replay-reuse
+  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
@@ -324,14 +411,6 @@ case_replay_fills() (
         name=${2#*"'"}
         name=${name%"'"}
         if [ -f "$dbs/$name" ]; then echo 1; else echo 0; fi
-        ;;
-      *search_coverage_filled*)
-        printf '%s\n' "$1" >>"$ROOT/fill-reads"
-        if [ "$(<"$dbs/$1")" = error ]; then
-          printf 'ERROR:  relation "public.session_titles_backfill" does not exist\n' >&2
-          return 1
-        fi
-        cat -- "$dbs/$1"
         ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg(version order by version)'*) printf '%s\n' "$fixture_ledger" ;;
@@ -354,42 +433,22 @@ case_replay_fills() (
     printf '{"md5":"old-pair"}\n'
   }
 
-  for answer in 1 '' error; do
-    printf '%s\n' "$answer" >"$dbs/$REPLAY_SEED_DB"
-    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare took a seed whose fills answer '$answer'"; fi
-    { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 'legion-envoy-v45.3.0' "$ROOT/notes"; } ||
-      fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them: $(<"$ROOT/notes")"
-    { [ ! -e "$prepared" ] && ! db_exists "$template"; } || fail "replay-prepare left a template of a seed whose fills answer '$answer'"
-    expect_trace ''
-  done
-
-  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
+  : >"$dbs/$REPLAY_SEED_DB"
+  local full_ledger=$fixture_ledger
+  fixture_ledger='[114]'
+  if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare skipped the ledger of the restored seed'; fi
+  { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 20261101182501 "$ROOT/notes"; } ||
+    fail "replay-prepare's refusal does not name the restored seed and the creator it lacks: $(<"$ROOT/notes")"
+  expect_trace ''
+  fixture_ledger=$full_ledger
   cmd_replay_prepare
   jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
-    fail "replay-prepare did not record the finished seed at the migration its database holds: $(<"$prepared")"
+    fail "replay-prepare did not record the seed at the migration its database holds: $(<"$prepared")"
   grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
 
   : >"$trace"
-  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
   cmd_replay_prepare
   expect_trace ''
-
-  for answer in 1 '' error; do
-    printf '%s\n' "$answer" >"$dbs/$template"
-    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare reused a template whose fills answer '$answer'"; fi
-    expect_trace ''
-    if (cmd_reset_replay) 2>"$ROOT/notes"; then fail "reset --replay took a template whose fills answer '$answer'"; fi
-    grep -qF "$template" "$ROOT/notes" || fail "reset --replay does not name the template it refused: $(<"$ROOT/notes")"
-    ! db_exists dispatch || fail "reset --replay made database dispatch from a template whose fills answer '$answer'"
-  done
-
-  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
-  cmd_replay_prepare
-  grep -qx launch "$trace" || fail 'replay-prepare did not prepare an unfinished template again from a finished seed'
-  [[ $(<"$dbs/$template") == 0 ]] || fail 'the template prepared again is not the finished seed'
-
-  : >"$trace"
-  local full_ledger=$fixture_ledger
   fixture_ledger='[114]'
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'cached replay-prepare skipped the actual template ledger'; fi
   expect_trace ''
@@ -408,9 +467,7 @@ case_replay_fills() (
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
   template=dispatch_replay_$key prepared=$REPLAY_DIR/prepared/$key.json
   fixture_migration=114 fixture_ledger='[1,114]'
-  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
   : >"$trace"
-  : >"$ROOT/fill-reads"
   cmd_replay_prepare
   grep -qx launch "$trace" || fail 'an old build did not prepare its own old replay seed'
   jq -e '.migration_before == 114 and .migration_after == 114' "$prepared" >/dev/null ||
@@ -422,7 +479,6 @@ case_replay_fills() (
   grep -qx launch "$trace" || fail 'an old build did not start from its old replay template'
   jq -e --arg template "$template" '.template == $template and .migration == 114' "$REPLAY_DIR/last-reset.json" >/dev/null ||
     fail "the old replay reset did not record its template: $(<"$REPLAY_DIR/last-reset.json")"
-  [ ! -s "$ROOT/fill-reads" ] || fail "an old build read progress tables its seed does not have: $(<"$ROOT/fill-reads")"
 
   : >"$trace"
   for fixture_ledger in '[]' unreadable; do
@@ -439,27 +495,29 @@ case_replay_fills() (
       expect_trace ''
     done
   done
-  json_set "$record" '.migrations = [1,114]'
+  json_set "$record" '.migrations = [1,114] | del(.newest_migration)'
+  for command in cmd_replay_prepare cmd_reset_replay; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command took a build record without newest_migration"; fi
+    [[ $(<"$ROOT/notes") == *"$record"*'stack.sh setup'* ]] ||
+      fail "$command does not name the build record without newest_migration and stack.sh setup: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+  json_set "$record" '.newest_migration = 114'
   printf '\n' >>"$BIN/envoy-dispatch"
   for command in cmd_replay_prepare cmd_reset_replay; do
     if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record of another executable"; fi
     grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say how to replace a stale build record: $(<"$ROOT/notes")"
     expect_trace ''
   done
+  for answer in '{}' null; do
+    printf '%s\n' "$answer" >"$record"
+    for command in cmd_replay_prepare cmd_reset_replay; do
+      if ("$command") 2>"$ROOT/notes"; then fail "$command took the build record $answer"; fi
+      grep -qF 'stack.sh setup' "$ROOT/notes" || fail "$command does not say why it refused the build record $answer: $(<"$ROOT/notes")"
+      expect_trace ''
+    done
+  done
 
-  for creator in "${retired_fill_creators[@]}"; do
-    printf '1\n' >"$dbs/$REPLAY_SEED_DB"
-    if retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator"; then
-      fail "a build that holds $creator skipped its unfinished fills"
-    fi
-    printf '0\n' >"$dbs/$REPLAY_SEED_DB"
-    retired_fills_finished sql "$REPLAY_SEED_DB" $'114\n'"$creator" || fail "a build that holds $creator was refused finished fills"
-  done
-  for answer in '' unknown $'114\nunknown' '114 115'; do
-    if (retired_fills_finished sql "$REPLAY_SEED_DB" "$answer") 2>"$ROOT/notes"; then
-      fail "the fill check took the unreadable build migrations '$answer'"
-    fi
-  done
 )
 
 case_seed_reuse() (
@@ -491,7 +549,6 @@ case_seed_reuse() (
         if [[ $(<"$ROOT/ledger.json") == error ]]; then return 1; fi
         cat -- "$ROOT/ledger.json"
         ;;
-      *search_coverage_filled*) fail 'ordinary seed reuse read fill markers' ;;
       'select count(*) from events') echo 8000 ;;
       'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
@@ -643,16 +700,31 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
-case_boot_fills() (
-  rig boot-fills
-  local tree=$ROOT/tree store=$ROOT/tree/internal/dispatch/store record=$BIN/envoy-dispatch.json damage
-  mkdir -p -- "$tree/cmd/dispatch-seed" "$tree/loadtest" "$tree/internal/dispatch/api" "$store/migrations"
-  # shellcheck disable=SC2016 # Go's raw string quotes
-  printf 'package main\n\nconst settled = `update priority_members_fill set done = true`\n' >"$tree/cmd/dispatch-seed/settle.go"
-  printf 'package main\n\nvar seedFills = []string{"issue_resolved_fill"}\n' >"$tree/loadtest/seedfinish.go"
-  printf 'package store\n\n// priority_members_fill stays for the build before this one.\n' >"$store/members.go"
-  printf 'package store\n\nconst kept = "priority_members_order_fill"\n' >"$store/members_test.go"
-  printf 'create table issue_resolved_fill (done boolean not null);\n' >"$store/migrations/0002_issue_resolved_fill.up.sql"
+case_pg_statements() (
+  rig pg-statements
+  local command
+  sql() { printf 'sql %s\n' "$1" >>"$trace"; }
+  psql_db() { printf 'psql %s\n' "$1" >>"$trace"; }
+  running() { return 1; }
+  : >"$trace"
+  for command in create reset table; do
+    if (cmd_pg_statements "$command") 2>"$ROOT/notes"; then fail "pg-statements $command ran without the stack's Postgres"; fi
+    grep -qF 'stack.sh start first' "$ROOT/notes" || fail "the pg-statements $command refusal did not name stack.sh start"
+  done
+  expect_trace ''
+  running() { [ "$1" = postgres ]; }
+  for command in create reset table; do cmd_pg_statements "$command"; done
+  expect_trace $'sql dispatch\nsql dispatch\npsql dispatch'
+)
+
+case_seed_record() (
+  rig seed-record
+  local record=$BIN/envoy-dispatch.json damage seeded
+  local -A reason=(
+    [migrations-object]='cannot read the migrations in'
+    [migration-zero]='cannot read the migrations in'
+    [two-objects]='cannot read the Dispatch build record'
+  )
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
@@ -660,6 +732,7 @@ case_boot_fills() (
   start_dispatch() { :; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
+  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; }
   sql() {
     case "$2" in
       'select count(*) from pg_database'*) echo 0 ;;
@@ -670,52 +743,237 @@ case_boot_fills() (
       *) fail "unexpected SQL: $*" ;;
     esac
   }
-  local finish_help='-boot-fills string'
-  loadgen() {
-    case "$1 ${2:-}" in
-      'seed-finish -h') printf '  %s\n' "$finish_help" >&2 ;;
-      seed-finish*) printf '%s\n' "$*" >"$ROOT/seed-finish" ;;
-    esac
-  }
-  seeds_with() {
-    write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
-    cmd_seed
-    [[ "$(<"$ROOT/seed-finish") " == *" -boot-fills $1 "* ]] || fail "$2 was seeded with '$(<"$ROOT/seed-finish")', not -boot-fills $1"
-  }
+  cp -- "$fixtures/build-record-migrate-step.json" "$record"
+  identify_record
+  cmd_seed
+  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
+  expect_trace "$seeded"
 
-  seeds_with none 'a build that runs no boot fill'
-  printf 'package store\n\nvar fill = cursorFill{table: "priority_members_fill"}\n' >"$store/fill.go"
-  seeds_with priority_members_fill 'a build that runs one boot fill'
-  # shellcheck disable=SC2016 # Go's raw string quotes
-  printf 'package api\n\nconst done = `select done from issue_resolved_fill, priority_members_order_fill, priority_members_fields_fill`\n' \
-    >"$tree/internal/dispatch/api/done.go"
-  seeds_with priority_members_fill,priority_members_fields_fill,priority_members_order_fill,issue_resolved_fill \
-    'a build that runs every boot fill'
-
-  finish_help='-timeout duration'
+  jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
+  printf 'unreadable\n' >"$ROOT/unreadable.json"
+  printf '{}\n' >"$ROOT/empty-object.json"
+  printf 'null\n' >"$ROOT/null.json"
+  jq '.dispatch_binary_sha256 = "unrecorded"' "$record" >"$ROOT/unrecorded.json"
+  printf '%s\n' '{"migrations":[]}' >"$ROOT/no-migrations.json"
+  jq '.migrations = {"v": 1}' "$record" >"$ROOT/migrations-object.json"
+  jq '.migrations = [0]' "$record" >"$ROOT/migration-zero.json"
+  jq 'del(.dispatch_binary_sha256)' "$record" >"$ROOT/no-digest.json"
+  cat -- "$ROOT/no-digest.json" "$ROOT/no-digest.json" >"$ROOT/two-objects.json"
+  cp -- "$ROOT/no-digest.json" "$record"
   : >"$trace"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a loadgen whose seed-finish takes no -boot-fills'; fi
-  grep -qF -- '-boot-fills' "$ROOT/notes" || fail "the refusal of an older loadgen does not name -boot-fills: $(<"$ROOT/notes")"
-  expect_trace ''
-  finish_help='-boot-fills string'
+  cmd_seed
+  expect_trace "$seeded"
 
-  cp -- "$record" "$ROOT/record.json"
-  for damage in 'del(.boot_fills)' '.boot_fills = ""' '.boot_fills = null' '.dispatch_binary_sha256 = "0"'; do
-    cp -- "$ROOT/record.json" "$record"
-    json_set "$record" "$damage"
+  # shellcheck disable=SC2034 # stack_build_migration_versions reads DISPATCH_SRC.
+  DISPATCH_SRC=$ROOT/checkout
+  mkdir -p -- "$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations"
+  : >"$DISPATCH_SRC/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  for damage in another-binary unreadable absent empty-object null unrecorded no-migrations "${!reason[@]}"; do
+    rm -f -- "$record"
+    [ "$damage" = absent ] || cp -- "$ROOT/$damage.json" "$record"
     : >"$trace"
-    if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build record changed by $damage"; fi
-    grep -qF 'stack.sh setup' "$ROOT/notes" || fail "the refusal of a build record changed by $damage does not name stack.sh setup: $(<"$ROOT/notes")"
+    if (cmd_seed) 2>"$ROOT/notes"; then fail "seed took a build whose record is $damage"; fi
+    [[ $(<"$ROOT/notes") == *"${reason[$damage]-}"*'stack.sh setup'* ]] ||
+      fail "the refusal of a build whose record is $damage does not say '${reason[$damage]-}' and stack.sh setup: $(<"$ROOT/notes")"
     expect_trace ''
   done
-  printf 'unreadable\n' >"$record"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took an unreadable build record'; fi
-  expect_trace ''
-  rm -- "$record"
-  if (cmd_seed) 2>"$ROOT/notes"; then fail 'seed took a build with no record'; fi
-  expect_trace ''
-  rm -r -- "$tree/internal"
-  if (tree_boot_fills "$tree") >"$ROOT/notes" 2>&1; then fail "a tree without the server's packages was read as a build that runs $(<"$ROOT/notes")"; fi
+)
+
+case_corpus_options() (
+  rig corpus-options
+  cp -- "$fixtures/build-record-migrate-step.json" "$BIN/envoy-dispatch.json"
+  json_set "$BIN/envoy-dispatch.json" '.migrations = [1,2] | .newest_migration = 2'
+  identify_record
+  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
+  cat >"$PGBIN/pg_dump" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then echo 'pg_dump (PostgreSQL) 18.6'; exit 0; fi
+target=''
+while [ $# -gt 0 ]; do
+  if [ "$1" = -f ]; then target=$2; shift; fi
+  shift
+done
+mkdir -- "$target"
+printf 'corpus\n' >"$target/toc.dat"
+BASH
+  cat >"$PGBIN/pg_restore" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then echo 'pg_restore (PostgreSQL) 18.6'; exit 0; fi
+root=$(dirname -- "$(dirname -- "$0")")
+cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
+BASH
+  chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
+  running() { [ "$1" = postgres ]; }
+  stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
+  start_dispatch() { :; }
+  loadgen() { :; }
+  build_commit() { echo checkout; }
+  build_dirty() { echo false; }
+  dispatch_seed_tree() { printf '%s\n' "$ROOT/corpus-tree"; }
+  run_dispatch_seed() { :; }
+  install_commit_trigger() { printf 'trigger %s\n' "$1" >>"$trace"; }
+  local presence=1
+  sql() {
+    case "$2" in
+      'select count(*) from pg_database'*) printf '%s\n' "$presence" ;;
+      'select max(version)'*) echo 2 ;;
+      'select coalesce(json_agg'*) echo '[1,2]' ;;
+      'select json_build_object('*) echo '{}' ;;
+      'select count(*) from events') echo 8000 ;;
+      'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  local mode complaint occupied saved status
+  for mode in wrong-corpus both boot-zero boot-large input-missing input-file input-no-toc input-no-sidecar \
+    input-invalid-json input-empty-json input-trailing-slash output-missing-parent output-file-parent output-unwritable-parent \
+    output-trailing-slash output-path output-json output-booted output-booted-json \
+    output-path-link output-json-link output-booted-link output-booted-json-link output-seeded output-seeded-no-meta; do
+    unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+    local -a args=(--force --corpus dispatch-seed)
+    complaint='' occupied='' saved=''
+    printf '{"corpus":"dispatch-seed","migration":2}\n' >"$SEED_META"
+    printf 'kept seed\n' >"$ROOT/seed.json"
+    case $mode in
+      wrong-corpus)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/corpus-dump
+        args=(--force)
+        complaint=--corpus
+        ;;
+      both)
+        export LOADTEST_CORPUS_DUMP_IN=$ROOT/old-corpus LOADTEST_CORPUS_DUMP_OUT=$ROOT/new-corpus
+        mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+        printf 'kept corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+        printf '{}\n' >"$LOADTEST_CORPUS_DUMP_IN.json"
+        occupied=$LOADTEST_CORPUS_DUMP_IN.json
+        complaint=LOADTEST_CORPUS_DUMP_IN
+        ;;
+      boot-zero)
+        export LOADTEST_CORPUS_BOOT_SECONDS=0
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+      boot-large)
+        export LOADTEST_CORPUS_BOOT_SECONDS=86401
+        complaint=LOADTEST_CORPUS_BOOT_SECONDS
+        ;;
+      input-*)
+        export LOADTEST_CORPUS_DUMP_IN=$ROOT/$mode
+        case $mode in
+          input-missing) ;;
+          input-file) printf 'not a directory\n' >"$LOADTEST_CORPUS_DUMP_IN" ;;
+          *)
+            mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+            [ "$mode" = input-no-toc ] || printf 'kept corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+            ;;
+        esac
+        [ "$mode" != input-trailing-slash ] || export LOADTEST_CORPUS_DUMP_IN=$LOADTEST_CORPUS_DUMP_IN/
+        case $mode in
+          input-missing | input-file | input-no-toc | input-trailing-slash) printf '{}\n' >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+          input-invalid-json) printf '{invalid\n' >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+          input-empty-json) : >"$LOADTEST_CORPUS_DUMP_IN.json" ;;
+        esac
+        if [ -f "$LOADTEST_CORPUS_DUMP_IN.json" ]; then occupied=$LOADTEST_CORPUS_DUMP_IN.json; fi
+        ;;
+      output-missing-parent)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/missing-parent/corpus
+        ;;
+      output-file-parent)
+        printf 'not a directory\n' >"$ROOT/file-parent"
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/file-parent/corpus
+        ;;
+      output-unwritable-parent)
+        [ "$EUID" -ne 0 ] || continue
+        mkdir -- "$ROOT/unwritable-parent"
+        chmod 500 -- "$ROOT/unwritable-parent"
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/unwritable-parent/corpus
+        ;;
+      output-trailing-slash)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/output-trailing-slash/
+        ;;
+      output-seeded | output-seeded-no-meta)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/output-seeded
+        args=(--corpus dispatch-seed)
+        complaint=--force
+        [ "$mode" != output-seeded-no-meta ] || rm -f -- "$SEED_META"
+        ;;
+      output-*)
+        export LOADTEST_CORPUS_DUMP_OUT=$ROOT/$mode
+        occupied=$LOADTEST_CORPUS_DUMP_OUT
+        case ${mode%-link} in
+          output-json) occupied+=.json ;;
+          output-booted) occupied+=.booted ;;
+          output-booted-json) occupied+=.booted.json ;;
+        esac
+        if [[ $mode == *-link ]]; then
+          ln -s -- "$ROOT/missing-target" "$occupied"
+        elif [ "$mode" = output-path ]; then
+          mkdir -- "$occupied"
+          printf 'kept corpus\n' >"$occupied/toc.dat"
+        else
+          printf '{"kept":true}\n' >"$occupied"
+        fi
+        ;;
+    esac
+    if [ -n "$occupied" ] && [ -f "$occupied" ]; then saved=$(<"$occupied"); fi
+    : >"$trace"
+    status=0
+    (cmd_seed "${args[@]}") 2>"$ROOT/notes" || status=$?
+    [ "$mode" != output-unwritable-parent ] || chmod 700 -- "$ROOT/unwritable-parent"
+    [ "$status" -ne 0 ] || fail "seed accepted $mode corpus options"
+    [ -z "$complaint" ] || grep -qF -- "$complaint" "$ROOT/notes" ||
+      fail "seed refused $mode without naming $complaint: $(<"$ROOT/notes")"
+    expect_trace ''
+    if [ "$mode" = output-seeded-no-meta ]; then
+      [ ! -e "$SEED_META" ] || fail 'seed wrote metadata before refusing an existing template'
+    else
+      [[ -f "$SEED_META" && $(<"$SEED_META") == '{"corpus":"dispatch-seed","migration":2}' ]] ||
+        fail "seed changed its metadata before refusing $mode"
+    fi
+    [[ -f "$ROOT/seed.json" && $(<"$ROOT/seed.json") == 'kept seed' ]] ||
+      fail "seed deleted its existing inputs before refusing $mode"
+    if [[ $mode == *-link ]]; then
+      [[ -L $occupied && ! -e $occupied && $(readlink -- "$occupied") == "$ROOT/missing-target" ]] ||
+        fail "seed changed the occupied symlink before refusing $mode"
+    elif [ "$mode" = output-path ]; then
+      [[ -f $occupied/toc.dat && $(<"$occupied/toc.dat") == 'kept corpus' ]] ||
+        fail 'seed changed the occupied output directory'
+    elif [ -n "$occupied" ]; then
+      [[ -f $occupied && $(<"$occupied") == "$saved" ]] || fail "seed changed the sidecar before refusing $mode"
+    fi
+  done
+
+  unset LOADTEST_CORPUS_DUMP_OUT LOADTEST_CORPUS_BOOT_SECONDS
+  export LOADTEST_CORPUS_DUMP_IN=$ROOT/valid-input
+  mkdir -- "$LOADTEST_CORPUS_DUMP_IN"
+  printf 'restored corpus\n' >"$LOADTEST_CORPUS_DUMP_IN/toc.dat"
+  printf '{"migration":2,"after_first_boot":true}\n' >"$LOADTEST_CORPUS_DUMP_IN.json"
+  cmd_seed --force --corpus dispatch-seed
+  [[ $(<"$ROOT/restored-corpus") == 'restored corpus' ]] || fail 'valid input corpus was not restored'
+  jq -e '.corpus == "dispatch-seed" and .corpus_dump_in == {migration:2,after_first_boot:true}' "$SEED_META" >/dev/null ||
+    fail 'valid input corpus was not recorded in the completed seed'
+  [[ $(<"$LOADTEST_CORPUS_DUMP_IN.json") == '{"migration":2,"after_first_boot":true}' ]] ||
+    fail 'restoring changed the input sidecar'
+
+  unset LOADTEST_CORPUS_DUMP_IN
+  local output_mode
+  for output_mode in force new; do
+    presence=1
+    local -a args=(--force --corpus dispatch-seed)
+    if [ "$output_mode" = new ]; then
+      presence=0
+      args=(--corpus dispatch-seed)
+    fi
+    export LOADTEST_CORPUS_DUMP_OUT=$ROOT/valid-output-$output_mode
+    cmd_seed "${args[@]}"
+    [[ -f $LOADTEST_CORPUS_DUMP_OUT/toc.dat && $(<"$LOADTEST_CORPUS_DUMP_OUT/toc.dat") == corpus ]] ||
+      fail "valid $output_mode output corpus was not written"
+    jq -e '.migration == 2 and .after_first_boot == true' "$LOADTEST_CORPUS_DUMP_OUT.json" >/dev/null ||
+      fail "valid $output_mode output corpus did not retain the completed first boot"
+    [[ ! -e $LOADTEST_CORPUS_DUMP_OUT.booted && ! -e $LOADTEST_CORPUS_DUMP_OUT.booted.json ]] ||
+      fail "completed $output_mode output left temporary corpus paths"
+  done
 )
 
 case_replay_manifest_reuse() (
@@ -756,11 +1014,16 @@ run_case() {
 }
 
 failed=0
+for name in pg-statements step-name; do
+  [[ ${1:-all} == all || $1 == "$name" ]] || continue
+  run_case "$name" "case_${name//-/_}"
+  [[ ${1:-all} == all ]] || exit "$failed"
+done
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills | seed-reuse | start-dispatch | boot-fills | replay-manifest-reuse) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills seed-reuse start-dispatch boot-fills replay-manifest-reuse; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -770,6 +1033,11 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
     record-readers)
       for fixture in build-record-before-migrate-step build-record-migrate-step; do
         run_case "record-readers/$fixture" case_record_readers "$fixture"
+      done
+      ;;
+    nats-module)
+      for layout in nested root; do
+        run_case "nats-module/$layout" case_nats_module "$layout"
       done
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;

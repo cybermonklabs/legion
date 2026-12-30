@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -143,21 +144,21 @@ func TestTheSettlerSendsGitHubNoRequest(t *testing.T) {
 	}
 }
 
-// TestTheSettlerReadsTheMapItsHeadsRepositoryNames: ACME-1's repository's CI checks map, in force
-// through its head row, gives k3's acme-unit the names acme-unit / a and acme-unit / b in its
-// place. #70 is open at H1, whose record holds a success of each of the two in a suite of its own,
-// with its delivery, and no run of acme-unit: the settle publishes k3 yes, through the map, as the
-// results read decides it, and a settle reads the maps in one statement. Once the version in force
-// is one whose entries do not decode, the read of the settle's maps fails, and the next settle
-// publishes k3 unknown for read_failed and leaves a mark to read again. It fails at a settler that
-// reads no map.
 func TestTheSettlerReadsTheMapItsHeadsRepositoryNames(t *testing.T) {
 	t.Parallel()
+	t.Run("renamed jobs and live read failure", ciMapRenamedJobsAndLiveFailure)
+	t.Run("unchanged recovery at scale", ciMapOutageAtScale)
+}
+
+func ciMapRenamedJobsAndLiveFailure(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
 	rig := newCheckStatesRig(t, checkStatesWithCI)
-	storeCIChecksMap(t, rig.database, ciJobRepository, ciMapCommit, nil, nil, map[string][]string{checkStatesJob: {"acme-unit / a", "acme-unit / b"}})
-	rig.ci.webhook(ciJobRepository, eachHeadH1, "acme-unit / a", 901, "completed", "success", ciRunCompletedAt)
-	rig.ci.webhook(ciJobRepository, eachHeadH1, "acme-unit / b", 902, "completed", "success", ciRunCompletedAt)
-	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update projects set default_repo = $1 where key = $2`, repo, ciJobProject)
+	storeCIChecksMap(t, rig.database, repo, ciMapCommit, nil, nil, map[string][]string{checkStatesJob: {"acme-unit / a", "acme-unit / b"}})
+	rig.ci.webhook(repo, eachHeadH1, "acme-unit / a", 901, "completed", "success", ciRunCompletedAt)
+	rig.ci.webhook(repo, eachHeadH1, "acme-unit / b", 902, "completed", "success", ciRunCompletedAt)
+	writeHead(t, rig.database, repo, 70, eachHeadH1, "open", rig.issue)
 	wantCISuccess(t, "the mapped runs passed", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 	counted, statements := rig.countedSettler(t, "a counted settle")
 	rig.owe(t, rig.issue)
@@ -166,18 +167,7 @@ func TestTheSettlerReadsTheMapItsHeadsRepositoryNames(t *testing.T) {
 	if reads := ciMapReads(statements, since); reads != 1 {
 		t.Fatalf("a settle sent %d statements that read the CI checks maps, want 1", reads)
 	}
-
-	rig.exec(t, `update ci_check_maps set entries = jsonb_build_object($2::text, jsonb_build_array(5)) where repo = $1`, ciJobRepository, checkStatesJob)
-	rig.owe(t, rig.issue)
-	read := markIDs(marksHeld(t, rig.database, rig.issue))
-	settleBy(t, rig, rig.settler)
-	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "unknown" || row.reason != "read_failed" {
-		t.Fatalf("k3 at H1 is %+v (held %t) once the map does not decode, want unknown for read_failed", row, held)
-	}
-	left := marksHeld(t, rig.database, rig.issue)
-	if len(left) != 1 || slices.Contains(read, left[0].id) {
-		t.Fatalf("the settle left the marks %+v of the read ones %v, want one new mark to read the map again", left, read)
-	}
+	wantLiveCheckReadsDiscloseAFailedCIMapRead(t, rig)
 }
 
 func wholeReadAsked(t *testing.T, rig *checkStatesRig, number int) string {
@@ -242,11 +232,12 @@ func rewriteAsBuildBefore(t *testing.T, rig *checkStatesRig, number int, sha str
 // publishes k3 yes and clears the request. A run of acme-lint in suite 502, with no delivery, then
 // changes nothing of k3, which needs no suite but 501, and the settle asks no whole read for it;
 // a request another issue's settle left on the row stands, since the record no longer holds every
-// suite of its runs; once 502's delivery lands, the settle clears it. A request set between a
-// settle's read of the row and its write stands too: that settle read no request to clear. #71,
-// open at H2, holds a run of k3's job in suite 503, which the CI reconcile's listing of the head's
-// workflow runs did not give: k3 reads unread there, its detail naming the listing. It fails at
-// main, whose settler takes the record's run of k3 and reads no suite.
+// suite of its runs; once 502's delivery lands, the settle clears it. A request made between a
+// settle's read of the row and its write stands too, whether that settle read no request or an
+// earlier one of the same commit: GitHub can have listed a run since. #71, open at H2, holds a run of
+// k3's job in suite 503, which the CI reconcile's listing of the head's workflow runs did not give:
+// k3 reads unread there, its detail naming the listing. It fails at main, whose settler takes the
+// record's run of k3 and reads no suite.
 func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
@@ -292,12 +283,17 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T
 	}
 
 	overtaken := rig.settlerOf(t, rig.served.deps, "a settle a request overtakes", checkStatesHooks{afterCompute: func(string) {
-		rig.exec(t, `update pull_request_heads set ci_read_whole_sha = head_sha where repo = $1 and number = 70`, ciJobRepository)
+		if err := delivery.RequestCIWholeReads(t.Context(), rig.database.Pool,
+			[]delivery.CIWholeRead{{Repo: ciJobRepository, Number: 70, SHA: eachHeadH1}}); err != nil {
+			t.Errorf("ask a whole read of #70: %v", err)
+		}
 	}})
-	rig.owe(t, rig.issue)
-	settleBy(t, rig, overtaken)
-	if asked := wholeReadAsked(t, rig, 70); asked != eachHeadH1 {
-		t.Fatalf("#70's row asks a whole read of %q after a request landed between the settle's read of it and its write, want H1", asked)
+	for _, read := range []string{"no request", "the request before it"} {
+		rig.owe(t, rig.issue)
+		settleBy(t, rig, overtaken)
+		if asked := wholeReadAsked(t, rig, 70); asked != eachHeadH1 {
+			t.Fatalf("#70's row asks a whole read of %q after a request landed between the read of a settle that read %s and its write, want H1", asked, read)
+		}
 	}
 
 	rig.listener.actionsRun(owner, name, 71, eachHeadH2, checkStatesJob, 903, 503, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
@@ -435,8 +431,8 @@ func TestTheSettlerSendsGitHubNoRequestInLegacyMode(t *testing.T) {
 // with its delivery, and no run of acme-unit: the settle publishes k3 yes, through the map, as the
 // results read decides it, and a settle reads the maps in one statement. Once the version in force
 // is one whose entries do not decode, the read of the settle's maps fails, and the next settle
-// publishes k3 unknown for read_failed and leaves a mark to read again. It fails at main, whose
-// settler reads no map.
+// keeps k3's published pass, publishes nothing and leaves a mark to read again. It fails at a
+// settler that reads no map.
 func TestTheSettlerReadsTheMapItsHeadsRepositoryNamesInLegacyMode(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
@@ -457,10 +453,8 @@ func TestTheSettlerReadsTheMapItsHeadsRepositoryNamesInLegacyMode(t *testing.T) 
 	rig.exec(t, `update ci_check_maps set entries = jsonb_build_object($2::text, jsonb_build_array(5)) where repo = $1`, ciJobRepository, checkStatesJob)
 	rig.owe(t, rig.issue)
 	read := markIDs(marksHeld(t, rig.database, rig.issue))
-	settleBy(t, rig, rig.settler)
-	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k3"); !held || row.state != "unknown" || row.reason != "read_failed" {
-		t.Fatalf("k3 at H1 is %+v (held %t) once the map does not decode, want unknown for read_failed", row, held)
-	}
+	wantEvents(t, "the map does not decode", settleOwed(t, rig))
+	wantPublished(t, "the map does not decode", rig, "k3", ciJobRepository, eachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
 	left := marksHeld(t, rig.database, rig.issue)
 	if len(left) != 1 || slices.Contains(read, left[0].id) {
 		t.Fatalf("the settle left the marks %+v of the read ones %v, want one new mark to read the map again", left, read)

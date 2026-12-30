@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Sight:       sightPath,
 	Description: "Retry delivering a targeted message; answers 201 with the attempt as the relay settled it within a second, or pending.",
 	Handler:     (*server).createDelivery,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPost, "/messages/{id}/deliveries"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},

@@ -105,6 +105,11 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 			wantGone:    []string{"broker.internal.example:8443"},
 		},
 		{
+			name:        "a broker address with white space around it",
+			environ:     []string{"AGENT_SECRETS_URL= https://broker.internal.example\n"},
+			wantEntries: []string{"broker.internal.example"},
+		},
+		{
 			name:     "a broker host that is a parent domain of a bound host",
 			environ:  []string{"AGENT_SECRETS_URL=https://example.com"},
 			wantGone: []string{"example.com"},

@@ -468,7 +468,7 @@ func (r *runner) caughtUp(ctx context.Context) {
 		return
 	}
 	r.caughtUpAt = now
-	attributes := []any{"cursor", cursor, "newest_event", newest, "events_behind", newest - cursor}
+	attributes := []any{"cursor", cursor, "newest_event", newest, "lag_ids", newest - cursor}
 	if reach != nil && lagMillis != nil {
 		attributes = append(attributes, "reach", *reach, "lag", time.Duration(*lagMillis)*time.Millisecond)
 	}

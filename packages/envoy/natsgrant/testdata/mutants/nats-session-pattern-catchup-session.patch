@@ -1,6 +1,6 @@
 # nats-session-pattern-catchup-session: the shared session user publishes every catch-up session's subjects.
 # package: ./natsgrant/
-# must fail: TestNoClientPublishesACatchupSessionButItsOwnSession
+# must fail: TestNoClientsGrantPublishesACatchupSession
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
 @@ -625,7 +625,9 @@

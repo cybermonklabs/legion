@@ -61,14 +61,14 @@ lmr_start_harness() {
   set +x
   mask=$(umask)
   umask 077
-  DATABASE_URL=$lmr_database_url DISPATCH_E2E_SERVER_BIN=$work/dispatch DISPATCH_E2E_REAL_BROKER=0 \
+  DATABASE_URL=$lmr_database_url DISPATCH_E2E_SERVER_BIN=$2 DISPATCH_E2E_REAL_BROKER=0 \
     bun e2e/harness-up.ts >"$work/$1.exports" 2>"$evidence/logs/$1-harness.log" &
   lmr_harness=$!
   umask "$mask"
 }
 
 lmr_part() {
-  local name=$1 module=$2 database status=0 ended=''
+  local name=$1 server=$2 module=$3 database status=0 ended=''
   check=$name
   echo "== $name"
   database=legion_e2e_leading_mark_${name//-/_}_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
@@ -77,7 +77,7 @@ lmr_part() {
   psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     lmr_fail "could not create database $database on the server the DSN names"
   lmr_created+=("$database")
-  lmr_start_harness "$name"
+  lmr_start_harness "$name" "$server"
   for _ in $(seq 1 600); do
     grep -q 'DISPATCH_E2E_REUSE_SERVERS=1' "$work/$name.exports" 2>/dev/null && break
     kill -0 "$lmr_harness" 2>/dev/null || {
@@ -240,9 +240,13 @@ def sql(statement, *args):
 
 
 def stored_state(artifact):
-    return sql("select string_agg(number || ':' || octet_length(markdown) || ':' || "
-               "encode(sha256(convert_to(markdown, 'UTF8')), 'hex'), ',' order by number) "
-               "from artifact_versions where artifact_id = :'v1'", artifact)
+    """Each version of artifact as number:bytes:SHA-256 of its text, a delta row's read through
+    artifact_version_text, which the server's version pass may write while the part runs."""
+    return sql("select string_agg(v.number || ':' || octet_length(v.text) || ':' || "
+               "encode(sha256(convert_to(v.text, 'UTF8')), 'hex'), ',' order by v.number) "
+               "from (select number, case when markdown is not null then markdown "
+               "else artifact_version_text(artifact_id, number) end as text "
+               "from artifact_versions where artifact_id = :'v1') v", artifact)
 
 
 def seed(artifact, markdown):
@@ -847,11 +851,13 @@ echo "== builds"
   lmr_fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
+printf '#!/bin/sh\nexport DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms\nexec "%s" "$@"\n' "$work/dispatch" >"$work/dispatch-passing"
+chmod +x "$work/dispatch-passing"
 
 cd "$root/packages/dispatch"
-lmr_part reads reads.py
-lmr_part snippets snippets.py
-lmr_part first-lines first_lines.py
+lmr_part reads "$work/dispatch-passing" reads.py
+lmr_part snippets "$work/dispatch-passing" snippets.py
+lmr_part first-lines "$work/dispatch-passing" first_lines.py
 check=verdict
 [ "${#lmr_failed[@]}" -eq 0 ] || lmr_fail "parts failed: ${lmr_failed[*]}"
 run_end

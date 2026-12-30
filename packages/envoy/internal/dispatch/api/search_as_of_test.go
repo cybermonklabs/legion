@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -436,6 +440,51 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 }
 
+func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
+	t.Parallel()
+	const project, other = "ISCA", "ISCB"
+	statements := &statementCounter{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
+	near := createInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
+	w.settle(t)
+	windowOwedOwners(t, w.served.deps)
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, angledVector(0.7, 3))
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, angledVector(0.9, 4))
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	issues := func(scope url.Values) url.Values {
+		scope["q"], scope["kind"] = []string{searchAtCutQuery}, []string{"issue"}
+		return scope
+	}
+	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
+		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
+	}
+	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	sent := searchStatementSent(t, statements, w.handler,
+		withAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_issue_candidates") }, cutRoutedPageCheck(0))
+	run := func(args []any) searchAnswer {
+		return searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: sent.SQL, Args: args}, 0)}
+	}
+	if read := run(sent.Args); read.hit("issue", w.issue) == nil || read.hit("issue", near) != nil {
+		t.Errorf("the statement the issue search of %s at the cut sent answers %+v, want %s and not %s", project, read.Results, w.issue, near)
+	}
+	renamed := slices.Clone(sent.Args)
+	at := slices.Index(renamed, any(project))
+	if at < 0 {
+		t.Fatalf("the issue search of %s at the cut binds its project nowhere", project)
+	}
+	renamed[at] = other
+	if read := run(renamed); read.hit("issue", w.issue) != nil || read.hit("issue", near) == nil {
+		t.Errorf("control: the statement bound to %s answers %+v, want %s and not %s, so its bound project is what limits it",
+			other, read.Results, near, w.issue)
+	}
+}
+
 func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
@@ -524,6 +573,46 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 		}
 		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
 		requireNoWord(t, at, "kingfisher", "the search at the cut for "+q.Get("q"))
+	}
+}
+
+func TestAPastTimeSearchFindsACommentWrittenAfterALaterReleasesDirectPost(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "LTRP", "Chart the channel markers", "The survey's first notes.")
+	post := uuid.NewString()
+	for _, event := range []struct{ kind, id, body string }{
+		{"comment.created", post, "The cormorant nests by the build."},
+		{"comment.answered", uuid.NewString(), "The cormorant left."},
+		{"comment.edited", post, "The cormorant nests by the nightly build."},
+		{"comment.deleted", post, ""},
+	} {
+		seedExec(t, w.database, "a "+event.kind+" of a direct post", `
+			insert into events (seq, type, actor, payload, notify)
+			values (0, $1, '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text, 'direct_session_id', 's-direct', 'body', $3::text), false)
+		`, event.kind, event.id, event.body)
+	}
+	kept := w.comment(t, "The lighthouse keeper signed the log.")
+	cut := w.cut(t)
+	if err := textversions.FillToHorizon(t.Context(), w.database, events.NewHorizon(w.database.Pool), versions.HeadForm); err != nil {
+		t.Errorf("the keyword fill stopped at the direct post: %v", err)
+	} else {
+		w.fill(t, cut)
+	}
+
+	if w.searchAt(t, keywords("lighthouse"), cut).hit("comment", kept) == nil {
+		t.Error("the search at the cut misses the comment written after the direct post")
+	}
+	if found := w.searchAt(t, keywords("cormorant"), cut); found.Total != 0 {
+		t.Errorf("the search at the cut finds %d items by the direct post's word, want none", found.Total)
+	}
+	var held int
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select count(*) from search_text_versions v where v.id = $1 or strpos(v::text, 'cormorant') > 0
+	`, post).Scan(&held); err != nil {
+		t.Fatalf("read the keyword table's rows of the direct post: %v", err)
+	}
+	if held != 0 {
+		t.Errorf("the keyword table holds %d rows of the direct post, want none", held)
 	}
 }
 

@@ -12,11 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func searchComment(t *testing.T, handler http.Handler, issueKey, login, body string) string {
+func searchComment(t testing.TB, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
 		map[string]any{"body": body}, login)
@@ -537,7 +538,8 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	if err := served.stampSearchPostMarks(context.Background(), commentPage.Results); err != nil {
+	marks := searchParameters{viewer: everyProjectViewer}
+	if err := served.readAfterPage(withHeldViewer(context.Background(), everyProjectViewer), served.searchReads(marks).afterPage(), marks, commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
@@ -751,4 +753,72 @@ func TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed(t *testing.T) {
 	if narrowed.Filters != wantFilters {
 		t.Fatalf("filters = %#v, want %#v", narrowed.Filters, wantFilters)
 	}
+}
+
+func TestASearchPageHoldsAHitWithOneLongBlock(t *testing.T) {
+	t.Parallel()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
+	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
+	caller := newBrokerCaller(t)
+	rig.broker.Says("search-daemon", liveDaemonTokenOf(caller.jkt, "SRCH"))
+	issue := createInteractionIssue(t, rig.handler, "SRCH", "Instrument survey", "Body text.")
+
+	const consonants = "bcdfghjklmnpqrtv"
+	const paragraphs, wordsEach, addressesEach, shortItems = 30, 3000, 140, 7600
+	var list strings.Builder
+	list.Grow(1 << 20)
+	list.WriteString("- wibbleflorp\n\n")
+	var word [8]byte
+	for paragraph := range paragraphs {
+		list.WriteString("- ")
+		for at := range wordsEach {
+			n := paragraph*wordsEach + at
+			for pos := 7; pos >= 0; pos-- {
+				word[pos] = consonants[n&15]
+				n >>= 4
+			}
+			list.Write(word[:])
+			list.WriteByte(' ')
+		}
+		list.WriteString("\n\n- " + strings.Repeat("<dispatch://role/a> ", addressesEach) + "\n\n")
+	}
+	list.WriteString(strings.Repeat("- a\n", shortItems))
+	raw := list.String() + "\n```\ncode\n\n<!-- legion-outbox:7 -->"
+	stored := strings.ReplaceAll(raw, "dispatch://", `dispatch\://`)
+	if parts, whole := len(itemblocks.Split(raw)), len(itemblocks.Split(stored)); parts <= 2 || whole != 2 {
+		t.Fatalf("the raw text has %d blocks and the stored one %d, want more than 2 and the list with its code", parts, whole)
+	}
+	posted := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{
+		"body":  raw,
+		"actor": model.Actor{Kind: "session", ID: "legion-daemon:SRCH"},
+	}))
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("post notice: status=%d body=%.300s", posted.Code, posted.Body.String())
+	}
+	notice := decodeBody[model.Comment](t, posted)
+	if notice.Body != stored {
+		t.Fatalf("the notice is stored with %d bytes, want the %d expected ones", len(notice.Body), len(stored))
+	}
+	var block string
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select block_id from comment_block_texts where comment_id = $1 order by length(text) desc limit 1`, notice.ID).Scan(&block); err != nil {
+		t.Fatalf("read long comment block id: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(context.Background(),
+		`select to_tsvector('english', search_text(text)) from comment_block_texts where comment_id = $1 and block_id = $2`, notice.ID, block); err == nil {
+		t.Fatal("the uncut block fits in one tsvector, so this notice does not exercise the Postgres limit")
+	}
+
+	otherComment := searchComment(t, rig.handler, issue.Key, "alice", "A remark about the wibbleflorp that stands.")
+	crowdOneItemsWindows(t, rig.database, embedder, "comment", "comment/"+notice.ID, "SRCH", 1, angledVector(0.9, 2), block)
+
+	page := searchResponse(t, rig.handler, "q=wibbleflorp")
+	if page.Degraded != "" {
+		t.Fatalf("Degraded = %q, want empty", page.Degraded)
+	}
+	hit := searchHit(t, page, "comment", notice.ID)
+	if hit.BlockID == nil || *hit.BlockID != block {
+		t.Fatalf("notice hit block_id = %v, want %q", hit.BlockID, block)
+	}
+	searchHit(t, page, "comment", otherComment)
 }

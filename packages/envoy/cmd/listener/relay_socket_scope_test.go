@@ -63,7 +63,7 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 			if _, err := publisher.ChanSubscribe(reply, answers); err != nil {
 				t.Fatalf("watch the frames' receipts: %v", err)
 			}
-			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the receipts' watch: %v", err)
 			}
 			stored := func(shown, origin string) ([]byte, uint64) {
@@ -92,8 +92,8 @@ func TestTheSocketRefusesAScopeSubjectItCannotTrustAndOwesItsGap(t *testing.T) {
 				if frame := int64(len(original)) + headerBytes; frame <= scopeNoticeLimit {
 					t.Fatalf("UNKNOWN: the message at %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is no message too large to relay", seq, frame, scopeNoticeLimit)
 				}
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: shown, Data: original}, streamID,
-					int64(len(original))+headerBytes, scopeNoticeLimit, scopeNoticeLimit-headerBytes, relayNoticeTestIssuedAt)
+				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: seq, Subject: shown, Data: original}, streamID,
+					int64(len(original))+headerBytes, scopeNoticeLimit, relayNoticeTestIssuedAt).fitting(scopeNoticeLimit - headerBytes)
 				if err != nil {
 					t.Fatalf("build the notice of the message at %d: %v", seq, err)
 				}

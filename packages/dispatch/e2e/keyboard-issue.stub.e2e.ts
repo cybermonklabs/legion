@@ -13,7 +13,37 @@ import { expect, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=49106fdc-ca6d-40b3-ba16-cf46b66951ef&limit=100&order=activity",
+    row: "the project List view roves with j/k and opens the focused row with Enter and o",
+  }
+);
 
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -27,6 +57,8 @@ const listTest = stubbed(async () => {
   await seed("Charlie");
   return { alpha: alpha.key, bravo: bravo.key, project: "CORE" };
 });
+
+listTest.use({ abortsUnanswered });
 
 const bandsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

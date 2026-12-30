@@ -61,6 +61,7 @@ go_test(
         "rollback_cancellation_test.go",
         "run_backoff_test.go",
         "specvectors_test.go",
+        "sweep_plan_test.go",
         "templates_test.go",
     ],
     args = [
@@ -73,7 +74,7 @@ go_test(
     ],
     embed = [":textversions"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

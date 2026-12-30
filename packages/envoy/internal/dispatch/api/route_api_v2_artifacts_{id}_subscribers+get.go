@@ -8,10 +8,14 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
-		Description: "The sessions subscribed to a project document's topics, newest heartbeat first, for every " +
-			"authenticated caller that sees the document's project, removable false where only a " +
-			"broader topic matches, which via names. limit 1 to 200 (default 50) and offset. " +
+		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/subscribers"),
+		Description: "The sessions subscribed to a project document's topics, and each session with an open unsubscribe " +
+			"request on the document that Envoy still knows, newest heartbeat first, for every " +
+			"authenticated caller that sees the document's project: unsubscribe_requested true only for a session with " +
+			"such a request, removable false where only a broader topic matches and no such request is open, and via the " +
+			"first broader topic that matches, also beside one of the document's own. A session the caller may not see " +
+			"has no title and no state, is not live, and has as last_seen the time of its newest such request, else 0. " +
+			"limit 1 to 200 (default 50) and offset. " +
 			"An issue's document is 400 ARTIFACT_LINKED, a conversation's file 400 ARTIFACT_AGENT_OWNED; 503 " +
 			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",

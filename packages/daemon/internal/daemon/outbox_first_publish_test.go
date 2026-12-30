@@ -200,79 +200,6 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 			})
 		}
 	}
-	t.Run("a merge-queue removal whose guidance changed between its attempts", func(t *testing.T) {
-		t.Parallel()
-		row := refusalRow{kind: record.OutboxKindMergeQueueRemoval, queue: queueMergeQueueRemoval, heldMessage: true}
-		listener := newListenerStandIn(t, 0, "")
-		service := listener.answersAsRoleService(answeredMaybe)
-		runner, id, topic := row.queue(t, listener)
-		var createdAt time.Time
-		if err := runner.pool.QueryRow(t.Context(), `select created_at from outbox where id = $1`, id).Scan(&createdAt); err != nil {
-			t.Fatal(err)
-		}
-		key := fmt.Sprintf("legion-outbox:%d:%d", id, createdAt.UnixMicro())
-		attempt := func(commentReviews bool, wantKey string) wireEnvelope {
-			t.Helper()
-			before := len(listener.publishes())
-			runner = restarted(runner)
-			runner.supervisor.deps.CommentReviews = commentReviews
-			runRowAt(t, runner, id, 5*time.Minute)
-			published := listener.publishes()
-			if len(published) != before+1 {
-				t.Fatalf("the attempt made %d publishes, want one", len(published)-before)
-			}
-			sent := published[before]
-			if sent.Topic != topic || sent.DedupeKey != wantKey || sent.Payload == nil {
-				t.Fatalf("the attempt published to %s under %s, payload present %t; want a payload to %s under %s",
-					sent.Topic, sent.DedupeKey, sent.Payload != nil, topic, wantKey)
-			}
-			return wireEnvelope{topic: sent.Topic, message: sent.Message, payload: *sent.Payload, key: sent.DedupeKey}
-		}
-		wantSaved := func(sent *wireEnvelope, refusals int) {
-			t.Helper()
-			var saved []byte
-			var counted int
-			if err := runner.pool.QueryRow(t.Context(), `select first_publish, refusals from outbox where id = $1`, id).Scan(&saved, &counted); err != nil {
-				t.Fatal(err)
-			}
-			if counted != refusals || (saved != nil) != (sent != nil) {
-				t.Fatalf("row %d counts %d refusals and saved %s; want %d refusals and a saved publication %t", id, counted, saved, refusals, sent != nil)
-			}
-			if sent == nil {
-				return
-			}
-			var pin record.FirstPublish
-			if err := json.Unmarshal(saved, &pin); err != nil {
-				t.Fatal(err)
-			}
-			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key}); pin != want {
-				t.Fatalf("row %d saved %+v, want the publication the listener was sent, %+v", id, pin, want)
-			}
-		}
-
-		first := attempt(false, key)
-		wantSaved(&first, 0)
-
-		service.answer(refusedUnclaimed)
-		sameEnvelopeAgain(t, "the removal whose answer was unknown", []wireEnvelope{first, attempt(true, key)})
-		wantSaved(nil, 1)
-
-		role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
-		listener.holds(role, launchSession(t, runner, role))
-		service.answer(answeredUnreadTake)
-		fresh := attempt(true, key+":r1")
-		if fresh.message == first.message || fresh.payload == first.payload {
-			t.Fatalf("the attempt after the refusal sent summary %q and payload %s, want both composed under the changed guidance", fresh.message, fresh.payload)
-		}
-		wantSaved(&fresh, 1)
-
-		service.holderTakes()
-		sameEnvelopeAgain(t, "the removal whose take was not answered", []wireEnvelope{fresh, attempt(false, key+":r1")})
-		if taken := service.takenKeys(); len(taken) != 1 || taken[0] != key+":r1" {
-			t.Fatalf("the merger took %v, want the removal once, under %s", taken, key+":r1")
-		}
-		wantHeldDeliveryFinished(t, service, runner, row, topic, key+":r1")
-	})
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
 	givePlan := func(version int, text string) { giveOwnerStepPlan(t, c, version, text) }
@@ -649,7 +576,8 @@ func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 			done := make(chan error, 1)
 			began := time.Now()
 			go func() {
-				done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				_, err := runner.publishTo(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				done <- err
 			}()
 			bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
 			select {

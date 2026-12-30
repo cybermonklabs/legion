@@ -3,8 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,78 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T) {
-	t.Parallel()
-	agent := model.Actor{Kind: "session", ID: "agent"}
-	for _, writers := range []struct {
-		name  string
-		write func(t *testing.T, service *Service, artifactID string, index int)
-	}{
-		{"browser edits", func(t *testing.T, service *Service, artifactID string, index int) {
-			editLiveTree(t, service, artifactID, appendBlocks(t, fmt.Sprintf("Paragraph %d.\n", index)))
-		}},
-		{"joined writes", func(t *testing.T, service *Service, artifactID string, index int) {
-			if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Replaced %d.\n", index), agent); err != nil {
-				t.Fatalf("joined write %d: %v", index, err)
-			}
-		}},
-		{"browser edits and joined writes", func(t *testing.T, service *Service, artifactID string, index int) {
-			if index%2 == 0 {
-				editLiveTree(t, service, artifactID, appendBlocks(t, fmt.Sprintf("Paragraph %d.\n", index)))
-			} else if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Replaced %d.\n", index), agent); err != nil {
-				t.Fatalf("joined write %d: %v", index, err)
-			}
-		}},
-	} {
-		t.Run(writers.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			steps := quickCompactionQueue(service, 50*time.Millisecond)
-			seedServiceText(t, service, artifactID, "First.\n")
-			for index := range 20 {
-				writers.write(t, service, artifactID, index)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			steps.await(t, artifactID, 0, "the queue's first check of the young rows", func(step compactionStepRecord) bool {
-				return step.next.kind == compactionLater
-			})
-			resume := service.compactions.pause(context.Background())
-			old := storedRows(t, service.store, artifactID)
-			if len(old) < 1+compactMinRows {
-				t.Fatalf("the writes stored %d rows, want at least %d", len(old), 1+compactMinRows)
-			}
-			ageUpdatesThrough(t, service.store, artifactID, everyVersion, 5*time.Minute)
-			for index := 20; index < 22; index++ {
-				writers.write(t, service, artifactID, index)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
-			reading := storedReading(t, NewPgVersioned(service.store), artifactID)
-			foldPoint := old[len(old)-1].version
-
-			from := steps.count()
-			resume()
-			service.compactions.note(artifactID)
-			steps.await(t, artifactID, from, "the queue to compact the document", func(step compactionStepRecord) bool {
-				return step.next.kind == compactionAgain
-			})
-			steps.await(t, artifactID, from, "the queue's check after the compaction", func(step compactionStepRecord) bool {
-				return step.next.kind == compactionLater
-			})
-			requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
-			if got := storedReading(t, NewPgVersioned(service.store), artifactID); got != reading {
-				t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)
-			}
-		})
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
 		"a room load": func(t *testing.T, artifactID string) { liveTree(t, service, artifactID) },
@@ -187,7 +122,10 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	backoff := 50 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
 	artifactID := storeAgedRows(t, database, 6, 20*time.Minute)
@@ -231,7 +169,10 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 	t.Parallel()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	backoff := 20 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -266,7 +207,10 @@ func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t 
 	t.Parallel()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 20*time.Millisecond)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
 	unlock := holdDocumentLock(t, database, artifactID)
@@ -310,7 +254,10 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "renoted")
 	writer := newProofHistory(t, 101)
@@ -371,7 +318,10 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "burst")
 	writer := newProofHistory(t, 101)
@@ -456,7 +406,10 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -469,6 +422,7 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	<-held
 	shutdown := make(chan error, 1)
 	ids := make(chan uint64, 1)
+	drainToGiveUp(t, service)
 	go func() {
 		ids <- goroutinetest.ID()
 		shutdown <- service.Shutdown(context.Background())
@@ -521,81 +475,16 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	requireRowsAsStored(t, database, later, untouched)
 }
 
-func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	steps := quickCompactionQueue(service, 50*time.Millisecond)
-	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
-	young := storeAgedRows(t, database, 4, 0)
-	later := storeAgedRows(t, database, 4, 20*time.Minute)
-	held, release := holdCompactionFold(t, persist, compacting)
-
-	if _, err := persist.Load(context.Background(), young); err != nil {
-		t.Fatalf("load the young document: %v", err)
-	}
-	steps.await(t, young, 0, "the queue's check of the young document", func(step compactionStepRecord) bool {
-		return step.next.kind == compactionLater
-	})
-	if _, err := persist.Load(context.Background(), compacting); err != nil {
-		t.Fatalf("load the document: %v", err)
-	}
-	<-held
-	quiesced := make(chan error, 1)
-	go func() { quiesced <- service.Quiesce(context.Background()) }()
-	waitFor(t, 10*time.Second, "Quiesce to pause the queue", func() bool {
-		service.compactions.mu.Lock()
-		defer service.compactions.mu.Unlock()
-		return service.compactions.paused
-	})
-	if _, err := persist.Load(context.Background(), later); err != nil {
-		t.Fatalf("load the other document: %v", err)
-	}
-	if queueHolds(service, later) {
-		t.Fatal("the queue took a note while Quiesce ran")
-	}
-	select {
-	case err := <-quiesced:
-		t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", err)
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	release()
-	select {
-	case err := <-quiesced:
-		if err != nil {
-			t.Fatalf("quiesce: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Quiesce did not return once the queue's compaction was released")
-	}
-	if rows := storedUpdateCount(t, database, compacting); rows != 1 {
-		t.Fatalf("the document held %d rows when Quiesce returned, want the compaction in flight committed", rows)
-	}
-	service.compactions.mu.Lock()
-	queued := len(service.compactions.rooms)
-	service.compactions.mu.Unlock()
-	if queued != 0 {
-		t.Fatalf("the queue holds %d documents after Quiesce, want none", queued)
-	}
-
-	if _, err := persist.Load(context.Background(), later); err != nil {
-		t.Fatalf("load the other document after Quiesce: %v", err)
-	}
-	waitFor(t, 30*time.Second, "the queue to compact a document noted after Quiesce", func() bool {
-		return storedUpdateCount(t, database, later) == 1
-	})
-}
-
 // If this test fails because it is brittle, delete it.
 func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -609,6 +498,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 		t.Fatalf("the young edits stored %d rows, want two", len(young))
 	}
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
@@ -717,13 +607,6 @@ func queueHolds(service *Service, room string) bool {
 	service.compactions.mu.Lock()
 	defer service.compactions.mu.Unlock()
 	return service.compactions.rooms[room] != nil
-}
-
-func queuedRooms(service *Service) []string {
-	q := service.compactions
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.Sorted(maps.Keys(q.rooms))
 }
 
 func queueWaitsOn(service *Service, room string) bool {

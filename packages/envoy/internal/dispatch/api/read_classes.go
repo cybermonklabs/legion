@@ -4,27 +4,27 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
-type readWrites int
+type ReadWrites int
 
 const (
-	readWritesUnset readWrites = iota
-	readWritesNothing
-	readWritesState
+	ReadWritesUnset ReadWrites = iota
+	ReadWritesNothing
+	ReadWritesState
 )
 
-type asOfKind int
+type AsOfKind int
 
 const (
-	asOfUnset asOfKind = iota
-	asOfAnswers
+	AsOfUnset AsOfKind = iota
+	AsOfAnswers
 	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
-	asOfNoHistory
+	AsOfNoHistory
 	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
-	asOfCaller
-	asOfMemberReads
+	AsOfCaller
+	AsOfMemberReads
 )
 
 const asOfCallerRow = "GET /api/v1/whoami"
@@ -50,24 +50,26 @@ func callerIntrospectionRoutes(name string) bool {
 	return false
 }
 
-type readEntry struct {
-	Writes         readWrites
+type Read struct {
+	Writes         ReadWrites
 	RefuseReadOnly bool
 	WriteNote      string
-	AsOf           asOfKind
+	AsOf           AsOfKind
 	AtACut         string
 }
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-func asOfDescription(name string, entry readEntry) string {
-	switch entry.AsOf {
-	case asOfAnswers:
-		return " " + strings.Join([]string{entry.AtACut, asOfAnswersDescription, asOfAbsentDescription(name), asOfCutErrorDescription}, " ")
-	case asOfCaller:
+const issueContinuationWriteNote = "A first page sent with continuation=true, where rows stay after the page, keeps its whole list as a continuation: one statement (issueContinuationWrite) inserts the list's row into issue_continuations and its key rows into issue_continuation_keys, in the request's own transaction, the one that reads the page (answerContinuedIssueListV2), whatever the credential, a read-only token's included. A page without continuation=true, a first page whose list fits it and a later page read by page_token keep nothing. Only the list's later pages read the rows, and the maintenance pass deletes them once they expire (sweepIssueContinuations)."
+
+func AsOfDescription(read Read, fields []absent.Field) string {
+	switch read.AsOf {
+	case AsOfAnswers:
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
+	case AsOfCaller:
 		return " " + asOfCallerDescription
-	case asOfNoHistory:
-		if entry.Writes == readWritesState {
+	case AsOfNoHistory:
+		if read.Writes == ReadWritesState {
 			return " " + asOfNoHistoryWriteDescription
 		}
 		return " " + asOfNoHistoryDescription
@@ -85,8 +87,7 @@ const asOfCutErrorDescription = "Dispatch dates each write by the start of its t
 	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
 	"Production's event log held an event 249 s older than an event with a lower id."
 
-func asOfAbsentDescription(name string) string {
-	fields := asof.AbsentFields[name]
+func asOfAbsentDescription(fields []absent.Field) string {
 	if len(fields) == 0 {
 		return "At a cut the answer leaves out no member."
 	}
@@ -99,7 +100,6 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
@@ -113,12 +113,10 @@ const asOfMemberReadsDescription = "This route keeps no history of its own and a
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
 	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
-// refuseLimitedToken).
 const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
 	contracts.DispatchAsOfTokenNotServed + "."
 
-// history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
 const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
 	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
@@ -184,12 +182,17 @@ func readNoHistoryNoted(note string) readEntry {
 	return readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: note}
 }
 
-func declaredRead(name string) readEntry {
-	route, declared := declaredRoute(name)
-	if !declared {
-		return readEntry{}
+func (s *server) declaredRead(name string) readEntry {
+	var entry readEntry
+	if s.deps.Reads != nil {
+		entry = s.deps.Reads(name)
+	} else if route, declared := declaredRoute(name); declared {
+		entry = route.Read
 	}
-	return v2AsOf(route.Read)
+	if entry == (readEntry{}) {
+		return entry
+	}
+	return v2AsOf(entry)
 }
 
 // (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route

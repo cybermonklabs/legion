@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type checkStateHead struct {
@@ -30,7 +29,6 @@ type checkStateHead struct {
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 	ciMap        cichecks.Map
-	mapFailed    error
 	keepExpired  bool
 	resultStore  *store.Pool
 }
@@ -41,6 +39,7 @@ type checkStatePullRequest struct {
 	isFormer  bool
 	rowRepo   string
 	wholeRead string
+	wholeAsks int64
 }
 
 type checkStateCI struct {
@@ -66,7 +65,13 @@ type prExpiry struct {
 }
 
 type ciWholeReads struct {
-	ask, clear []checkStatePRRow
+	ask   []checkStatePRRow
+	clear []checkStateAnsweredRead
+}
+
+type checkStateAnsweredRead struct {
+	checkStatePRRow
+	asks int64
 }
 
 type checkStatesRead struct {
@@ -82,7 +87,7 @@ type checkStatesProved struct {
 	name  string
 }
 
-func checkStatesReadOf(head checkStateHead) (checkStatesRead, map[string]checkStateCI, error) {
+func checkStatesReadOf(head checkStateHead) checkStatesRead {
 	var read checkStatesRead
 	for _, check := range head.checks {
 		if validCICheck(check, hasOrdinaryResult(check.Results)) {
@@ -90,7 +95,7 @@ func checkStatesReadOf(head checkStateHead) (checkStatesRead, map[string]checkSt
 		}
 	}
 	if len(read.proved) == 0 {
-		return read, nil, nil
+		return read
 	}
 	read.at = delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
@@ -110,10 +115,7 @@ func checkStatesReadOf(head checkStateHead) (checkStatesRead, map[string]checkSt
 	if len(labels) > 0 {
 		read.subject += " " + joinAnd(labels)
 	}
-	if head.mapFailed != nil {
-		return read, read.unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), head.mapFailed
-	}
-	return read, nil, nil
+	return read
 }
 
 func (r checkStatesRead) unread(detail string) map[string]checkStateCI {
@@ -136,7 +138,7 @@ func (r checkStatesRead) names() []string {
 
 func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verified bool, bucket *headCIRecords, selected map[string]cichecks.Answer, byID map[int64]*ciRun, failures map[string]cichecks.FailedRuns) (map[string]checkStateCI, error) {
 	answers := make(map[string]checkStateCI, len(r.proved))
-	var bridgeErr error
+	var failed []error
 	for _, p := range r.proved {
 		selection := selected[p.name]
 		hasFallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
@@ -149,11 +151,10 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verif
 				answer, err = eventBridgeCIAnswer(ctx, head.resultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, lineWords{}, ciCaseReadFailed)
 			}
 			if err != nil {
-				bridgeErr = errors.Join(bridgeErr, err)
-				answer = bridgeUnread(p.check, p.name, r.at, "Dispatch could not preserve the named job's authority.", lineWords{})
-			} else {
-				answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at, lineWords{})
+				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.sha, err))
+				continue
 			}
+			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at, lineWords{})
 		} else {
 			ci, result := ciAnswerOfSelection(p.check, p.name, r.at, selection, byID, lineWords{}, ciCaseReadFailed)
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
@@ -164,22 +165,24 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verif
 		answer.failedJobs = failures[p.name]
 		answers[p.check.BlockID] = answer
 	}
-	return answers, bridgeErr
+	if len(failed) > 0 {
+		return nil, errors.Join(failed...)
+	}
+	return answers, nil
 }
 
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
-	read, mapUnread, err := checkStatesReadOf(head)
-	if len(read.proved) == 0 || err != nil {
-		return mapUnread, ciExpiry{}, ciWholeReads{}, err
-	}
+	read := checkStatesReadOf(head)
 	var expiry ciExpiry
+	if len(read.proved) == 0 {
+		return nil, expiry, ciWholeReads{}, nil
+	}
 	owner, name, named := strings.Cut(head.repo, "/")
 	if !named {
-		err := fmt.Errorf("the repository %q names no owner", head.repo)
-		return read.unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", read.subject, head.sha, err)), expiry, ciWholeReads{}, err
+		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: the repository names no owner", read.subject, head.sha)
 	}
 	if records == nil {
-		return read.unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", read.subject, head.sha)), expiry, ciWholeReads{}, nil
+		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: Dispatch runs with no CI bucket", read.subject, head.sha)
 	}
 	reads, failed := readCIRecords(ctx, records, owner, name, read.numbers, head.sha)
 	var overflowed error
@@ -210,7 +213,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	}
 	switch {
 	case failed != nil:
-		return read.unread(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s: %v.", read.subject, head.sha, failed)), expiry, ciWholeReads{}, failed
+		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: %w", read.subject, head.sha, failed)
 	case overflowed != nil:
 		return read.unread(fmt.Sprintf("The listener's CI record of %s at %s overflowed, so it holds no whole run list there.", read.subject, head.sha)), expiry, ciWholeReads{}, overflowed
 	}
@@ -223,8 +226,8 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			selected[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}
 		}
 		bucket := headCIRecordsOf(reads, nil)
-		answers, bridgeErr := read.answers(ctx, head, false, &bucket, selected, byID, nil)
-		return answers, expiry, ciWholeReads{}, bridgeErr
+		answers, err := read.answers(ctx, head, false, &bucket, selected, byID, nil)
+		return answers, expiry, ciWholeReads{}, err
 	}
 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
 
@@ -238,7 +241,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
 		switch {
 		case settled && pr.wholeRead == head.sha:
-			whole.clear = append(whole.clear, row)
+			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.wholeAsks})
 		case !settled && needsRead && pr.wholeRead != head.sha:
 			whole.ask = append(whole.ask, row)
 		}
@@ -249,18 +252,18 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		input, _ := ciRecordedSelectionInput(recorded, head.ciMap, names, read.current, read.at)
 		failures = cichecks.SelectFailures(input, names)
 	}
-	answers, bridgeErr := read.answers(ctx, head, false, &bucket, selected, byID, failures)
-	return answers, expiry, whole, bridgeErr
+	answers, err := read.answers(ctx, head, false, &bucket, selected, byID, failures)
+	return answers, expiry, whole, err
 }
 
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
-	read, mapUnread, err := checkStatesReadOf(head)
-	if len(read.proved) == 0 || err != nil {
-		return mapUnread, err
+	read := checkStatesReadOf(head)
+	if len(read.proved) == 0 {
+		return nil, nil
 	}
 	recorded, err := evidence.Read(ctx, head.repo, head.sha)
 	if err != nil {
-		return read.unread(text.HeadRunes(ciRecordUnreadDetail(read.subject, head.sha, err), ciUnreadDetailRunes)), err
+		return nil, fmt.Errorf("read the CI record of %s at %s: %w", read.subject, head.sha, err)
 	}
 	names := read.names()
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, read.current, read.at)
@@ -340,9 +343,9 @@ func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
 	}
 }
 
-func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (watches, gets int64)) {
+func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (listings, gets int64)) {
 	counted, count := cistore.WithReadCount(ctx)
-	return counted, func() (int64, int64) { return count.Watches(), count.Gets() }
+	return counted, func() (int64, int64) { return count.Listings(), count.Gets() }
 }
 
 type ciRecordRead struct {
@@ -406,6 +409,11 @@ func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
 		}
 	}
 	slices.SortFunc(head.Runs, func(a, b cichecks.Run) int { return cmp.Compare(a.ID, b.ID) })
+	for key := range record.TrimmedSuites() {
+		if id, err := strconv.ParseInt(key, 10, 64); err == nil {
+			head.HeldSuites[id] = true
+		}
+	}
 	for key, facts := range record.SuiteFacts {
 		id, err := strconv.ParseInt(key, 10, 64)
 		if err != nil {
@@ -480,10 +488,6 @@ func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displa
 		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, wholeCIJobAbsentText, words)
 	}
 	return answer
-}
-
-func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords) checkStateCI {
-	return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed, detail, words)}
 }
 
 func bridgeUnreadCase(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords, unreadCase string) checkStateCI {

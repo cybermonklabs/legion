@@ -22,6 +22,8 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 
+const PRIVATE_BUILD_HANG_MS = 300_000;
+
 const caches = new Map<string, Promise<string>>();
 
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
@@ -107,24 +109,43 @@ export async function populatePrivateBuildNatives(root: string, binary: string):
   const cache = path.join(root, digest);
   if (await exists(cache)) return cache;
   return stageNatives(cache, async (staging, home) => {
-    const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
-      cwd: staging,
-      env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [out, err, code] = await Promise.all([
-      new Response(extract.stdout).text(),
-      new Response(extract.stderr).text(),
-      extract.exited,
-    ]);
-    if (code !== 0) {
-      throw new Error(
-        `${binary} config get under the fresh HOME ${home} exited ${code}\n${out}${err}`
-      );
-    }
+    await runPrivateBuildOmp(
+      "the unpacking of its natives",
+      [binary, "config", "get", "compaction.remoteEndpoint", "--json"],
+      { cwd: staging, env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" } }
+    );
     await rename(await validateNatives(home, binary, embedded), cache);
   });
+}
+
+export async function runPrivateBuildOmp(
+  step: string,
+  command: string[],
+  { cwd, env }: { readonly cwd: string; readonly env: Record<string, string> }
+): Promise<string> {
+  const stdout = Bun.file(path.join(cwd, "stdout"));
+  const stderr = Bun.file(path.join(cwd, "stderr"));
+  const started = performance.now();
+  const run = Bun.spawn(command, {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout,
+    stderr,
+    timeout: PRIVATE_BUILD_HANG_MS,
+    killSignal: "SIGKILL",
+  });
+  const code = await run.exited;
+  const errors = await stderr.text();
+  if (code !== 0) {
+    const seconds = Math.round((performance.now() - started) / 1000);
+    const end = run.signalCode === null ? `exited ${code}` : `was ended by ${run.signalCode}`;
+    throw new Error(
+      `Oh My Pi ${end} after ${seconds} s in ${step}, which the build ends at ` +
+        `${PRIVATE_BUILD_HANG_MS / 1000} s: ${await stdout.text()}${errors}`
+    );
+  }
+  return errors;
 }
 
 async function stageNatives(

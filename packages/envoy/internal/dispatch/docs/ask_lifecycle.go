@@ -179,7 +179,7 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 		}
 	}
 	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		restoredAsksOf(ctx, tx), authored)
+		unsentAsks(ctx, tx).Restored(), authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}
@@ -514,7 +514,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	deadline := s.clock.Now().Add(issueSettleBudget)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
 	for _, room := range rooms {
 		var err error

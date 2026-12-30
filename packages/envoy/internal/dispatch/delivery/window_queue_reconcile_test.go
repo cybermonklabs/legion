@@ -331,7 +331,6 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 7
 	later := windowTestStart.Add(time.Hour)
-	overtaken := "ACME-99"
 	for name, write := range map[string]func(context.Context, *WindowReconcile) error{
 		"the head": func(ctx context.Context, r *WindowReconcile) error {
 			return UpsertPullRequestHead(ctx, r.pool, r.broker, PullRequestHead{
@@ -339,15 +338,10 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 			})
 		},
 		"the checked stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, later)
+			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, 0, later)
 		},
 		"the refused read's stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return stampRefusedWindowHead(ctx, r.pool, repo, number, later)
-		},
-		"the unread mark of an overtaken read": func(ctx context.Context, r *WindowReconcile) error {
-			return r.attributor.leaveUnreadIfOvertaken(ctx, r.pool, &headRead{
-				head: PullRequestHead{Repo: repo, Number: number, IssueKey: &overtaken}, headRepo: repo,
-			})
+			return stampRefusedWindowHead(ctx, r.pool, repo, number, 0, later)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

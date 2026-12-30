@@ -12,12 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -26,6 +26,8 @@ const (
 	defineRecoveryRoom = 30 * time.Second
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
+
+	definitionClaimWait = runHeartbeatLapse - 2*runHeartbeat
 )
 
 type definitionRun struct {
@@ -121,7 +123,7 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			}
 			shown := make([]definitionDraft, 0, len(draft))
 			for _, d := range draft {
-				shown = append(shown, definitionDraft{Words: pmdoc.LineFeeds(d.Words), Meaning: pmdoc.LineFeeds(d.Meaning)})
+				shown = append(shown, definitionDraft{Words: lineending.ToLF(d.Words), Meaning: lineending.ToLF(d.Meaning)})
 			}
 			data, err := json.Marshal(struct {
 				Definitions []definitionDraft `json:"definitions"`
@@ -199,7 +201,7 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 	}
 	if len(defined.Calls) != 0 {
 		call := defined.Calls[len(defined.Calls)-1]
-		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, pmdoc.LineFeeds(cmp.Or(call.Served, call.Deployment))); err != nil {
+		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, lineending.ToLF(cmp.Or(call.Served, call.Deployment))); err != nil {
 			return err
 		}
 	}
@@ -224,9 +226,14 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if s.deps.RewriteDefine == nil {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("claim a stopped Define: %w", err)
+	}
+	claiming, cancel := s.clock().WithTimeout(s.postContext(), definitionClaimWait)
+	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
 	var ended bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.Store.Pool.QueryRow(claiming, `
 		update definitions d set heartbeat_at = now(), draft = null, first_text_at = null,
 			attempts = case when d.attempts < $3 and d.started_at + $4::interval > now() then d.attempts + 1 else d.attempts end,
 			failure = case when d.attempts >= $3 or d.started_at + $4::interval <= now() then $5 end,

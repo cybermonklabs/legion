@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -543,8 +544,8 @@ func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string
 }
 
 // A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
-// is sent: of the pending intents of one mention that share a dedupe id the relay sends the
-// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is settled
+// is sent: of the pending intents of one mention the relay sends the newest, the one the Retry
+// added (D2's newest rule). The attempt the Retry overtook is settled
 // failed as superseded with its claim given back, and the recipient is handed one copy.
 //
 // The relay's send of the comment before it is stalled at the listener, so the retried comment's
@@ -556,7 +557,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, clock: clock.Real(), relay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := state.stall("s1")

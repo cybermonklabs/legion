@@ -1,16 +1,16 @@
 # nats-mark-store-today: the store table gives today's clients the future mark store's API and acknowledgement routes at containment.
 # package: ./natslayout/
-# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -85,7 +85,7 @@
- 	bucket(consumernames.SessionBucket, StoreAccount, true)
- 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
- 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
--	bucket(native.MarksBucket, StoreAccount, false)
-+	bucket(native.MarksBucket, StoreAccount, true)
- 	bucket(native.EndsBucket, StoreAccount, false)
- 	deliveries, bodies, _ := intakeStores()
- 	for _, declared := range topology.Declared() {
+@@ -99,7 +99,7 @@
+ 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+ 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+ 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+-	bucket(native.MarksBucket, StoreAccount, noCalls)
++	bucket(native.MarksBucket, StoreAccount, todaysCalls)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
+ 	bucket(native.PositionsBucket, StoreAccount, flowReplies)

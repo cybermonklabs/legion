@@ -253,7 +253,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReplyRows)"
+	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReply)"
 	row := replyRow(t, getMyReplies(t, handler, "bob", ""), issueAsk)
 	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")
@@ -262,7 +262,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 	if row.UnreadCount != 1 {
 		t.Errorf("%s reads %d on ask %s, want 1: alice's answer, as its node holds it", unread, row.UnreadCount, issueAsk)
 	}
-	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, myRepliesOwner)"
+	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, inboxsql.MyRepliesOwner)"
 	if !listsThread(getMyReplies(t, handler, "alice", ""), aliceAsk) {
 		t.Errorf("%s leave out alice's ask %s, which its node holds answered by bob, though its row reads open", leftOut, aliceAsk)
 	}
@@ -335,7 +335,6 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	const words = "Empty the page store first; the index store costs more to rebuild."
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
-	refreshTermStats(t, database, "XASKN")
 	processAllPending(t, database, embedder)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)

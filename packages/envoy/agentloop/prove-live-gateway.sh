@@ -38,7 +38,7 @@ case $1 in
             responses) protocol=OpenAIResponses ;;
         esac
         cd -- "$script_dir/.."
-        exec go test -count=1 -timeout 5m -tags modellive,harnesslive ./agentloop/ -run "^TestLiveCall(ToolChange)?${protocol}$" -v
+        exec go test -count=1 -timeout 5m -tags modellive,harnesslive,testhooks ./agentloop/ -run "^TestLiveCall(ToolChange)?${protocol}$" -v
         ;;
     smoke)
         : "${LEGION_HARNESS_E2E_GATEWAY_URL:?set the Anthropic Messages gateway base URL}"

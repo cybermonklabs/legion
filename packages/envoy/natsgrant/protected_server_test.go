@@ -88,7 +88,7 @@ func protectedServerCreate(t *testing.T, conn *nats.Conn, config nats.ConsumerCo
 }
 
 func protectedServerConfig(name, filter string) nats.ConsumerConfig {
-	return nats.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Hour, DeliverPolicy: nats.DeliverAllPolicy}
+	return nats.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Hour, DeliverPolicy: nats.DeliverAllPolicy, MemoryStorage: true}
 }
 
 func protectedServerSnapshot(t *testing.T, admin *nats.Conn, name string) natsserver.ConsumerInfo {
@@ -227,6 +227,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		protectedServerPull(t, cd, "delivery-events")
 
 		retention := bus.RetentionDurableConfig()
+		retention.MemoryStorage = true
 		protectedServerCreate(t, admin, retention, false)
 		before, err := js.ConsumerInfo(bus.Stream, retention.Durable, nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
@@ -280,6 +281,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		for _, name := range []string{bus.RetentionDurable, bus.NextRetentionDurable, "keep-to-max-age-g5"} {
 			retention := bus.RetentionDurableConfig()
 			retention.Durable = name
+			retention.MemoryStorage = true
 			protectedServerCreate(t, lc, retention, false)
 		}
 		older := bus.RetentionDurableConfig()

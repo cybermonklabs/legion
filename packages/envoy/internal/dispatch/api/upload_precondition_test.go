@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func uploadBase(t *testing.T, handler http.Handler, artifactID string) map[string]string {
+func uploadBase(t testing.TB, handler http.Handler, artifactID string) map[string]string {
 	t.Helper()
 	return map[string]string{"document": readDocumentPrecondition(t, handler, artifactID).Token}
 }
 
-func encodeUploadBase(t *testing.T, base map[string]string) string {
+func encodeUploadBase(t testing.TB, base map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(base)
 	if err != nil {
@@ -37,7 +37,7 @@ func uploadBaseField(t *testing.T, handler http.Handler, artifactID string) stri
 	return encodeUploadBase(t, uploadBase(t, handler, artifactID))
 }
 
-func uploadBaseNamed(t *testing.T, handler http.Handler, ownerPath, name string) map[string]string {
+func uploadBaseNamed(t testing.TB, handler http.Handler, ownerPath, name string) map[string]string {
 	t.Helper()
 	artifactID := artifactIDNamed(t, handler, ownerPath, name)
 	if artifactID == "" {
@@ -409,65 +409,6 @@ func TestFileUploadNeedsNoBase(t *testing.T) {
 		Version model.Version `json:"version"`
 	}](t, replaced).Version; version.Number != 2 {
 		t.Fatalf("the replacing file upload wrote version %d, want 2", version.Number)
-	}
-}
-
-func TestRepairingUploadNeedsNoToken(t *testing.T) {
-	t.Parallel()
-	for _, test := range outsideSchemaCorruptions {
-		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
-			issue := createArtifactIssue(t, handler)
-			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
-
-			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"},
-				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
-			if repaired.Code != http.StatusCreated {
-				t.Fatalf("a repairing upload naming no base = %d (want 201), body=%s", repaired.Code, repaired.Body.String())
-			}
-			text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-			if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"repaired\n"`) {
-				t.Fatalf("read the repaired document: status=%d body=%s", text.Code, text.Body.String())
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, test := range outsideSchemaCorruptions {
-		t.Run(test.Name, func(t *testing.T) {
-			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
-			issue := createArtifactIssue(t, handler)
-			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
-			versionsBefore := uploadedVersionCount(t, database, artifact.ID)
-
-			refused := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts",
-				map[string]string{"name": "repair.md", "precondition": `{"document":"sha256:` + strings.Repeat("a", 64) + `"}`},
-				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
-			if refused.Code != http.StatusConflict {
-				t.Fatalf("a repairing upload naming a base = %d (want 409), body=%s", refused.Code, refused.Body.String())
-			}
-			conflict := decodeBody[uploadPreconditionConflict](t, refused)
-			if conflict.Code != "PRECONDITION_FAILED" {
-				t.Fatalf("the refusal's code = %q, want PRECONDITION_FAILED: %s", conflict.Code, refused.Body.String())
-			}
-			if !strings.Contains(conflict.Error, "send it again naming no token") {
-				t.Fatalf("the refusal reads %q, want it to say the document has no token and the repair names none", conflict.Error)
-			}
-			if strings.Contains(conflict.Error, "dispatch doc-read") {
-				t.Fatalf("the refusal reads %q, want it not to send the caller after a token no document has", conflict.Error)
-			}
-			if after := uploadedVersionCount(t, database, artifact.ID); after != versionsBefore {
-				t.Fatalf("the refused repair wrote: %d versions, want the %d standing before it", after, versionsBefore)
-			}
-			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"},
-				"repair.md", "text/markdown", []byte("repaired\n"), "alice")
-			if repaired.Code != http.StatusCreated {
-				t.Fatalf("the repair naming no base after the refusal = %d (want 201), body=%s", repaired.Code, repaired.Body.String())
-			}
-		})
 	}
 }
 

@@ -18,14 +18,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 const withheldPrivateProject = "private_project_not_named"
@@ -34,164 +35,148 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	if m.private == nil {
 		return framePasses()
 	}
-	var held sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		held = entryScope(entry)
-		if held.known && !entry.BrokerToken && len(entry.Projects) == 0 {
-			return framePasses()
-		}
+	held, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
 	}
 	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
 }
 
+func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil {
+		return sessionScope{}, false
+	}
+	scope = entryScope(entry)
+	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
+}
+
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
-	named, unread, issue := privateFrameProjects(scope)
+	named, unread := privateFrameProjects(scope)
+	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
+		if scope.text.Owner == "" {
+			return framePasses()
+		}
+		pending := false
+		verdict := cutFrame(scope.text, func(project string) bool {
+			if slices.Contains(held.projects, project) {
+				return true
+			}
+			if readable && !slices.Contains(private, project) {
+				return true
+			}
+			if !readable || !held.known {
+				pending = true
+			}
+			return false
+		}, func() bool {
+			return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
+				return !slices.Contains(held.projects, project)
+			})
+		})
+		if pending && verdict.action == framePass {
+			return frameGivesBack()
+		}
+		return verdict
+	})
+}
+
+func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkReferences func(private []string, readable bool) frameVerdict) frameVerdict {
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
 	private, readable := current()
+	if verdict := privateProjectsVerdict(private, readable, held, named, unread); verdict.action != framePass {
+		return verdict
+	}
+	if unread != "" || (readable && len(private) == 0) {
+		return framePasses()
+	}
+	return checkReferences(private, readable)
+}
+
+func privateProjectsVerdict(private []string, readable bool, scope sessionScope, named []string, unread string) frameVerdict {
 	if unread != "" {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {
 		case !readable:
 			return frameGivesBack()
 		case !unnamed:
 			return framePasses()
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		}
 		return frameDrops(unread)
 	}
 	for _, project := range named {
 		switch {
-		case held.known && slices.Contains(held.projects, project):
+		case scope.known && slices.Contains(scope.projects, project):
 		case !readable:
 			return frameGivesBack()
 		case !slices.Contains(private, project):
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if issue.event == nil || (readable && len(private) == 0) {
-		return framePasses()
-	}
-	pending := false
-	verdict := issue.project(scope.data, func(project string) bool {
-		if slices.Contains(held.projects, project) {
-			return true
-		}
-		if readable && !slices.Contains(private, project) {
-			return true
-		}
-		if !readable || !held.known {
-			pending = true
-		}
-		return false
-	}, func() bool {
-		return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(held.projects, project)
-		})
-	})
-	if pending && verdict.action == framePass {
-		return frameGivesBack()
-	}
-	return verdict
+	return framePasses()
 }
 
-func privateFrameProjects(scope copyScope) (named []string, unread string, issue dispatchProjectableFrame) {
-	if scope.topicErr != nil {
-		return nil, frameKeyWithheld(scope.topicErr).reason, issue
+func privateFrameProjects(scope copyScope) (named []string, unread string) {
+	text := scope.text
+	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
+		(scope.direct && scope.ownSubject() || text.Event == nil && dispatchAnnouncement(scope.subject, text.Topic, text.Data)) {
+		text.EventErr = nil
 	}
 	agent := strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix)
+	projects := unmarkedFrameProjects
+	if agent || scope.isForm {
+		projects = frameprojects.Text.Projects
+	}
+	named, err := projects(text)
+	if err != nil {
+		return nil, frameUnread(err).reason
+	}
+	if scope.isForm {
+		named = append(named, contracts.SubjectProjects(text.Topic)...)
+	}
 	if !agent {
-		named = contracts.SubjectProjects(scope.subject)
+		named = append(named, contracts.SubjectProjects(scope.subject)...)
 	}
 	if scope.origin != scope.subject {
 		named = append(named, contracts.SubjectProjects(scope.origin)...)
 	}
-	if agent || scope.isForm {
-		if scope.roleErr != nil {
-			return nil, frameKeyWithheld(scope.roleErr).reason, issue
-		}
-		if scope.frameErr != nil {
-			return nil, withheldFrameUnread, issue
-		}
-		topic, topicErr := roleframe.FieldText("topic", scope.frame.Topic)
-		mark, markErr := roleframe.FieldText("role", scope.frame.Mark)
-		if topicErr != nil || markErr != nil {
-			return nil, withheldFrameUnread, issue
-		}
-		if scope.isForm || !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			named = append(named, contracts.SubjectProjects(topic)...)
-		}
-		roles := []string{scope.frame.Role}
-		if mark != "" {
-			roles = append(roles, store.RoleClaimKeyOf(mark))
-		}
-		for _, role := range roles {
-			if project, _ := contracts.ParseRoleClaimKey(role); project != "" && project != contracts.NoProject {
-				named = append(named, project)
-			}
-		}
-	} else {
-		named = append(named, contracts.SubjectProjects(scope.topic)...)
+	return named, ""
+}
+
+func unmarkedFrameProjects(text frameprojects.Text) ([]string, error) {
+	if text.TopicErr != nil {
+		return nil, text.TopicErr
 	}
-	if scope.sourceErr != nil {
-		return nil, frameKeyWithheld(scope.sourceErr).reason, issue
+	event, err := text.EventProjects()
+	if err != nil {
+		return nil, err
 	}
-	if scope.source != "dispatch" {
-		return named, "", issue
-	}
-	switch {
-	case scope.eventErr != nil:
-		return nil, frameKeyWithheld(scope.eventErr).reason, issue
-	case scope.event == nil:
-		if dispatchAnnouncement(scope.subject, scope.topic, scope.data) {
-			return named, "", issue
-		}
-		return nil, withheldDispatchProjectUnread, issue
-	case scope.projectsErr != nil:
-		return nil, frameKeyWithheld(scope.projectsErr).reason, issue
-	}
-	switch {
-	case scope.owner != "":
-		if scope.owner != contracts.NoProject {
-			named = append(named, scope.owner)
-		}
-		if scope.child != "" {
-			named = append(named, scope.child)
-		}
-		return named, "", scope.projection()
-	case scope.placed || scope.delivery == nil:
-		return nil, withheldDispatchProjectUnread, issue
-	}
-	switch {
-	case scope.directErr != nil:
-		return nil, frameKeyWithheld(scope.directErr).reason, issue
-	case !scope.direct || !scope.ownSubject():
-		return nil, withheldDispatchProjectUnread, issue
-	}
-	return named, "", issue
+	return append(contracts.SubjectProjects(text.Topic), event...), nil
 }
 
 func dispatchAnnouncement(subject, topic string, data []byte) bool {
 	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
 		return false
 	}
-	raw, present, err := exactFrameField(data, "payload")
+	raw, present, err := roleframe.Field(data, "payload")
 	if err != nil || !present || !json.Valid([]byte(raw)) {
 		return false
 	}
-	fields, err := exactJSONObject(json.RawMessage(raw))
+	fields, err := roleframe.JSONObject(json.RawMessage(raw))
 	if err != nil || !jsonKeysAmong(fields, "commit", "started_at", "emits", "emits_fields") {
 		return false
 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The check that refuses a U+0000 in a JSON body keeps one member name or one index for each
+  open object or array, and joins them into the member's place only when it refuses the body.
+  It kept the whole place of each open level. The refusal's text does not change.
+time: 2026-12-28T07:15:00Z
+custom:
+  Issue: INFRA-7287

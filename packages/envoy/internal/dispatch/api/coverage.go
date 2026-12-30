@@ -51,7 +51,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	err := q.QueryRow(ctx, `
 		select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), ''),
 		       coalesce((select a.ref_key from artifacts a where a.issue_key = $1 and a.is_primary), ''),
-		       exists (select 1 from artifacts a where a.issue_key = $1 and `+aliasedPlanRole+`)
+		       exists (select 1`+roleDocumentFrom("a", "", "$1", model.ArtifactRolePlan)+`)
 	`, issueKey).Scan(&coverage.SpecArtifactID, &specRefKey, &coverage.HasPlan)
 	if err != nil {
 		return displaymodel.IssueCoverage{}, fmt.Errorf("read the documents of %s: %w", issueKey, err)

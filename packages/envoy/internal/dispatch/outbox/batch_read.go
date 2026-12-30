@@ -15,21 +15,23 @@ import (
 )
 
 type pendingEvent struct {
-	event        model.Event
-	owner        string
-	due          bool
-	nextAttempt  *time.Time
-	attempts     int
-	destinations []string
-	refused      map[string]string
-	slug         string
-	routing      routing
-	candidates   []int64
-	windowSize   int
-	ownerSeq     int
-	failure      error
-	failureLog   string
-	record       *recordIssue
+	event         model.Event
+	owner         string
+	due           bool
+	nextAttempt   *time.Time
+	attempts      int
+	destinations  []string
+	refused       map[string]string
+	slug          string
+	routing       routing
+	candidates    []int64
+	windowSize    int
+	ownerSeq      int
+	failure       error
+	failureLog    string
+	record        *recordIssue
+	asksUnfollow  bool
+	reachesNobody bool
 }
 
 type recordIssue struct {
@@ -200,10 +202,13 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 				item.failure = fmt.Errorf("decode event payload: %w", err)
 				item.failureLog = "dispatch outbox: decode event payload"
-			} else if refused != nil {
-				if err := json.Unmarshal(refused, &item.refused); err != nil {
-					item.failure = fmt.Errorf("decode event refused destinations: %w", err)
-					item.failureLog = "dispatch outbox: decode event refused destinations"
+			} else {
+				item.event, item.asksUnfollow = asPublished(item.event)
+				if refused != nil {
+					if err := json.Unmarshal(refused, &item.refused); err != nil {
+						item.failure = fmt.Errorf("decode event refused destinations: %w", err)
+						item.failureLog = "dispatch outbox: decode event refused destinations"
+					}
 				}
 			}
 		}

@@ -105,18 +105,17 @@ type fakeProcess struct {
 	threads         int
 }
 
+const fakeSelf = 1 << 22
+
 func (p *fakePod) add(fps ...fakeProcess) {
 	p.t.Helper()
 	for _, fp := range fps {
-		if fp.pid == os.Getpid() {
-			p.t.Skipf("the test process's own pid %d is one this test fakes", fp.pid)
-		}
 		p.write(fp)
 	}
 }
 
 func (p *fakePod) addSelf(fp fakeProcess) {
-	fp.pid = os.Getpid()
+	fp.pid = fakeSelf
 	p.write(fp)
 }
 
@@ -425,7 +424,7 @@ func (s *fakeSignal) Open(pid int) (Handle, error) {
 		return nil, s.openErr
 	}
 	s.open++
-	if s.onOpen != nil && pid != os.Getpid() {
+	if s.onOpen != nil && pid != fakeSelf {
 		s.onOpen(pid)
 	}
 	h := &fakeHandle{s: s, pid: pid, exited: s.exited[pid]}
@@ -562,6 +561,12 @@ func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 }
 
 func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
+	t.Helper()
+	cfg.Self = fakeSelf
+	return newHarnessKeepingSelf(t, pod, classify, cfg)
+}
+
+func newHarnessKeepingSelf(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
 	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
 	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
@@ -5851,6 +5856,22 @@ func TestMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone(t 
 		3500*mib, endable, 3*gib, unread, int64(3500*mib)-int64(endable+3*gib+unread), podLimit, unread)
 	if got := h.log.with("stopped"); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the stopped lines are %q, want %q", got, want)
+	}
+}
+
+func TestMemoryGuardNeverEndsItsOwnProcessWhereNothingSetsItsSelf(t *testing.T) {
+	self := os.Getpid()
+	pod := newFakePod(t)
+	pod.add(fakeProcess{pid: self, ppid: 1, args: []string{"legion", "launcher"}, anon: 3 * gib})
+	pod.setAnon(3500 * mib)
+	h := newHarnessKeepingSelf(t, pod, protect("tester"), Config{Start: harnessStart})
+	h.run()
+	h.tick()
+	if tried := h.signal.attempts(); len(tried) != 0 {
+		t.Fatalf("with its own process %d unprotected by the classifier and no Self set, the guard tried to kill %v, want none", self, tried)
+	}
+	if got := h.log.with("stopped for this rise reason=nothing to end"); len(got) != 1 {
+		t.Fatalf("the guard's lines of a rise it stopped with nothing to end are %q, want one", got)
 	}
 }
 

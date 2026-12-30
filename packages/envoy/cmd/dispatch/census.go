@@ -18,26 +18,60 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 		"census the graph's node and tuple store against the tables that project it")
 	sizing := flags.Bool("sizing", false,
 		"with --store, add the growth pass: the write rate, each table's size, and a year's projection")
+	issueLists := flags.Bool("issue-lists", false,
+		"compare the two tables that issue lists read, issue_resolved and priority_members, with what the issues say")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store and --sizing\n", flags.Arg(0))
+		_, _ = fmt.Fprintf(errOut, "census: unexpected argument %q; the flags are --store, --sizing and --issue-lists\n", flags.Arg(0))
 		return 2
 	}
 	if *sizing && !*storeSide {
 		fmt.Fprintln(errOut, "census: --sizing is the growth pass of the store census; run it as `census --store --sizing`")
 		return 2
 	}
-	if !*storeSide {
-		fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census")
+	if *storeSide && *issueLists {
+		_, _ = fmt.Fprintln(errOut, "census: --store and --issue-lists are two censuses; run one at a time")
+		return 2
+	}
+	if !*storeSide && !*issueLists {
+		_, _ = fmt.Fprintln(errOut, "census: the pre-deploy migration census was removed. --store is the graph store census, and --issue-lists that of the tables issue lists read")
 		return 2
 	}
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(errOut, "census: DATABASE_URL is required")
 		return 2
 	}
+	if *issueLists {
+		return issueListsCensus(ctx, databaseURL, out, errOut)
+	}
 	return storeCensus(ctx, databaseURL, *sizing, out, errOut)
+}
+
+func issueListsCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
+	conn, err := store.Connect(ctx, databaseURL, "envoy-dispatch census --issue-lists")
+	if err != nil {
+		writeCensusFailure(errOut, err)
+		return 2
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	resolved, err := graphcensus.CensusIssueResolved(ctx, conn)
+	if err != nil {
+		writeCensusFailure(errOut, err)
+		return 2
+	}
+	resolved.Write(out)
+	members, err := graphcensus.CensusPriorityMembers(ctx, conn)
+	if err != nil {
+		writeCensusFailure(errOut, err)
+		return 2
+	}
+	members.Write(out)
+	if !resolved.Equal() || !members.Equal() {
+		return 1
+	}
+	return 0
 }
 
 func storeCensus(ctx context.Context, databaseURL string, sizing bool, out, errOut io.Writer) int {

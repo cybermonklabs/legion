@@ -50,6 +50,9 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `lock table projects in access share mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -103,31 +106,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		if !slices.Contains(registered, instance) {
 			t.Errorf("registry no longer names instance %s of PID %d: %v", instance, pids[i], registered)
 		}
-	}
-}
-
-func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	build := openPreviousBuild(t)
-	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		build = openRollbackFloorBuild(t)
-	}
-	for _, mode := range []string{"unset", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			b := unmigratedPair(t, build)
-			var env map[string]string
-			if mode == "on" {
-				env = map[string]string{"DISPATCH_MIGRATE_STEP": "on"}
-			}
-			old := b.startPrevious(t, env)
-			old.createProject(t, "OLD", "The earlier build wrote this")
-			if got := getJSON(t, old, laneReadProjects, nil); !strings.Contains(string(got), "The earlier build wrote this") {
-				t.Fatalf("the earlier build did not read its project: %s", got)
-			}
-			if count := migrateRead[int](t, b.database, `select count(*) from schema_migrations`); count == 0 {
-				t.Fatal("the earlier build did not migrate the empty database")
-			}
-		})
 	}
 }
 

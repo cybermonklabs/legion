@@ -406,6 +406,7 @@ func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Int
 		t.Fatalf("Introspect: %v", err)
 	}
 	ciphertest.RequireValidFor(t, answer, sent, received)
+	answer.Records = oauthwire.TokenRecords{}
 	return answer
 }
 
