@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index 55d64e02ffc..d918e3eea05 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -60,6 +60,7 @@ import {
+   useInboxCountReads,
+ } from "./features/inbox/useInboxCount";
+ import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
++import "./features/inbox/AskCard";
+ import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
+ import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
+ import { useIssuePageChoice } from "./features/issue-page/choice";
