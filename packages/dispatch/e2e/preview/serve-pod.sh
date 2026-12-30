@@ -61,6 +61,22 @@ name=$(ts status --json | jq -r '.Self.DNSName | rtrimstr(".")')
   PREVIEW_PROXY_PORT=$PROXY_PORT exec bun e2e/preview/preview-proxy.ts) > "$LOGS/proxy.log" 2>&1 &
 pids+=($!)
 ts serve --bg --https=443 "http://127.0.0.1:$PROXY_PORT" > "$LOGS/serve.log" 2>&1 || fail "tailscale serve was refused"
+# Tailscale asks for the certificate on the first visit, which can outlast the browser's handshake.
+certified=no
+for try in 1 2 3; do
+  began=$SECONDS
+  if timeout 120 tailscale --socket="$TAILSCALE_SOCKET" cert --cert-file "$W/tailscale/cert.pem" \
+    --key-file "$W/tailscale/key.pem" "$name" > "$LOGS/cert.log" 2>&1; then
+    certified=yes
+    break
+  fi
+  echo "PREVIEW-CERTIFICATE-RETRY try=$try seconds=$((SECONDS - began)): $(tail -n 3 "$LOGS/cert.log" | tr '\n' ' ')"
+  sleep 5
+done
+[[ $certified == yes ]] || fail "no certificate for $name, so every visit would hang in the handshake"
+echo "PREVIEW-CERTIFICATE name=$name seconds=$((SECONDS - began))"
+timeout 30 tailscale --socket="$TAILSCALE_SOCKET" netcheck 2>&1 | sed 's/^/PREVIEW-NETCHECK /' || true
+(tail -n +1 -F "$LOGS/tailscaled.log" 2> /dev/null | sed -u 's/^/TAILSCALED /') &
 echo "PREVIEW-TAILNET-UP name=$name at=$(stamp)"
 echo "PREVIEW-OPEN https://$name/"
 
