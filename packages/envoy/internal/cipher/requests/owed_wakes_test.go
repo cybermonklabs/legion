@@ -1,7 +1,6 @@
 package requests
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -124,7 +123,9 @@ func TestAnExpiryThatWaitsOnAnAdoptionWakesTheAdoptingEnrollmentsSession(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = adoption.Rollback(context.Background()) })
+	// A defer, not t.Cleanup: a failed run must roll the adoption back before the cleanups close the
+	// REPEATABLE READ pool, since that close waits for the expiry, which waits for the adoption.
+	defer adoption.Rollback(ctx)
 	var adopter string
 	if err := adoption.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at, session_id)
 		select gen_random_uuid(), kind, runtime_id || '-next', operator, gen_random_uuid()::text, subject, launcher_credential_id, now() + interval '1 hour', 'ses-of-the-adopter'
