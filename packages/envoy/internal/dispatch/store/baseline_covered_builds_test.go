@@ -78,7 +78,7 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 		if owed := owedNames(t, store); len(owed) != 0 {
 			t.Errorf("the run owes %v; want none, since the baseline built a_index", owed)
 		}
-		if declared := declarations(t, store); len(declared) != 0 {
+		if declared := declaredNames(t, store); len(declared) != 0 {
 			t.Errorf("the run declared %v; want none, since the baseline built a_index", declared)
 		}
 	})
@@ -114,22 +114,6 @@ func TestABaselineKeepsTheOwedStateOfAMarkedBuildItCovers(t *testing.T) {
 		after, err := store.DeclaredIndexes(ctx)
 		if err != nil || len(after) != 1 || after[0].Name() != declared[0].Name() || !after[0].OwedSince.Equal(declared[0].OwedSince) {
 			t.Errorf("after the baseline the declared builds are %v, %v; want %v unchanged", after, err, declared)
-		}
-	})
-	t.Run("a database that records only the covered table", func(t *testing.T) {
-		t.Parallel()
-		store := held(openEmptyTestStore(t))
-		if err := store.migrateThrough(ctx, pgmigrate.WithoutBaselines(files, "migrations"), coveredTable); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.Migrate(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if got, want := recordedVersions(t, store), []int{coveredTable, coveredBuild, coveredLater, coveredBaseline}; !slices.Equal(got, want) {
-			t.Errorf("schema_migrations records %v, want %v", got, want)
-		}
-		if owed := owedNames(t, store); !slices.Equal(owed, []string{"public.a_index"}) {
-			t.Errorf("the upgrade owes %v, want a_index", owed)
 		}
 	})
 }

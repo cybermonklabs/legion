@@ -7,7 +7,10 @@ body: |-
   build as owed and go on. They build a marked index of a smaller table in the step within one
   30-second budget that the run's builds share: a build the budget ends or that deadlocks with
   another session, and each later one of the run, is recorded as owed too, and the run does not
-  fail. A marked build on a partitioned table is
+  fail. One build is the exception and is never owed: the unique index
+  `pull_request_heads_one_row`, which the inserts of its own release name as their conflict
+  target, so the step builds it whatever the size of its table and the release waits for it. A
+  marked build on a partitioned table is
   refused before the migration is recorded. The job starts once a process serves, builds the owed
   indexes one at a time under an advisory key of its own, drops an INVALID leftover of an owed index
   before it builds, and leaves a build running in its backend when its process stops. A migration
@@ -17,15 +20,13 @@ body: |-
   `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it`
   at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
   not need its table. The cancel needs the migrating login to be the job's role or a member of
-  `pg_signal_backend`. The runner retries every lost deadlock within its retry budget.
-  For a deadlock with the job's session, its error names the sessions and retains the statement's
-  lock bound. Dispatch refuses to open a database whose connection settings
-  (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set `application_name` to `dispatch-index-build`,
-  under any letter case of the key or in `options`. In a process whose roles include `worker`, the
+  `pg_signal_backend`. A migration's attempt that deadlocks with the job's session, a transactional
+  migration's statements and its first lock included, is tried again within the run's retry
+  budget. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock
   watches from a pool of their own, `dispatch-background-builds`, of 6 connections, which
-  `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 51: the
-  shared pool there is the size less 6, 45 by default, so a process opens no more connections than
+  `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 48: the
+  shared pool there is the size less 6, 42 by default, so a process opens no more connections than
   before. An explicit `DISPATCH_POOL_SIZE_SHARED`, or a role entry's `poolSizes.shared` in
   `envoy-infra`'s `gcp:Dispatch`, of 2 to 7 in a process or entry whose roles include `worker` is
   refused from this release on: the server's start and the component's preview name the floor of

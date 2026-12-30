@@ -79,7 +79,13 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   stage, drain or land mode, startup asks for each of the broker's profiles and reads each such
   repository through each, one repository at a time, logs `merge bot profile served` or `merge
   bot profile refused` for each repository and profile, and refuses to start when a profile a
-  repository's mode needs failed for that repository, or when no broker is configured: stage
+  repository's mode needs is refused for that repository, or when no broker is configured. While
+  the broker, its proxy, Google's identity service or GitHub does not answer for such a profile,
+  startup waits: it logs `the secrets broker does not answer` with the profile and the error, asks
+  again after a second and then at growing waits of up to a minute. Meanwhile `/readyz` answers 503
+  with `DISPATCH_MIGRATE_STEP=on`, and without it the server does not listen yet. The broker
+  answers 502 `MINT_FAILED` for each failed mint, also when its GitHub App is not installed for the
+  repository's owner, so read the logged error of a wait that does not end. Stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
 - `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
@@ -90,8 +96,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
   leaves a pull request's label alone until its peer-read deadline has passed. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
-  start with no broker, or whose broker does not serve that profile with a token that reads each
-  gated repository, refuses startup. When a repository that the window still serves leaves the setting, the window removes the
+  start with no broker, or whose broker refuses that profile or serves it with a token that does
+  not read each gated repository, refuses startup; one whose broker does not answer waits, as the
+  bot's does. When a repository that the window still serves leaves the setting, the window removes the
   label of each open pull request whose last counted write (one GitHub took, or an add of unknown
   outcome) was its own add, and no other. Keep the broker settings until then: without a label
   writer the labels stay.
@@ -281,7 +288,8 @@ serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
-one get of each key the listings find.
+one get of each key the listings find. What the reader asks again where such a get finds no message
+is not counted.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -343,7 +351,7 @@ The store admits one in-flight staging per repository. Its inputs are an explici
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
 commit per member in that order, each with one parent, the commit before it, and returns each
 commit, the final commit and its tree. Each commit's subject is
-`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+`merge bot staging: <head> (#<number>)`, with the member's whole head: the chain has one
 parent per commit, so its subjects are where a reader of it finds which head each commit staged,
 and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
 checks that the upper head contains its recorded lower head, then merges using that lower head as
@@ -373,8 +381,10 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
-pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
+Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
+and on the bot's pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages`
+can divide the tests among `package-part` jobs. On a staging push, both helpers must be skipped.
+Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
 selects the affected targets, and one `main-cache` job builds and tests each part of them.
@@ -382,7 +392,7 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
+ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
 A completed failed run is red even when it published no verdict job. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
@@ -674,8 +684,19 @@ each unit not merged yet it:
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
    of the staging's last push, whose result the staging ended on. The title stays the
    repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
-   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
-   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   14, exactly one of each). A pull request with the label `urgent-release`, in any capitals, gets
+   a last line `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the
+   message, in any capitals and with LF, CR or CRLF after it or nothing, so the title, a line
+   with more words, or a marker line that other lines follow does not count. The bot always
+   sends its own `commit_message`, so pull request text never reaches the message body, and the
+   pull request title, the first line, never counts: GitHub writes the body from the repository's
+   squash setting only when the request carries none. Such a push
+   runs its release in `release.yaml`'s second group, beside the release build under way.
+   Planning, and each package's publication, Legion's included, still run one release at a time
+   across both groups. Where that push has no run, the `commit_message` is the `Train-Member`
+   line, and the `Release-Lane: urgent` line after it for such a pull request, and the bot logs
+   at Info before the call that the merge goes with no `Train-Run` trailer. GitHub squashes onto
+   the branch as it stands at
    the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
    the merge is still the bot's own, and the landing stops there. The bot records that merge and the
    stop together, also after it lost the lease, so no later pass merges the next unit on that commit.
@@ -683,13 +704,17 @@ each unit not merged yet it:
    through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
    and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
    one message for every layer, so it cannot name each layer's member, and the layers' squash
-   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
+   commits carry no trailers. GitHub writes each layer's body from the repository's squash
+   setting, so a stack layer never takes the urgent release lane while that setting writes no
+   pull request text (`BLANK` in cybermonklabs/legion). The bot logs that at Info before the
+   call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
-   on the expected base, it checks the squash commit messages it already read. If a message
-   does not end with that pull request's trailer pair, it logs `a pull request landed with no
+   on the expected base, it checks the squash commit messages it already read. If a message,
+   without a last `Release-Lane: urgent` line, does not end with that pull request's trailer
+   pair, or the staging's last push has no run, it logs `a pull request landed with no
    Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
-   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   a run, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
    sweep or rollback confirms such a merge first, then reads its staging for the run. Where
    that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
    staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
@@ -1105,9 +1130,10 @@ retains the collected evidence, including an unsuccessful check.
   from classic branch protection. It verifies the selected workflow by its Git blob hash. The
   workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
   pushes to `automation/merge-bot/**` alone, and
-  `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
-  run only when it lists
-  `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
+  the bot accepts either `ci` alone or `ci` with precisely the two pull-request helpers.
+  GitHub lists skipped jobs. On a staging push, both helpers must be complete, skipped, without steps
+  and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
+  The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a
   skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a

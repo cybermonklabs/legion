@@ -2,6 +2,7 @@
 
 **An index of a marked build that the release path did not build is owed, and a background job of each process whose roles include `worker` builds it.**
 The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set or, in a test process, that set joined by the files of `store.WithExtraMigrations`, less those whose index `store.RetiredIndexes` retires, or `store.WithRetiredIndexes` in a test.
+A build that `neededByTheirRelease` lists is no marked build: the step builds it at any size ([Migration guardrails](README.md#migration-guardrails)).
 Only retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
@@ -15,15 +16,17 @@ It starts once the process serves, never before, so it holds neither the boot no
 Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
 Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the background index builds' pool (`Pool.IndexBuilds`), and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.
 That pool holds `store.IndexBuildConnections` connections, two for each of the job, the search index build and the meaning-vector index build: each build's session and the lock watch that reads what that session waits for.
-In a process whose roles include `worker` the shared pool's setting (`DISPATCH_POOL_SIZE_SHARED`, 51 by default) counts those connections whether it is set or not: the shared pool holds the setting less them, 45 by default, and a setting below 8 is refused, so under one setting the two pools together hold what the shared pool alone holds where the roles leave out `worker`, and a store of those roles builds on the shared pool.
+In a process whose roles include `worker` the shared pool's setting (`DISPATCH_POOL_SIZE_SHARED`, 48 by default) counts those connections whether it is set or not: the shared pool holds the setting less them, 42 by default, and a setting below 8 is refused, so under one setting the two pools together hold what the shared pool alone holds where the roles leave out `worker`, and a store of those roles builds on the shared pool.
 On that session alone it sets `application_name` to `store.IndexBuildApplication` (`dispatch-index-build`) and `statement_timeout` to 0, whatever the role's default, and it runs every build and every drop of the round there.
 The connection never goes back to the pool: the round frees the key and closes the connection, so the session that set the name serves nothing else.
-`store.Open` refuses a connection config that sets `application_name` to that name, from `DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`, by a parameter of that name in any letter case or by a `-c` or `--` switch of `options`, read as PostgreSQL splits it, so no session the process opens asks for the name.
-A role or database default (`ALTER ROLE ... SET application_name`) still gives the name to each session that sends none, the shared pool's among them, so a migration run's cancel takes a session for the job's only where it also holds the job's key (below).
-The deadlock classification reads the name alone to name the sessions and retain the statement's lock bound; the runner retries every lost deadlock, whatever session it met.
+The name alone does not mark the job's session, since a connection setting or a role's default (`ALTER ROLE ... SET application_name`) can give it to any session: a migration run's cancel takes a session for the job's only where it also holds the job's key (below).
 Each build is the migration's own statement, through the runner's concurrent build and its build settings (`pgmigrate.Locking.ExecNonTransactionalWith`), with each lock wait bounded at 2147483647 ms, the largest `lock_timeout` Postgres takes, so a build that waits behind a long transaction keeps its place and its scans.
-It builds in version order, and an index whose build failed in a way a retry may fix goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
+It builds in version order, except that two indexes go before every other (`buildFirst`).
+`check_states_artifact` is the first: until it stands, each new document reads the whole of `check_states`, and its build is short, since that table is small.
+`events_pull_request_finalized` is the second: until it stands, the first write of a large repository's default branch can reach its time limit, and that repository's pull request writes wait behind it.
+An index whose build failed in a way a retry may fix, each of those two included, goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
 It logs `dispatch: building an owed index` (`index`, `table`, `owed_since`) right before the build's statement, and `dispatch: built an owed index` (`index`, `table`, `took`).
+While the build waits, its lock watch reads once a minute what it waits for, and logs `dispatch: a session holds up an owed index build` at INFO (`migration`, `index`, `table`, `mode`, `object`, `pid`, `holder`) once for each session it finds in the way.
 A round that another session held off or that deferred an index logs `dispatch: the owed index build waits; trying again later` at INFO, with why.
 
 **A build outlives its process.**
@@ -37,18 +40,19 @@ Any of them defers the index to a later round (`store.ErrIndexBuildDeferred`).
 The build reads them again right before its statement, once the runner has set the session up and looked for a leftover (`pgmigrate.ExecOptions.Before`), since the leftover's drop can wait minutes, and defers the index the same way, as it does where an index of its name arrived in between.
 Each read names the index's table as the migration's statement does, resolved through the session's `search_path`; where that is a relation other than the table the owed set names, the job builds nothing and fails the index (below).
 The search and meaning-vector index builds defer the same way while another session builds a partial or expression index, by a read before the build and a read right before its statement.
-Each of the job, the search and meaning-vector index builds and the index retirement takes its own key, and then, before each of its builds or drops, reads whether a session holds the key of another whose last wait it could hold, or that could hold its own, and defers where one does: the job reads the search and meaning-vector builds' keys (above); the search index build reads the job's and `INBOXIDX`, under which a process of the release before this one builds the index migrations that release defers; the meaning-vector build reads the job's and the search build's (`store.SearchIndexLockKey`); and the retirement reads the search build's.
-The search index build takes the meaning-vector build's key (`MVECIDXB`) and the retirement's (`store.IndexRetirementLockKey`) as well, with a try on its session before its first build, defers where another session holds either, and holds both until it ends, when it frees them on its session before it closes the session, as it frees its own key.
-A build or a drop that queues for its table's lock holds a snapshot that the other's last wait would wait for, and each takes its key before it reads the other's, so of two such that overlap one always finds the other's key held, and neither waits for the other's statement.
+Each of the job, the search and meaning-vector index builds and the index retirement takes its own key, and then, before each of its builds or drops, reads keys of the others and defers where a session holds one: the job reads the search and meaning-vector builds' keys (above); the search index build reads the job's and `INBOXIDX`, under which a process of the release before this one builds the index migrations that release defers, once for each index, before its first drop or build of that index and not again before the drop that follows a swap; the meaning-vector build reads the job's and the search build's (`store.SearchIndexLockKey`); and the retirement reads the search build's.
+The search index build takes the meaning-vector build's key (`MVECIDXB`) and the retirement's (`store.IndexRetirementLockKey`) as well, with a try on its session before its first build or drop, defers where another session holds either, and holds both until it ends, when it frees them on its session before it closes the session, as it frees its own key.
+A build or a drop that queues for its table's lock holds a snapshot that the other's last wait would wait for, and each takes its key before it reads the other's, so of two that read each other's keys and overlap, one always finds the other's key held, and neither waits for the other's statement.
+The retirement reads neither the job's key nor the meaning-vector build's, and neither of them reads its key, so its queued drop can delay the last wait of one of their builds.
+That build does not fail: the drop holds its snapshot only while it waits for its table's lock, at most `pgmigrate.IndexBuildLockTimeout`, and it began to wait before the build did, under a bound no longer than the build's.
+On the table of a running build the retirement sends no drop at all ([Retired indexes](README.md#retired-indexes)).
 A process of the release before this one reads none of these keys, and its meaning-vector build and its retirement take their own keys without reading the search build's: so the search index build takes those two keys rather than reading them, and such a process finds its key held and starts nothing while the search index build runs; only the search index build's read of `INBOXIDX` guards it against that process's deferred builds.
 A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
 The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop, from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARN (`migration`, `index`, `table`, `pid`, `mode`).
 It takes a session for the job's only where the session carries the job's `application_name` and holds a key of `pgmigrate.Locking.GiveWayKeys`, the job's and the search, meaning-vector and retirement tasks' keys.
 It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
 A migration's `NOWAIT` lock, and the vacuum after a baseline, give way the same way where they find their table taken (`pgmigrate.Locking.LockTableGivingWay`, `pgmigrate.Locking.GiveWayOn`).
-The runner retries every attempt that lost a deadlock within its retry budget, whether a transactional migration's, its first lock, a marked drop or a marked build the step builds with no budget.
-For a deadlock with a session of the job's name or `dispatch-search-bm25-build`, or a process the deadlock names that has ended, `*pgmigrate.GiveWayDeadlockError` names the sessions and retains the statement's lock bound.
-A small build under the budget that deadlocks with any session is recorded as owed instead.
+An attempt of the run that loses a deadlock, whatever session it was with, whether a transactional migration's, its first lock, a marked drop or a marked build the step builds with no budget, is tried again within the run's retry budget; a small build under the budget that deadlocks with any session, the job's or another's, is recorded as owed instead (above).
 The cancel, `pg_cancel_backend`, needs the runner's login to be the job's role or a member of `pg_signal_backend`; where the runner may not cancel the session, Postgres refuses the watch's reading and the wait keeps its own bound.
 
 **The job drops a leftover itself, on its own session, before it builds.**
@@ -84,12 +88,13 @@ The read deletes version-zero first-try rows once their index is built, never a 
 Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
 A migration declaration goes only when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
-The newest baseline contains the final schema after all four landed marked builds and their drops, with none of those four indexes.
-A database migrated from empty therefore declares none of them; file-by-file replay reaches all four marked builds and drops, and the step writes no declaration because the set retires their indexes (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
+A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
+A test that applies the set's files without their baselines runs them all, and the step writes no row for one, since the set retires its index (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
 
 **Search and meaning-vector builds record their first try.**
 Before reading a key or another build, a pass records each missing index it would build, with version zero and `owed_since` at that first try.
 A later pass leaves that time unchanged, including one held back by another build or migration.
+A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.
 A task also deletes a row it no longer needs, such as a BM25 index when neither the process's ranking nor the database's installed `pg_textsearch` needs it, or a partition that is gone.
 A worker clears settled search rows at start even when it needs no build pass.
@@ -103,19 +108,34 @@ A delayed answer counts toward that elapsed time, so it can make an early cancel
 Each BM25 statement sets `dispatch-search-bm25-build` after its leftover's drop and before reading the migration-run key, then restores the job's name after the statement.
 A run holds that shared key on a connection outside the pool through every retry pause, renews it every 20 seconds, and sets a 60-second idle timeout.
 The search session reads that key and lock waits on `search_items` before every BM25 statement, starting none while either stands.
-A migration that uses up its tries behind a BM25 build names the build, its backend and the other BM25 builds still owed; the running version keeps serving.
+A migration that uses up its tries behind a BM25 build names the build, its backend and the other BM25 builds still owed, a change of a definition among them; the running version keeps serving.
 
 **An operator reads a build's progress, and stops it, by its backend.**
-This read-only query shows each build or drop of the job in the database:
+This read-only query shows each build or drop of the four tasks in the database, the job, the search and meaning-vector index builds and the index retirement:
 
 ```sql
 select a.pid, a.query_start, p.phase, p.relid::regclass as "table", p.index_relid::regclass as index,
-    p.lockers_done, p.lockers_total, p.blocks_done, p.blocks_total, p.tuples_done, p.tuples_total, a.query
+    p.lockers_done, p.lockers_total, p.blocks_done, p.blocks_total, p.tuples_done, p.tuples_total,
+    pg_blocking_pids(a.pid) as held_up_by, a.query
 from pg_stat_activity a left join pg_stat_progress_create_index p on p.pid = a.pid
-where a.application_name = 'dispatch-index-build' and a.datname = current_database();
+where a.application_name in ('dispatch-index-build', 'dispatch-search-bm25-build') and a.datname = current_database()
+  and exists (select from pg_locks k where k.pid = a.pid and k.database = a.datid and k.locktype = 'advisory'
+    and k.granted and k.objsubid = 1 and (k.classid, k.objid) in (
+      (1331119428, 1229215810), (1397900104, 1229215810), (1297499459, 1229215810), (1380275273, 1380272472)));
 ```
 
+Its last condition asks for one of the tasks' advisory keys, the four of `pgmigrate.Locking.GiveWayKeys` in two halves each, because a role or database default can give another session the job's name.
+A session that holds its key between two statements is listed too, with the last statement it ran.
+
+To see what holds a build up, read `held_up_by`, the pids of the sessions it waits for: the build goes on by itself once their transactions end.
+The job's `dispatch: a session holds up an owed index build` lines name each such session in `holder`, with its pid, user, application, state and the age of its transaction.
+Only the process that started the build writes those lines, so for a build that runs on after its process stopped, read the query alone.
+
 To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
+Do not stop a build because of the line `dispatch: meaning vector owner repair stalled`, even where its `blocking_pid` is the build's backend: the repair goes on by itself once the build ends, and a stopped build starts again from its first row.
+
+A roll back to a release that has no background index build stops the job and the overdue check: no process builds the owed indexes, and none reports them.
+The next release that has both goes on with them, and an index's age still counts from the first record of its version (`owed_since`).
 
 **A later migration leaves a marked build's index alone.**
 A later migration names an index of a marked build only through `if exists`, and takes it away only by its retirement ([Retired indexes](README.md#retired-indexes)); no program reads a later migration's SQL.
@@ -127,6 +147,6 @@ The test cannot see a function body, or a branch of a `do` body, that no migrati
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).
 
 **Tests set the bound and the job's times.**
-Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
+`dispatchd-test`, the Dispatch server built with `-tags testhooks`, takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
 It also takes `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE` and `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY`, which shorten the job's minute and the overdue check's age and interval, and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which starts no job in the process.
 A store test shortens the job's lock bounds through the store's unexported fields.

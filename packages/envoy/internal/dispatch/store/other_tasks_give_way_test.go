@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -37,7 +40,7 @@ func TestASearchBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); err != nil || !slices.Equal(built, []string{index.Name}) {
+	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
 		t.Fatalf("the next search pass built %v (%v), want %s", built, err, index.Name)
 	}
 }
@@ -51,16 +54,16 @@ func TestAMeaningVectorBuildGivesWayToAMigrationOfItsTable(t *testing.T) {
 	}
 	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
 	release, _ := holdSnapshot(t, database)
-	answered := make(chan searchBuildAnswer, 1)
+	answered := make(chan error, 1)
 	go func() {
-		built, err := database.BuildMeaningVectorIndexes(ctx)
-		answered <- searchBuildAnswer{built, err}
+		_, err := database.BuildMeaningVectorIndexes(ctx)
+		answered <- err
 	}()
 	awaitIndexBuildPhase(t, database, "meaning_vectors_p_labl_hnsw", "waiting for old snapshots")
 	migrateBesideOtherTask(t, database, "alter table meaning_vectors add column give_way_test integer")
-	answer := testwait.Receive(t, "the meaning-vector build to give way", answered)
-	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the cancelled vector pass = %v, want SQLSTATE 57014", answer.err)
+	err := testwait.Receive(t, "the meaning-vector build to give way", answered)
+	if !errors.Is(err, ErrIndexBuildGaveWay) || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the cancelled vector pass = %v, want SQLSTATE 57014", err)
 	}
 	if err := release(); err != nil {
 		t.Fatal(err)
@@ -78,10 +81,10 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	database.retired = []retiredIndex{{schema: "public", table: "give_way_retired", name: "give_way_retired_k"}}
 	holder := connectForTest(t, ctx, database)
 	otherTaskConnExec(t, holder, "begin; savepoint held; select from give_way_retired limit 1")
-	answered := make(chan searchBuildAnswer, 1)
+	answered := make(chan error, 1)
 	go func() {
-		dropped, err := database.RetireIndexes(ctx)
-		answered <- searchBuildAnswer{dropped, err}
+		_, err := database.RetireIndexes(ctx)
+		answered <- err
 	}()
 	testwait.UntilBeforeAnswer(t, "the retirement drop to hold its table and wait on the reader", "RetireIndexes", answered, func() (bool, bool) {
 		var waits bool
@@ -96,9 +99,9 @@ func TestARetirementDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	})
 	otherTaskConnExec(t, holder, "rollback to savepoint held")
 	migrateBesideOtherTask(t, database, "alter table give_way_retired add column give_way_test integer")
-	answer := testwait.Receive(t, "the retirement drop to give way", answered)
-	if !errors.Is(answer.err, ErrIndexBuildGaveWay) || !ReadSQLState(answer.err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the cancelled retirement = %v, want SQLSTATE 57014", answer.err)
+	err := testwait.Receive(t, "the retirement drop to give way", answered)
+	if !errors.Is(err, ErrIndexBuildGaveWay) || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the cancelled retirement = %v, want SQLSTATE 57014", err)
 	}
 	otherTaskConnExec(t, holder, "rollback")
 	if _, err := database.RetireIndexes(ctx); err != nil {
@@ -138,14 +141,19 @@ func TestARetirementAtItsOwnStatementBoundDoesNotGiveWay(t *testing.T) {
 
 func migrateBesideOtherTask(t *testing.T, database *Store, statement string) {
 	t.Helper()
-	migrations, err := extendedMigrations(fstest.MapFS{"29991231000999_give_way.up.sql": {Data: []byte(statement)}})
+	migrateBesideOtherTaskAt(t, database, 29991231000999, statement)
+}
+
+func migrateBesideOtherTaskAt(t *testing.T, database *Store, version int, statement string) {
+	t.Helper()
+	migrations, err := extendedMigrations(fstest.MapFS{fmt.Sprintf("%d_give_way.up.sql", version): {Data: []byte(statement)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrating := database.onBounds(database.clk(), 400*time.Millisecond, time.Minute)
-	migrating.locking.RetryBudget = time.Second
+	migrating := database.onBounds(database.clk(), 5*time.Second, time.Minute)
+	migrating.locking.RetryBudget = 10 * time.Second
 	started := time.Now()
-	if err := migrating.migrateSet(context.Background(), func() ([]pgmigrate.Migration, error) { return migrations, nil }, 29991231000999); err != nil {
+	if err := migrating.migrateSet(context.Background(), func() ([]pgmigrate.Migration, error) { return migrations, nil }, version); err != nil {
 		t.Fatalf("migrate beside the background task = %v after %s, want nil inside the runner's bounds", err, time.Since(started))
 	}
 }

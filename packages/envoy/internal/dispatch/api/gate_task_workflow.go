@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +88,7 @@ func (g *GateReader) joinedHeadContains(ctx context.Context, repo, base, head, i
 	if err != nil {
 		return false, err
 	}
-	return g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, base, input, head)
+	return g.s.Deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, base, input, head)
 }
 
 func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number int, base, head, joinedHead string, scopes []workflowstore.JoinedContentScope) (string, error) {
@@ -99,7 +100,7 @@ func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number in
 	if err != nil {
 		return "", err
 	}
-	candidate, err := g.s.deps.GitHub.ProtectedMergeCandidate(ctx, token, owner, name, number, base, head)
+	candidate, err := g.s.Deps.GitHub.ProtectedMergeCandidate(ctx, token, owner, name, number, base, head)
 	if err != nil {
 		return "", err
 	}
@@ -108,13 +109,13 @@ func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number in
 			scopes = []workflowstore.JoinedContentScope{{Base: base, Commit: head}}
 		}
 		for _, scope := range scopes {
-			holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
+			holds, err := g.s.Deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
 			if err != nil || !holds {
 				return "", err
 			}
 		}
 	}
-	tree, err := g.s.deps.GitHub.CommitTree(ctx, token, owner, name, candidate)
+	tree, err := g.s.Deps.GitHub.CommitTree(ctx, token, owner, name, candidate)
 	if err == nil && commitid.Zero(tree) {
 		return "", fmt.Errorf("the protected merge candidate of %s#%d has a zero root tree", repo, number)
 	}
@@ -152,7 +153,7 @@ func restartOnNewOwners[T any](round func() (T, error)) (T, error) {
 		}
 	}
 	var none T
-	return none, errReportStale
+	return none, core.ErrReportStale
 }
 
 // lockMergeEvidence takes, in one sorted store.LockOwners call, the lock of the issue's owner and
@@ -175,7 +176,7 @@ func lockMergeEvidence(ctx context.Context, tx pgx.Tx, issue string, basis workf
 		return nil, errEvidenceOwnersChanged
 	}
 	if !held.MergeEvidenceStands(basis) {
-		return nil, errReportStale
+		return nil, core.ErrReportStale
 	}
 	return held, nil
 }
@@ -209,7 +210,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		repo, head, base string
 		number           int
 	}
-	rows, err := g.s.deps.Store.Pool.Query(ctx, `
+	rows, err := g.s.Deps.Store.Pool.Query(ctx, `
 		select h.repo, h.head_sha, b.base_sha as base, h.number
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
@@ -302,7 +303,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		}
 		receipts[i] = proof.Receipt
 	}
-	tx, err := g.s.begin(ctx)
+	tx, err := g.s.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -316,10 +317,10 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	if current == nil || current.Head != pull.Head || current.Merge != landed {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if again := held.UnheldJoinedInputs(held.MergeProducer(pull.Repository, pull.Number), current); !slices.Equal(again, proofs) {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	var eligible, recorded int
 	err = tx.QueryRow(ctx, `
@@ -348,7 +349,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		return err
 	}
 	if eligible != len(receipts) {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if recorded == 0 {
 		return tx.Commit(ctx)
@@ -358,7 +359,7 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 
 func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, number int, base, head string, evidence taskGateResult, admit bool) error {
 	s := g.s
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -366,7 +367,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	decided := evidence.basis
 	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return err
@@ -427,7 +428,7 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 		return err
 	}
 	if eligible != len(evidence.carried) {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if evidence.joinedProof != nil {
 		if err := recordJoinedApproval(ctx, tx, issue, repo, number, decided.Pull.Base, base, head, evidence); err != nil {
@@ -449,14 +450,15 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
 		return err
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(held.Issue).event(
-		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: task}))
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(held.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, event)
+	s.Publish(ctx, event)
 	return nil
 }

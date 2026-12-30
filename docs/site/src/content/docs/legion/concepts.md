@@ -360,7 +360,10 @@ priority (0 for P0 to 3 for P3, or null for none).
 It also carries `resolvedPriority` (the priority Dispatch resolves for it, 0 to 3 or null, absent
 when Dispatch sent none) and `priorityFrom` (the issue key it inherits from, absent when the
 priority is its own or none).
-`admission.rank` shows the last decision's setting, ordered keys and read time, and why it is not current, if applicable.
+`admission.rank` shows the last decision's setting and ordered keys.
+For the project order Dispatch committed, it gives that order's `revision`, absent while that is 0, and no read time.
+For a decision the daemon asked for, it gives the read time.
+When the daemon cannot use the decision now, it says why.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 When the decision is current, `partPlace` and `partLength` count within the same band and part.
 `priority` gives the band only in a decision of a Dispatch release before the one board order (0 for P0 through 3 for P3, or null for none), and is absent from a decision of one band.
@@ -370,6 +373,8 @@ The entry also carries `since` for returned work, or `ownRank` and `rootKey` for
 The issue's `why` gives a `state` and a `reason`.
 `waiting` covers an issue in the admission line or one waiting for verified close.
 `blocked` names a Dispatch blocker or open child.
+Dispatch's own answer decides whether a waiting issue can take a slot, and `admission.blocked` names the unfinished blockers which that answer showed the daemon.
+An issue whose only unfinished blocker is hidden from the daemon waits with no entry there.
 `unlisted` covers an issue that the record holds in the workflow and no admission list places.
 An answered root in the admission line reads `waiting`.
 For a root with an unanswered request, see `waitingOn`.
@@ -521,7 +526,8 @@ For a phase-based review held by GitHub, a CI settlement of the head supplies th
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
-An ordinary new commit needs new test and review evidence. A forward merge of `main` preserves valid passes, including when that merge required conflict resolution.
+An ordinary new commit needs new test and review evidence. A head that only adds merges of the pull request's base keeps the test and review attestations, including when a merge required conflict resolution.
+At any pull request head that is a merge of its base, each applicable `before_merge` check that an agent runs by hand still needs its own result. The merger decides each such check after a merge that it made. Otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither. That role reads what the merge changed and, to carry a pass, what changed since that pass, then runs the check again, or records why that pass still holds with `dispatch result --carried-from`. A carry copies the newest pass that still stands at that commit, so when that pass is the implementer's, or Dispatch refuses the carry, that role runs the check. No other role records a result for the check there. Since a base merge restarts no task, the role that sees the new head tells the deciding role, or the architect when no one holds that role.
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
@@ -584,10 +590,11 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
-bypasses none of them and waits for a review only a person can give. The one check the merger reads
-before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
-the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. A success whose title starts
+bypasses none of them and waits for a review only a person can give. Where the base requires
+Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
+newest run of the App the base's rules require for it, or of any App while the rules name no App for
+it. Only a success lets the merge go on there. Where the base does not require it, the check is
+advice and the merger does not wait for it. A success whose title starts
 `Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
 repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
 holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
@@ -615,9 +622,12 @@ A conflict with the base, and a check the base's newer code breaks, are the merg
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, posts the merge's comment and pushes. It records each `before_merge` result at the new head
-itself: it runs again what the merge can reach, carries each other pass with its reason, and asks
-no other role for a result. The daemon asks it when two reads find the head conflicting, and asks
+uses, posts the merge's comment and pushes. It decides each `before_merge` check that an agent runs
+by hand at the new head itself: it reads what the merge changed and what changed since each check's
+last pass, runs each check that has no pass it may carry or that those changes can reach, records
+why each other pass still holds with `dispatch result --carried-from`, and asks
+no other role for a result. CI supplies the other checks' results. The daemon asks it when two
+reads find the head conflicting, and asks
 no new review of the head the merge leaves: the merger merges that head
 once the checks the repository requires pass. For a pull request in the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which

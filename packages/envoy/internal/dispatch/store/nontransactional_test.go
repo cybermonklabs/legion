@@ -277,6 +277,63 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 	}
 }
 
+func TestAFailedIndexBuildIsRepairedByAnEditOfItsFile(t *testing.T) {
+	t.Parallel()
+	const name = "0002_index.up.sql"
+	const marker = "-- pgmigrate:non-transactional\n"
+	for _, tc := range []struct {
+		name, first   string
+		leavesInvalid bool
+	}{
+		{name: "a concurrent build that leaves an invalid index", first: marker + "create unique index concurrently if not exists things_kind on things (kind);\n", leavesInvalid: true},
+		{name: "a build that fails in its transaction", first: "create unique index things_kind on things (kind);\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := openEmptyTestStore(t)
+			edited := marker + "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(tc.first)) + "\ncreate index concurrently if not exists things_kind on things (kind);\n"
+			start := func(text string) error {
+				set := fstest.MapFS{
+					"0001_things.up.sql": {Data: []byte("create table things (kind text); insert into things values ('same'), ('same')")},
+					name:                 {Data: []byte(text)},
+				}
+				_, err := store.MigrateVersions(ctx, set, nil)
+				return err
+			}
+
+			if err := start(tc.first); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+				t.Fatalf("the first text's start = %v, want the unique violation of its build", err)
+			}
+			if _, valid, found := indexValidity(t, store, "things_kind"); found != tc.leavesInvalid || valid {
+				t.Fatalf("the failed build left things_kind found %t and valid %t, want an invalid index %t", found, valid, tc.leavesInvalid)
+			} else {
+				t.Logf("the failed build left things_kind: found %t, indisvalid %t", found, valid)
+			}
+			if got := schemaVersion(t, store); got != 1 {
+				t.Fatalf("schema version after the failed build = %d, want 1", got)
+			}
+
+			if err := start(edited); err != nil {
+				t.Fatalf("the edited text's start = %v, want its index built", err)
+			}
+			var valid, unique bool
+			if err := store.Pool.QueryRow(ctx, `select indisvalid, indisunique from pg_index where indexrelid = 'things_kind'::regclass`).Scan(&valid, &unique); err != nil {
+				t.Fatal(err)
+			}
+			if !valid || unique {
+				t.Errorf("things_kind is valid %t and unique %t, want the edited text's valid index that is not unique", valid, unique)
+			}
+			if got := schemaVersion(t, store); got != 2 {
+				t.Errorf("schema version after the repair = %d, want 2", got)
+			}
+			if err := start(tc.first); err != nil {
+				t.Errorf("the start of a release that holds only the first text = %v, want it accepted", err)
+			}
+		})
+	}
+}
+
 // A runner frees the migration key before it returns, whatever its last step: a set whose last
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
@@ -780,6 +837,35 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	}
 	if strings.Contains(out, "attempt=3") {
 		t.Errorf("the build timed out on three attempts:\n%s", out)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
+func TestAnUnlockThatFailsAfterARecordedBuildKeepsTheVersion(t *testing.T) {
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	var built int32
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+		var freed bool
+		return conn.QueryRow(ctx, "select pg_backend_pid(), pg_advisory_unlock($1)", migrationLockKey).Scan(&built, &freed)
+	}
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/0002_things_kind.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+		"migrations/0003_note.up.sql": {Data: []byte("alter table things add column note text")},
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate = %v, want the run to go on past the recorded build", err)
+	}
+	if keyErrors := migrationKeyErrorMessages(records.Records()); len(keyErrors) != 1 || !strings.Contains(keyErrors[0], "was not released") {
+		t.Errorf("the records about the key at ERROR are %v; want the one saying the key was not released", keyErrors)
+	}
+	waitForGoneBackend(t, store, built, "the connection whose unlock answered false went back to the pool")
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("versions %v are recorded, want 1, 2 and 3", got)
 	}
 }
 

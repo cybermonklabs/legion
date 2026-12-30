@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -111,11 +110,10 @@ func (g *migrationRunGuard) close() {
 	defer g.mu.Unlock()
 	if g.conn != nil && !g.conn.IsClosed() {
 		closing, cancel := context.WithTimeout(context.Background(), time.Second)
-		var freed bool
-		err := g.conn.QueryRow(closing, `select pg_advisory_unlock_shared($1::bigint)`, MigrationRunLockKey).Scan(&freed)
+		_, err := g.conn.Exec(closing, `select pg_advisory_unlock_shared($1::bigint)`, MigrationRunLockKey)
 		cancel()
-		if err != nil || !freed {
-			g.warn(fmt.Errorf("release the migration run's key: freed %t: %w", freed, err))
+		if err != nil {
+			slog.Warn("dispatch: could not free the migration run's key; no bm25 build starts until its session ends", "error", err)
 		}
 	}
 	g.closeConn()

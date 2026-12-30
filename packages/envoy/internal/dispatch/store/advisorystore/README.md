@@ -2,7 +2,6 @@
 
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
-The previous release's `INBOXIDX` key is only read as a build guard now; this release takes no lock under it.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
@@ -56,10 +55,22 @@ Most writers take their row locks and row writes, the owner row's among them, on
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
-`going-plan-writes` comes before the dependency, rank and owner locks.
+`going-plan-writes` comes before the deploy, dependency, rank and owner locks.
 A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
+A reversal that waits for that lock holds no deploy key, so the call in flight can take the deploy keys of its own close and end.
+
+A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
+Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
+`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together: repository by repository in Go string order, and each key once.
+Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
+Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
+Such a check has no standing pass when the repository has no program or several programs.
+The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
+The keys carry the repository's name: after a rename, a rerun of an earlier run is recorded under the new name's keys and can still change the row that the close read under the old name.
+An older recorder's insert of a program never recorded before is outside this exclusion.
+Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
@@ -74,13 +85,14 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 <!-- advisory lock order -->
 - `duty-lease`
-- `deploy-program`
 - `migration`
+- `workflow-task-attempt-keys-fill`
 - `event-ids-raise`
 - `lens-kind`
 - `going-agent`
 - `going-runs`
 - `going-plan-writes`
+- `deploy-program`
 - `proven-sessions`
 - `external-link`
 - `project-issue-dependencies`
@@ -92,7 +104,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `project-artifacts`
 - `agent-artifacts`
 - `pull-request-link-read`
-- `owner-lock-gate`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
@@ -119,6 +130,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `search-index-build`
 - `meaning-vector-index-build`
 - `index-retirement`
+- `owed-index-build`
 - `meaning-vector-partition`
 - `text-tree-partition`
 - `merge-window-post-budget`
@@ -141,7 +153,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `meaning-vectors-owner`
 - `priority-members`
 - `clickhouse-migration`
-- `owed-index-build`
+- `deferred-index-build`
 - `migration-run`
 - `github-graphql-slot`
 <!-- end of advisory lock order -->

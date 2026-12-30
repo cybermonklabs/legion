@@ -7,7 +7,6 @@ owner-lock/artifact|tried|transaction|artifact=00000000-0000-4000-8000-000000000
 owner-lock/project|exclusive|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
 owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
 owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
-owner-lock-gate|tried|transaction||advisory|1331121735|0|2|ShareLock
 session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
 session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
 machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
@@ -92,12 +91,14 @@ hnsw-freeze-work|exclusive|session||advisory|1179802181|0|2|ExclusiveLock
 issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 # captured at 055ea888 (internal/dispatch/store/store.go:611)
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
-# captured at 5f21fe95 (internal/dispatch/store/owed_indexes.go)
-owed-index-build|tried|session||advisory|1331119428|1229215810|1|ExclusiveLock
+# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)
+deferred-index-build|tried|session||advisory|1229865551|1481196632|1|ExclusiveLock
 # captured at 5318b926 (internal/dispatch/store/migration_run_key.go)
 migration-run|shared|session||advisory|1296648018|1096041811|1|ShareLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
 index-retirement|tried|session||advisory|1380275273|1380272472|1|ExclusiveLock
+# captured at bcd5cc64 (internal/dispatch/store/owed_indexes.go:228)
+owed-index-build|tried|session||advisory|1331119428|1229215810|1|ExclusiveLock
 # captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:197)
 backlink-counts-expansion|tried|transaction||advisory|2422881690|0|2|ExclusiveLock
 # captured at 848e8ab9 (internal/dispatch/refs/kept_counts_worker.go:253)
@@ -144,3 +145,7 @@ proven-sessions|exclusive|transaction|project=ACME|advisory|2159664430|315495038
 proven-sessions|shared|transaction|project=ACME|advisory|2159664430|3154950384|2|ShareLock
 # captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)
 event-ids-raise|tried|transaction||advisory|4294967295|2277080498|1|ExclusiveLock
+# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
+build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
+# captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
+workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock

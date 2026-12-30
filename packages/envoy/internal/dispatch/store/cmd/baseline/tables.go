@@ -32,8 +32,6 @@ func sortedColumns(varying map[column][]key) []column {
 	return slices.SortedFunc(maps.Keys(varying), func(a, b column) int { return cmp.Compare(a.String(), b.String()) })
 }
 
-// key is a row's primary key: its columns' values as text, in the key's column order, as a JSON
-// array, so that it is comparable and prints as itself.
 type key string
 
 func keyOf(values ...string) key {
@@ -51,9 +49,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	// key holds the index in columns of each column of the primary key, in the key's order; it is
-	// empty where the table has none.
-	key []int
+	key          []int
 }
 
 type columnInfo struct {
@@ -145,24 +141,18 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	return table, nil
 }
 
-// tableRows is a table read whole: its description and its rows, each cell as text, nil for a
-// null, in its key's order, or in the order of their text where it has no key.
 type tableRows struct {
-	info  tableInfo
-	rows  []row
-	byKey map[key]int
+	info tableInfo
+	rows []row
+	at   map[key]int
 }
 
 type row struct {
 	key   key
+	place key
 	cells []*string
 }
 
-// readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema dbcompare.UserSchema admits, the version table aside, whose columns are each
-// runner's own and whose rows the proof compares on their own. A partitioned table is read through
-// its root, which holds every partition's rows, so each row is read once and named by the table a
-// statement names.
 func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -171,7 +161,7 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	defer func() { _ = conn.Close(ctx) }()
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p') and not c.relispartition and `+dbcompare.UserSchema("n.nspname")+`
+		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
 			and not (n.nspname = 'public' and c.relname = any($1))
 		order by 1, 2`, runnerTables)
 	if err != nil {
@@ -227,7 +217,7 @@ func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, 
 	if err != nil {
 		return nil, fmt.Errorf("read the rows of %s: %w", info.sql, err)
 	}
-	read := &tableRows{info: info, byKey: map[key]int{}}
+	read := &tableRows{info: info, at: map[key]int{}}
 	for rows.Next() {
 		cells := make([]*string, len(info.columns))
 		targets := make([]any, len(cells), len(cells)+1)
@@ -245,7 +235,8 @@ func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, 
 		r := row{cells: cells}
 		if len(info.key) > 0 {
 			r.key = keyOf(values...)
-			read.byKey[r.key] = len(read.rows)
+			r.place = r.key
+			read.at[r.place] = len(read.rows)
 		}
 		read.rows = append(read.rows, r)
 	}
@@ -258,7 +249,49 @@ func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, 
 	return read, nil
 }
 
-// rowText is a row's cells as one text, which tells a null from every string.
+func readPlacedTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
+	tables, err := readTables(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	facts, ok := tables["graph_tuples"]
+	if !ok {
+		return tables, nil
+	}
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return tables, placeFacts(ctx, conn, facts)
+}
+
+func placeFacts(ctx context.Context, conn *pgx.Conn, facts *tableRows) error {
+	number := slices.IndexFunc(facts.info.columns, func(c columnInfo) bool { return c.name == "seq" })
+	placed, err := conn.Query(ctx, `select seq::text, position::text, array[from_kind, from_id, kind, position::text]
+		from (select *, `+dbcompare.GraphFactPosition+` as position from public.graph_tuples `+dbcompare.GraphHistoryWindow+`) fact
+		where position is not null`)
+	if err != nil {
+		return fmt.Errorf("read the histories of graph_tuples: %w", err)
+	}
+	var seq, position string
+	var place []string
+	if _, err := pgx.ForEachRow(placed, []any{&seq, &position, &place}, func() error {
+		at, ok := facts.at[keyOf(seq)]
+		if !ok {
+			return fmt.Errorf("no row has the seq %s", seq)
+		}
+		fact, held := &facts.rows[at], position
+		delete(facts.at, fact.place)
+		fact.place, fact.cells[number] = keyOf(place...), &held
+		facts.at[fact.place] = at
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the histories of graph_tuples: %w", err)
+	}
+	return nil
+}
+
 func rowText(cells []*string) string {
 	encoded, _ := json.Marshal(cells)
 	return string(encoded)
@@ -304,9 +337,9 @@ func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(col
 		}
 		var alone []string
 		for _, ra := range ta.rows {
-			at, ok := tb.byKey[ra.key]
+			at, ok := tb.at[ra.place]
 			if !ok {
-				alone = append(alone, fmt.Sprintf("row %s is in %s and not in %s", ra.key, aLabel, bLabel))
+				alone = append(alone, fmt.Sprintf("row %s is in %s and not in %s", ra.place, aLabel, bLabel))
 				continue
 			}
 			rb := tb.rows[at]
@@ -315,20 +348,36 @@ func diffTables(a, b map[string]*tableRows, aLabel, bLabel string, skip func(col
 					continue
 				}
 				col := column{Schema: ta.info.schema, Table: ta.info.name, Column: c.name}
-				if skip != nil && skip(col, ra.key) {
+				if skip != nil && skip(col, ra.place) {
 					continue
 				}
-				cells = append(cells, cellDifference{column: col, key: ra.key, a: ra.cells[i], b: rb.cells[i]})
+				cells = append(cells, cellDifference{column: col, key: ra.place, a: ra.cells[i], b: rb.cells[i]})
 			}
 		}
 		for _, rb := range tb.rows {
-			if _, ok := ta.byKey[rb.key]; !ok {
-				alone = append(alone, fmt.Sprintf("row %s is in %s and not in %s", rb.key, bLabel, aLabel))
+			if _, ok := ta.at[rb.place]; !ok {
+				alone = append(alone, fmt.Sprintf("row %s is in %s and not in %s", rb.place, bLabel, aLabel))
 			}
 		}
+		alone = append(alone, numbersAlone(ta, tb, aLabel, bLabel)...)
+		alone = append(alone, numbersAlone(tb, ta, bLabel, aLabel)...)
 		problems = append(problems, capped(name, alone)...)
 	}
 	return cells, problems
+}
+
+func numbersAlone(in, other *tableRows, inLabel, otherLabel string) []string {
+	numbers := map[key]bool{}
+	for _, r := range other.rows {
+		numbers[r.key] = true
+	}
+	var alone []string
+	for _, r := range in.rows {
+		if r.place != r.key && !numbers[r.key] {
+			alone = append(alone, fmt.Sprintf("the number %s of row %s is in %s and not in %s", r.key, r.place, inLabel, otherLabel))
+		}
+	}
+	return alone
 }
 
 const shownPerTable = 10
@@ -345,12 +394,12 @@ func capped(table string, problems []string) []string {
 	return shown
 }
 
-func varyingColumns(ctx context.Context, first, second string) (varying map[column][]key, problem string, err error) {
-	a, err := readTables(ctx, first)
+func varyingColumns(ctx context.Context, first, second string, read func(context.Context, string) (map[string]*tableRows, error)) (varying map[column][]key, problem string, err error) {
+	a, err := read(ctx, first)
 	if err != nil {
 		return nil, "", err
 	}
-	b, err := readTables(ctx, second)
+	b, err := read(ctx, second)
 	if err != nil {
 		return nil, "", err
 	}
@@ -369,14 +418,12 @@ func skipVarying(varying map[column][]key) func(column, key) bool {
 	return func(c column, k key) bool { return slices.Contains(varying[c], k) }
 }
 
-// compareRows compares every cell of every table of the databases a and b name, but varying's
-// cells, which the kinds' assertions hold instead.
 func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key) ([]finding, error) {
-	ta, err := readTables(ctx, a)
+	ta, err := readPlacedTables(ctx, a)
 	if err != nil {
 		return nil, fmt.Errorf("read the rows of %s: %w", aLabel, err)
 	}
-	tb, err := readTables(ctx, b)
+	tb, err := readPlacedTables(ctx, b)
 	if err != nil {
 		return nil, fmt.Errorf("read the rows of %s: %w", bLabel, err)
 	}

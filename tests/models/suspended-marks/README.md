@@ -17,26 +17,39 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   A loss empties the store, gives it a new identity and starts its sequence again.
   Each can be lost alone, all can be lost together, and so can fan-out's store with the mailbox.
   The log can also come back from an older backup.
-  The servers can lose the last write of a store under the same identity, and tell nobody.
+  The servers can lose a mark or a "waits since" that was the last write of its store, under the same identity, and tell nobody.
+  The key then has the value from before that write, and a server that is behind can still show the lost one.
   Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
 
 - **Steps:** each read that decides and each write is a step of its own, except those that "What it leaves out" names.
   A write names the revision that its process read, and the store refuses it once the key has changed.
 
+- **The owner's looks:** the owner asks for one key at a time, and any server can answer.
+  So a look brings the key's value, an older one, or nothing.
+  What the owner's reader brings is judged like a look, and what it does not bring says nothing.
+  The owner judges each value by the agent's record alone, and remembers no key.
+  Its reader can stop before a value that no server can read, and then it brings no mark at all.
+
+- **The repair after a loss of the marks:** each process of the owner reads the identity of the store at the start of a pass, and remembers it.
+  The record of an agent says in which store its mark was set, and a mark of another store is written again.
+  A process writes `complete` once the record allows it: the agent works, its mark is over or not begun, or it was set in the store that the process knows.
+  Right before a write of a mark or of `complete`, the process asks for the identity again.
+
 ## What is searched whole, and what by chance
 
 - **Whole:** [`suspended_marks_small.qnt`](suspended_marks_small.qnt), at the deep depth.
-  It has session `a`, two suspends, both processes of its owner, one message and one loss of the store of marks.
-  The owner's processes can pause between any two steps, and the services act in one step each.
+  It has session `a`, any number of suspends, both processes of its owner, one message and one loss: of the store of marks, or, without a word, of the last mark in it.
+  The owner's processes can pause or stop before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
-  The second process takes over within any act of the first, and from then on the first only goes on with that act.
+  Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
-  That merging takes one thing for granted: a revision is compared only with the present one of its key, never with another as higher or lower.
+  That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
+  Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `endHolds`, `lateEndHarmless`, `listStays` and `wakesTold`.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `SCENES`.
   Each start state is reached by the model's own steps and lets begin only the acts of its scene, so a short search goes deep.
-  Some begin after a pause over two suspends, and some join a loss with a suspend or with a takeover.
+  One begins with a process that has paused over two suspends, and some join a loss with a suspend or with a takeover.
   What a random search does not find is not proved absent.
 
 ## Properties
@@ -52,6 +65,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `endNotRefusedForGood` | Once every part runs, no mark stands over an agent that works. |
 | `listStays` | The read service never judges that a list may end while the session's mark stands or is unknown. |
 | `startsAfterLoss` | Once every part runs, each agent that slept through a loss of the marks, the mailbox, the log or the places has been started. |
+| `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. |
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
@@ -64,7 +78,7 @@ The whole search looks at that state in every state that it visits, and a search
 
 - **A mark that the servers lost without a word.**
   A soft claim can take the role until the owner's next pass, or until the owner starts.
-  Such a loss also gives the lost mark's number out again.
+  Such a loss also brings the mark before it back, which an older process of the owner may be about to end, and gives the lost mark's number out again.
   Where an older process of the owner was about to end the lost mark, its end can take the new mark away.
   A soft claim can take the role then until the owner has started the agent again.
   The model names the sessions of both cases in `quiet`, until their next mark.
@@ -76,6 +90,16 @@ The whole search looks at that state in every state that it visits, and a search
 
 The model judges no role after an end that is not "resumed", nor after an operator's `complete`.
 How soon a soft claim gets the role then is the role service's rule.
+
+`endNotRefusedForGood` leaves out a mark that its owner cannot know of, while the owner's reader brings no mark.
+The record owes no end then, so the mark stands until the value that stops the reader is repaired.
+The alert on values that cannot be read tells the operator.
+The model names such sessions in `strays`, and a mark comes there in two ways:
+
+- **An old process of the owner writes it** over an agent at rest.
+
+- **The owner looked for it at servers that were behind,** found nothing, and took its end as done.
+  The code takes that from two looks that are 5 seconds apart, and the model from one.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
 
@@ -91,7 +115,8 @@ The third case that the design accepts, a loss of the role service's leases toge
 ## Assumptions about the other parts
 
 - A store that is lost comes back only after each connection from before is closed, and a write goes out on the connection on which its revision was read.
-  So an act that was under way at the loss is dropped.
+  So an act of a service that was under way at the loss is dropped, unless its process stood still between its check of the connection and its write (see `markedKeepsRole` above).
+  An owner's act goes on, since its record lies elsewhere, and its write to the store of marks is refused.
 
 - Each change of the owner's record is one write on the condition of what it read.
   The freeze and the start of an agent are such changes.
@@ -108,6 +133,10 @@ The third case that the design accepts, a loss of the role service's leases toge
 - A role message counts as sent when the role has its holder.
   A message that waited in the mailbox of a role before the agent took the role is a new message for the agent.
 
+- The owner looks a second time at an answer that is missing or older than the one in its record before it starts the agent for it.
+  The model starts the agent at once, which allows more orders.
+  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second, and an owed end is over after one look that finds no mark that stands.
+
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
 
@@ -123,6 +152,15 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A message that the log loses by its age before fan-out copied it.
 
+- Several sessions of one owner.
+  `complete` waits for each of them, and each of them is repaired by itself, which the tests of `packages/envoy/marks/markowner` show.
+
+- A look at `complete` that brings an older value.
+  The store refuses the write that follows from it.
+
+- An agent that its owner deletes.
+  The owner ends its mark as it does for one that works.
+
 - A mark under a name that is not the session's owner, the move of a session or of a role group, and the switch that turns suspends off.
 
 - The mailbox of a session that this one replaced.
@@ -132,8 +170,9 @@ The third case that the design accepts, a loss of the role service's leases toge
   They count like missing ones.
 
 - A value that a server cannot read.
-  A reader stops there, so the owner takes every key that did not come for unknown and freezes no agent, and fan-out compares with the leader's list of keys.
-  The tests of `packages/envoy/marks/markstore` show the second against a real server.
+  For the owner it is a look that brings nothing and a write that is refused, which the model has.
+  Fan-out compares with the leader's list of keys.
+  The tests of `packages/envoy/marks/markstore` show both against a real server.
 
 ## Faults
 

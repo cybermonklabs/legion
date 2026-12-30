@@ -549,13 +549,9 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 		desired.WriteString(node.Text)
 	}
 	index, remove, insert := simpleDiff(current.String(), desired.String())
-	if remove > 0 {
-		ytext.Delete(txn, index, remove)
-		updateWork.Add(uint64(remove))
-	}
-	if insert != "" {
-		ytext.Insert(txn, index, insert, nil)
-		updateWork.Add(uint64(len(insert)))
+	if remove > 0 || insert != "" {
+		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
+		updateWork.Add(uint64(remove + len(insert)))
 	}
 
 	actual, err := yTextDeltaInTransaction(ytext)
@@ -593,6 +589,64 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 		ytext.ApplyDelta(txn, format)
 	}
 	return nil
+}
+
+func replacement(ytext *crdt.YXmlText, want []*Node, index, remove int, insert string) []crdt.Delta {
+	var delta []crdt.Delta
+	if index > 0 {
+		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpRetain, Retain: index})
+	}
+	if insert != "" {
+		delta = append(delta, pastMarksAt(ytext, index)...)
+		delta = append(delta, runsWithin(want, index, index+text.Units16(insert))...)
+	}
+	if remove > 0 {
+		delta = append(delta, crdt.Delta{Op: crdt.DeltaOpDelete, Delete: remove})
+	}
+	return delta
+}
+
+func pastMarksAt(ytext *crdt.YXmlText, index int) []crdt.Delta {
+	var delta []crdt.Delta
+	current := make(crdt.Attributes)
+	at := 0
+	for item := yTextStart(ytext); item != nil && at <= index; item = item.Right {
+		if item.Deleted {
+			continue
+		}
+		format, ok := item.Content.(*crdt.ContentFormat)
+		if !ok {
+			at += int(item.Content.Len())
+			continue
+		}
+		if format.Val == nil {
+			delete(current, format.Key)
+		} else {
+			current[format.Key] = format.Val
+		}
+		if at == index {
+			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpRetain, Attributes: cloneYAttributes(current)})
+		}
+	}
+	return delta
+}
+
+func runsWithin(nodes []*Node, from, to int) []crdt.Delta {
+	var delta []crdt.Delta
+	at := 0
+	for _, node := range nodes {
+		start, _ := text.DisplayByte16(node.Text, max(from-at, 0))
+		end, _ := text.DisplayByte16(node.Text, max(to-at, 0))
+		if start < end {
+			delta = append(delta, crdt.Delta{
+				Op:         crdt.DeltaOpInsert,
+				Insert:     node.Text[start:end],
+				Attributes: marksToAttributes(node.Marks),
+			})
+		}
+		at += text.Units16(node.Text)
+	}
+	return delta
 }
 
 type textRunMarks struct {

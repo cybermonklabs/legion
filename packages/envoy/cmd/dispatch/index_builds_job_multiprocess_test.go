@@ -3,7 +3,7 @@
 package main
 
 import (
-	"strings"
+	"strconv"
 	"testing"
 	"time"
 
@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// c-index-builds part (1). On a database migrated up to the marked build of ib_things_kind on
+const giveWayLine = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
+
+// On a database migrated up to the marked build of ib_things_kind on
 // ib_things, a table of 1,000 rows, while H, a session of the test's own, holds an older snapshot
 // (holdOlderSnapshot), migrate at bound 1 records the build as owed and exits 0 within 10 s of its
 // start; a step-on server of the same settings then answers ready on /readyz while its job's build
@@ -25,7 +27,7 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 	env := rig.env(indexBuildMigrations(t, thingsTable, thingsKind), 1)
 	code, output, took := rig.migrate(t, env)
 	requireMigrateRan(t, code, output, took, 0, 10*time.Second)
-	if !holdsAll(output, `msg="`+largeBuildOwedLine+`"`, " index=public.ib_things_kind ") {
+	if !logLine(largeBuildOwedLine, "index", "public.ib_things_kind").in(output) {
 		t.Errorf("migrate logged no line %q of public.ib_things_kind", largeBuildOwedLine)
 	}
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
@@ -36,12 +38,15 @@ func TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds(t *t
 	requireNotValid(t, rig.database, "ib_things_kind", "while the server's job builds it behind H")
 }
 
-// c-index-builds part (2). With part (1)'s build in progress in a job process's backend, behind H,
+// With the owed build of ib_things_kind in progress in a job process's backend, behind H, a session
+// of the test's own that holds an older snapshot (holdOlderSnapshot),
 // migrate applies a transactional migration that takes ACCESS EXCLUSIVE on ib_things, adding a
-// column, then a marked concurrent drop of ib_things_other, an index of the same table that no
-// marked build declares. Both are recorded and migrate exits 0 inside a concurrent build's lock
-// bound (pgmigrate.IndexBuildLockTimeout), since its watch cancels the job's build, which holds the
-// table, rather than wait for it; once migrate has exited the job builds the index again.
+// column. Once the job builds the index again, a second migrate applies a marked concurrent drop of
+// ib_things_other, an index of the same table that no marked build declares. Each run is one
+// migration, so that each meets a build of the job. Each is recorded and exits 0 inside a
+// concurrent build's lock bound (pgmigrate.IndexBuildLockTimeout), since its watch cancels the
+// job's build, which holds the table, and logs that with the build's pid; once migrate has exited
+// the job builds the index again.
 func TestIndexBuildTheBuildGivesWayToTheMigrationsThatWaitForIt(t *testing.T) {
 	t.Parallel()
 	rig := newIndexBuildRig(t)
@@ -52,23 +57,33 @@ func TestIndexBuildTheBuildGivesWayToTheMigrationsThatWaitForIt(t *testing.T) {
 	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
 	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	process.waitHealthy(t)
-	first := waitForBuild(t, rig.database, "ib_things_kind")
-	code, output, took := rig.migrate(t, rig.env(indexBuildMigrations(t, thingsTable, thingsKind,
+	statements := []string{thingsTable, thingsKind}
+	build := waitForBuild(t, rig.database, "ib_things_kind")
+	for _, waits := range []string{
 		"alter table ib_things add column note text;",
-		"-- pgmigrate:non-transactional\ndrop index concurrently if exists ib_things_other;\n"), 1))
-	requireMigrateRan(t, code, output, took, 0, pgmigrate.IndexBuildLockTimeout)
-	requireVersionsRecorded(t, rig.database, indexBuildVersion(3), indexBuildVersion(4))
+		"-- pgmigrate:non-transactional\ndrop index concurrently if exists ib_things_other;\n",
+	} {
+		statements = append(statements, waits)
+		code, output, took := rig.migrate(t, rig.env(indexBuildMigrations(t, statements...), 1))
+		requireMigrateRan(t, code, output, took, 0, pgmigrate.IndexBuildLockTimeout)
+		requireVersionsRecorded(t, rig.database, indexBuildVersion(len(statements)))
+		if !logLine(giveWayLine, "table", "ib_things", "pid", strconv.Itoa(int(build))).in(output) {
+			t.Errorf("migrate of %q logged no line %q of ib_things and pid %d, the job's build", waits, giveWayLine, build)
+		}
+		again := waitForBuild(t, rig.database, "ib_things_kind")
+		if again == build {
+			t.Errorf("the build of ib_things_kind is pid %d's still; want the job's build after migrate of %q", build, waits)
+		}
+		requireBuiltByTheJob(t, rig.database, again)
+		build = again
+	}
 	if _, _, found := indexState(t, rig.database, "ib_things_other"); found {
 		t.Error("ib_things_other stands; want the marked drop applied")
 	}
-	again := waitForBuild(t, rig.database, "ib_things_kind")
-	if again == first {
-		t.Errorf("the build of ib_things_kind is pid %d's still; want the job's build after migrate's", first)
-	}
-	requireBuiltByTheJob(t, rig.database, again)
 }
 
-// c-index-builds part (3). With part (1)'s build in progress in P1's backend, behind H, migrate
+// With the owed build of ib_things_kind in progress in the backend of P1, a job process, behind H, a
+// session of the test's own that holds an older snapshot (holdOlderSnapshot), migrate
 // applies a migration of another table and one that inserts rows into ib_things, neither of which
 // waits for the build's lock; P1 is stopped with SIGTERM, and P2, started after it, finds the
 // job's key held by the build's backend, which outlived P1. Throughout, that backend's build is
@@ -97,17 +112,18 @@ func TestIndexBuildGoesOnAcrossMigrationsThatDoNotBlockItAndAProcessRestart(t *t
 	requireBuilds(t, rig.database, "ib_things_kind", pid, "once P1 has exited")
 	p2 := startDispatchProcessWith(t, rig.url, jobProcessEnv(later))
 	p2.waitHealthy(t)
-	p2.awaitLog(t, `msg="`+owedIndexBuildWaitsLine+`"`, "another session holds the owed index build's advisory lock")
-	t.Log(p2.logLines(`msg="` + owedIndexBuildWaitsLine + `"`)[0])
+	waits := logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock")
+	p2.awaitLoggedLine(t, waits)
+	t.Log(p2.linesMatching(waits)[0].Raw)
 	requireBuilds(t, rig.database, "ib_things_kind", pid, "once P2 has found the job's key held")
 	release()
 	awaitValidIndexWithin(t, rig.database, "ib_things_kind", time.Now(), time.Minute)
-	if lines := p2.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_things_kind "); len(lines) != 0 {
-		t.Errorf("P2 logged %q; want no second build of ib_things_kind", lines)
+	if lines := p2.linesMatching(logLine(owedIndexBuildingLine, "index", "public.ib_things_kind")); len(lines) != 0 {
+		t.Errorf("P2 logged %q; want no second build of ib_things_kind", rawLines(lines))
 	}
 }
 
-// c-index-builds part (4). A marked unique build of ib_dupes_k over ib_dupes, two rows sharing its
+// A marked unique build of ib_dupes_k over ib_dupes, two rows sharing its
 // key, recorded owed at bound 1, fails in the job's first round: the process writes the failed
 // line once, with the index and SQLSTATE 23505, and leaves no index of the name. Each later round
 // takes the index alone and builds nothing: the test counts five of them by the round's line for
@@ -132,48 +148,50 @@ insert into ib_dupes_y select generate_series(1, 10);
 	holdABuildOf(t, rig.database, "ib_dupes_y")
 	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	process.waitHealthy(t)
-	failed := []string{"level=ERROR", " index=public.ib_dupes_k ", " sqlstate=23505 "}
-	process.awaitLog(t, failed...)
-	line := process.logLines(failed...)[0]
-	t.Log(line)
-	if !strings.Contains(line, ` msg="`+indexBuildFailedLine+`" `) {
-		t.Errorf("the process wrote %q for the failed build of ib_dupes_k; want the line %q", line, indexBuildFailedLine)
+	failed := logLineStarting("", "index", "public.ib_dupes_k", "sqlstate", "23505").at("ERROR")
+	process.awaitLoggedLine(t, failed)
+	line := process.linesMatching(failed)[0]
+	t.Log(line.Raw)
+	if line.Message != indexBuildFailedLine {
+		t.Errorf("the process wrote %q for the failed build of ib_dupes_k; want the line %q", line.Raw, indexBuildFailedLine)
 	}
-	rounds := []string{`msg="` + owedIndexBuildWaitsLine + `"`, "public.ib_dupes_y_k: an index build of public.ib_dupes_y is in progress"}
-	testwait.Until(t, "five rounds of the job after the failed line", func() (withOutput[int], bool) {
-		output := process.Output.String()
-		after := 0
-		if at := strings.Index(output, line); at >= 0 {
-			for later := range strings.Lines(output[at+len(line):]) {
-				if holdsAll(later, rounds...) {
-					after++
-				}
-			}
-		}
-		return readWith(after, process.Output), after >= 5
-	})
-	if lines := process.logLines(failed...); len(lines) != 1 {
-		t.Errorf("after five more rounds the process holds %d failed lines of ib_dupes_k; want one: %q", len(lines), lines)
+	awaitFiveWaitingRounds(t, process, process.logIndex(failed), "public.ib_dupes_y_k: an index build of public.ib_dupes_y is in progress")
+	if lines := process.linesMatching(failed); len(lines) != 1 {
+		t.Errorf("after five more rounds the process holds %d failed lines of ib_dupes_k; want one: %q", len(lines), rawLines(lines))
 	}
-	if lines := process.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_dupes_k "); len(lines) != 1 {
-		t.Errorf("after five more rounds the process logged %q; want one build of ib_dupes_k", lines)
+	if lines := process.linesMatching(logLine(owedIndexBuildingLine, "index", "public.ib_dupes_k")); len(lines) != 1 {
+		t.Errorf("after five more rounds the process logged %q; want one build of ib_dupes_k", rawLines(lines))
 	}
 	if _, _, found := indexState(t, rig.database, "ib_dupes_k"); found {
 		t.Error("ib_dupes_k stands; want the failed build's INVALID index dropped")
 	}
-	checkAlertFilters(t, line, "failed")
+	checkAlertFilters(t, line.Raw, "failed")
 }
 
-// c-index-builds part (4), the builds a later migration broke. At bound 1, the marked builds of
+func awaitFiveWaitingRounds(t *testing.T, process *dispatchProcess, after int, why string) {
+	t.Helper()
+	waits := logLine(owedIndexBuildWaitsLine).holding("why", why)
+	testwait.Until(t, "five rounds of the job after its last failed line", func() (withOutput[int], bool) {
+		rounds := 0
+		for _, line := range process.serverLines()[after+1:] {
+			if waits.holds(line) {
+				rounds++
+			}
+		}
+		return readWith(rounds, process.Output), rounds >= 5
+	})
+}
+
+// At bound 1, the marked builds of
 // ib_col_k on ib_col_t (k), ib_drop_k on ib_drop_t (k) and ib_move_k on ib_move_t (k), tables of
 // rows, are recorded owed, and later migrations drop ib_col_t's column k, drop ib_drop_t and rename
 // ib_move_t: the owed set keeps all three, whatever stands. A job process writes the failed line of
 // ib_col_k once with SQLSTATE 42703, and of ib_drop_k and ib_move_k once each with 42P01. Each later
 // round takes them alone and builds nothing: the test counts five rounds by the round's line for
 // ib_hold_k, a later owed build that a build of its table by a session of the test's own
-// (holdABuildOf) defers at each round, and the process still holds one failed line of each. The
-// control is an owed set that filters on whether a table stands, which writes no line of ib_drop_k
-// or ib_move_k.
+// (holdABuildOf) defers at each round, and the process still holds one failed line and one building
+// line of each. The control is an owed set that filters on whether a table stands, which writes no
+// line of ib_drop_k or ib_move_k.
 func TestIndexBuildABuildWhoseTableOrColumnALaterMigrationTookWritesTheFailedLine(t *testing.T) {
 	t.Parallel()
 	rig := newIndexBuildRig(t)
@@ -203,42 +221,32 @@ insert into ib_hold_t select generate_series(1, 10);
 		{"public.ib_drop_k", "public.ib_drop_t", "42P01"},
 		{"public.ib_move_k", "public.ib_move_t", "42P01"},
 	}
-	failedLine := func(index, table, sqlstate string) []string {
-		return []string{`msg="` + indexBuildFailedLine + `"`, " index=" + index + " ", " table=" + table + " ", " sqlstate=" + sqlstate + " "}
+	failedLine := func(index, table, sqlstate string) lineWant {
+		return logLine(indexBuildFailedLine, "index", index, "table", table, "sqlstate", sqlstate)
 	}
-	var last string
+	last := 0
 	for _, failure := range failures {
-		process.awaitLog(t, failedLine(failure.index, failure.table, failure.sqlstate)...)
-		line := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...)[0]
-		t.Log(line)
-		if !strings.Contains(line, "level=ERROR") {
-			t.Errorf("the failed line of %s is %q; want it at ERROR", failure.index, line)
+		failed := failedLine(failure.index, failure.table, failure.sqlstate)
+		process.awaitLoggedLine(t, failed)
+		line := process.linesMatching(failed)[0]
+		t.Log(line.Raw)
+		if line.Level != "ERROR" {
+			t.Errorf("the failed line of %s is %q; want it at ERROR", failure.index, line.Raw)
 		}
-		if at := strings.Index(process.Output.String(), line); at > strings.Index(process.Output.String(), last) {
-			last = line
-		}
+		last = max(last, process.logIndex(failed))
 	}
-	rounds := []string{`msg="` + owedIndexBuildWaitsLine + `"`, "public.ib_hold_k: an index build of public.ib_hold_t is in progress"}
-	testwait.Until(t, "five rounds of the job after the last failed line", func() (withOutput[int], bool) {
-		output := process.Output.String()
-		after := 0
-		if at := strings.Index(output, last); at >= 0 {
-			for later := range strings.Lines(output[at+len(last):]) {
-				if holdsAll(later, rounds...) {
-					after++
-				}
-			}
-		}
-		return readWith(after, process.Output), after >= 5
-	})
+	awaitFiveWaitingRounds(t, process, last, "public.ib_hold_k: an index build of public.ib_hold_t is in progress")
 	for _, failure := range failures {
-		if lines := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...); len(lines) != 1 {
-			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, lines)
+		if lines := process.linesMatching(failedLine(failure.index, failure.table, failure.sqlstate)); len(lines) != 1 {
+			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, rawLines(lines))
+		}
+		if lines := process.linesMatching(logLine(owedIndexBuildingLine, "index", failure.index)); len(lines) != 1 {
+			t.Errorf("after five more rounds the process logged %q; want one build of %s", rawLines(lines), failure.index)
 		}
 	}
 }
 
-// c-index-builds part (6), at B. At the store's own bound, with H holding an older snapshot and the
+// At the store's own bound, with H holding an older snapshot and the
 // small-build budget shortened to B (stalledSmallBuildsBudget) by its setting, one migrate run of
 // three marked builds of small tables spends the run's one budget on the first build, which waits
 // for H, and records all three as owed: it exits 0 at least B and at most 2B after its start, none
@@ -276,7 +284,7 @@ insert into ib_small_c select generate_series(1, 10);
 	}
 }
 
-// c-index-builds part (6), its last step, at B. At the store's own bound, with no transaction held
+// At the store's own bound, with no transaction held
 // and the small-build budget shortened to B (stalledSmallBuildsBudget), one migrate run that makes
 // ib_small_d, a small table of rows, and its marked build of ib_small_d_k leaves the index valid
 // when it exits: a build that waits for nothing is built in the step.
@@ -291,11 +299,11 @@ func TestIndexBuildASmallBuildWithNoTransactionHeldIsBuiltInTheStep(t *testing.T
 	}
 }
 
-// c-index-builds part (6), at the default budget. On a database of its own, with H holding an older
+// On a database of its own, with H holding an older
 // snapshot from before the build and the budget's setting unset, one migrate run makes ib_dflt, a
 // small table of rows, and its marked build of ib_dflt_k, which waits for H: the run spends the
 // default budget on it and records it as owed, exiting 0 at least 30 s and at most 40 s after its
-// start, with the index not valid. The bounds are the check's numbers rather than
+// start, with the index not valid. The bounds are numbers of their own rather than
 // store.SmallIndexBuildBudget, so a default under 30 s or over 40 s fails, and a run with no budget
 // waits for H until the test gives up.
 //
@@ -313,8 +321,8 @@ func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
 	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
 }
 
-// c-index-boot. A server whose migrate step is off starts at bound 1 on a database migrated up to
-// part (1)'s marked build of ib_things_kind, with H holding an older snapshot from before its start:
+// A server whose migrate step is off starts at bound 1 on a database migrated up to
+// the marked build of ib_things_kind, with H holding an older snapshot from before its start:
 // its boot records the build as owed and it answers ready on /readyz within 10 s of its start, the
 // version recorded and the index not valid; once H ends, its job builds the index, valid.
 //
@@ -336,6 +344,6 @@ func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *t
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2))
 	requireNotValid(t, rig.database, "ib_things_kind", "once the server is ready")
 	release()
-	server.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_things_kind ")
+	server.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_things_kind"))
 	awaitValidIndex(t, rig.database, "ib_things_kind")
 }

@@ -25,14 +25,14 @@ select coalesce(pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' or
   from pg_catalog.pg_attribute a
   cross join (select pg_catalog.to_regrole($1) as oid) r
  where r.oid is not null
-   and a.attrelid = $3::regclass and a.attnum > 0 and not a.attisdropped
+   and a.attrelid = pg_catalog.to_regclass($3::text) and a.attnum > 0 and not a.attisdropped
    and a.attname::text = any ($2::text[])
    and case when r.oid is null then false
             else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end
    and pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT WITH GRANT OPTION')`
 
 func (s *Store) grantRunnerTables(ctx context.Context, locking pgmigrate.Locking) error {
-	return locking.RetryTableLockTimeouts(ctx, "grant the read role's runner columns", versionTable+", "+declarationsTable, func(ctx context.Context) error {
+	return locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)

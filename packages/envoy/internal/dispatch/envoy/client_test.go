@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -744,16 +746,14 @@ func TestTheSessionsReadAsksInGroupsOfTheListenersBound(t *testing.T) {
 }
 
 func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
-	var body struct {
-		SessionID string   `json:"session_id"`
-		Topics    []string `json:"topics"`
-	}
+	var body []byte
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/interests/unsubscribe" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request body: %v", err)
+		var err error
+		if body, err = io.ReadAll(r.Body); err != nil {
+			t.Errorf("read request body: %v", err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"removed":["notifications.dispatch.issue.T-1.>"]}`))
@@ -761,13 +761,13 @@ func TestUnsubscribePostsSessionAndTopicsAndReturnsRemoved(t *testing.T) {
 	defer listener.Close()
 
 	removed, err := New(listener.URL).Unsubscribe(
-		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"},
+		context.Background(), "s1", []string{"notifications.dispatch.issue.T-1.>"}, Asker{SessionID: "s1"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body.SessionID != "s1" || !reflect.DeepEqual(body.Topics, []string{"notifications.dispatch.issue.T-1.>"}) {
-		t.Fatalf("request body = %#v", body)
+	if want := `{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.\u003e"]}`; string(body) != want {
+		t.Fatalf("request body = %s, want %s", body, want)
 	}
 	if !reflect.DeepEqual(removed, []string{"notifications.dispatch.issue.T-1.>"}) {
 		t.Fatalf("removed = %#v", removed)
@@ -780,7 +780,7 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}))
 	defer failing.Close()
 
-	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}); !errors.Is(err, ErrUnavailable) {
+	if _, err := New(failing.URL).Unsubscribe(context.Background(), "s1", []string{"t"}, Asker{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 }
@@ -1439,6 +1439,7 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
+	topic := subjectnamestest.RoleTopic(role)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -1449,17 +1450,17 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	}{
 		{
 			name: "a live holder took it", status: http.StatusOK,
-			body: `{"event_id":"envelope-1","topic":"notifications.role.` + role + `","holder":"s1","holder_state":"live"}`,
+			body: `{"event_id":"envelope-1","topic":"` + topic + `","holder":"s1","holder_state":"live"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-1", Session: "s1"},
 		},
 		{
 			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
-			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
+			body: `{"event_id":"handed-off-1","topic":"` + topic + `","recipient":"stopped-2"}`,
 			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
 		},
 		{
 			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
-			body: `{"event_id":"envelope-3","topic":"notifications.role.` + role + `"}`,
+			body: `{"event_id":"envelope-3","topic":"` + topic + `"}`,
 			want: RolePublishResult{EnvelopeID: "envelope-3"},
 		},
 		{
@@ -1512,7 +1513,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 				ExpectsReply:   "optional",
 			})
 			want := map[string]any{
-				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"topic": topic, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
 				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},
@@ -1662,7 +1663,7 @@ func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 			return err
 		},
 		"unsubscribe": func(client *Client) error {
-			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"})
+			_, err := client.Unsubscribe(context.Background(), "s1", []string{"notifications.issue.x"}, Asker{})
 			return err
 		},
 		"send": func(client *Client) error {

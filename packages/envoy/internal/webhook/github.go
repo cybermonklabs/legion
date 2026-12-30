@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -47,7 +48,7 @@ func githubSenderField(payload map[string]any, field string) string {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("<non-string %s: %T=%v>", field, v, v)
+		return fmt.Sprintf("<non-string %s: %T>", field, v)
 	}
 	return s
 }
@@ -74,6 +75,12 @@ func WithMergeState(observer MergeStateObserver) GitHubOption {
 	return func(o *githubOptions) { o.mergeState = observer }
 }
 
+// WithRepositoryCache publishes a repository's moved branch or changed identity once more, on
+// listenerwire.GitHubRepositoryCacheSubject.
+func WithRepositoryCache(on bool) GitHubOption {
+	return func(o *githubOptions) { o.repositoryCache = on }
+}
+
 const githubMaxBody = 25 << 20
 
 const githubPublishAction = "github publish"
@@ -85,7 +92,10 @@ var (
 	githubHandleDeadline = 15 * time.Second
 )
 
-const githubResponseWriteReserve = 500 * time.Millisecond
+const (
+	githubResponseWriteReserve = 500 * time.Millisecond
+	githubRecordReserve        = 5 * time.Second
+)
 
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
@@ -156,7 +166,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				targetType, targetID,
 				delivery, event)
 		}
-		answer, cancelAnswer := context.WithDeadline(r.Context(), workBy)
+		answer, cancelAnswer := context.WithDeadline(bus.ShareLeaderAsks(r.Context()), workBy)
 		defer cancelAnswer()
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
 			return func(topic string, duplicate, resent bool) {
@@ -165,11 +175,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, fields)
 			}
 		}
-		publishCopy := func() (copied, ok bool) {
-			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
+		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
+		defer cancelStore()
+		stored, refused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
+			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			}, line.published)
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored {
+			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {
+				refused = laneRefused
+			}
 		}
 		logRecorded := func(o contracts.CIObservation, held bool) {
 			text := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
@@ -181,40 +197,79 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(text)
 		}
 		notes, _ := ci.(ciSuiteNotes)
+		refusedBeside := func(action string, err error) {
+			if beside, ok := errors.AsType[*cistore.UnreadBesideRefusal](err); ok {
+				failures.logFailure(action, beside.Refused, failedOn{delivery: delivery, event: event})
+			}
+		}
+		recordFailed := func(action string, err error) bool {
+			on := failedOn{delivery: delivery, event: event}
+			refusedBeside(action, err)
+			if errors.Is(err, contracts.ErrCIRecordBound) {
+				failures.logFailure(action, err, on)
+				return false
+			}
+			if err != nil {
+				failures.deliveryFailed(w, action, err, on)
+				return true
+			}
+			return false
+		}
 		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
 		recorded := 0
+		var unread error
+		unreadAction := ""
+		var oversized *refusal
+		namedRecordFailed := func(action string, err error) bool {
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				refusedBeside(action, err)
+				if unread == nil {
+					unread, unreadAction = err, action
+				}
+				return false
+			case errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, contracts.ErrCIRecordBound):
+				if oversized == nil {
+					oversized = failures.logFailure(action, err, failedOn{delivery: delivery, event: event})
+				}
+				return false
+			}
+			return recordFailed(action, err)
+		}
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
-					if err != nil {
-						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
+					if namedRecordFailed("github ci suite record", err) {
 						return
 					}
-					line.recorded(decision, false)
-					logRecorded(o, false)
-					recorded++
+					if err == nil {
+						line.recorded(decision, false)
+						logRecorded(o, false)
+						recorded++
+					}
 					continue
 				}
 				if !githubVerdictKept(o, verdictAppID) {
 					if notes != nil {
 						decision, err := notes.NoteDroppedRun(answer, o)
 						line.recorded(decision, false)
-						if err != nil && !errors.Is(err, bus.ErrRefused) {
-							failures.deliveryFailed(w, "github dropped CI run note", err, failedOn{delivery: delivery, event: event})
+						if (errors.Is(err, bus.ErrTooLarge) || !errors.Is(err, bus.ErrRefused)) &&
+							namedRecordFailed("github dropped CI run note", err) {
 							return
 						}
 					}
 					continue
 				}
 				decision, err := ci.Record(answer, o)
-				if err != nil {
-					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
+				if namedRecordFailed("github ci record", err) {
 					return
 				}
-				line.recorded(decision, true)
-				logRecorded(o, false)
-				recorded++
+				if err == nil {
+					line.recorded(decision, true)
+					logRecorded(o, false)
+					recorded++
+				}
 			}
 		}
 		recordedEvents := 0
@@ -246,34 +301,32 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					line.recorded(decision, false)
 				}
 			}
-			if errors.Is(err, bus.ErrRefused) {
+			if errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
-				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
-				return
+				if namedRecordFailed("github ci suite event record", err) {
+					return
+				}
+				continue
 			}
 			if o.Number != "" {
 				logSuiteEvent(o, o.Number, false)
 			}
 		}
-		heldFailed := func(action string, err error) bool {
-			on := failedOn{delivery: delivery, event: event}
-			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(action, err, on)
-				return false
-			}
-			if err != nil {
-				failures.deliveryFailed(w, action, err, on)
-				return true
-			}
-			return false
+		if unread != nil {
+			failures.deliveryFailed(w, unreadAction, unread, failedOn{delivery: delivery, event: event})
+			return
+		}
+		if oversized != nil {
+			cmp.Or(refused, oversized).write(w)
+			return
 		}
 		if notes != nil {
 			if job, ok := contracts.GithubJobAttempt(event, payload); ok {
 				decision, err := notes.NoteJobAttempt(answer, job)
 				line.recorded(decision, false)
-				if heldFailed("github CI job attempt", err) {
+				if recordFailed("github CI job attempt", err) {
 					return
 				}
 			}
@@ -281,7 +334,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				!githubVerdictKept(o, verdictAppID) {
 				decision, err := notes.NoteDroppedRun(answer, o)
 				line.recorded(decision, false)
-				if heldFailed("github dropped CI run note", err) {
+				if recordFailed("github dropped CI run note", err) {
 					return
 				}
 			}
@@ -305,7 +358,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if o.CheckName == "" {
 				recordAction = "github ci suite record"
 			}
-			if heldFailed(recordAction, err) {
+			if recordFailed(recordAction, err) {
 				return
 			}
 		}
@@ -322,7 +375,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if changed > 0 {
 					logRecorded(contracts.CIObservation{SHA: o.SHA, Status: o.State}, false)
 				}
-				if heldFailed("github ci status record", err) {
+				if recordFailed("github ci status record", err) {
 					return
 				}
 				heldRecords = changed
@@ -391,6 +444,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
+		cachePublished := false
+		if ordinary && options.repositoryCache {
+			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
+				item.EventID = id.New()
+				if _, ok := publish(item, false); !ok {
+					return
+				}
+				cachePublished = true
+			}
+		}
 		readinessPublished := false
 		if readiness {
 			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
@@ -400,8 +463,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				readinessPublished = true
 			}
 		}
-		copied, ok := publishCopy()
-		if !ok {
+		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
+			return
+		}
+		if refused != nil {
+			refused.write(w)
 			return
 		}
 		if len(obs) > 0 {
@@ -412,10 +478,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
-			return
-		}
-		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
-		if laneStored && !options.publishCILane(answer, w, failures, delivery, targetID, event, action, payload, body, line.published) {
 			return
 		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
@@ -452,7 +514,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
