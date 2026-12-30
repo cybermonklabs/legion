@@ -131,7 +131,7 @@ export async function measureTargets(page: Page): Promise<void> {
           const control = child.matches("button, label")
             ? child
             : (child.querySelector("button") ?? child);
-          return { ...read(control, control), input: false };
+          return { ...read(control, control), choice: control.matches("label"), input: false };
         })
     );
     const inputs = [...document.querySelectorAll<HTMLInputElement>("main input")]
@@ -139,13 +139,17 @@ export async function measureTargets(page: Page): Promise<void> {
       .map((input) => ({
         ...read(input, input.parentElement ?? input),
         name: input.labels?.[0]?.textContent ?? "",
+        choice: false,
         input: true,
       }));
     return [...controls, ...inputs];
   }, CONTROL_ROWS);
   expect(targets.length).toBeGreaterThan(20);
+  expect(targets.filter(({ choice }) => choice).length, "choices read").toBeGreaterThan(3);
   expect(
-    targets.filter(({ face }) => face !== 28).map(({ name, face }) => `${name}: ${face}`)
+    targets
+      .filter(({ choice, face }) => face !== (choice ? 44 : 28))
+      .map(({ name, face }) => `${name}: ${face}`)
   ).toEqual([]);
   expect(
     targets
@@ -174,19 +178,25 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
     const area = (control: Element) => {
       const face = control.getBoundingClientRect();
       let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-      for (const side of ["::before", "::after"] as const) {
-        const drawn = getComputedStyle(control, side);
-        if (drawn.position !== "absolute" || drawn.content === "none") continue;
-        const across = Number.parseFloat(drawn.width);
-        const down = Number.parseFloat(drawn.height);
-        if (Number.isNaN(across) || Number.isNaN(down)) continue;
-        const x = face.left + face.width / 2;
-        const y = face.top + face.height / 2;
-        left = Math.min(left, x - across / 2);
-        right = Math.max(right, x + across / 2);
-        top = Math.min(top, y - down / 2);
-        bottom = Math.max(bottom, y + down / 2);
-      }
+      const grow = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        for (const side of ["::before", "::after"] as const) {
+          const drawn = getComputedStyle(element, side);
+          if (drawn.position !== "absolute" || drawn.content === "none") continue;
+          const across = Number.parseFloat(drawn.width);
+          const down = Number.parseFloat(drawn.height);
+          if (Number.isNaN(across) || Number.isNaN(down)) continue;
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          left = Math.min(left, x - across / 2);
+          right = Math.max(right, x + across / 2);
+          top = Math.min(top, y - down / 2);
+          bottom = Math.max(bottom, y + down / 2);
+        }
+      };
+      grow(control);
+      const frame = control.parentElement;
+      if (frame !== null && frame.childElementCount === 1) grow(frame);
       return { bottom, left, right, top };
     };
     const over = (one: DOMRect | ReturnType<typeof area>, other: DOMRect) =>
@@ -215,29 +225,68 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       !clipped(element);
     const main = document.querySelector("main");
     if (main === null) return ["UNKNOWN: the page draws no main"];
-    const controls = [...main.querySelectorAll("button, a[href], input, textarea, select")].filter(
-      (control) => drawn(control) && !(control as HTMLInputElement).hidden
-    );
+    const controls = [
+      ...main.querySelectorAll("button, a[href], input, textarea, select, label"),
+    ].filter((control) => drawn(control) && !(control as HTMLInputElement).hidden);
     if (controls.length < 20) return [`UNKNOWN: only ${controls.length} controls read`];
-    const areas = controls.map((control) => ({ control, name: nameOf(control), ...area(control) }));
+    const ownWords = (control: Element) => {
+      const named =
+        control instanceof HTMLLabelElement && control.control !== null ? control.control : control;
+      const group = named.closest("[role='radiogroup'], [role='group']");
+      return [
+        ...(named.getAttribute("aria-describedby") ?? "").split(" "),
+        ...(group?.getAttribute("aria-labelledby") ?? "").split(" "),
+      ]
+        .filter((id) => id !== "")
+        .map((id) => document.getElementById(id))
+        .filter((element) => element !== null);
+    };
+    const areas = controls.map((control) => ({
+      control,
+      face: control.getBoundingClientRect(),
+      name: nameOf(control),
+      own: ownWords(control),
+      ...area(control),
+    }));
+    const scrollBoxes = [...main.querySelectorAll("*")].filter((element) => {
+      const { overflowX, overflowY } = getComputedStyle(element);
+      return drawn(element) && /auto|scroll/.test(`${overflowX} ${overflowY}`);
+    });
+    const oneTarget = (one: Element, other: Element) =>
+      one.contains(other) ||
+      other.contains(one) ||
+      (one as HTMLLabelElement).control === other ||
+      (other as HTMLLabelElement).control === one;
     const found: string[] = [];
     for (const [index, one] of areas.entries()) {
       for (const other of areas.slice(index + 1)) {
-        if (one.control.contains(other.control) || other.control.contains(one.control)) continue;
+        if (oneTarget(one.control, other.control)) continue;
         if (over(one, other as unknown as DOMRect)) {
           found.push(`${one.name} and ${other.name}: their press areas lie over each other`);
+        }
+      }
+      for (const box of scrollBoxes) {
+        if (oneTarget(one.control, box)) continue;
+        if (over(one, box.getBoundingClientRect())) {
+          found.push(`${one.name}: its press area lies over a scroll box beside it`);
         }
       }
       for (let at: Element | null = one.control.parentElement; at !== null; at = at.parentElement) {
         const style = getComputedStyle(at);
         if (style.overflowX === "visible" && style.overflowY === "visible") continue;
         const box = at.getBoundingClientRect();
-        if (one.left < box.left - 0.5 || one.right > box.right + 0.5) {
+        if (
+          one.left < box.left - 0.5 ||
+          one.right > box.right + 0.5 ||
+          one.top < box.top - 0.5 ||
+          one.bottom > box.bottom + 0.5
+        ) {
           found.push(`${one.name}: its press area reaches past the side of a scroll box`);
         }
         break;
       }
     }
+    const ALLOWED_REACH = 8;
     const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -247,13 +296,24 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       if (parent.closest("button, a[href], label, svg, option") !== null) continue;
       if (!drawn(parent)) continue;
       range.selectNodeContents(node);
+      const said = words.trim().slice(0, 24);
       for (const rect of range.getClientRects()) {
         if (rect.width <= 0 || rect.height <= 0) continue;
         for (const one of areas) {
           if (one.control.contains(node)) continue;
-          if (over(one, rect)) {
+          if (!over(one, rect)) continue;
+          if (!one.own.some((element) => element.contains(node))) {
+            found.push(`${one.name}: its press area lies over the words "${said}"`);
+            continue;
+          }
+          const reaches =
+            Math.max(one.left, rect.left) < one.face.left - ALLOWED_REACH - 0.5 ||
+            Math.min(one.right, rect.right) > one.face.right + ALLOWED_REACH + 0.5 ||
+            Math.max(one.top, rect.top) < one.face.top - ALLOWED_REACH - 0.5 ||
+            Math.min(one.bottom, rect.bottom) > one.face.bottom + ALLOWED_REACH + 0.5;
+          if (reaches) {
             found.push(
-              `${one.name}: its press area lies over the words "${words.trim().slice(0, 24)}"`
+              `${one.name}: its press area reaches more than ${ALLOWED_REACH} px past its face over the words "${said}"`
             );
           }
         }
