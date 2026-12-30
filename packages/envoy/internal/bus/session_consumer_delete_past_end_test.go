@@ -109,7 +109,7 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	}); err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, LastSeq: state.lastSeq,
+	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq,
 		CreatedAt: consumerInfo(t, consumers, session).Created}); start != want {
 		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
@@ -164,7 +164,7 @@ func TestTheSweepsDeleteOfAConsumerPastTheEndRecordsTheSequenceBeforeTheStreamsF
 		ctx := testwait.Context(t)
 		var listed map[string]*jetstream.ConsumerInfo
 		if err := madeAgainOnceBack(ctx, func() (err error) {
-			listed, err = consumers.ListSessionConsumers(ctx)
+			listed, _, err = consumers.ListSessionConsumers(ctx)
 			return err
 		}); err != nil {
 			t.Fatalf("list the session consumers, as the sweep reads them: %v", err)
