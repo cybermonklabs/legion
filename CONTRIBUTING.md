@@ -29,7 +29,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
-  A push does not cancel `Full CI`; marking the pull request ready for review again replaces its run.
+  A push leaves the first attempt of `Full CI` running, and a later first attempt replaces it only if the larger tests start.
   A rerun and a merge bot staging run are never cancelled this way.
   GitHub does not promise to deliver two pushes in order.
   If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
@@ -68,9 +68,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
 
-- `Full CI` runs when a pull request is opened, reopened or marked ready for review, and not on each later push.
+- `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
-  To get it for a later head, convert the pull request to a draft and mark it ready for review again.
+  To get it for a later head, add the `full-ci` label; the run removes the label, so the next add starts another run, and if the label stays (the run's log warns), remove it and add it again.
+  A run starts no tests when an earlier `Full CI` run of the same merge commit of the head and base is still running or has a result, and its log names that run.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
