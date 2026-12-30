@@ -69,6 +69,8 @@ func TestInstallChecksTheBrokerURLThatItWrites(t *testing.T) {
 		{"a proxied environment alone", proxied, "", cipherclient.BrokerURLVar},
 		{"plain http to this machine", "", "http://localhost:8443", ""},
 		{"plain http to another host", "", "http://broker.example.test", ""},
+		{"a good --url in white space", "", "\u00a0" + broker + "/ ", ""},
+		{"a proxied --url after a non-breaking space", "", "\u00a0" + proxied, "--url"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newInstallRig(t)
@@ -82,8 +84,8 @@ func TestInstallChecksTheBrokerURLThatItWrites(t *testing.T) {
 				if err != nil {
 					t.Fatalf("install: %v", err)
 				}
-				if got := installedEnvironment(t, r)[cipherclient.BrokerURLVar]; got != row.flag {
-					t.Fatalf("the unit's helper has %s=%q, want %q", cipherclient.BrokerURLVar, got, row.flag)
+				if got := installedEnvironment(t, r)[cipherclient.BrokerURLVar]; got != strings.Trim(row.flag, "\u00a0/ ") {
+					t.Fatalf("the unit's helper has %s=%q for %q", cipherclient.BrokerURLVar, got, row.flag)
 				}
 				return
 			}
