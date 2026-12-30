@@ -40,7 +40,7 @@ export function captureKeyedDispatchCreate(
   path: string,
   key: string,
   body: Record<string, unknown>,
-  options: Omit<CaptureOptions, "stdin">
+  { keyedOutcome, ...options }: Omit<CaptureOptions, "stdin"> & { keyedOutcome?: boolean }
 ): Promise<CommandResult> {
   return captureCommand(
     [
@@ -52,6 +52,7 @@ export function captureKeyedDispatchCreate(
       "POST",
       "--idempotency-key",
       key,
+      ...(keyedOutcome === true ? ["--keyed-outcome"] : []),
       "--body-file",
       "-",
     ],

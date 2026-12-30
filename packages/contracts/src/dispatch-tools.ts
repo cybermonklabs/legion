@@ -1183,6 +1183,8 @@ const DELIVERY_RANK_INPUT_RULE =
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+const API_APPROVAL_CORRECTION_PATH =
+  /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/approval-review-corrections(?=\?|$)/;
 
 export function isSessionMoveAPIPath(path: string): boolean {
   return path === "/api/v2/session-moves";
@@ -1194,15 +1196,24 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
+export type DispatchKeyedCreateOutcome =
+  | { readonly status: "created"; readonly receipt: unknown }
+  | { readonly status: "replayed"; readonly receipt: unknown }
+  | { readonly status: "committed_no_receipt" }
+  | { readonly status: "in_flight" }
+  | { readonly status: "refused"; readonly code: string };
+
 const API_PATH_RULE =
-  'path begins /api/v1, is /api/v2/session-moves with method POST, or names the GET route /api/v2, /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1, is /api/v2/session-moves or /api/v2/asks/<uuid>/approval-review-corrections with method POST, or names the GET route /api/v2, /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
 const API_OWNER_RULE = "expect_owner goes only with a GET.";
-const API_KEY_RULE = "idempotency_key goes only with a POST under /api/v1.";
+const API_KEY_RULE = "idempotency_key goes only with a POST under /api/v1 or an approval correction.";
+const API_KEYED_OUTCOME_RULE = "keyed_outcome requires a POST with an idempotency_key.";
+const API_CORRECTION_RULE = "An approval correction requires keyed_outcome and an idempotency_key.";
 
-const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE}`;
+const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE} ${API_KEYED_OUTCOME_RULE} ${API_CORRECTION_RULE}`;
 
 function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
@@ -1212,13 +1223,15 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   const route = path.split("?", 1)[0] ?? "";
+  const correction = API_APPROVAL_CORRECTION_PATH.test(path);
+  if (correction && method !== "POST") return `path ${named} requires method POST.`;
   const readOnly =
     path === "/api/v2" ||
     path === "/auth/whoami" ||
     /^\/api\/v2\/events\/[1-9]\d*$/.test(route) ||
     /^\/api\/v2\/asks\/[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\/my-answers$/.test(route);
   if (readOnly && method !== undefined) return `path ${named} requires a GET.`;
-  if (!readOnly && !API_ROUTE_PATTERN.test(path)) {
+  if (!readOnly && !correction && !API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
@@ -1233,19 +1246,28 @@ function apiPathProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-function apiCallProblem(value: unknown): string | undefined {
+export function dispatchApiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
-  const { path, method, body, expect_owner, idempotency_key } = value as {
+  const { path, method, body, expect_owner, idempotency_key, keyed_outcome } = value as {
     readonly path?: unknown;
     readonly method?: unknown;
     readonly body?: unknown;
     readonly expect_owner?: unknown;
     readonly idempotency_key?: unknown;
+    readonly keyed_outcome?: unknown;
   };
   if (expect_owner !== undefined && method !== undefined) return API_OWNER_RULE;
+  const correction = typeof path === "string" && API_APPROVAL_CORRECTION_PATH.test(path);
+  if (correction && (keyed_outcome !== true || idempotency_key === undefined))
+    return API_CORRECTION_RULE;
+  if (keyed_outcome === true && idempotency_key === undefined) return API_KEYED_OUTCOME_RULE;
   if (idempotency_key !== undefined) {
-    if (method !== "POST" || typeof path !== "string" || !API_ROUTE_PATTERN.test(path))
+    if (
+      method !== "POST" ||
+      typeof path !== "string" ||
+      !(correction || API_ROUTE_PATTERN.test(path))
+    )
       return API_KEY_RULE;
     if (typeof idempotency_key !== "string" || !IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))
       return `idempotency_key needs 1 to ${IDEMPOTENCY_KEY_MAX} letters, digits, dots, underscores, colons or hyphens.`;
@@ -3507,7 +3529,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "POST /api/v2/session-moves reserves a session move and takes no query. " +
       "For writes with a named command, use that command. " +
       "A POST under /api/v1 can send a caller-supplied Idempotency-Key. " +
+      "POST /api/v2/asks/<uuid>/approval-review-corrections requires an Idempotency-Key and keyed_outcome. " +
       "Use the same key, method, path and body when retrying an uncertain write. This command follows no redirects. " +
+      "With keyed_outcome, standard output reports created or replayed with a receipt, committed_no_receipt, in_flight, or refused with a code. " +
+      "Host warnings go to standard error in this mode. " +
+      "A known refusal exits 1. An uncertain response can also exit 1 without a JSON outcome. Use the original key when checking again. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
       "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
       "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
@@ -3537,8 +3563,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .optional(),
       idempotency_key: z
         .string()
-        .describe("For a POST under /api/v1, send this existing Idempotency-Key on every attempt.")
+        .describe(
+          "Send this existing Idempotency-Key on every attempt of a v1 POST or an approval correction."
+        )
         .optional(),
+      keyed_outcome: z.boolean().describe("Return a JSON outcome for a keyed POST.").optional(),
       expect_owner: z
         .string({ min: 1 })
         .describe("For a GET, first check that /auth/whoami names this person's login.")
@@ -3551,9 +3580,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .optional(),
     }),
     validation: {
-      check: (value) => apiCallProblem(value) === undefined,
+      check: (value) => dispatchApiCallProblem(value) === undefined,
       message: API_CALL_RULE,
-      refusal: (value) => apiCallProblem(value) ?? API_CALL_RULE,
+      refusal: (value) => dispatchApiCallProblem(value) ?? API_CALL_RULE,
     },
     strict: true,
   },

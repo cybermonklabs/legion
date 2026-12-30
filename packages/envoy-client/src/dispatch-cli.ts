@@ -422,6 +422,7 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
+  const keyedOutcome = parsed.tool === "dispatch_api" && parsed.args.keyed_outcome === true;
   const askProblem =
     parsed.tool === "dispatch_ask"
       ? askInputProblem(parsed.args.question, "question")
@@ -498,9 +499,10 @@ export async function runDispatchCli(
       });
       const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
+      if (keyedOutcome) for (const line of held.splice(0)) io.stderr(`${line}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
-      return OK;
+      return result.refused === true ? REFUSED : OK;
     } catch (error) {
       // The hostless call returns here, not through the tail below, so the status is stated here
       // too: a reader of this command needs the number from every path it refuses by.
@@ -757,6 +759,7 @@ export async function runDispatchCli(
   };
   const machineReadable = wholeJson || parsed.tool === "dispatch_api";
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
+  if (keyedOutcome) for (const line of held.splice(0)) io.stderr(`${line}\n`);
   print(
     fitOutput(
       text,
