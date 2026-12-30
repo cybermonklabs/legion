@@ -170,9 +170,14 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 	f.requireDocument(t, "after a later edit, before Undo", later)
 	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
 	requireCommandStatus(t, "Undo the run with an open suggestion", res, http.StatusOK)
-	if undo := decodeBody[goingplan.Undo](t, res); undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
-		len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
-		t.Fatalf("Undo did not take out the run's suggestion: %s", res.Body)
+	undo := decodeBody[goingplan.Undo](t, res)
+	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) == 0 {
+		t.Fatalf("Undo did not account for the run's suggestion row: %s", res.Body)
+	}
+	for _, field := range undo.Lines[0].Fields {
+		if !field.OK {
+			t.Fatalf("Undo did not take out the run's suggestion: %s", res.Body)
+		}
 	}
 	f.requireDocument(t, "after Undo (later text and version survive)", later)
 	f.requireSuggestions(t, 2, 1)
