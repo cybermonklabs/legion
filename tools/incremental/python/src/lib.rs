@@ -461,9 +461,8 @@ impl Plugin for Inside {
 /// ([`opened_to_run`]). One run at a time takes it.
 static KEPT: Mutex<Option<StillOpen>> = Mutex::new(None);
 
-/// A store that stays open after its run, with the path that it was asked for by and the plug-in and version that it serves.
+/// A store that stays open after its run, with the plug-in and version that it serves.
 struct StillOpen {
-    asked: PathBuf,
     maker: (String, String),
     store: Store,
 }
@@ -473,18 +472,14 @@ struct StillOpen {
 // dropped ([`settle`]): then all owners of what is in it are in it, and the mutex gives it to one thread at a time.
 unsafe impl Send for StillOpen {}
 
-/// The store of a run: the one that the last run of this process left ([`KEPT`]), where it is of the same path, plug-in
-/// and version and takes what came since ([`Store::again`]); else one opened anew, as each run opened it before. A run that
-/// takes results from other stores too opens its own anew.
+/// The store of a run: the one that the last run of this process left ([`KEPT`]), where the path names it now
+/// ([`Store::is_at`]), it is of the same plug-in and version and takes what came since ([`Store::again`]); else one opened
+/// anew, as each run opened it before. A run that takes results from other stores too opens its own anew.
 fn opened_to_run(asked: &Asked) -> Result<Store> {
     let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(StillOpen {
-        asked: path,
-        maker,
-        mut store,
-    }) = kept
+    if let Some(StillOpen { maker, mut store }) = kept
         && asked.keep_from.is_empty()
-        && path == asked.store
+        && store.is_at(&asked.store)
         && maker == (asked.name.clone(), asked.version.clone())
         && store.again().is_ok()
     {
@@ -494,19 +489,13 @@ fn opened_to_run(asked: &Asked) -> Result<Store> {
     Store::open_to_run(&asked.store)
 }
 
-/// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where it
-/// is that store, takes what came since ([`Store::again`]) and has the records of each version that are in it, as one opened
-/// to be read has them; else one opened to be read ([`Store::open_there`]), as before. None where no store is there.
+/// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where
+/// `dir` names it now ([`Store::is_at`]), it takes what came since ([`Store::again`]) and it has the records of each version
+/// that are in it, as one opened to be read has them; else one opened to be read ([`Store::open_there`]), as before. None
+/// where no store is there.
 fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let is_kept = |one: &StillOpen| match (
-        std::fs::canonicalize(&one.asked),
-        std::fs::canonicalize(dir),
-    ) {
-        (Ok(kept), Ok(asked)) => kept == asked,
-        _ => false,
-    };
-    if kept.as_ref().is_some_and(is_kept) {
+    if kept.as_ref().is_some_and(|one| one.store.is_at(dir)) {
         if !kept.as_mut().is_some_and(|one| one.store.again().is_ok()) {
             *kept = None;
         } else if let Some(one) = kept.as_ref().filter(|one| !one.store.has_waiting()) {
@@ -578,12 +567,8 @@ fn whole(
 ) -> Result<(Vec<Told>, Option<StillOpen>)> {
     let open = Span::new(Class::Open);
     // What the store stays open for, where it does ([`opened_to_run`])
-    let stays = (asked.does_run && asked.keep_from.is_empty()).then(|| {
-        (
-            asked.store.clone(),
-            (asked.name.clone(), asked.version.clone()),
-        )
-    });
+    let stays = (asked.does_run && asked.keep_from.is_empty())
+        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
         (opened_to_run(&asked)?, None)
@@ -728,11 +713,7 @@ fn whole(
     }
     let kept = stays
         .filter(|_| store.stays_open())
-        .map(|(asked, maker)| StillOpen {
-            asked,
-            maker,
-            store,
-        });
+        .map(|maker| StillOpen { maker, store });
     Ok((told, kept))
 }
 
