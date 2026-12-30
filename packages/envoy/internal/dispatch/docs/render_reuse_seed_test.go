@@ -41,6 +41,9 @@ type renderReuseSeeded struct {
 	// seedRelations names those the seed changed.
 	stored        map[string]string
 	seedRelations []string
+	// generation and head are the document's room state once the seed committed: what the seed's
+	// commit announced to the rooms (announceAppends, then Ledger.publishSignals).
+	generation, head int64
 	// service and shadow are the seeding service's state and its shadow's, dumped once the seed
 	// committed (dumpServiceState, dumpShadow).
 	service, shadow string
@@ -89,7 +92,7 @@ func newSeededRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service,
 	database, seed := openRenderReuseSeed(t)
 	service := newTestServiceOnTo(t, database, logger)
 	sh := prepareRenderReuseService(t, service, seed.artifactID)
-	replaySeedCommit(service, seed.artifactID, seed.tree)
+	replaySeedCommit(service, seed)
 	checkSeededPreconditions(t, seed, service, sh)
 	return service, seed.artifactID, sh
 }
@@ -129,6 +132,10 @@ func fillRenderReuseSeed(ctx context.Context, t *testing.T, key string, database
 	seed := &renderReuseSeeded{artifactID: artifactID, tree: seeded.Tree,
 		service: dumpServiceState(service, artifactID), shadow: dumpShadow(sh)}
 	seed.stored, err = storedState(ctx, database.Pool, nil)
+	if err == nil {
+		err = database.Pool.QueryRow(ctx, `select generation, head from doc_room_state where artifact_id = $1`,
+			artifactID).Scan(&seed.generation, &seed.head)
+	}
 	for name, rows := range seed.stored {
 		if unseeded[name] != rows {
 			seed.seedRelations = append(seed.seedRelations, name)
@@ -152,17 +159,16 @@ func fillRenderReuseSeed(ctx context.Context, t *testing.T, key string, database
 }
 
 // replaySeedCommit does to service what the commit of seedServiceText's seed does to the process
-// that seeds (Ledger.CommitReading). A seed's ledger holds no live write, no flush, no version and
-// no event, so of that commit only two steps act on the process: countRoomSyncSends counts the
-// head announcement the seed's append deferred (announceAppends), and creditRooms credits the room
-// with the seed's author and registers the author of each of its ask blocks.
-// checkSeededPreconditions shows nothing else is left.
-func replaySeedCommit(service *Service, artifactID string, tree *pmdoc.Node) {
+// that seeds (Ledger.Commit). A seed's ledger holds no live write, no flush, no version and no
+// event, so of that commit only two steps act on the process: publishSignals publishes the head
+// signal the seed's append announced (announceAppends), which counts its room-sync sends and hands
+// it to the room bus, and creditRooms credits the room with the seed's author and registers the
+// author of each of its ask blocks. checkSeededPreconditions shows nothing else is left.
+func replaySeedCommit(service *Service, seed *renderReuseSeeded) {
 	ledger := &Ledger{service: service}
-	ledger.seeded(artifactID, renderedTree{tree: tree}, model.Actor{Kind: "user", ID: "seed"}, true)
-	ledger.noteRoomSyncSends(documentHeadChannel, 1)
-	ledger.noteRoomSyncSends(documentChangedChannel, 1)
-	ledger.countRoomSyncSends()
+	ledger.seeded(seed.artifactID, renderedTree{tree: seed.tree}, askBlockIDs(seed.tree), model.Actor{Kind: "user", ID: "seed"}, true)
+	ledger.signals = append(ledger.signals, headSignal(seed.artifactID, seed.generation, seed.head))
+	ledger.publishSignals()
 	ledger.creditRooms()
 }
 
