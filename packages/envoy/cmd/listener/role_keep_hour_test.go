@@ -413,7 +413,8 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {

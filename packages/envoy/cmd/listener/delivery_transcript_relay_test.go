@@ -13,8 +13,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -318,17 +320,28 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 			rig.relays.receiptWait = math.MaxInt64
 			rig.relays.delivery.consumers.SetAckWait(transcriptAckWait)
 			standIn := startSessionStandIn(t, rig.url, session, nil)
-			stored := deletedSession(t, rig, session)
-			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, stored[0]-1)), true)
+			rig.relays.privateWithheld = newPrivateWithheldCounter(metrics.New())
+			rig.subscribe(t, consumerRegistration(session, "epoch-1", "notifications.github.acme.widgets.ci.>"))
+			_, deleted := storeAs(t, rig.relayRig, session, "done-")
+			if _, err := rig.harness.client.JS().AddStream(&natsgo.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{"envoy.ci.copies.>"}}); err != nil {
+				t.Fatalf("make the stream that holds no CI copy: %v", err)
+			}
+			copyGone, _ := expiryCIMail(t)
+			storeData(t, rig.relayRig, copyGone.Topic, marshalListenerEnvelope(t, copyGone))
+			_, left := storeAs(t, rig.relayRig, session, "done-")
+			if err := rig.harness.client.JS().DeleteMsg(bus.Stream, deleted); err != nil {
+				t.Fatalf("delete the stored message at %d: %v", deleted, err)
+			}
+			requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, session, deleted-1)), true)
 			rig.relays.setOwned(true)
-			redelivered, ok := transcriptRedelivered(t, in, standIn, session, stored[2], false)
+			redelivered, ok := transcriptRedelivered(t, in, standIn, session, left, false)
 			if !ok {
 				return
 			}
 			in.label(redelivered.item.EventID, "the input")
 			standIn.reply(redelivered, bus.RelayReplyReceived)
 			standIn.reply(redelivered, bus.RelayReplyDone)
-			awaitAcked(t, rig.consumers, session, stored[2])
+			awaitAcked(t, rig.consumers, session, left)
 			in.counters(t, rig.met, []string{"envoy_"})
 		}},
 	})
