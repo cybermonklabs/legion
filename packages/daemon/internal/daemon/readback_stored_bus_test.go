@@ -214,9 +214,7 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 	)
 	r := newBusRig(t)
 	issue := r.key(2)
-	root := r.rootAt(issue, phase.Implementing)
-	r.seedRoot(root)
-	r.board.feed(issue, root.LastDispatchSeq)
+	r.seedRoot(r.rootAt(issue, phase.Implementing))
 	r.seed("the issue's booked admission slot", func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: issue, AdmittedAt: time.Now().UTC()})
 	})
