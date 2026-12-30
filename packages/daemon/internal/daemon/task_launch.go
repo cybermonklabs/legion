@@ -804,13 +804,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
-	var startBinding string
-	if nativeInPod {
-		startBinding = launch.BindingID
-	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
-		err = m.StartTaskProcess(starting, startBinding, prepare)
+		err = m.StartTaskProcess(starting, launch.BindingID, nativeInPod, prepare)
 	} else {
 		if prepare != nil {
 			prepare = func(ctx context.Context, generation uint64, _ string) error {
@@ -820,7 +816,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return w.bootStore.BindTaskProcess(ctx, launch, generation)
 			}
 		}
-		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
+		err = m.StartTaskProcessWithRecoveryNotice(starting, launch.BindingID, nativeInPod, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil

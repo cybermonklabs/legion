@@ -473,6 +473,40 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
+// SettleUnlocatedTaskLaunches clears only generations for which the start was refused before a process could run.
+func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var issue string
+		err := tx.QueryRow(ctx, `select issue from claims
+			where token = $1 and generation = $2 and locator is null for update`, token, generation).Scan(&issue)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
+			where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3
+			  and l.session = '' and l.process_locator is null and l.ended_at is null
+			  and exists (select 1 from processed_events e where e.source = 'task-start-refusal'
+			    and e.event_id = l.binding_id::text || ':' || l.process_generation::text)`,
+			token, generation, issue); err != nil {
+			return err
+		}
+		var bound string
+		err = tx.QueryRow(ctx, `select binding_id::text from task_agent_launches
+			where claim_token = $1 and process_generation = $2 and $2 > 0
+			  and execution_ended_at is null and scope_end is null limit 1`, token, generation).Scan(&bound)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("the launcher has not accounted for bound task launch %s at generation %d", bound, generation)
+	})
+}
+
 func taskLaunchList(ctx context.Context, pool *Pool, where string, args ...any) ([]SavedTaskLaunch, error) {
 	return ReadOnly(ctx, pool, "read task launches", func(ctx context.Context, tx pgx.Tx) ([]SavedTaskLaunch, error) {
 		rows, err := tx.Query(ctx, taskLaunchRows+where, args...)
@@ -798,6 +832,16 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		}
 	}
 	if c.Locator == nil {
+		if binding := supervise.RefusedTaskStartBinding(ctx); binding != "" {
+			if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+				select 'task-start-refusal', l.binding_id::text || ':' || l.process_generation::text
+				from task_agent_launches l
+				where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3
+				  and l.binding_id = $4::uuid and l.process_locator is null and l.session = '' and l.ended_at is null
+				on conflict (source, event_id) do nothing`, c.Token, c.Generation, c.Issue, binding); err != nil {
+				return false, err
+			}
+		}
 		return over, nil
 	}
 	if _, err := tx.Exec(ctx, `update task_agent_launches set process_locator = $3::jsonb

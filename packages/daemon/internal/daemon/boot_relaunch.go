@@ -199,22 +199,13 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
-	unbound := func(ctx context.Context) error {
-		bound, err := st.TaskProcessLaunches(ctx, c.Token, c.Generation)
-		if err != nil {
-			return err
-		}
-		for _, launch := range bound {
-			if launch.ExecutionEndedAt == nil && launch.ScopeEnd == nil {
-				return fmt.Errorf("the launcher has not accounted for bound task launch %s at generation %d", launch.BindingID, c.Generation)
-			}
-		}
-		return nil
+	settle := func(ctx context.Context) error {
+		return st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation)
 	}
 	if !c.UnfinishedLaunch() {
-		return true, unbound(ctx)
+		return true, settle(ctx)
 	}
-	_, err = m.ReleaseUnfinishedTaskLaunchAt(ctx, c.Generation, unbound)
+	_, err = m.ReleaseUnfinishedTaskLaunchAt(ctx, c.Generation, settle)
 	return true, err
 }
 

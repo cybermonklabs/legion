@@ -1099,6 +1099,12 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 }
 
 type taskProcessPreparation struct{}
+type refusedTaskStart struct{}
+
+func RefusedTaskStartBinding(ctx context.Context) string {
+	binding, _ := ctx.Value(refusedTaskStart{}).(string)
+	return binding
+}
 
 var errTaskPreparation = runtime.ErrTaskPreparation
 
@@ -1113,18 +1119,18 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
+func (m *Machine) StartTaskProcess(ctx context.Context, binding string, nativePod bool, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, binding, nativePod, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, binding string, nativePod bool, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, binding, nativePod, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePod bool, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1201,6 +1207,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
+	var startBinding string
+	if nativePod {
+		startBinding = binding
+	}
 	var priorWait *podRoundWait
 	if startBinding != "" && m.claim.NativeTaskStartBinding == startBinding {
 		priorWait = m.awaitsPod
@@ -1236,6 +1246,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
+		if binding != "" && errors.Is(err, errTaskPreparation) {
+			starting = context.WithValue(starting, refusedTaskStart{}, binding)
+		}
 		if unwritten := m.persist(starting); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
