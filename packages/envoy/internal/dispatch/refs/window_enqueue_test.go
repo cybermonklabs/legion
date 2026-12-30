@@ -521,3 +521,29 @@ func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestTheWindowWriteWritesAWindowNamedTwiceOnce(t *testing.T) {
+	t.Parallel()
+	windows := []itemblocks.Window{
+		{IDSuffix: "long/p1", Covers: []string{"long"}, Text: "The first piece."},
+		{IDSuffix: "other", Covers: []string{"other"}, Text: "Another block."},
+		{IDSuffix: "long/p1", Covers: []string{"long/p1"}, Text: "The block named as the piece."},
+	}
+	for _, schema := range windowSchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			database := openWindowDatabase(t, schema.dropped)
+			var owner string
+			inTransaction(t, database, "write a window named twice", func(tx pgx.Tx) error {
+				owner = createWindowOwners(t, tx, "TWIC", "named-twice")[0]
+				return writeWindows(context.Background(), tx, DocumentWindowKind, owner, windows, testBlockState)
+			})
+			got := textRows(t, database, `
+				select split_part(id, '#', 2) || ': ' || text_snapshot from embedding_queue
+				where kind = $1 and split_part(id, '#', 1) = $2 order by id collate "C"`, DocumentWindowKind, owner)
+			if want := []string{"long/p1: The block named as the piece.", "other: Another block."}; !slices.Equal(got, want) {
+				t.Errorf("the queue holds %q, want each window once, with its last text: %q", got, want)
+			}
+		})
+	}
+}
