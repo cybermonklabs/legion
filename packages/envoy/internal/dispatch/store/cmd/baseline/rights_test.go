@@ -40,7 +40,9 @@ func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
 			"end $closed$;\n",
 		"0006_second_role.up.sql": "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n" +
 			"grant select, insert on all tables in schema public to " + app + ";\n" +
-			"alter default privileges in schema public grant select, insert on tables to " + app + ";\n",
+			"grant usage on all sequences in schema public to " + app + ";\n" +
+			"alter default privileges in schema public grant select, insert on tables to " + app + ";\n" +
+			"alter default privileges in schema public grant usage on sequences to " + app + ";\n",
 		"0007_rights_of_the_second_role.up.sql": "create table later (id integer primary key);\n" +
 			"create function g() returns integer language sql as $$ select 1 $$;\n" +
 			"revoke execute on function g() from public;\n" +
@@ -64,8 +66,8 @@ func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
 		{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
 		{file: "0003_role.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
 		{file: "0004_setting.up.sql", statements: []string{"do $$"}},
-		{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables"}, role: app},
-		{file: "0006_second_role.up.sql", statements: []string{"alter default privileges"}},
+		{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables", "grant usage on all sequences"}, role: app},
+		{file: "0006_second_role.up.sql", statements: []string{"alter default privileges in schema public grant select", "alter default privileges in schema public grant usage"}},
 		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"revoke execute on function g() from " + app, "revoke select, insert on grouped from " + app}},
 		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"do $judged$"}, afterRights: true},
 	}, []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}}
@@ -222,6 +224,8 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		{"a revoke on a function that the dump writes late is missing", "REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC;\n", "", "schema", []string{"REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC"}},
 		{"a grant on a view that the dump writes late is missing", "GRANT SELECT ON TABLE public.grouped TO " + reader + ";\n", "", "schema", []string{"GRANT SELECT ON TABLE public.grouped TO " + reader}},
 		{"the default rights are missing", "alter default privileges in schema public grant select, insert on tables to " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLES"}},
+		{"a right on a sequence is missing", "GRANT USAGE ON SEQUENCE public.q TO " + app + ";\n", "", "schema", []string{"GRANT USAGE ON SEQUENCE public.q TO " + app}},
+		{"the default rights on sequences are missing", "alter default privileges in schema public grant usage on sequences to " + app + ";\n", "", "schema", []string{"GRANT USAGE ON SEQUENCES TO " + app}},
 		{"a policy is missing", "CREATE POLICY seen ON public.t TO " + app + " USING ((id > 0)) WITH CHECK ((id > 0));\n", "", "schema", []string{"CREATE POLICY seen"}},
 		{"row security is missing", "ALTER TABLE public.t ENABLE ROW LEVEL SECURITY;\n", "", "schema", []string{"ENABLE ROW LEVEL SECURITY"}},
 	} {
@@ -349,7 +353,10 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 
 func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	t.Parallel()
-	const databaseGuard = "20261130131125_pull_request_texts.up.sql"
+	const (
+		databaseGuard = "20261130131125_pull_request_texts.up.sql"
+		rightsJudge   = "20261229060001_check_scope_trigger_owners.up.sql"
+	)
 	files := []string{
 		databaseGuard,
 		"20261224031500_role_statement_timeout.up.sql",
@@ -357,7 +364,7 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 		"20261225163000_request_roles.up.sql",
 		"20261225194952_issue_inheritance_function.up.sql",
 		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
-		"20261229060001_check_scope_trigger_owners.up.sql",
+		rightsJudge,
 	}
 	set, err := store.EmbeddedMigrations()
 	if err != nil {
@@ -377,7 +384,10 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, roles := byPlace(held, math.MaxInt, guards)
+	_, _, last, roles := byPlace(held, math.MaxInt, guards)
+	if !slices.ContainsFunc(last, func(g guard) bool { return g.file == rightsJudge }) {
+		t.Errorf("no baseline repeats the block of %s after its rights", rightsJudge)
+	}
 	if err := refuseUnknownKinds(held, math.MaxInt, statements, roles); err != nil {
 		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
 	}
