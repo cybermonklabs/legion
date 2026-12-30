@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
-import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
+import {
+  type BridgeStopOutcome,
+  type BridgeTurn,
+  type InboxNotifier,
+  stopTurn,
+  watchTurns,
+} from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
@@ -22,7 +28,11 @@ export type ClaudeStopCapability =
 
 export interface StopQueueMark {
   ids?(): Promise<readonly string[]>
-  finish(stopped: readonly string[] | undefined): readonly string[]
+  noteRefused?(): void
+  finish(
+    stopped: readonly string[] | undefined,
+    withdrawnInputs?: readonly string[] | undefined,
+  ): readonly string[]
 }
 
 export interface ClaudeStop {
@@ -34,6 +44,7 @@ export interface ClaudeStop {
 export interface ClaudeStopHost {
   readonly inboxSocket: string | undefined
   readonly stopSocket: string | undefined
+  readonly inbox?: Pick<InboxNotifier, "stopTurn">
   readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
   readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
 }
@@ -50,7 +61,7 @@ interface ClaudeStopOptions extends ClaudeStopHost {
 }
 
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
-  const { inboxSocket, signal } = host
+  const { inbox, inboxSocket, signal } = host
   if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
   const log = (
     session: string,
@@ -85,13 +96,16 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     const marked = host.markWaiting()
     let result: BridgeStopOutcome
     try {
-      result = await stopTurn(inboxSocket, turn, signal)
+      result = await (inbox === undefined
+        ? stopTurn(inboxSocket, turn, signal)
+        : inbox.stopTurn(turn, signal))
     } catch (error) {
       marked.finish(undefined)
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    const stopped = result.outcome === "stopped" ? result : undefined
+    const waiting = marked.finish(stopped?.withdrawn, stopped?.withdrawnInputs)
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
       const ids = new Set(result.withdrawn)
@@ -121,12 +135,6 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
     },
     watchTurns: (report) => watchTurns(inboxSocket, report, signal),
   }
-}
-
-function withdrawalOutcome(stop: ModWithdrawal): ClaudeStopOutcome {
-  return stop.error === undefined
-    ? { outcome: "stopped", withdrawn: stop.withdrawn }
-    : { outcome: "cannot_stop", reason: stop.error }
 }
 
 function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
@@ -218,6 +226,11 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     }, TMUX_STOP_MS)
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
+    const withdrawalOutcome = (stop: ModWithdrawal): ClaudeStopOutcome => {
+      if (stop.error === undefined) return { outcome: "stopped", withdrawn: stop.withdrawn }
+      marked.noteRefused?.()
+      return { outcome: "cannot_stop", reason: stop.error }
+    }
     let armRequested = false
     let keyAttempted = false
     let ended = false
