@@ -56,6 +56,7 @@ func shortSource(t *testing.T, l *launcher) *Source {
 }
 
 func TestALongTurnIsReadFromItsStart(t *testing.T) {
+	t.Parallel()
 	l := longTurn(t)
 	size := 0
 	for _, line := range l.lines {
@@ -87,6 +88,7 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 }
 
 func TestAPageDoesNotDependOnWhereItsReadingBegan(t *testing.T) {
+	t.Parallel()
 	answers := func(partBytes, rows int) (all []string) {
 		l := startLauncher(t)
 		l.partBytes = partBytes
@@ -126,6 +128,7 @@ func TestAPageDoesNotDependOnWhereItsReadingBegan(t *testing.T) {
 }
 
 func TestLinesThatComeWhileALongTurnIsRead(t *testing.T) {
+	t.Parallel()
 	for name, more := range map[string]int{"a few": 3, "more than a view keeps meanwhile": 40} {
 		t.Run(name, func(t *testing.T) {
 			alone := longTurn(t)
@@ -162,6 +165,7 @@ func TestLinesThatComeWhileALongTurnIsRead(t *testing.T) {
 }
 
 func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
+	t.Parallel()
 	control := longTurn(t)
 	watch(t, shortSource(t, control)).replay()
 	reads, _ := control.counted()
@@ -191,6 +195,7 @@ func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
 }
 
 func TestViewersOfOneAgentShareAReading(t *testing.T) {
+	t.Parallel()
 	const viewers = 5
 	l := longTurn(t)
 	source := shortSource(t, l)
@@ -242,6 +247,7 @@ func TestViewersOfOneAgentShareAReading(t *testing.T) {
 }
 
 func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
+	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
 	source.rows = 1
@@ -254,6 +260,7 @@ func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
 }
 
 func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
+	t.Parallel()
 	const agents = 4
 	launchers := map[string]*launcher{"short": startLauncher(t)}
 	launchers["short"].say(programSession, person("d1", "A short conversation."))
@@ -320,6 +327,7 @@ func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
 }
 
 func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
+	t.Parallel()
 	kept := func(f *fold) (records, size int) {
 		all := f.records()
 		for _, r := range all {
@@ -404,6 +412,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 }
 
 func TestEveryPageOfACutTurnHasRows(t *testing.T) {
+	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
 	source.rows = 1
@@ -429,6 +438,7 @@ func TestEveryPageOfACutTurnHasRows(t *testing.T) {
 }
 
 func TestAnOpenViewForgetsOldRows(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 1
@@ -457,6 +467,7 @@ func TestAnOpenViewForgetsOldRows(t *testing.T) {
 }
 
 func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
+	t.Parallel()
 	f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
 	var number int64
 	add := func(update string) string {
@@ -492,6 +503,7 @@ func TestARowThatIsStillWrittenStaysInTheView(t *testing.T) {
 }
 
 func TestAPageThatLeavesEndsItsReading(t *testing.T) {
+	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
 	for range longReads {
@@ -518,6 +530,7 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 }
 
 func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
 	held := clocktest.Held()
 	source := New(func(context.Context, string) (io.ReadWriteCloser, error) {
 		near, far := net.Pipe()
@@ -538,6 +551,7 @@ func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
 }
 
 func TestACommandThatEndsAgainInTheBackground(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	ends := func(output string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"make","status":"completed","rawOutput":%q}`, output)
@@ -551,6 +565,7 @@ func TestACommandThatEndsAgainInTheBackground(t *testing.T) {
 }
 
 func TestACommandThatEndsAgainInALaterTurn(t *testing.T) {
+	t.Parallel()
 	ends := func(output string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"make","status":"completed","rawOutput":%q}`, output)
 	}

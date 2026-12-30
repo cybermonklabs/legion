@@ -121,6 +121,7 @@ result c2 failed: no such file
 `
 
 func TestAPageShowsATurnOfEachProgram(t *testing.T) {
+	t.Parallel()
 	for _, program := range []struct {
 		name  string
 		lines []string
@@ -158,6 +159,7 @@ func TestAPageShowsATurnOfEachProgram(t *testing.T) {
 }
 
 func TestARowGrowsWhileTheModelWrites(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	v := watch(t, newSource(t, l, agentstream.NewMemory()))
 	l.say(programSession, turnStarted("t1"), said("m1", "Hel"))
@@ -173,6 +175,7 @@ func TestARowGrowsWhileTheModelWrites(t *testing.T) {
 }
 
 func TestAMessageDuringAReplyLeavesTheReplyWhole(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), said("m1", "One "), person("d2", "Be short."), said("m1", "two."), said("m2", "Yes."))
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
@@ -185,6 +188,7 @@ assistant (streaming)
 }
 
 func TestWhoWroteAMessage(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.load(`{"sessionUpdate":"user_message_chunk","messageId":"own-1","content":{"type":"text","text":"Loaded."},"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com","dev.theorem.legion/deliveryId":"d0"}}`)
 	l.say(programSession,
@@ -206,6 +210,7 @@ user
 }
 
 func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"sleep 60","status":"pending","rawInput":{"command":"sleep 60"}}`,
@@ -218,6 +223,7 @@ result c1 failed: Stopped before it ended.`)
 }
 
 func TestAStopEndsTheCallThatCameBeforeTheStartOfItsTurn(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), person("d1", "Watch the build."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"monitor","title":"the build","status":"pending","rawInput":{"job":"build"}}`,
@@ -237,6 +243,7 @@ result c2 failed: Stopped before it ended.`)
 }
 
 func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.load(
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"exec_command","title":"echo hi","status":"completed","content":[{"type":"terminal","terminalId":"c1"}],"rawInput":{"command":"echo hi"}}`,
@@ -249,6 +256,7 @@ result c1 ok: hi⏎`)
 }
 
 func TestEventsBesideTheTurns(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession,
 		`{"sessionUpdate":"compaction_update","compactionId":"k1","status":"in_progress"}`,
@@ -270,6 +278,7 @@ user (event)
 }
 
 func TestTheStateBesideTheConversation(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession,
 		`{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Shorten it","input":null},{"name":"two words","description":"no"}]}`,
@@ -298,6 +307,7 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 }
 
 func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, `{"sessionUpdate":"usage_update","used":1,"size":1000}`)
 	for i := range 40 {
@@ -321,6 +331,7 @@ func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
 }
 
 func TestSubagents(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"),
 		`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","description":"general-purpose","capabilities":{"cancel":{}}}`,
@@ -361,6 +372,7 @@ assistant
 }
 
 func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	task := func(status string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","status":%q,"task":"Echo it"}]}}}`, status)
@@ -383,6 +395,7 @@ func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 }
 
 func TestPictures(t *testing.T) {
+	t.Parallel()
 	picture := strings.Repeat("picture!", 70_000)
 	data := base64.StdEncoding.EncodeToString([]byte(picture))
 	l := startLauncher(t)
@@ -475,6 +488,7 @@ func longConversation(turns int) []string {
 }
 
 func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
+	t.Parallel()
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
 		l.say(programSession, longConversation(8)...)
@@ -565,6 +579,7 @@ func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 }
 
 func TestACommandThatNeverStopsPrinting(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), person("d1", "Start the server."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`)
@@ -586,6 +601,7 @@ assistant
 }
 
 func TestAMessageThatTheAgentRefused(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	refused := `{"sessionUpdate":"_message_state","messageId":"d1","state":"refused","reason":"%s","prompt":[{"type":"text","text":"/plan do this"}],"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
 	l.say(programSession,
@@ -605,6 +621,7 @@ user (message d2) (event)
 }
 
 func TestAToolResultInTheFormForAClientThatCanRewind(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession,
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","title":"ls","status":"pending","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text","text":"List the files"}}]}`,
@@ -623,6 +640,7 @@ result c2 ok:`)
 }
 
 func TestAPageStaysWithinDispatchsLimits(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	for i := range 20 {
 		l.say(programSession, person(fmt.Sprint("d", i), strings.Repeat("\u0001<é", 5000)), said(fmt.Sprint("m", i), strings.Repeat("y", 40_000)))
@@ -645,6 +663,7 @@ func TestAPageStaysWithinDispatchsLimits(t *testing.T) {
 }
 
 func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn...)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -681,6 +700,7 @@ func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
 }
 
 func TestANewStartLeavesNothingOfTheOldOneBesideTheConversation(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), person("d1", "Go"),
 		`{"sessionUpdate":"plan","entries":[{"content":"Old step","priority":"high","status":"in_progress"}]}`,
@@ -719,6 +739,7 @@ func TestANewStartLeavesNothingOfTheOldOneBesideTheConversation(t *testing.T) {
 }
 
 func TestALineThatComesWhileAPageJoins(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, person("d1", "Before."))
 	l.reading = func() { l.say(programSession, person("d2", "Meanwhile.")) }
@@ -746,6 +767,7 @@ func TestALineThatComesWhileAPageJoins(t *testing.T) {
 }
 
 func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn[:6]...)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -763,6 +785,7 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 }
 
 func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn...)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -785,6 +808,7 @@ func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
 }
 
 func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.leaks = true
 	foreign := func(words string) []string {
@@ -820,6 +844,7 @@ func TestOnlyTheAgentsOwnLinesAreShown(t *testing.T) {
 }
 
 func TestAPageNeverPassesTheLimits(t *testing.T) {
+	t.Parallel()
 	calls := func(update, status, path string) []string {
 		lines := make([]string, 205)
 		for i := range lines {
@@ -876,6 +901,7 @@ func TestAPageNeverPassesTheLimits(t *testing.T) {
 }
 
 func TestAPageOpenedInALongOutputShowsHowItsCallEnds(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), asked("make"))
 	for range 30 {
@@ -892,6 +918,7 @@ func TestAPageOpenedInALongOutputShowsHowItsCallEnds(t *testing.T) {
 }
 
 func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
+	t.Parallel()
 	const beforeOpen, whileOpen, afterEarlierRows, andNothingIsReadable = 0, 1, 2, 3
 	for name, stopped := range map[string]int{
 		"before a page opens": beforeOpen, "while a page is open": whileOpen, "after a page read the earlier rows": afterEarlierRows,
@@ -949,6 +976,7 @@ func TestAStopEndsEveryCallOfALongTurn(t *testing.T) {
 }
 
 func TestAPageWithAStopKeepsTheWholeOutputOfAnotherCall(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.partBytes = 1
 	l.say(programSession, turnStarted("t1"), asked("open"), asked("done"), printed("done", "one "), person("d1", "And this."), person("d2", "And that."),
@@ -970,6 +998,7 @@ func TestAPageWithAStopKeepsTheWholeOutputOfAnotherCall(t *testing.T) {
 }
 
 func TestAStopEndsNoCallOfAnEarlierTurn(t *testing.T) {
+	t.Parallel()
 	for name, open := range map[string]bool{"before a page opens": false, "while a page is open": true} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
@@ -1007,6 +1036,7 @@ func TestAStopEndsNoCallOfAnEarlierTurn(t *testing.T) {
 }
 
 func TestAStopEndsMoreCallsThanAPageHolds(t *testing.T) {
+	t.Parallel()
 	for name, partBytes := range map[string]int{"all in one read": 1 << 20, "with calls that began before the lines read": 4000} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
@@ -1061,6 +1091,7 @@ func failedCalls(t *testing.T, shown *screen, source *Source, before string) []s
 }
 
 func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		before, after int64
 		want          string
@@ -1100,6 +1131,7 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 }
 
 func TestAPlaceThatNoPageGaveOut(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.say(programSession, `{"sessionUpdate":"user_message_chunk","messageId":"d1","content":{"type":"image","mimeType":"image/png","data":"YQ=="}}`)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -1116,6 +1148,7 @@ func TestAPlaceThatNoPageGaveOut(t *testing.T) {
 }
 
 func TestATerminalsViewDialsNothing(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	plugin := agentstream.NewMemory()
 	plugin.SetReplay(dispatchSession, agentstream.Frame(`{"v":1,"session_id":"`+dispatchSession+`","frames":[]}`))
@@ -1136,6 +1169,7 @@ func TestATerminalsViewDialsNothing(t *testing.T) {
 }
 
 func TestASessionNobodyServesKeepsTodaysStream(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.gone = true
 	memory := agentstream.NewMemory()
