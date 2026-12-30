@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
@@ -130,6 +131,48 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(1+rand.IntN(3)))
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
+}
+
+func (s *Server) visibleTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	if refused.Owner == (store.Owner{}) {
+		return refused
+	}
+	if r != nil {
+		sees, err := s.callerSeesOwner(r, refused.Owner)
+		if err != nil {
+			slog.Warn("dispatch: read whether the caller may see the busy item of its write", "error", err)
+		} else if sees {
+			return refused
+		}
+	}
+	hidden := *refused
+	hidden.Owner = store.Owner{}
+	return &hidden
+}
+
+func (s *Server) callerSeesOwner(r *http.Request, owner store.Owner) (bool, error) {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return false, nil
+	}
+	ctx, project := asof.WithoutCut(r.Context()), owner.Key
+	if owner.Kind != store.OwnerProject {
+		var issue, artifact *string
+		if owner.Kind == store.OwnerIssue {
+			issue = &owner.Key
+		} else {
+			artifact = &owner.Key
+		}
+		var err error
+		if project, _, err = graphstore.ScopeOf(ctx, s.Deps.Store.Pool, issue, artifact); err != nil || project == "" {
+			return false, err
+		}
+	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil {
+		return false, err
+	}
+	return viewer.Reads(project), nil
 }
 
 func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
@@ -363,7 +406,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		refuseFullQueue(w, r, s.visibleTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
