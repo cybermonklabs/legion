@@ -12,6 +12,7 @@ import (
 )
 
 func TestCampaignDryRunsTheRecallPartOnlyOnAMarkedFrozenCopy(t *testing.T) {
+	t.Parallel()
 	recallOnly := func(t *testing.T, change func(rec map[string]any)) (*testCampaign, error) {
 		tc := newTestCampaign(t, nil)
 		tc.start = append(testDryRunStart(tc.start), "-recall-only", "-recall-value", "window_rows=500")
@@ -76,6 +77,7 @@ func TestCampaignDryRunsTheRecallPartOnlyOnAMarkedFrozenCopy(t *testing.T) {
 		{"no frozen_at", func(r map[string]any) { r["finished_at"], r["frozen_at"] = r["frozen_at"], nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			tc, err := recallOnly(t, c.change)
 			if err == nil || len(recallJobs(tc)) != 0 {
 				t.Errorf("the recall part's dry run on a copy with %s ended with %v and ran its check %d times, want it failed before its check; it printed:\n%s", c.name, err, len(recallJobs(tc)), &tc.out)
