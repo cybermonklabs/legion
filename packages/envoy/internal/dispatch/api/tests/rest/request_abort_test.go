@@ -640,7 +640,7 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 			fake.Set(opened.Add(time.Second))
 			open()
 			return socket{
-				database: rig.Database, table: "artifacts", statement: "from public.artifacts a cross join current_viewer",
+				database: rig.Database, table: "artifacts", statement: "with current_viewer as materialized",
 				read: func() {
 					due := opened.Add(api.RoomReadIntervalForTest)
 					apitest.AwaitArmedAt(t, fake, "the socket's first read of its project", due)
