@@ -1,9 +1,12 @@
-import { HOUR, SESSION } from "./bench";
-import type { ServiceAnswer, ServiceOrderEvent, ServiceRestore } from "./service-order-events";
-import type { Reader } from "./service-order-reader";
+import { SESSION } from "./bench";
+import {
+  isListCall,
+  type ServiceAnswer,
+  type ServiceOrderEvent,
+  type ServiceRestore,
+} from "./service-order-events";
+import { inForce, type ListNumber, RETAIN_MS, type Reader, wentIn } from "./service-order-reader";
 import type { Moment, StoredList } from "./types";
-
-const RETAIN = 72 * HOUR;
 
 interface Above {
   readonly log_id: string;
@@ -14,11 +17,11 @@ interface Above {
 export interface PendingNumbers {
   /** @internal The highest `base` that a `list` request has named. */
   readonly named?: Above;
-  /** @internal The highest number for which a call had to wait. */
+  /** @internal The highest number for which a call had to wait: the log lacked the list in force, and was below that number. */
   readonly floor?: Above;
 }
 
-export interface PendingLook {
+interface PendingLook {
   readonly event: ServiceOrderEvent;
   readonly before: Moment;
   readonly after: Moment;
@@ -26,12 +29,15 @@ export interface PendingLook {
   readonly now: number;
   readonly answer: ServiceAnswer;
   /** @internal The list that a `list` request has named, and no other call. */
-  readonly base?: { readonly log_id: string; readonly list_seq: bigint };
+  readonly base?: ListNumber;
 }
 
 const higher = (log_id: string, above: bigint, old?: Above): Above =>
   old?.log_id === log_id && old.above > above ? old : { log_id, above };
 
+/** @internal While a list has to go into the log again and the log is below the number that somebody knows, every call waits. The
+ * stores show it, and a heartbeat or a read that waits says it. A `list` waits for more than that, and finds nothing before fan-out has
+ * its place. */
 export class PendingWrites {
   numbers: PendingNumbers = {};
 
@@ -42,14 +48,19 @@ export class PendingWrites {
   observe({ event, before, after, reader, now, answer, base }: PendingLook): string | undefined {
     const { log, records } = before;
     const record = records.sessions.get(SESSION);
-    if (record !== undefined && now - record.writtenAt >= RETAIN) this.numbers = {};
+    if (record !== undefined && now - record.writtenAt >= RETAIN_MS) this.numbers = {};
     const isPlaced = reader.read.log_id === log.id;
     if (base?.log_id === log.id && isPlaced)
       this.numbers = { ...this.numbers, named: higher(log.id, base.list_seq, this.numbers.named) };
     const lists = [log.lists.get(SESSION), records.lists.get(SESSION), reader.row].filter(
       (list): list is StoredList => list !== undefined
     );
-    if (answer.waits && lists.length > 0) {
+    const { isGone, isPassed } = inForce(before, reader, now);
+    const isLacking = isGone || isPassed;
+    const isFound = isListCall(event)
+      ? isPlaced && isLacking
+      : "program" in event && (isLacking || (answer.waits && lists.length > 0));
+    if (isFound) {
       const { named } = this.numbers;
       const above = [
         ...lists.flatMap(({ list, log_seq }) => (list.log_id === log.id ? [log_seq] : [])),
@@ -66,11 +77,11 @@ export class PendingWrites {
       return undefined;
     }
     if (log.last >= floor.above) return undefined;
-    if (answer.gives || answer.absent)
-      return `the log is at ${log.last}, below pending ${floor.above}, but the call was decided`;
-    const [old, list] = [log, after.log].map(({ lists }) => lists.get(SESSION));
-    return list !== undefined && (old?.write_id !== list.write_id || old.log_seq !== list.log_seq)
-      ? `a list went in at ${list.log_seq} before pending floor ${floor.above} was reached`
-      : undefined;
+    if ("program" in event && !answer.waits)
+      return `the log is at ${log.last}, below pending ${floor.above}, but the call did not wait`;
+    const list = wentIn(before, after);
+    return list === undefined
+      ? undefined
+      : `a list went in at ${list.log_seq} before pending floor ${floor.above} was reached`;
   }
 }

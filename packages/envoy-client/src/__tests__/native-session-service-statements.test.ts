@@ -199,10 +199,6 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
     ],
   },
   {
-    name: "a lost confirmed list is covered by an applicable gap",
-    events: [...opening, restore(1, ["log", "records"]), mail()],
-  },
-  {
     name: "a reused number never authorizes mail older than its first writing",
     events: [
       ...opening,

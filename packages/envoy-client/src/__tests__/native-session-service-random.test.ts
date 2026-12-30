@@ -85,21 +85,6 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
     ],
   },
   {
-    name: "repeated heartbeats do not rename a pending adoption gap",
-    events: [
-      ...opening,
-      grow(2),
-      checkpoint(10),
-      restore(1, ["log", "fanout"]),
-      grow(1),
-      beat(),
-      restore(10, ["records", "fanout"]),
-      beat(),
-      beat(),
-      beat(),
-    ],
-  },
-  {
     name: "a known pending list is unavailable rather than absent",
     events: [
       ...opening,

@@ -60,6 +60,9 @@ export interface ServiceAnswer {
   readonly confirmed?: bigint;
 }
 
+export const isListCall = (event: ServiceOrderEvent): event is ServiceCall =>
+  "program" in event && event.kind !== "heartbeat" && event.kind !== "mail";
+
 export function checked(options: ServiceOrderOptions): ServiceOrderOptions {
   const { seed, count, steps } = options;
   if (
@@ -125,7 +128,8 @@ export async function askService(
   });
   const absent = "status" in answer && answer.status === "no_list";
   if (absent) caller.whole = true;
-  if (!("list" in answer)) return { gives: false, absent, waits: false };
+  if (!("list" in answer))
+    return { gives: false, absent, waits: "code" in answer && answer.code === "unavailable" };
   caller.saved = answer.list;
   caller.whole = false;
   caller.nullBase = false;
