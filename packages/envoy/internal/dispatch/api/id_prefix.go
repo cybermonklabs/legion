@@ -17,9 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-func canonicalizeUUIDPath(r *http.Request, name string) {
-	if canonical, respelled := canonicalUUIDSpelling(r.PathValue(name)); respelled {
-		r.SetPathValue(name, canonical)
+func canonicalizeUUIDPath(entry core.IdRoute, path core.PathValues, set func(name, value string)) {
+	if entry.Opaque {
+		return
+	}
+	if canonical, respelled := canonicalUUIDSpelling(path.PathValue("id")); respelled {
+		set("id", canonical)
 	}
 }
 
@@ -38,7 +41,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 	}
 	entry := *route.IDs
 	return func(w http.ResponseWriter, r *http.Request) {
-		canonicalizeUUIDPath(r, "id")
+		canonicalizeUUIDPath(entry, r, r.SetPathValue)
 		id, blockID := shortIDs(entry, r)
 		if id == "" && blockID == "" {
 			handler(w, r)
@@ -123,9 +126,8 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 		resolved[name] = step.Path.PathValue(name)
 	}
 	step.Path = resolved
-	if canonical, respelled := canonicalUUIDSpelling(resolved["id"]); respelled {
-		resolved["id"] = canonical
-	}
+	set := func(name, value string) { resolved[name] = value }
+	canonicalizeUUIDPath(*route.IDs, resolved, set)
 	id, blockID := shortIDs(*route.IDs, resolved)
 	if id == "" && blockID == "" {
 		return true, nil
@@ -141,7 +143,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 		}
 		resolved["id"], id = whole, ""
 	}
-	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, func(name, value string) { resolved[name] = value }, id, blockID, caller.Actor, viewer)
+	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.Actor, viewer)
 	return missing == nil && err == nil, err
 }
 
