@@ -428,6 +428,7 @@ function nodesWithMyQuestion(): ConversationNode[] {
         kind: "ask",
         made_at: "2026-12-21T10:30:00Z",
         text: "How wide should the map be on a phone?",
+        under: `dispatch://${KEY}/comment/${IDS.post}`,
       },
       post
     ),
@@ -741,7 +742,7 @@ test("Delete and Ctrl+Z of the reader's own question opens it again with its opt
 test("a question with a field the tree cannot send again is deleted with no way back: Ctrl+Z sends nothing and says so on its row", async () => {
   const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
   store.asks = sampleAsks(store.nodes).map((ask) =>
-    ask.id === MY_QUESTION ? { ...ask, question_document: "d-spec" } : ask
+    ask.id === MY_QUESTION ? { ...ask, artifact_id: "d-spec", block_id: "b-1" } : ask
   );
   await withTree(store, async ({ row, user }) => {
     await pressMenu(row(`ask/${MY_QUESTION}`), "delete", user);

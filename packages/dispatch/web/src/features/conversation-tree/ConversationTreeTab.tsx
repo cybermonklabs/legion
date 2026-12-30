@@ -633,14 +633,10 @@ export default function ConversationTreeTab({
         place === undefined
           ? Promise.resolve(undefined)
           : node.kind === "comment"
-            ? api
-                .getComment(node.id)
-                .then((held) =>
-                  commentAgain(held.comment, node.visibility, place, node.responds_to)
-                )
+            ? api.getComment(node.id).then((held) => commentAgain(held.comment, node, place))
             : client
                 .fetchQuery({ ...askThreadQuery(node.id), staleTime: 0 })
-                .then((held) => askAgain(held.ask, place, node.responds_to));
+                .then((held) => askAgain(held.ask, node, place));
       void read
         .catch(() => undefined)
         .then((body) => {

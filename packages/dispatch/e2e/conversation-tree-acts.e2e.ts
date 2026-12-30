@@ -1,8 +1,9 @@
 /** @stack real the person's acts in the Conversation outline keep their place: after Answer the
  *  focus stays on the answer while a session's proposals arrive under it, keys alone choose an
- *  option and send it, Ctrl+Z takes back the person's own post, no state word is cut seven
- *  levels down at 800 and 390 px, a session's own title names its rows, the tree mode's views
- *  carry no margin, and a row's open menu is drawn whole and takes a real pointer */
+ *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
+ *  person's own question and post again as they stood, no state word is cut seven levels down at
+ *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
+ *  and a row's open menu is drawn whole and takes a real pointer */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -419,6 +420,155 @@ test("tree-undo-focus: after Ctrl+Z takes back a post with nothing under it, the
   await expect.poll(focused).toMatch(/^comment\//);
   await page.keyboard.press("Home");
   await expect(keptRow, "the keys still move in the tree").toBeFocused();
+});
+
+interface StoredAsk {
+  readonly id: string;
+  readonly state: string;
+  readonly [field: string]: unknown;
+}
+
+async function storedAsks(key: string): Promise<readonly StoredAsk[]> {
+  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, `the asks of ${key}: ${await response.clone().text()}`).toBe(200);
+  return (await response.json()) as readonly StoredAsk[];
+}
+
+async function storedComment(id: string): Promise<Record<string, unknown>> {
+  const response = await fetch(new URL(`/api/v1/comments/${id}`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, `the comment ${id}: ${await response.clone().text()}`).toBe(200);
+  return ((await response.json()) as { readonly comment: Record<string, unknown> }).comment;
+}
+
+const asked = (ask: StoredAsk) => ({
+  asked_of: ask.asked_of,
+  author: ask.author,
+  kind: ask.kind,
+  multiple: ask.multiple,
+  options: (
+    ask.options as readonly { readonly label: string; readonly description?: string }[]
+  ).map(({ description, label }) => ({ description, label })),
+  question: ask.question,
+  urgency: ask.urgency,
+});
+
+const posted = (comment: Record<string, unknown>) => ({
+  author: comment.author,
+  body: comment.body,
+  mentions: (
+    comment.mentions as readonly { readonly delivery: string; readonly target: string }[]
+  ).map(({ delivery, target }) => ({ delivery, target })),
+});
+
+async function deleteThenUndo(page: Page, row: Locator): Promise<void> {
+  await row.locator("[data-tree-bullet]").click();
+  await page.locator('[data-tree-menu-act="delete"]').click();
+  await expect
+    .poll(async () =>
+      (await row.count()) === 0 ? "gone" : await row.getAttribute("data-tree-state")
+    )
+    .toMatch(/^(deleted|gone)$/);
+  await page.keyboard.press("Control+z");
+}
+
+// SLOW(>=2s): one page load; the person deletes their own question and post from the menu, then Ctrl+Z each.
+test("tree-remake: Delete and Ctrl+Z open the person's own question and post again with every field they held, at their place", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1200 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("Delete and put back");
+  const post = await comment(key, `dispatch://${key}`, "A post that holds a question.");
+  const under = `dispatch://${key}/comment/${post}`;
+  const askResponse = await send(
+    `/api/v2/issues/${key}/asks`,
+    {
+      asked_of: "bob",
+      kind: "question",
+      multiple: true,
+      options: [
+        { description: "Leaves the outline room.", label: "A narrow column" },
+        { label: "A quarter of the screen" },
+      ],
+      question: "How wide should the map be?",
+      under,
+      urgency: "high",
+    },
+    "alice"
+  );
+  expect(askResponse.status, `the person's ask: ${await askResponse.clone().text()}`).toBe(201);
+  const question = ((await askResponse.json()) as { readonly id: string }).id;
+  const replyResponse = await send(
+    `/api/v2/issues/${key}/comments`,
+    {
+      after: `dispatch://${key}/ask/${question}`,
+      body: "The planner should read this before the morning run.",
+      delivery: "btw",
+      mentions: [{ target: `session:${sessionIds.planner}` }],
+      under,
+    },
+    "alice"
+  );
+  expect(replyResponse.status, `the person's reply: ${await replyResponse.clone().text()}`).toBe(
+    201
+  );
+  const reply = ((await replyResponse.json()) as { readonly id: string }).id;
+  const before = asked((await storedAsks(key)).find((each) => each.id === question) as StoredAsk);
+  const beforeReply = posted(await storedComment(reply));
+  expect(beforeReply.mentions, "the post holds its mention with its delivery").toEqual([
+    { delivery: "btw", target: `session:${sessionIds.planner}` },
+  ]);
+
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, `comment/${reply}`)).toBeVisible();
+
+  await deleteThenUndo(page, rowOf(page, `ask/${question}`));
+  let again: StoredAsk | undefined;
+  await expect
+    .poll(
+      async () => {
+        again = (await storedAsks(key)).find(
+          (each) => each.id !== question && each.state === "open"
+        );
+        return again === undefined ? undefined : asked(again);
+      },
+      { message: "the question opened again holds every field it held" }
+    )
+    .toEqual(before);
+
+  await deleteThenUndo(page, rowOf(page, `comment/${reply}`));
+  let replyAgain = "";
+  await expect
+    .poll(async () => {
+      replyAgain =
+        (await readNodes(key)).find(
+          (node) =>
+            node.kind === "comment" &&
+            node.id !== post &&
+            node.id !== reply &&
+            node.state === "live"
+        )?.id ?? "";
+      return replyAgain;
+    })
+    .not.toBe("");
+  await expect
+    .poll(async () => posted(await storedComment(replyAgain)), {
+      message: "the post written again holds its mention",
+    })
+    .toEqual(beforeReply);
+
+  const order = (await readNodes(key))
+    .filter((node) => node.id !== question && node.id !== reply)
+    .map((node) => `${node.kind}/${node.id}`);
+  expect(order, "each stands where the deleted one stood").toEqual([
+    `comment/${post}`,
+    `ask/${again?.id}`,
+    `comment/${replyAgain}`,
+  ]);
 });
 
 // SLOW(>=2s): fourteen questions five levels deep on a held clock, moved three minutes on.

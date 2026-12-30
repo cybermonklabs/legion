@@ -1,4 +1,5 @@
 import type { AskRead, Comment } from "../../api/types";
+import type { ConversationNode } from "./conversation-wire";
 
 type AskFields = Pick<
   AskRead["ask"],
@@ -12,7 +13,6 @@ type AskFields = Pick<
   | "multiple"
   | "options"
   | "question"
-  | "question_document"
   | "urgency"
 >;
 
@@ -21,18 +21,26 @@ interface Place {
   readonly after?: string;
 }
 
+type StoredRow = Pick<ConversationNode, "responds_to" | "under" | "visibility">;
+
 const isSet = (value: unknown): boolean => value !== undefined && value !== null;
 
-/** The body that opens a deleted ask again as it stood: each field the route takes at opening, at
- *  its place in the tree. Undefined when the ask holds something that body cannot carry. */
+const ISSUE_ITSELF = /^dispatch:\/\/[^/]+$/;
+
+function standsWhereHeld(node: StoredRow, answered: string | undefined, place: Place): boolean {
+  if (node.under !== undefined) return node.under === place.under;
+  if (answered !== undefined) return place.under.endsWith(answered);
+  return ISSUE_ITSELF.test(place.under);
+}
+
 export function askAgain(
   ask: AskFields,
-  place: Place,
-  respondsTo: string | undefined
+  node: StoredRow,
+  place: Place
 ): Record<string, unknown> | undefined {
   if (
+    !standsWhereHeld(node, undefined, place) ||
     isSet(ask.anchor) ||
-    isSet(ask.question_document) ||
     isSet(ask.approval) ||
     isSet(ask.approval_artifact) ||
     isSet(ask.artifact_id) ||
@@ -52,20 +60,27 @@ export function askAgain(
     urgency: ask.urgency,
     ...(ask.asked_of === null ? {} : { asked_of: ask.asked_of }),
     ...place,
-    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
+    ...(node.responds_to === undefined ? {} : { responds_to: node.responds_to }),
   };
 }
 
-/** The body that writes a deleted post again as it stood: its words, its mentions with their one
- *  delivery, who may see it, and its place. Undefined when the post holds something that body
- *  cannot carry. */
 export function commentAgain(
   comment: Comment,
-  visibility: string,
-  place: Place,
-  respondsTo: string | undefined
+  node: StoredRow,
+  place: Place
 ): Record<string, unknown> | undefined {
-  if (isSet(comment.anchor) || isSet(comment.reply_block) || isSet(comment.suggestion)) {
+  const parent = comment.answers ?? comment.reply_to;
+  const answered = isSet(parent)
+    ? `/comment/${parent}`
+    : isSet(comment.ask_id)
+      ? `/ask/${comment.ask_id}`
+      : undefined;
+  if (
+    !standsWhereHeld(node, answered, place) ||
+    isSet(comment.anchor) ||
+    isSet(comment.reply_block) ||
+    isSet(comment.suggestion)
+  ) {
     return undefined;
   }
   const mentions = comment.mentions ?? [];
@@ -79,7 +94,7 @@ export function commentAgain(
       ? {}
       : { mentions: mentions.map((mention) => ({ target: mention.target })) }),
     ...(delivery === undefined || delivery === "steer" ? {} : { delivery }),
-    ...(visibility === "author" ? { visibility } : {}),
-    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
+    ...(node.visibility === "author" ? { visibility: node.visibility } : {}),
+    ...(node.responds_to === undefined ? {} : { responds_to: node.responds_to }),
   };
 }
