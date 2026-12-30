@@ -19,7 +19,7 @@ import {
   DispatchWriteLandedError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { rowStores, WRITE_ROWS } from "../dispatch-write-rows";
+import { WRITE_ROWS } from "../dispatch-write-rows";
 
 const actor = { kind: "session", id: "session-rows" } as Actor;
 const content = { name: "notes.md", content: "# Notes\n", actor };
@@ -35,6 +35,7 @@ interface WriteRowCase {
   readonly method: keyof typeof WRITE_ROWS;
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
+  readonly stores?: false;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   readonly variant?: string;
 }
@@ -54,21 +55,25 @@ const CASES: readonly WriteRowCase[] = [
   {
     method: "markdownRoundTrip",
     route: "POST /api/v1/markdown/round-trip",
+    stores: false,
     call: (client) => client.markdownRoundTrip("# A heading\n"),
   },
   {
     method: "fileRoundTrip",
     route: "POST /api/v1/markdown/file-round-trip",
+    stores: false,
     call: (client) => client.fileRoundTrip(new TextEncoder().encode("# A heading\n")),
   },
   {
     method: "related",
     route: "POST /api/v1/projects/{key}/related",
+    stores: false,
     call: (client) => client.related("ACME", { title: "A title" }),
   },
   {
     method: "dryRunResult",
     route: "POST /api/v1/issues/{key}/results/dry-run",
+    stores: false,
     call: (client) =>
       client.dryRunResult("ACME-1", {
         check: "k1",
@@ -81,6 +86,7 @@ const CASES: readonly WriteRowCase[] = [
   {
     method: "dryRunCarryResult",
     route: "POST /api/v1/issues/{key}/result-carries/dry-run",
+    stores: false,
     call: (client) => client.dryRunCarryResult("ACME-1", carry),
   },
   {
@@ -103,6 +109,7 @@ const CASES: readonly WriteRowCase[] = [
   {
     method: "dryRunStatusChange",
     route: "POST /api/v1/issues/{key}/status-change",
+    stores: false,
     call: (client) =>
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
@@ -503,7 +510,7 @@ async function outcome(
 }
 
 function noAnswer(row: WriteRowCase): { unknown?: boolean; missing?: string } {
-  if (!rowStores(WRITE_ROWS[row.method])) return { missing: DISPATCH_ANSWER_LOST };
+  if (row.stores === false) return { missing: DISPATCH_ANSWER_LOST };
   return { unknown: true };
 }
 
@@ -772,7 +779,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         ...noAnswer(row),
       });
     });
-    const stores = rowStores(WRITE_ROWS[row.method]);
+    const stores = row.stores !== false;
     const notKept = stores ? { unknown: true } : { notKept: IDEMPOTENCY_ANSWER_NOT_KEPT };
     test(`${label}: a replayed ${status} reading ANSWER_NOT_KEPT is ${stores ? "unconfirmed" : "asked again under a new key, then not kept"}`, async () => {
       const body = JSON.stringify({ code: IDEMPOTENCY_ANSWER_NOT_KEPT, error: "not kept" });
