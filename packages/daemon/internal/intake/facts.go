@@ -39,6 +39,10 @@ type DispatchReport struct {
 
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
+// PlantedPromotedFact is a plant (INFRA-9347): a fact type only through the method it promotes
+// from DispatchReport, which Vocabulary does not name. The vocabulary walk must fail on it.
+type PlantedPromotedFact struct{ DispatchReport }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
