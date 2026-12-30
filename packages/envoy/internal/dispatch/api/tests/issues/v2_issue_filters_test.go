@@ -1314,7 +1314,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{
 			EnvoyURL: newFakeListenerServer(t, roster), Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 		}, false)
-		rig.handler = underTheSharedWaitCounted(t, "a changed_after read", rig.handler)
+		rig.handler = apitest.UnderTheSharedWait(t, "a changed_after read", rig.handler)
 		measure := func(target string) (v2ChangedAfterTestPage, issueScanReport) {
 			t.Helper()
 			resp, rep := rig.measureRequest(t, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, corpus.Owner))
@@ -2702,11 +2702,6 @@ func requireChangedItems(t *testing.T, label string, got []apitest.V2IssueListTe
 	}
 }
 
-func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
-	t.Helper()
-	return apitest.UnderTheSharedWait(t, what, handler, apitest.CountedRead{})
-}
-
 func assertNoUnclassified(t *testing.T, label string, rep issueScanReport) {
 	t.Helper()
 	if bad := rep.unclassified(); len(bad) > 0 {
@@ -3173,7 +3168,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		EnvoyURL: listenerURL, Clock: clocktest.Held(), Settle: apitest.PastTheRun,
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
-	rig := &v2IssueScanRig{database: database, handler: underTheSharedWaitCounted(t, "a changed_after read", handler), sent: sent, trace: trace}
+	rig := &v2IssueScanRig{database: database, handler: apitest.UnderTheSharedWait(t, "a changed_after read", handler), sent: sent, trace: trace}
 	owner, outsider, member := corpus.Owner, corpus.Outsider, corpus.Member
 
 	read := func(t *testing.T, login, target string) v2ChangedAfterTestPage {

@@ -1530,7 +1530,7 @@ func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 	}
 	fixture := newChangedAfterFixture(t, database, corpus)
 	mux, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	handler := underTheSharedWaitCounted(t, "a changed_after read", mux)
+	handler := apitest.UnderTheSharedWait(t, "a changed_after read", mux)
 	read := func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		resp := httptest.NewRecorder()
