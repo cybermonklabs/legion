@@ -123,7 +123,7 @@ func (l *WritingList) check() error {
 		return errors.New("stores: writing list copy is malformed")
 	}
 	switch l.Why {
-	case "change", "renewal", "lost":
+	case "change", "closed", "renewal", "lost":
 	default:
 		return errors.New("stores: unknown list writing reason")
 	}
