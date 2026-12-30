@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,9 +138,8 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 // another one is refused, so it takes no tree for what it names: a count of those trees would tell the
 // caller which of the issues exist.
 func SeesDependencies(ctx context.Context, q Queryer, caller string, keys []string) (bool, error) {
-	named, err := readDependencyKeys(ctx, q, keys)
-	unseen := unseenDependency(ctx, caller)
-	return !slices.ContainsFunc(named, func(dependency dependencyKey) bool { return dependency.project == "" || unseen(dependency) }), err
+	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
+	return !slices.Contains(slices.Collect(maps.Values(visible)), false), err
 }
 
 func unseenDependency(ctx context.Context, caller string) func(dependencyKey) bool {
@@ -181,6 +181,20 @@ func readDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
 	}
 	return named, nil
+}
+
+func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []string) (map[string]bool, error) {
+	named, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
+	visible := make(map[string]bool, len(named))
+	for _, issue := range named {
+		visible[issue.key] = issue.project != "" && seen(issue.project) &&
+			(caller == "" || access.CredentialCovers(credential, issue.project, issue.private))
+	}
+	return visible, nil
 }
 
 func parentNotFound(parent string) error {
@@ -483,7 +497,6 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, iss
 	return err
 }
 
-// refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
 func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, caller string, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
@@ -494,7 +507,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 		if err != nil {
 			return err
 		}
-		if targetProject == "" {
+		if targetProject == "" || waits.absent[target] {
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
@@ -552,9 +565,8 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 	return change, nil
 }
 
-// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, adds []string, change issueNeedsChange) error {
-	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, adds IssueWaitsInput, change issueNeedsChange) error {
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
