@@ -164,8 +164,18 @@ func (r *closeRig) createDocuments(t *testing.T, cases []string) {
 
 func insertAtTheEnd(t *testing.T, handler http.Handler, document, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
+	return edit(t, handler, document, map[string]string{"op": "insert", "after": "end", "markdown": markdown})
+}
+
+func deleteText(t *testing.T, handler http.Handler, document, text string) *httptest.ResponseRecorder {
+	t.Helper()
+	return edit(t, handler, document, map[string]string{"op": "delete", "find": text})
+}
+
+func edit(t *testing.T, handler http.Handler, document string, op map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
-		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
+		"actor": apitest.SessionActor(), "ops": []map[string]string{op},
 	})
 }
 
@@ -613,6 +623,8 @@ func closeStatements(t *testing.T, route closeRoute) {
 		noBlock       = "a question with no block"
 		blockAndCopy  = "a question with a block and a copy"
 		small, larger = 10, 100
+
+		createdEmpty, emptiedByAnEdit = 1, 3
 	)
 	logged := apitest.CaptureLog(t)
 	var documents *docs.Service
@@ -630,7 +642,14 @@ func closeStatements(t *testing.T, route closeRoute) {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
 		copied := issue.PrimaryArtifactID
 		for index := range size - 1 {
-			copied = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), "Context\n").Artifact.ID
+			content := "Context\n"
+			if index%4 == createdEmpty {
+				content = ""
+			}
+			copied = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
+			if index%4 == emptiedByAnEdit {
+				apitest.RequireTaken(t, "empty document "+copied, deleteText(t, handler, copied, "Context"), http.StatusOK)
+			}
 		}
 		for index := range size {
 			apitest.UploadImage(t, handler, issue.Key, fmt.Sprintf("image-%d.png", index), fmt.Sprintf("pixels-%d", index))

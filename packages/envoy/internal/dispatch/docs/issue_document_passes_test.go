@@ -321,14 +321,15 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	t.Parallel()
 	counter := &storetest.StatementCounter{}
 	service := newIssuePassService(t, counter)
-	documents := createIssueDocuments(t, service, 7)
-	source, copied, behind, unindexed, owing, nothing, retired := documents[0], documents[1], documents[2], documents[3], documents[4], documents[5], documents[6]
+	documents := createIssueDocuments(t, service, 8)
+	source, copied, behind, unindexed, owing, nothing, retired, empty := documents[0], documents[1], documents[2], documents[3], documents[4], documents[5], documents[6], documents[7]
 	elsewhere := createIssueDocument(t, service.store, 2, "# Settled")
 	closer := model.Actor{Kind: "user", ID: "closer"}
 	seedSettled(t, service, "Context.\n\n"+regionBlock, source)
 	seedSettled(t, service, "Context.\n\n"+regionBlock+"\n"+transportBlock, copied, behind, unindexed)
 	seedSettled(t, service, "Context.\n\n"+regionBlock, retired, elsewhere)
 	seedSettled(t, service, "Context.\n\n"+freshBlock, nothing)
+	seedSettled(t, service, "", empty)
 	seedServiceText(t, service, owing, "Context.\n")
 	retireAsItStands(t, service.store, retired, "the retired copy")
 	changeIndex(t, service, `delete from document_blocks where artifact_id = $1 and block_id = 'region'`, behind)
@@ -344,7 +345,7 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 		t.Errorf("a question with no block opened %q and sent %d statements, want none", opened, counter.Count()-before)
 	}
 	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []asks.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
-		t.Errorf("a repair with no open question opened %q, want %q: the documents whose index is behind or empty, and the one that owes a settlement", opened, want)
+		t.Errorf("a repair with no open question opened %q, want %q: the document whose index is behind, the one with text and no block in the index, and the one that owes a settlement", opened, want)
 	}
 	if opened, want := discardedAskStateWriteOpens(t, service, []asks.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
 		t.Errorf("a question's state opened %q, want %q: the documents that can show it", opened, want)
