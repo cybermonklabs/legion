@@ -90,7 +90,9 @@ func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 		t.Fatalf("settle the spec: %v", err)
 	}
 	decision := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	stored := apitest.StoredUpdateCount(t, database, issue.PrimaryArtifactID)
 	apitest.WriteBrowserDocument(t, documents, issue.PrimaryArtifactID, strings.Replace(apitest.CloseDecision, `multiple="false"`, `multiple="false" state="open"`, 1))
+	apitest.AwaitStoredUpdates(t, database, issue.PrimaryArtifactID, stored+1)
 	apitest.SeedExec(t, database, "resolve the ask in its row alone", `
 		update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, decision)
