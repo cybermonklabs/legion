@@ -8,6 +8,9 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  setRootFont,
+  TARGET_AT_ROOT_FONT,
+  targetHeight,
   targetsKeepOff,
 } from "./rows";
 
@@ -262,20 +265,80 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
-  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+  for (const width of [1280, 390]) {
+    test(`at ${width} px no press area lies over a neighbour, the words beside it or a scroll box's side`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
+
+  test("two compact buttons on lines 8 px apart are named as pressed over each other", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="wrapped"]').evaluate((row: HTMLElement) => {
+      row.style.rowGap = "8px";
+    });
+    expect(await targetsKeepOff(page)).toEqual([
+      "Retry and Throw away: their press areas lie over each other",
+    ]);
+  });
+
+  test("a compact and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {
     await open(page, 1280);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    expect(await targetsKeepOff(page)).toEqual([]);
+    const row = page.locator('[data-row="small"]');
+    for (const [name, height] of [
+      ["+3", 28],
+      ["Details", 24],
+    ] as const) {
+      const button = row.getByRole("button", { exact: true, name });
+      const read = await button.evaluate((face) => {
+        face.scrollIntoView({ block: "center" });
+        const box = face.getBoundingClientRect();
+        const target = getComputedStyle(face, "::before");
+        const x = box.left + box.width / 2;
+        const above = box.top + box.height / 2 - Number.parseFloat(target.height) / 2 + 1;
+        return {
+          height: box.height,
+          hits: document.elementFromPoint(x, above) === face,
+          width: Math.max(box.width, Number.parseFloat(target.width)),
+        };
+      });
+      expect(read.height, `${name}'s face`).toBe(height);
+      expect(await targetHeight(button), `${name}'s target height`).toBe(44);
+      expect(read.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+      expect(read.hits, `${name} takes no press above its face`).toBe(true);
+    }
   });
+
+  for (const [font, target] of TARGET_AT_ROOT_FONT) {
+    test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
+      page,
+    }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await setRootFont(page, font);
+      expect(await targetHeight(page.getByRole("button", { exact: true, name: "Merge" }))).toBe(
+        target
+      );
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
 
   test("a text button keeps a 44 px target", async ({ page }) => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME]) {
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
       const target = await textButtons(page)
         .getByRole("button", { name, exact: true })
         .evaluate((button) => {
@@ -530,6 +593,32 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
+const fill = (button: HTMLElement) => getComputedStyle(button).backgroundColor;
+
+for (const scheme of SCHEMES) {
+  test(`a held button takes no fill under the pointer in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const acts = page.getByRole("button", { exact: true, name: "Edit" });
+    const resting = await acts.evaluate(fill);
+    await acts.hover();
+    expect(
+      await acts.evaluate(fill),
+      `Edit in ${scheme} lights up, so this reads the fill`
+    ).not.toBe(resting);
+    await expect(page.getByRole("button", { exact: true, name: "Rebuild" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    for (const name of ["Merge", "Discard", "Publish", "Revert", "Rebuild"]) {
+      const button = page.getByRole("button", { exact: true, name });
+      await expect(button, `${name} is not held`).toHaveAttribute("aria-disabled", "true");
+      const before = await button.evaluate(fill);
+      await button.hover();
+      expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
+    }
+  });
+}
+
 test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
   await open(page, 1440);
   const presses = page.getByRole("status");
@@ -645,18 +734,27 @@ test("the tooltip has its role and description link on hover and on keyboard foc
 
 function renderedContrast(target: Locator, paint: "text" | "border"): Promise<number> {
   return target.evaluate((node, kind) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    const pixel = canvas.getContext("2d");
-    if (pixel === null) throw new Error("No sRGB canvas for contrast measurement");
+    const pixel = new OffscreenCanvas(1, 1).getContext("2d");
+    const layer = new OffscreenCanvas(1, 1).getContext("2d");
+    if (pixel === null || layer === null) {
+      throw new Error("No sRGB canvas for contrast measurement");
+    }
 
-    const luminance = (colours: readonly string[]) => {
-      pixel.clearRect(0, 0, 1, 1);
-      for (const colour of colours) {
-        pixel.fillStyle = colour;
-        pixel.fillRect(0, 0, 1, 1);
+    const style = getComputedStyle(node);
+    const luminance = (behind: readonly string[], own: readonly string[] = []) => {
+      for (const [context, colours] of [
+        [pixel, behind],
+        [layer, own],
+      ] as const) {
+        context.clearRect(0, 0, 1, 1);
+        for (const colour of colours) {
+          context.fillStyle = colour;
+          context.fillRect(0, 0, 1, 1);
+        }
       }
+      pixel.globalAlpha = Number(style.opacity);
+      pixel.drawImage(layer.canvas, 0, 0);
+      pixel.globalAlpha = 1;
       const [r = 0, g = 0, b = 0, alpha] = pixel.getImageData(0, 0, 1, 1).data;
       if (alpha !== 255) throw new Error("Contrast measurement needs an opaque backdrop");
       const linear = (channel: number) => {
@@ -672,10 +770,9 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
       backgrounds.push(getComputedStyle(parent).backgroundColor);
     }
     backgrounds.reverse();
-    const style = getComputedStyle(node);
-    const fill = [...backgrounds, style.backgroundColor];
-    const inside = luminance(fill);
-    if (kind === "text") return contrast(luminance([...fill, style.color]), inside);
+    const fill = style.backgroundColor;
+    const inside = luminance(backgrounds, [fill]);
+    if (kind === "text") return contrast(luminance(backgrounds, [fill, style.color]), inside);
 
     const outside = luminance(backgrounds);
     return Math.min(
@@ -687,7 +784,7 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
         ) {
           return 1;
         }
-        const border = luminance([...fill, style.getPropertyValue(`${property}-color`)]);
+        const border = luminance(backgrounds, [fill, style.getPropertyValue(`${property}-color`)]);
         return Math.min(contrast(border, inside), contrast(border, outside));
       })
     );
@@ -715,6 +812,13 @@ for (const scheme of SCHEMES) {
     expect(sheet.swatch).not.toBe("rgba(0, 0, 0, 0)");
     expect(sheet.swatch).toBe(sheet.background);
     expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`text contrast of a held compact button in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const held = page.getByRole("button", { exact: true, name: "Unfollowing" });
+    await expect(held).toHaveAttribute("aria-busy", "true");
+    expect(await renderedContrast(held, "text")).toBeGreaterThanOrEqual(3);
   });
 
   test(`attention Count text contrast in ${scheme}`, async ({ page }) => {
@@ -831,6 +935,30 @@ test("a radio and a switch show their state under forced colours", async ({
   expect(unseen).toEqual([]);
 });
 
+for (const [width, face] of [
+  [1440, 28],
+  [390, 36],
+] as const) {
+  test(`at ${width} px a button that wraps breaks its words inside a narrow line, and the next one goes under it`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const line = page.locator('[data-case="wrapped-words"]');
+    const [frame, long, short] = await Promise.all(
+      [line, line.getByRole("button").first(), line.getByRole("button").last()].map((part) =>
+        part.evaluate((element) => {
+          const { bottom, height, right, top } = element.getBoundingClientRect();
+          return { bottom, height, right, top };
+        })
+      )
+    );
+    expect(long?.height, "the long words stand on one line").toBeGreaterThan(face);
+    expect(short?.height).toBe(face);
+    expect(long?.right).toBeLessThanOrEqual(frame?.right ?? 0);
+    expect(short?.top).toBeGreaterThanOrEqual(long?.bottom ?? 0);
+  });
+}
+
 test("each control stays inside its row in order on a narrow screen", async ({ page }) => {
   await open(page, 1440);
   const wide = await rowItems(page, ROWS);
@@ -852,215 +980,4 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
     }
   }
   expect(outside).toEqual([]);
-});
-
-test.describe("the small looks with a touch screen", () => {
-  test.use({ hasTouch: true });
-
-  test("compact and small buttons keep 44 px targets at 1280 px and clear each other", async ({
-    page,
-  }) => {
-    await open(page, 1280);
-    const media = await pointers(page);
-    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    const items = await page.evaluate(() => {
-      const row = document.querySelector('[data-row="small"]');
-      return [...(row?.children ?? [])].map((child) => {
-        const box = child.getBoundingClientRect();
-        const before = getComputedStyle(child, "::before");
-        const width = Math.max(box.width, Number.parseFloat(before.width));
-        const height = Math.max(box.height, Number.parseFloat(before.height));
-        const x = box.left + box.width / 2;
-        const y = box.top + box.height / 2;
-        return {
-          name: (child.textContent ?? "").trim(),
-          face: box.height,
-          justify: getComputedStyle(child).justifyContent,
-          left: x - width / 2,
-          right: x + width / 2,
-          top: y - height / 2,
-          bottom: y + height / 2,
-          hits: child.contains(document.elementFromPoint(x, y - height / 2 + 1)),
-        };
-      });
-    });
-    expect(items.length).toBe(4);
-    for (const item of items) {
-      expect(item.right - item.left, `${item.name} target width`).toBeGreaterThanOrEqual(44);
-      expect(item.bottom - item.top, `${item.name} target height`).toBeGreaterThanOrEqual(44);
-      expect(item.hits, `${item.name} takes a press above its face`).toBe(true);
-      expect(item.justify, `${item.name} centres its words`).toBe("center");
-    }
-    for (const [index, one] of items.entries()) {
-      for (const other of items.slice(index + 1)) {
-        const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
-        const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
-        expect(across > 0.5 && down > 0.5, `${one.name} and ${other.name} targets meet`).toBe(
-          false
-        );
-      }
-    }
-  });
-});
-
-for (const scheme of SCHEMES) {
-  test(`a held compact button keeps its words readable in ${scheme}`, async ({ page }) => {
-    await open(page, 1280, scheme);
-    const ratio = await page
-      .getByRole("button", { name: "Unfollowing" })
-      .evaluate((button: HTMLElement) => {
-        const paint = document.createElement("canvas").getContext("2d");
-        const channels = (value: string) => {
-          if (paint === null) return [0, 0, 0, 0];
-          paint.clearRect(0, 0, 1, 1);
-          paint.fillStyle = value;
-          paint.fillRect(0, 0, 1, 1);
-          const [red = 0, green = 0, blue = 0, alpha = 0] = paint.getImageData(0, 0, 1, 1).data;
-          return [red, green, blue, alpha / 255];
-        };
-        const relative = (colour: number[]) => {
-          const [red = 0, green = 0, blue = 0] = colour.map((channel) => {
-            const part = channel / 255;
-            return part <= 0.040_45 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-          });
-          return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-        };
-        const backdrop = (from: HTMLElement) => {
-          let holder: HTMLElement | null = from;
-          while (holder !== null) {
-            const painted = channels(getComputedStyle(holder).backgroundColor);
-            if ((painted[3] ?? 1) > 0) return painted;
-            holder = holder.parentElement;
-          }
-          return channels(getComputedStyle(document.documentElement).backgroundColor);
-        };
-        const page = backdrop(button);
-        const alpha = Number(getComputedStyle(button).opacity);
-        const words = channels(getComputedStyle(button).color).map(
-          (channel, index) => channel * alpha + (page[index] ?? 255) * (1 - alpha)
-        );
-        const [light, dark] = [relative(words), relative(page)].sort((one, other) => other - one);
-        return {
-          ratio: ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05),
-          words: getComputedStyle(button).color,
-          alpha: getComputedStyle(button).opacity,
-          page: page.join(","),
-        };
-      });
-    expect(
-      ratio.ratio,
-      `the held words in ${scheme}: ${ratio.words} at ${ratio.alpha} over ${ratio.page}`
-    ).toBeGreaterThanOrEqual(3);
-  });
-}
-
-test.describe("a small button beside its neighbours", () => {
-  test.use({ hasTouch: true });
-
-  for (const width of [1280, 390]) {
-    test(`no press area reaches past its control at ${width} px`, async ({ page }) => {
-      await open(page, width);
-      const media = await pointers(page);
-      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-      const seen = await page.evaluate(() => {
-        const frame = document.querySelector('[data-row="small-neighbours"]');
-        if (frame === null) return null;
-        type Box = { bottom: number; left: number; right: number; top: number };
-        const areaOf = (node: Element): Box => {
-          const box = node.getBoundingClientRect();
-          const before = getComputedStyle(node, "::before");
-          const grown = before.position === "absolute";
-          const wide = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
-          const tall = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
-          const x = box.left + box.width / 2;
-          const y = box.top + box.height / 2;
-          return {
-            bottom: y + tall / 2,
-            left: x - wide / 2,
-            right: x + wide / 2,
-            top: y - tall / 2,
-          };
-        };
-        const over = (one: Box, other: Box) =>
-          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
-        const meets = (one: Box, other: Box) =>
-          Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
-          over(one, other) > 0.5;
-        const named = (node: Element) => (node.textContent ?? "").trim();
-        const controls = [...frame.querySelectorAll("button")];
-        const beside = [
-          ...[...frame.querySelectorAll("[data-scroller]")].map((node) => ({
-            node,
-            what: "the scrolling box",
-          })),
-          ...[...frame.querySelectorAll("[data-words]")].map((node) => ({
-            node,
-            what: "the words",
-          })),
-        ];
-        const measure = () => {
-          const faults: string[] = [];
-          for (const [index, control] of controls.entries()) {
-            const area = areaOf(control);
-            for (const other of controls.slice(index + 1)) {
-              const theirs = areaOf(other);
-              if (meets(area, theirs)) {
-                faults.push(
-                  `the press areas of ${named(control)} and ${named(other)} meet over ${over(
-                    area,
-                    theirs
-                  ).toFixed(1)} px`
-                );
-              }
-            }
-            for (const neighbour of beside) {
-              if (neighbour.node.contains(control) || control.contains(neighbour.node)) continue;
-              const face = neighbour.node.getBoundingClientRect();
-              if (meets(area, face)) {
-                faults.push(
-                  `${named(control)}'s press area reaches over ${neighbour.what} by ${over(
-                    area,
-                    face
-                  ).toFixed(1)} px`
-                );
-              }
-            }
-          }
-          return faults;
-        };
-        const wrapped = frame.querySelector('[data-case="wrapped"]');
-        const lines = [...(wrapped?.querySelectorAll("button") ?? [])].map((node) =>
-          node.getBoundingClientRect()
-        );
-        const first = lines[0];
-        const second = lines[1];
-        const kept = wrapped instanceof HTMLElement ? wrapped.style.rowGap : "";
-        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = "8px";
-        const tooClose = measure();
-        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = kept;
-        return {
-          faces: controls.map(
-            (node) => `${named(node)} ${node.getBoundingClientRect().height.toFixed(0)}`
-          ),
-          faults: measure(),
-          tooClose,
-          wraps:
-            lines.length === 2 && first !== undefined && second !== undefined
-              ? second.top >= first.bottom - 0.5
-              : false,
-        };
-      });
-      expect(seen, "the page draws no neighbour cases").not.toBeNull();
-      console.log(`NEIGHBOURS at ${width} px: faces ${seen?.faces.join(", ")}`);
-      expect(seen?.wraps, "the wrapped case drew its two buttons on one line").toBe(true);
-      expect(seen?.faces.length).toBe(5);
-      expect(seen?.faults ?? []).toEqual([]);
-      if (width === 1280) {
-        expect(
-          seen?.tooClose ?? [],
-          "an 8 px gap between two 28 px faces left their press areas apart"
-        ).not.toEqual([]);
-      }
-    });
-  }
 });

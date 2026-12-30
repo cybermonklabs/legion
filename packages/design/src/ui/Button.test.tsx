@@ -18,17 +18,15 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`
+    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
   );
-  expect(button.className).toContain("justify-center");
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
 
 test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).toContain("focus-visible:outline-focus");
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
   expect(button.className).toContain(CONTROL_TARGET);
   expect(button.className).toContain("whitespace-nowrap");
 });
@@ -47,8 +45,8 @@ test.each([
         ...colour,
         "text-sm",
         "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
+        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
         "not-aria-disabled:hover:underline",
         "aria-disabled:opacity-60",
       ])
@@ -151,6 +149,39 @@ test("a press on a held submit button asks for nothing in a form that validates 
   expect(asked).not.toHaveBeenCalled();
   expect(sent).not.toHaveBeenCalled();
 });
+
+test("a press on a held submit button that asks for no check of its form asks for nothing", () => {
+  const asked = mock(() => {});
+  render(
+    <form>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button formNoValidate pending type="submit">
+        Save as draft
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Save as draft/ }));
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test.each(["noValidate", "hasAttribute", "reportValidity"])(
+  "a press on a held submit button asks for a missing value in a form with a field named %s",
+  (name) => {
+    const asked = mock(() => {});
+    render(
+      <form>
+        <input aria-label="Repository" name={name} onInvalid={asked} required />
+        <Button pending type="submit">
+          Add source
+        </Button>
+      </form>
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Repository" });
+    Object.defineProperty(field.form, name, { value: field });
+    fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+    expect(asked).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(

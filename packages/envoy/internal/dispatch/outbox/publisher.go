@@ -2403,15 +2403,27 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-func topicPayload(payload any) (any, error) {
-	const key = "thread_logins"
-	if fields, object := payload.(map[string]any); object {
-		if _, present := fields[key]; !present {
-			return payload, nil
+var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+
+func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+	for _, name := range unpublishedFields {
+		if _, held := fields[name]; !held {
+			continue
 		}
-		kept := maps.Clone(fields)
-		delete(kept, key)
-		return kept, nil
+		if !changed {
+			kept, changed = maps.Clone(fields), true
+		}
+		delete(kept, name)
+	}
+	return kept, changed
+}
+
+func topicPayload(payload any) (any, error) {
+	if fields, object := payload.(map[string]any); object {
+		if kept, changed := withoutUnpublished(fields); changed {
+			return kept, nil
+		}
+		return payload, nil
 	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
@@ -2432,11 +2444,10 @@ func topicPayload(payload any) (any, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if _, present := fields[key]; !present {
-		return payload, nil
+	if kept, changed := withoutUnpublished(fields); changed {
+		return kept, nil
 	}
-	delete(fields, key)
-	return fields, nil
+	return payload, nil
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the

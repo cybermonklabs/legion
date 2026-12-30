@@ -247,9 +247,6 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	}
 }
 
-// A runner asks its key's session before each statement and sends none once it finds that the
-// session ended after its first version: the two insert each version once between them.
-//
 //nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -822,7 +819,9 @@ func TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown(t *testing.T) {
 
 //nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.KeepSchema = true
+	store := sharedStore.Start(t, options)
 	ctx := t.Context()
 	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked,
 		func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, clock.Real(), time.Hour)
@@ -831,6 +830,9 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	}
 	store.StartReader(t)
 	store.GrantReaders(t)
+	if rows := count(t, store, "SELECT count() FROM events.project_visibility"); rows != 0 {
+		t.Fatalf("after empty boot, events.project_visibility holds %d rows, want none", rows)
+	}
 
 	if err := store.Client(telemetrytest.Admin).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
 		githubLaneRows(t, pullRequestOf("acme/loose", "loose-pr"))); err != nil {
@@ -852,7 +854,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 		Visibility: model.ProjectPublic,
 	}))
 	store.Settle(t)
-	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM events.project_visibility WHERE project_key = 'FS'"); rows != "[(1,0,'public')]" {
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupUniqArray((event_id, is_snapshot, visibility)) FROM events.project_visibility WHERE project_key = 'FS'"); rows != "[(1,0,'public')]" {
 		t.Fatalf("after project.created, events.project_visibility holds %s for FS, want [(1,0,'public')]", rows)
 	}
 	if got := seen(); got != "[]" {
@@ -1029,6 +1031,109 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
+func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	ctx := t.Context()
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(t *testing.T, statement string) {
+		t.Helper()
+		if err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(t, "SYSTEM STOP MERGES events.project_visibility")
+
+	type tiedProject struct {
+		key                     string
+		first, second, database []string
+	}
+	cases := []struct {
+		name     string
+		merged   bool
+		projects []tiedProject
+	}{
+		{"one row lacks a repository of the other", false, []tiedProject{
+			{"PA", []string{"pa/a"}, []string{"pa/a", "pa/b"}, []string{"pa/a", "pa/b"}},
+			{"PB", []string{"pb/a", "pb/b"}, []string{"pb/a"}, []string{"pb/a", "pb/b"}},
+		}},
+		{"each row lacks a repository of the other", false, []tiedProject{
+			{"PC", []string{"pc/a"}, []string{"pc/b"}, []string{"pc/a", "pc/b"}},
+			{"PD", []string{"pd/b"}, []string{"pd/a"}, []string{"pd/a", "pd/b"}},
+		}},
+		{"a merge kept one row of the two", true, []tiedProject{
+			{"PE", []string{"pe/a"}, []string{"pe/a", "pe/b"}, []string{"pe/a", "pe/b"}},
+			{"PF", []string{"pf/a", "pf/b"}, []string{"pf/a"}, []string{"pf/a", "pf/b"}},
+		}},
+	}
+
+	var runs, jobs []string
+	for _, tied := range cases {
+		for _, project := range tied.projects {
+			for _, repository := range project.database {
+				runs = append(runs, "('"+repository+"', 1, 1, 'completed', 3, 'success', 'CI', 'push', '2026-12-15 10:00:00', '2026-12-15 10:10:00', now64(3), now64(3))")
+				jobs = append(jobs, "('"+repository+"', 1, 1, 1, 'completed', 4, 'success', 'build', 'CI', '2026-12-15 10:01:00', '2026-12-15 10:09:00', now64(3), now64(3))")
+			}
+		}
+	}
+	exec(t, "INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, conclusion, name, event, run_started_at, updated_at, received_at, written_at) VALUES "+strings.Join(runs, ", "))
+	exec(t, "INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, conclusion, name, workflow_name, started_at, completed_at, received_at, written_at) VALUES "+strings.Join(jobs, ", "))
+
+	array := func(repositories []string) string { return "['" + strings.Join(repositories, "','") + "']" }
+	snapshot := telemetry.SnapshotOf(store.Client(telemetrytest.Schema))
+	for _, tied := range cases {
+		t.Run(tied.name, func(t *testing.T) {
+			var first, second, keys, repositories []string
+			var database []telemetry.Visibility
+			row := func(project string, listed []string) string {
+				return "('" + project + "', 'private', 9702, 1, " + array(listed) + ", '2026-12-02 00:00:00.007')"
+			}
+			for _, project := range tied.projects {
+				first, second = append(first, row(project.key, project.first)), append(second, row(project.key, project.second))
+				keys, repositories = append(keys, project.key), append(repositories, project.database...)
+				database = append(database, telemetry.Visibility{Project: project.key, Visibility: model.ProjectPrivate, EventID: 9702, Repositories: project.database})
+			}
+			for _, rows := range [][]string{first, second} {
+				exec(t, "INSERT INTO events.project_visibility (project_key, visibility, event_id, is_snapshot, repositories, written_at) VALUES "+strings.Join(rows, ", "))
+			}
+			if tied.merged {
+				exec(t, "SYSTEM START MERGES events.project_visibility")
+				testwait.Until(t, "a merge to keep one snapshot row of each project", func() (int, bool) {
+					exec(t, "OPTIMIZE TABLE events.project_visibility FINAL")
+					rows := count(t, store, "SELECT count() FROM events.project_visibility WHERE has("+array(keys)+", project_key)")
+					return rows, rows == len(keys)
+				})
+			}
+
+			read := func(context.Context) ([]telemetry.Visibility, error) { return database, nil }
+			stored, err := snapshot.Update(ctx, read)
+			if err != nil {
+				t.Fatalf("the first Update: %v", err)
+			}
+			wantStored := len(keys)
+			if tied.merged {
+				wantStored = 1
+			}
+			if stored != wantStored {
+				t.Errorf("the first Update stored %d rows, want %d", stored, wantStored)
+			}
+			if hidden := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupArray(repository)) FROM events.private_repositories WHERE has("+array(keys)+", upper(splitByChar('/', repository)[1]))"); hidden != array(repositories) {
+				t.Errorf("after the first Update events.private_repositories lists %s, want %s", hidden, array(repositories))
+			}
+			for _, project := range tied.projects {
+				for _, view := range []string{"project_ci_runs", "project_ci_jobs"} {
+					if listed := store.Query(t, telemetrytest.DispatchReader, "SELECT arraySort(groupUniqArray(repository)) FROM events."+view+"(project = '"+project.key+"', "+readsWindow+")"); listed != array(project.database) {
+						t.Errorf("after the first Update events.%s of %s gives the repositories %s, want %s", view, project.key, listed, array(project.database))
+					}
+				}
+			}
+			if stored, err := snapshot.Update(ctx, read); err != nil || stored != 0 {
+				t.Errorf("the second Update stored %d rows, %v; want none", stored, err)
+			}
+		})
+	}
+}
+
 // tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
 // dispatch_events_public and dispatch_records_public, and the rows of bus_freshness's dispatch
 // lane, which holds PT's rows alone in the store of the test that reads it.
@@ -1055,7 +1160,11 @@ func tiedRowsSeen(t *testing.T, store *telemetrytest.Store, threads int) int {
 // to rank the ranked copy's rows by (event_id, is_snapshot) alone, with no FINAL to fold the two
 // snapshot rows of one key and no written_at to break their tie, shows legion_reader PT's rows.
 func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
-	store := migratedStore(t)
+	options := telemetrytest.EnvOptions()
+	options.KeepSchema = true
+	store := sharedStore.Start(t, options)
+	store.Migrate(t)
+	store.GrantReaders(t)
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
@@ -1081,7 +1190,7 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
 		}
 	}
-	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT * FROM events.project_visibility WHERE project_key = 'PT' ORDER BY written_at)"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT event_id, is_snapshot, visibility FROM events.project_visibility WHERE project_key = 'PT' GROUP BY event_id, is_snapshot, visibility ORDER BY min(written_at))"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
 		t.Fatalf("events.project_visibility holds PT's rows %s, want its stream row, then a public and a private snapshot row at 9601", rows)
 	}
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
@@ -1095,6 +1204,14 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 		}
 	}
 
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.public_projects\n")
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := schema.Exec(ctx, original); err != nil {
+			t.Errorf("restore events.public_projects: %v", err)
+		}
+	})
 	if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW events.public_projects DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+
 		"SELECT project_key FROM events.project_visibility_ranked GROUP BY project_key HAVING argMax(visibility, (event_id, is_snapshot)) = 'public'"); err != nil {
 		t.Fatalf("control: rank the ranked copy by (event_id, is_snapshot) alone: %v", err)

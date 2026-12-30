@@ -10,7 +10,7 @@ const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
   inherit: "text-inherit",
 };
 
-export type TextButtonProps = Omit<PressProps, "type" | "variant"> & {
+export type TextButtonProps = Omit<PressProps, "type"> & {
   readonly tone?: TextButtonTone;
 } & (
     | { readonly children: string; readonly wrap?: false }

@@ -94,12 +94,38 @@ export function Page() {
         </div>
       </Section>
       <Section heading="Held">
-        <div className={CONTROL_ROW} data-row="held">
-          <Button onClick={press} refused="Checks have not passed">
-            Merge
+        <div className="flex flex-col gap-4">
+          <div className={CONTROL_ROW} data-row="held">
+            <Button onClick={press} refused="Checks have not passed">
+              Merge
+            </Button>
+            <Button onClick={press} pending variant="primary">
+              Save
+            </Button>
+          </div>
+          <div className={CONTROL_ROW} data-row="held-looks">
+            <Button onClick={press} refused="Checks have not passed" variant="ghost">
+              Discard
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="success-outline">
+              Publish
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
+              Revert
+            </Button>
+            <Button onClick={press} pending>
+              Rebuild
+            </Button>
+          </div>
+        </div>
+      </Section>
+      <Section heading="Wrapped">
+        <div className={`w-40 ${CONTROL_WRAP}`} data-case="wrapped-words">
+          <Button onClick={press} wrap>
+            Save every change of this page
           </Button>
-          <Button onClick={press} pending variant="primary">
-            Save
+          <Button onClick={press} variant="ghost" wrap>
+            Leave it
           </Button>
         </div>
       </Section>
@@ -126,13 +152,12 @@ export function Page() {
               Retry
             </Button>
             <Button onClick={press} variant="secondary-compact">
-              Discard
+              Throw away
             </Button>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="scroller">
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
             <div
               className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
-              data-scroller=""
             >
               <Button onClick={press} variant="link">
                 Open the importer
@@ -145,15 +170,13 @@ export function Page() {
               </Button>
             </div>
           </div>
-          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="words">
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
             <div className={CONTROL_WRAP}>
               <Button onClick={press} variant="secondary-small">
                 Restore draft
               </Button>
             </div>
-            <p className="text-sm" data-words="">
-              Your draft is kept until you sign in again as alice.
-            </p>
+            <p className="text-sm">Your draft is kept until you sign in again as alice.</p>
           </div>
         </div>
       </Section>

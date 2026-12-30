@@ -430,6 +430,7 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
@@ -1227,7 +1228,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
-		return errors.Join(err, m.persist(starting))
+		if unwritten := m.persist(starting); unwritten != nil {
+			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
+		}
+		return err
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
@@ -3984,10 +3988,14 @@ func (m *Machine) fire(ev Timer) {
 const timerLine = "supervise: timer"
 
 func DecisionErrorLevel(err error) slog.Level {
-	if wait.OnlyRoutine(err) {
+	switch {
+	case wait.OnlyRoutine(err):
 		return slog.LevelDebug
+	case wait.OnlyWaits(err, runtime.ErrProcessStartStopped) && errors.Is(err, ErrLaunchWaits):
+		return slog.LevelWarn
+	default:
+		return slog.LevelError
 	}
-	return slog.LevelError
 }
 
 func StartLeftAlone(err error) bool {
