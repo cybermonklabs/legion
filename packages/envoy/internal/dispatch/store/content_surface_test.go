@@ -131,6 +131,11 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 					placement += " and t.xid::xid = (select a.xmin from public.artifacts a where a.id = t.artifact_id)" +
 						" and t.xid > (seeded.identity -> 'data' ->> 'xid')::xid8"
 				}
+				if phase == "moved" && table == "document_block_versions" {
+					identity += " - 'texts_written_at'"
+					data += " - 'texts_written_at'"
+					placement += " and t.texts_written_at > (seeded.identity -> 'data' ->> 'texts_written_at')::timestamptz"
+				}
 				var missing int
 				statement := "select count(*) from (select identity, count(*) as seeded_count from " +
 					"jsonb_array_elements($1::jsonb) seeded(identity) group by identity) seeded where " +
