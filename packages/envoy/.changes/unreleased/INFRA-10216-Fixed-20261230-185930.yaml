@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window moves a base branch by the `forced` flag of a push whose body was too large for one message, which the envelope still carries. An ordinary push sent that way no longer drops the saved file lists of every pull request on the branch as an uncertain move.
+time: 2026-12-30T18:59:30Z
+custom:
+  Issue: INFRA-10216

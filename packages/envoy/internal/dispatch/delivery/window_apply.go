@@ -137,8 +137,16 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+			ref := "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/")
+			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
+			if payload["kind"] == "push" && payload["ref"] == ref && payload["before"] == marker.Before {
+				for _, key := range []string{contracts.GithubPushForcedField, "pushed_at"} {
+					if value := payload[key]; value != "" {
+						p[key] = value
+					}
+				}
+			}
+			return windowSource{repo: repo, p: p}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
