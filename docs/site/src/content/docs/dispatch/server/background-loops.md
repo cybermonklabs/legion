@@ -67,10 +67,12 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
 It leaves out a retired document, because such a document can hold accepted edits that no version stores.
+The block index and document-window pass also leave overtaken work owed rather than treating it as a failed read.
 
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
