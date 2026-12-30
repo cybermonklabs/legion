@@ -963,6 +963,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",

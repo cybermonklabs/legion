@@ -127,7 +127,10 @@ func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64
 
 func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
 	harness := newListenerDeliveryHarness(t)
+	enableRoleFixtureAtomicPublishing(t, harness.client)
+	harness.config.controllerDeliveryGate = true
 	const (
 		role   = "kept-from-the-outbox"
 		holder = "ses_kept_from_the_outbox"
@@ -135,6 +138,11 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	if err := gate.Initialize(ctx, nil); err != nil {
+		t.Fatalf("initialize the role delivery gate: %v", err)
+	}
+	serveKeptControllerDelivery(t, harness.client, gate)
 	broker := events.NewBroker()
 	event := outboxRoleEvent(t, database, broker, key, role)
 	runOutbox(t, harness, database, broker)
@@ -149,19 +157,44 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	handed := lane.await(t, 1)
-
-	if handed[0].holder != holder {
-		t.Fatalf("the copy reached %s, want the role's next holder %s", handed[0].holder, holder)
+	subject := contracts.LegacyAgentSubject(holder)
+	delivered := testwait.Until(t, "the next holder's broker subject to receive the kept Dispatch copy", func() (bus.StoredMessage, bool) {
+		stored, err := harness.client.LastStoredMessage(ctx, subject)
+		return stored, err == nil
+	})
+	if delivered.Subject != subject {
+		t.Fatalf("the copy reached %s, want the role's next holder subject %s", delivered.Subject, subject)
 	}
-	if want := roleForwardDedupePrefix + kept.DedupeKey; handed[0].key != want {
-		t.Fatalf("the copy was forwarded under %q, want %q", handed[0].key, want)
+	state, err := gate.State(ctx, holder)
+	if err != nil || state.Epoch == 0 || state.Controller || state.Pending {
+		t.Fatalf("read the ordinary holder's confirmed membership: %+v, %v", state, err)
 	}
-	if err := drainKeptRole(context.Background(), *lane.deps.delivery, role, time.Now); err != nil {
+	headers, err := natsgo.DecodeHeadersMsg(delivered.HeaderBlock)
+	if err != nil {
+		t.Fatalf("decode the stored broker headers: %v", err)
+	}
+	if got, want := headers.Get(bus.ControllerDeliveryEpochHeader), fmt.Sprint(state.Epoch); got != want {
+		t.Fatalf("the forwarded copy carries admission epoch %q, want %q", got, want)
+	}
+	var forwarded contracts.Envelope
+	if err := json.Unmarshal(delivered.Data, &forwarded); err != nil {
+		t.Fatalf("decode the forwarded copy: %v", err)
+	}
+	if forwarded.EventID != kept.EventID {
+		t.Fatalf("the next holder received %q, want the original event %q", forwarded.EventID, kept.EventID)
+	}
+	if want := roleForwardDedupePrefix + kept.DedupeKey; forwarded.DedupeKey != want {
+		t.Fatalf("the copy was forwarded under %q, want %q", forwarded.DedupeKey, want)
+	}
+	if err := drainKeptRole(ctx, *lane.deps.delivery, role, time.Now); err != nil {
 		t.Fatalf("walk role %s's kept lane again: %v", role, err)
 	}
-	if keys := lane.keys(); len(keys) != 1 {
-		t.Fatalf("the drain forwarded %d copies, want the one Dispatch kept: %v", len(keys), keys)
+	copies, err := readStored(ctx, harness.client, subject)
+	if err != nil {
+		t.Fatalf("read the role holder's stored copies: %v", err)
+	}
+	if len(copies) != 1 {
+		t.Fatalf("the drain forwarded %d copies, want the one Dispatch kept", len(copies))
 	}
 }
 

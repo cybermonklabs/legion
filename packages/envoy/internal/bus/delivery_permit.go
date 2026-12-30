@@ -66,6 +66,10 @@ func (c *Client) CommitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 }
 
 func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error, forwardDeadline time.Time, beforePublish func() error) (StoredAck, error) {
+	return c.commitDeliveryPermitAt(ctx, permit, effect, duplicateSubject, fit, forwardDeadline, beforePublish, 0)
+}
+
+func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPermit, effect nats.Msg, duplicateSubject string, fit func(*nats.Msg) error, forwardDeadline time.Time, beforePublish func() error, frontier uint64) (StoredAck, error) {
 	subject, err := deliveryPermitSubject(permit)
 	if err != nil {
 		return StoredAck{}, err
@@ -77,6 +81,9 @@ func (c *Client) commitDeliveryPermit(ctx context.Context, permit DeliveryPermit
 	witness.Header.Set(nats.ExpectedStreamHdr, Stream)
 	witness.Header.Set(batchID, permit.ID)
 	witness.Header.Set(batchSequence, "1")
+	if frontier != 0 {
+		witness.Header.Set(nats.ExpectedLastSeqHdr, strconv.FormatUint(frontier, 10))
+	}
 	staged := []*nats.Msg{witness}
 	if duplicateSubject != "" {
 		duplicate := &nats.Msg{Subject: duplicateSubject, Data: []byte(permit.ID), Header: expectLastSubjectSequence(0)}

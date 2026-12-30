@@ -601,6 +601,33 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reportDeferred(item, seq, err)
 	}
+	takeHistoricalCustody := func(message bus.StoredMessage) (bool, passVerdict, error) {
+		if !handover {
+			return false, passCopies, nil
+		}
+		if session, direct := bus.HistoricalDirectMailboxSession(message.Subject); !direct || session != record.Previous {
+			return false, passCopies, nil
+		}
+		mail, historical := historicalStoredDirectMail(message)
+		if !historical || mail.Deliberate {
+			return false, passCopies, nil
+		}
+		verdict, err := beforeCopy(message.Sequence)
+		if err == nil && verdict == passCopies {
+			answer, custodyErr := recordHistoricalStoredMail(ctx, cfg.client, bus.ControllerHistoricalMailRequest{
+				SessionID: record.Previous, Sequence: message.Sequence,
+			})
+			err = custodyErr
+			if err == nil && !historicalCustodySettlesOriginal(answer) {
+				retainRefusedDirect(mail.Envelope, message.Sequence, errors.New("the original's delivery position could not be confirmed"))
+			}
+		}
+		if err != nil {
+			cfg.logger.Warn("listener kept an unclassified historical Dispatch copy owed because takeover custody or its position could not be confirmed",
+				slog.String("previous_session_id", record.Previous), slog.Uint64("sequence", message.Sequence), slog.Any("error", err))
+		}
+		return true, verdict, err
+	}
 	for i, scanBound := 0, cfg.keptScanBound(); !reachedEnd && i < scanBound && (!bounded || next <= last); i++ {
 		message, err := scan.next(reads, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -609,6 +636,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
+		}
+		if historical, verdict, err := takeHistoricalCustody(message); historical {
+			if err != nil {
+				return stop(err)
+			}
+			if verdict != passCopies {
+				return setBack(verdict, copied, handed)
+			}
+			next = message.Sequence + 1
+			continue
 		}
 		if reason := bus.LaneMessageRefusal(message); reason != "" {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
@@ -653,6 +690,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			}
 			if err != nil {
 				return stop(fmt.Errorf("read %s's deferred takeover copies from %d: %w", record.Previous, record.AutomaticNext, err))
+			}
+			if historical, verdict, err := takeHistoricalCustody(message); historical {
+				if err != nil {
+					return stop(err)
+				}
+				if verdict != passCopies {
+					return setBack(verdict, copied, handed)
+				}
+				record.AutomaticNext = message.Sequence + 1
+				continue
 			}
 			frame, kind := takenMessage(message, record, handover, base)
 			if kind != takenNone && bus.LaneMessageRefusal(message) == "" {

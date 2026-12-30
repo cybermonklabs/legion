@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,7 +24,12 @@ import (
 
 type edgeControllerDeliveryRequest struct {
 	bus.ControllerArchitectReturnRequest
-	Operation string `json:"operation,omitempty"`
+	Operation          string     `json:"operation,omitempty"`
+	Quarantined        bool       `json:"quarantined,omitempty"`
+	ConsumerSequence   uint64     `json:"consumer_sequence,omitempty"`
+	ConsumerName       string     `json:"consumer_name,omitempty"`
+	ConsumerCreatedAt  *time.Time `json:"consumer_created_at,omitempty"`
+	ConsumerDeliveries uint64     `json:"consumer_deliveries,omitempty"`
 }
 
 func edgeControllerState(ctx context.Context, client *bus.Client, sessions *session.SessionRegistry, machine string, data []byte) bus.ControllerDeliveryAnswer {
@@ -37,6 +43,20 @@ func edgeControllerState(ctx context.Context, client *bus.Client, sessions *sess
 	}
 	if !written || entry.SessionID != request.SessionID || bus.ListenerSpelling(entry.MachineID) != machine {
 		return bus.ControllerDeliveryAnswer{Error: "delivery state is available only to the edge that admitted this session"}
+	}
+	if request.Operation == bus.ControllerHistoricalMailOperation {
+		if request.Handover || request.PrivacyDenied || !request.Quarantined || request.ConsumerSequence == 0 {
+			return bus.ControllerDeliveryAnswer{Error: "historical mail custody requires this session's consumer delivery"}
+		}
+		answer, err := client.CallControllerDelivery(ctx, request.Operation, bus.ControllerHistoricalMailRequest{
+			SessionID: request.SessionID, StreamID: request.StreamID, Sequence: request.Sequence,
+			Quarantined: true, ConsumerSequence: request.ConsumerSequence,
+			ConsumerName: request.ConsumerName, ConsumerCreatedAt: request.ConsumerCreatedAt, ConsumerDeliveries: request.ConsumerDeliveries,
+		})
+		if err != nil {
+			return bus.ControllerDeliveryAnswer{Error: err.Error()}
+		}
+		return answer
 	}
 	if !request.Handover && (request.Operation == bus.ControllerDeliveryReturnArchitectOperation ||
 		(!request.PrivacyDenied && (request.Operation == bus.ControllerDeliveryAcceptArchitectOperation ||

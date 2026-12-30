@@ -60,7 +60,10 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
-		refuses := migration.DownName == "20261229160927_outbox_architect_returns.down.sql"
+		refuses := migration.DownName == "20261229160927_outbox_architect_returns.down.sql" ||
+			migration.DownName == "20261230081835_historical_dispatch_mail.down.sql" ||
+			migration.DownName == "20261230085333_historical_dispatch_mail_quarantine.down.sql" ||
+			migration.DownName == "20261230085833_historical_dispatch_mail_operator_quarantine.down.sql"
 		var appliedSchema, appliedVersion string
 		if refuses {
 			appliedSchema = schemaDump(t, databaseURL)

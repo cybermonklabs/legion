@@ -47,6 +47,13 @@ func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	return listenerRoleKeepWindow
 }
 
+func classifyStoredKeptCopy(item contracts.Envelope, stored bus.StoredMessage) bus.KeptCopyKind {
+	if bus.IsHistoricalKeptReplacement(stored) {
+		return bus.KeptCopyUnanswered
+	}
+	return bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+}
+
 func keepForDirectController(role string, item contracts.Envelope, sender requestSender, keep bus.Keep) bus.Keep {
 	if keep.For != 0 || item.Source != "agent" || item.SourceSession == "" ||
 		!sender.proven || sender.tokenSession != item.SourceSession {
@@ -1147,20 +1154,6 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 					slog.String("role", role), slog.Uint64("sequence", retry.Sequence), slog.String("subject", stored.Subject))
 				continue
 			}
-			if err == nil && retry.ExpiryNotice != nil {
-				lane.mayDefer = lane.shared
-				ended, unconfirmed, err := retryKeptExpiry(ctx, lane, retry, now)
-				if err != nil {
-					result.unconfirmed = unconfirmed
-					result.end, err = roleKeepWriteFailed(err)
-					return result, err
-				}
-				if ended {
-					kept = lane.kept
-					result.ended++
-				}
-				continue
-			}
 		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			if lane.progress != nil {
@@ -1179,6 +1172,51 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, fmt.Errorf("read role %s's kept lane after %d: %w", role, kept, err)
 		}
 		after = max(after, stored.Sequence)
+		if _, controller := bus.ControllerNoticeLane(role); controller && stored.Sequence != 0 {
+			_, historical, err := bus.ReadHistoricalKeptDispatchMail(stored.Subject, stored.Data)
+			if err != nil {
+				result.end = roleKeepDrainFailed
+				return result, fmt.Errorf("read historical mail on role %s's kept lane at %d: %w", role, stored.Sequence, err)
+			}
+			if historical {
+				request := bus.ControllerHistoricalMailRequest{Role: role, Sequence: stored.Sequence}
+				answer, err := recordHistoricalStoredMail(ctx, cfg.client, request)
+				if err != nil {
+					result.end = roleKeepDrainFailed
+					return result, fmt.Errorf("record role %s's kept mail at %d: %w", role, stored.Sequence, err)
+				}
+				if !historicalCustodySettlesOriginal(answer) {
+					if !retry.ForwardUnconfirmed {
+						retry.Sequence, retry.ForwardUnconfirmed = stored.Sequence, true
+						err := lane.deferCopy(ctx, retry, errors.New("the original's delivery position could not be confirmed"))
+						if err != nil {
+							result.end, err = roleKeepWriteFailed(err)
+							return result, err
+						}
+					}
+					continue
+				}
+				if err := endCopy(stored, keptCopyVerdict{step: keptCopyEnd}, false); err != nil {
+					result.end, err = roleKeepWriteFailed(err)
+					return result, err
+				}
+				continue
+			}
+		}
+		if retry.ExpiryNotice != nil {
+			lane.mayDefer = lane.shared
+			ended, unconfirmed, err := retryKeptExpiry(ctx, lane, retry, now)
+			if err != nil {
+				result.unconfirmed = unconfirmed
+				result.end, err = roleKeepWriteFailed(err)
+				return result, err
+			}
+			if ended {
+				kept = lane.kept
+				result.ended++
+			}
+			continue
+		}
 		lane.mayDefer = lane.shared && (lane.progress != nil || stored.Sequence < head.last)
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		if retry.ExpiryClaim != "" {
@@ -1637,7 +1675,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyTooLargeClaimed {
 		return keptTooLargeVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	kind := classifyStoredKeptCopy(item, stored)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
 	endDrop := func(report func(), drop rolenotice.Drop) keptCopyVerdict {
 		drop.Forwarded = claim.forwardUnconfirmed()
@@ -1688,7 +1726,7 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 }
 
 func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	kind := classifyStoredKeptCopy(item, stored)
 	verdict := keptCopyVerdict{
 		step: keptDropStep(kind),
 		item: item, at: at,
@@ -1715,7 +1753,7 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 }
 
 func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, attrs ...slog.Attr) keptCopyVerdict {
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	kind := classifyStoredKeptCopy(item, stored)
 	untold := unaccountedKeptCopy(kind, forwarded)
 	return keptCopyVerdict{
 		step: keptDropStep(kind),
@@ -2050,7 +2088,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	notice := keptCopyExpiry(lane.role, stored, judged.item, judged.at, judged.drop.Forwarded)
-	kind := bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For)
+	kind := classifyStoredKeptCopy(judged.item, stored)
 	return endKeptExpiry(ctx, lane, kept, stored.Sequence, claimReason(judged.drop), notice, kind, judged, false)
 }
 

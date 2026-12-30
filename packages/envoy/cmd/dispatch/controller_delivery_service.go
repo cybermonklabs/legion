@@ -145,6 +145,8 @@ func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID 
 		bus.ControllerDeliveryReturnArchitectOperation,
 		bus.ControllerDeliveryAcceptArchitectOperation,
 		bus.ControllerDeliveryArchitectDispositionOperation,
+		bus.ControllerHistoricalMailOperation,
+		bus.ControllerHistoricalMailListOperation,
 		bus.ControllerDeliveryBeginClaimOperation,
 		bus.ControllerDeliveryPendingClaimsOperation,
 		bus.ControllerDeliveryCompleteOperation,
@@ -245,6 +247,10 @@ func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *sto
 		return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectDispositionAnswer, error) {
 			return gate.ArchitectDeliveryDisposition(ctx, client, req)
 		})
+	case bus.ControllerHistoricalMailOperation:
+		return answerHistoricalMailCustody(ctx, client, gate, data, true)
+	case bus.ControllerHistoricalMailListOperation:
+		return answerHistoricalMailCustodyList(ctx, client, gate, data)
 	case bus.ControllerDeliveryBeginClaimOperation:
 		return answerControllerDelivery(data, func(req listenerwire.ControllerClaimChange) ([]listenerwire.ControllerDeliveryReservation, error) {
 			if _, controller := bus.ControllerNoticeLane(req.Role); !controller || req.Key != req.Role {
@@ -263,6 +269,27 @@ func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *sto
 	default:
 		return bus.ControllerDeliveryAnswer{Error: "unknown controller delivery operation"}
 	}
+}
+
+func answerHistoricalMailCustody(ctx context.Context, client *bus.Client, gate *store.ControllerDeliveryGate, data []byte, allowQuarantine bool) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(req bus.ControllerHistoricalMailRequest) (bus.ControllerHistoricalMailAnswer, error) {
+		req.Quarantined = req.Quarantined && allowQuarantine
+		answer, err := gate.RecordHistoricalDispatchMail(ctx, client, req)
+		if err != nil && !errors.Is(err, bus.ErrHistoricalMailCoordinates) {
+			return bus.ControllerHistoricalMailAnswer{}, errors.New("could not confirm durable custody for the retained Dispatch copy")
+		}
+		return answer, err
+	})
+}
+
+func answerHistoricalMailCustodyList(ctx context.Context, client *bus.Client, gate *store.ControllerDeliveryGate, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(req bus.ControllerHistoricalMailListRequest) (bus.ControllerHistoricalMailListAnswer, error) {
+		answer, err := gate.ListHistoricalMailCustody(ctx, client, req)
+		if err != nil && !errors.Is(err, bus.ErrHistoricalMailListCoordinates) {
+			return bus.ControllerHistoricalMailListAnswer{}, errors.New("could not list unresolved historical Dispatch mail")
+		}
+		return answer, err
+	})
 }
 
 func answerControllerDelivery[Request, Response any](data []byte, run func(Request) (Response, error)) bus.ControllerDeliveryAnswer {

@@ -1377,6 +1377,14 @@ func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatc
 			return keptDeliveryTestReply(data, func(req listenerwire.ControllerClaimChange) (any, error) {
 				return gate.BeginClaimChange(ctx, req)
 			})
+		case bus.ControllerHistoricalMailOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerHistoricalMailRequest) (any, error) {
+				return gate.RecordHistoricalDispatchMail(ctx, client, req)
+			})
+		case bus.ControllerHistoricalMailListOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerHistoricalMailListRequest) (any, error) {
+				return gate.ListHistoricalMailCustody(ctx, client, req)
+			})
 		case bus.ControllerDeliveryPendingClaimsOperation:
 			return keptDeliveryTestReply(data, func(struct{}) (any, error) {
 				return gate.PendingClaimChanges(ctx)

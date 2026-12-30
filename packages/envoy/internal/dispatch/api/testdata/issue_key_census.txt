@@ -641,6 +641,7 @@ core.CreateMessageInput body none
 core.CreateMessageInput delivery none
 core.CreateMessageInput in_reply_to none
 core.CreateMessageInput in_reply_to_block none
+core.CreateMessageInput inherit_target none
 core.CreateMessageInput occurrence none
 core.CreateMessageInput quote none
 core.CreateMessageInput target none
@@ -1807,6 +1808,8 @@ api.safeDeleteSwitchesInput observer_delay_ms none
 api.safeDeleteSwitchesInput parked_append_pause none
 api.safeDeleteSwitchesInput settlement_commit_pause none
 api.safeDeleteSwitchesInput store_delay_ms none
+api.searchIntakeMessageInput body none
+api.searchIntakeMessageInput session none
 api.searchOpenedHitInput id issue
 api.searchOpenedHitInput kind none
 api.searchOpenedHitInput rank none

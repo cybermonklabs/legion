@@ -2323,7 +2323,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	read, _ := roleframe.Read(msg.Data)
 	verdict, taken := m.judgeFrame(callCtx, run.sessionID, frame.streamID, msg, read, framePasses(), func() bool {
 		return m.reserveProbeTakeover(run, frame)
-	})
+	}, run)
 	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2518,7 +2518,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		read, _ := roleframe.Read(msg.Data)
-		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
+		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil, run)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2712,13 +2712,21 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool, run *relayRun) (frameVerdict, roleFrameResult) {
 	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
 	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
+	}
+	var deliberateHistory bool
+	if addressed, direct := bus.HistoricalDirectMailboxSession(msg.Subject); direct && addressed == sessionID {
+		mail, historical, _ := bus.ReadHistoricalDispatchMail(msg.Subject, msg.Data, msg.Header)
+		if historical && !mail.Deliberate {
+			return m.holdHistoricalRelayMail(ctx, run, sessionID, streamID, msg), roleFrameResult{}
+		}
+		deliberateHistory = historical && mail.Deliberate
 	}
 	if lane.action != framePass {
 		return lane, roleFrameResult{}
@@ -2737,7 +2745,12 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 		verdict = m.keepWithheldArchitect(ctx, sessionID, streamID, msg, m.edgeWithholds(sessionID, msg))
 	}
 	if verdict.action == framePass {
-		verdict = m.controllerDeliveryFrame(ctx, sessionID, streamID, msg)
+		if deliberateHistory {
+			return markHistoricalRelayMail(verdict, msg.Data), roleFrameResult{}
+		}
+		if delivery := m.controllerDeliveryFrame(ctx, sessionID, streamID, msg); delivery.action != framePass {
+			return delivery, roleFrameResult{}
+		}
 	}
 	return verdict, roleFrameResult{}
 }
@@ -2782,6 +2795,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		who = "listener"
 	}
 	switch {
+	case reason == withheldHistoricalMail:
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:

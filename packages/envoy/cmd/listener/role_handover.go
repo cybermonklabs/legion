@@ -507,6 +507,9 @@ func directHandoverClass(item contracts.Envelope, message bus.StoredMessage) (st
 		return "", bus.ControllerDeliveryClassError(message.Subject, item)
 	}
 	if class == "" && item.Source == "dispatch" {
+		if mail, historical := historicalStoredDirectMail(message); historical && mail.Deliberate {
+			return contracts.ControllerDeliveryDeliberate, nil
+		}
 		return "", bus.ControllerDeliveryClassError(message.Subject, item)
 	}
 	if len(message.HeaderBlock) != 0 {
@@ -552,6 +555,10 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		})
 	}
 	handed := item
+	if class == contracts.ControllerDeliveryDeliberate && item.DispatchDeliveryClass() == "" {
+		handed.ControllerDelivery = class
+		handed = handed.ForBroker()
+	}
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	guarded := automaticHandoverClass(class)
 	if guarded {

@@ -737,6 +737,9 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == historicalMailInventoryCommand {
+		exitListener(runHistoricalMailInventory(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
