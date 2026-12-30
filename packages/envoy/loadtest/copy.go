@@ -145,6 +145,14 @@ type copyCensus struct {
 	Sizes                 copySizes                `json:"sizes"`
 	EventTypes            copyEventTypes           `json:"event_types"`
 	LiveSessions          *copyLiveSessions        `json:"live_sessions,omitempty"`
+	UnreadableVersions    *copyUnreadableVersions  `json:"unreadable_versions,omitempty"`
+}
+
+// copyUnreadableVersions is how many of the source's document versions the server refuses to read as
+// corrupt, by SQLSTATE.
+type copyUnreadableVersions struct {
+	Private map[string]int64 `json:"private"`
+	Public  map[string]int64 `json:"public"`
 }
 
 type copyLiveSessions struct {
