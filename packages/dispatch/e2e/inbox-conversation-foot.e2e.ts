@@ -1456,8 +1456,10 @@ for (const width of [1024, 1440]) {
       await expect(line.locator("[data-ask-kind]"), "the item's kind").toBeVisible();
       const read: number[] = [];
       for (const name of ["Previous item", "Next item", "Show the list"]) {
-        const edges = await edgesOf(line.getByRole("button", { exact: true, name }), name);
-        read.push(edges.left, edges.top);
+        const button = line.getByRole("button", { exact: true, name });
+        await expect(button, name).toBeVisible();
+        const box = await button.boundingBox();
+        read.push(box?.x ?? Number.NaN, box?.y ?? Number.NaN);
       }
       return read;
     };
@@ -1466,6 +1468,10 @@ for (const width of [1024, 1440]) {
       .getByRole("button", { exact: true, name: "Hide the list" })
       .click();
     const first = await places(rows[0] ?? "");
+    expect(
+      first.every(Number.isFinite),
+      "the first item draws Previous, Next and the list button"
+    ).toBe(true);
     const kinds = new Set<string>();
     const expectSamePlace = async (row: string, what: string) => {
       kinds.add(

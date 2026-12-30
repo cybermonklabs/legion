@@ -501,8 +501,8 @@ export function HeadControlsPlace({
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
-          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 ${place}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -560,8 +560,8 @@ export function HeadControlsPlace({
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
-            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:gap-x-1"
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1"
         }
       >
         {assign === undefined ? null : (
