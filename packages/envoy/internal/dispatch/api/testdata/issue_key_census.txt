@@ -809,6 +809,7 @@ api.editMessageInput actor.service none
 api.editMessageInput body none
 core.FileRoundTripInput file none
 core.FileRoundTripInput new_document none
+api.forceCompactionInput hold_ms none
 github.githubAgeInput age_ms none
 github.githubAgeInput expires_in_ms none
 github.githubAgeInput github_user_id none
@@ -833,6 +834,7 @@ api.goingRunInput line none
 api.goingRunInput mode none
 api.goingRunInput words none
 api.holdPersistenceInput duration none
+api.holdPersistenceInput release none
 api.holdPersistenceInput until_flush none
 api.inboxDismissRequest artifact none
 api.inboxDismissRequest dismiss_through none
@@ -2026,6 +2028,7 @@ path attestations/{place} none
 path attestations/{task} none
 path blocks/{block_id} none
 path comments/{id} none
+path compaction-pauses/{point} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path decisions/{block_id} none
@@ -2146,6 +2149,12 @@ report.TaskTake readiness_revision none
 report.TaskTake request_id none
 report.TaskTake team_issue issue
 report.TaskTake team_run none
+roombus.FaultSettings drop_legacy[] none
+roombus.FaultSettings drop_received[] none
+roombus.FaultSettings drop_sent[] none
+roombus.FaultSettings hold[] none
+roombus.FaultSettings owner_closed none
+roombus.FaultSettings reread_off none
 routes.AnswerAgreementInput agreed none
 routes.AnswerAgreementInput answer_event_id none
 routes.AnswerAskInput actor.act.agent none
