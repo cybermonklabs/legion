@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,11 +72,7 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 				requireDomainSignInStarts(t, process, issuer)
 				return
 			}
-			line := processBootRefusal(t, process, "dispatch: resolve boot config")
-			refusal, ok := horizontest.Field(line, "error")
-			if !ok {
-				t.Fatalf("the boot log has no error field: %s", line)
-			}
+			refusal := processBootRefusal(t, process, "dispatch: resolve boot config")
 			if row.refusal != "" && refusal != row.refusal {
 				t.Errorf("boot refusal = %q; want the full R9 refusal %q", refusal, row.refusal)
 			}
@@ -95,25 +90,30 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 
 func processBootRefusal(t *testing.T, process *dispatchProcess, message string) string {
 	t.Helper()
+	listening := process.listeningWant()
 	exited := testwait.Until(t, "Dispatch to exit before it serves", func() (withOutput[bool], bool) {
 		select {
 		case <-process.Exited:
 			return readWith(true, process.Output), true
 		default:
 		}
-		return readWith(false, process.Output), strings.Contains(process.Output.String(), process.listeningLine())
+		return readWith(false, process.Output), process.loggedLine(listening)
 	})
-	if !exited.read {
+	if !exited.read || process.loggedLine(listening) {
 		t.Fatalf("Dispatch served, want a boot refusal before it serves:\n%s", process.Output.String())
 	}
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Fatalf("Dispatch exited 0, want a boot refusal:\n%s", process.Output.String())
 	}
-	lines := process.logLines(`msg="` + message + `"`)
+	lines := process.linesMatching(logLine(message))
 	if len(lines) != 1 {
 		t.Fatalf("Dispatch logged %d boot refusals, want one:\n%s", len(lines), process.Output.String())
 	}
-	return lines[0]
+	refusal, ok := lines[0].Field("error")
+	if !ok {
+		t.Fatalf("the boot log has no error field: %s", lines[0].Raw)
+	}
+	return refusal
 }
 
 func requireDomainSignInStarts(t *testing.T, process *dispatchProcess, issuer *oidctest.Issuer) {

@@ -207,34 +207,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": func(t *testing.T) {
-		const name = "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER"
-		pool := signInPool(t, "dispatch-client", "client-secret")
-		domain := func(overrides map[string]string) map[string]string {
-			values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_GROUP": "", "DISPATCH_SIGNIN_DOMAIN": "example.com"}
-			for setting, value := range overrides {
-				values[setting] = value
-			}
-			return values
-		}
-		boot := resolveWith(t, domain(map[string]string{name: "1"}))
-		if !boot.TestSignInDomainIssuer || boot.SignInIssuer != pool.URL() || boot.SignInDomain != "example.com" {
-			t.Errorf("%s=1: TestSignInDomainIssuer = %t, SignInIssuer = %q, SignInDomain = %q, want the fake issuer for example.com", name, boot.TestSignInDomainIssuer, boot.SignInIssuer, boot.SignInDomain)
-		}
-		for _, value := range []string{"", "true"} {
-			refusedWith(t, domain(map[string]string{name: value}), "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com")
-		}
-		refusedWith(t, domain(map[string]string{name: "1", "DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with "+name)
-		t.Run("router", func(t *testing.T) {
-			handler := signInRouter(t, boot, peopleStore(t))
-			if response := googleSignIn(t, handler, pool, "example.com"); response.Code != http.StatusFound || !sessionCookieSet(response) {
-				t.Errorf("an account of example.com at the fake issuer: the callback answered %d %s, want a signed-in redirect", response.Code, response.Body.String())
-			}
-			if response := googleSignIn(t, handler, pool, "other.example"); response.Code != http.StatusForbidden || sessionCookieSet(response) {
-				t.Errorf("an account of other.example at the fake issuer: the callback answered %d %s, want 403 and no session", response.Code, response.Body.String())
-			}
-		})
-	},
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
 		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,example.org"}
 		without, err := resolveBootConfig(envGetter(googleSignInEnvironment(nil)))

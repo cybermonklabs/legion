@@ -53,7 +53,7 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 		name, domain string
 		people       []bootDomainPerson
 		refusal      []string
-		census       string
+		census       bool
 	}{
 		{
 			name: "a mistyped domain", domain: "exampel.com", people: fullMembers("example.com"),
@@ -66,7 +66,7 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 		{name: "an empty database", domain: "example.com"},
 		{
 			name: "the recorded domain", domain: "example.com", people: fullMembers("example.com"),
-			census: "checkable=2 held=0 uncheckable=0",
+			census: true,
 		},
 		{name: "full members' rows that record no domain", domain: "example.com", people: fullMembers("")},
 		{
@@ -81,8 +81,8 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 			process := boot(t, database, row.domain)
 			if row.refusal == nil {
 				process.waitHealthy(t)
-				if row.census != "" && !process.logged(`msg="dispatch: people census"`, row.census) {
-					t.Errorf("Dispatch logged no people census with %s:\n%s", row.census, process.Output.String())
+				if row.census && !process.loggedLine(logLine("dispatch: people census", "checkable", "2", "held", "0", "uncheckable", "0")) {
+					t.Errorf("Dispatch logged no people census with checkable=2 held=0 uncheckable=0:\n%s", process.Output.String())
 				}
 				return
 			}

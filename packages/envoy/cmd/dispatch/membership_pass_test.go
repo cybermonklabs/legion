@@ -86,9 +86,10 @@ func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 	google.RefuseRefreshOf(rigAda)
 	google.FailRefreshOf(passUnreachable, http.StatusServiceUnavailable)
 	second := startMembershipPassProcess(t, database, google, broker, sweepEveryTwoSeconds)
-	censuses := second.logLines(`msg="dispatch: people census"`)
-	if len(censuses) != 1 || !sameFields(logAttributes(censuses[0]), map[string]string{"checkable": "4", "held": "0", "uncheckable": "2"}) {
-		t.Errorf("the second process's people census: %q, want one line with 4 rows it can check, 0 with a recorded hold and 2 it cannot check", censuses)
+	censusLine := logLine("dispatch: people census")
+	censuses := second.linesMatching(censusLine)
+	if len(censuses) != 1 || !censusLine.with("checkable", "4", "held", "0", "uncheckable", "2").holds(censuses[0]) {
+		t.Errorf("the second process's people census: %v, want one line with 4 rows it can check, 0 with a recorded hold and 2 it cannot check", censuses)
 	}
 	awaitMaintenancePasses(t, second, 1)
 
@@ -109,19 +110,20 @@ func TestMembershipPassChecksEveryStoredToken(t *testing.T) {
 			t.Errorf("%s's row, which stores no refresh token, after the first maintenance pass: %s; want it unchanged from %s", email, now, was)
 		}
 	}
-	passes := second.logLines(`msg="dispatch: membership pass"`)
-	if len(passes) != 1 || !sameFields(logAttributes(passes[0]), map[string]string{"confirmed": "1", "held": "1", "kept": "0", "forgot": "1", "could_not_ask": "1"}) {
-		t.Fatalf("the membership pass lines of the first maintenance pass: %q, want one with 1 confirmed, 1 held, 0 kept, 1 forgotten and 1 it could not ask", passes)
+	membershipPassLine := logLine("dispatch: membership pass")
+	passes := second.linesMatching(membershipPassLine)
+	if len(passes) != 1 || !membershipPassLine.with("confirmed", "1", "held", "1", "kept", "0", "forgot", "1", "could_not_ask", "1").holds(passes[0]) {
+		t.Fatalf("the membership pass lines of the first maintenance pass: %v, want one with 1 confirmed, 1 held, 0 kept, 1 forgotten and 1 it could not ask", passes)
 	}
-	t.Logf("the second process logged:\n%s\n%s", strings.Join(censuses, "\n"), passes[0])
+	t.Logf("the second process logged:\n%v\n%s", censuses, passes[0].Raw)
 
 	refreshes := google.Refreshes()
 	awaitMaintenancePasses(t, second, 3)
 	if got := google.Refreshes(); got != refreshes {
 		t.Errorf("the two maintenance passes after the first asked Google %d more times, want none: ada is held, bob confirmed and eve's attempt is less than an hour old", got-refreshes)
 	}
-	if passes := second.logLines(`msg="dispatch: membership pass"`); len(passes) != 1 {
-		t.Errorf("membership pass lines after three maintenance passes: %q, want only the first's: the later passes claimed no row", passes)
+	if passes := second.linesMatching(membershipPassLine); len(passes) != 1 {
+		t.Errorf("membership pass lines after three maintenance passes: %v, want only the first's: the later passes claimed no row", passes)
 	}
 }
 
@@ -685,11 +687,12 @@ func TestMembershipPassForgetsASignedOutToken(t *testing.T) {
 			t.Errorf("the second process asked about %s at %d and about ada at %d, want every signed-out row never checked asked before ada's, checked two hours ago", keeper, at, adaAt)
 		}
 	}
-	lines := second.logLines(`msg="dispatch: membership pass"`)
-	if !slices.ContainsFunc(lines, func(line string) bool { return logAttributes(line)["forgot"] == "1" }) {
-		t.Errorf("no membership pass line counts one forgotten token:\n%s", strings.Join(lines, "\n"))
+	membershipPassLine := logLine("dispatch: membership pass")
+	lines := second.linesMatching(membershipPassLine)
+	if !slices.ContainsFunc(lines, membershipPassLine.with("forgot", "1").holds) {
+		t.Errorf("no membership pass line counts one forgotten token: %v", lines)
 	}
-	t.Logf("the second process's membership pass lines:\n%s", strings.Join(lines, "\n"))
+	t.Logf("the second process's membership pass lines: %v", lines)
 }
 
 func startMembershipPassProcess(t *testing.T, database *store.Store, google *oidctest.Issuer, broker *brokerStandIn, sweep string) *dispatchProcess {
@@ -714,7 +717,7 @@ func maintenancePassesRan(t *testing.T, p *dispatchProcess) int {
 		t.Fatalf("Dispatch exited (%s) while the test waited on its maintenance passes:\n%s", p.Cmd.ProcessState, p.Output.String())
 	default:
 	}
-	return len(p.logLines(`msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes"))
+	return len(p.linesMatching(logLine("dispatch duty: leased pass ran", "lease", "suggestion-outcomes")))
 }
 
 func awaitMaintenancePasses(t *testing.T, p *dispatchProcess, n int) {
@@ -769,15 +772,6 @@ func confirmedWithin(t *testing.T, pool *store.Pool, email string, age time.Dura
 		t.Fatalf("read %s's confirmation: %v", email, err)
 	}
 	return within
-}
-
-func sameFields(got, want map[string]string) bool {
-	for name, value := range want {
-		if got[name] != value {
-			return false
-		}
-	}
-	return true
 }
 
 type passRow struct {

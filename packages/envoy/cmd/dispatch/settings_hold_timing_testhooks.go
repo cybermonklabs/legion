@@ -11,20 +11,12 @@ import (
 
 const testHoldSweepDivisorSetting = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
 
-var _ = declareSettingGroup(settingGroup{
-	Order: 121,
-	Settings: []setting{
-		{Name: testHoldSweepDivisorSetting, Required: "no",
-			Description: "Divides the default maintenance sweep interval in a testhooks build with DISPATCH_TEST_HOOKS=1. Does not change an explicit sweep interval or any other timer."},
-	},
-})
-
 func skipHoldSweepDivisorLookup(name string, env settingValues) bool {
 	return name == testHoldSweepDivisorSetting && env.get("DISPATCH_TEST_HOOKS") != "1"
 }
 
 func collectHoldSweepTiming(env settingValues, boot *bootConfig, problems *settingProblems) {
-	if !boot.TestHooksEnabled || boot.MaintenanceSweepInterval > 0 {
+	if env.get("DISPATCH_TEST_HOOKS") != "1" || boot.MaintenanceSweepInterval > 0 {
 		return
 	}
 	raw := env.get(testHoldSweepDivisorSetting)

@@ -21,8 +21,7 @@ func TestDeployedDispatchDoesNotReadTheHoldTestDivisor(t *testing.T) {
 			return "", false
 		}
 	})
-	boot := bootConfig{TestHooksEnabled: true}
-	collectHoldSweepTiming(env, &boot, &settingProblems{})
+	boot := collectBootTestSettings(env, bootConfig{}, &settingProblems{})
 	if looked || boot.HoldTimingScale != 0 || boot.maintenanceSweepInterval() != time.Minute {
 		t.Fatalf("untagged build: read divisor=%v, hold scale=%d, sweep=%s; want no read, zero scale and 1m sweep",
 			looked, boot.HoldTimingScale, boot.maintenanceSweepInterval())

@@ -244,7 +244,7 @@ func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *o
 		return nil
 	}
 	flowOptions := oidcOptions(boot)
-	if scale := boot.HoldTimingScale; scale > 1 && boot.OIDCGiveUp.IsZero() {
+	if scale := boot.HoldTimingScale; scale > 1 && oidcGiveUpClock(boot) == nil {
 		flowOptions = append(flowOptions, oidc.WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 			return c.WithTimeout(ctx, scale.Duration(bound))
 		}))

@@ -206,7 +206,7 @@ Dispatch's own hold check answers `401 MEMBERSHIP_HELD` for a hold or `503 IDENT
 Revoked personal tokens, inactive broker tokens and invalid proofs get their own refusals before the hold check.
 If the broker cannot be reached for token introspection or answers introspection with `HOLD_UNCHECKABLE`, Dispatch instead returns `503 BROKER_UNAVAILABLE`.
 A decision Dispatch relays to the broker is a different call: a `503 HOLD_UNCHECKABLE` decision response becomes `503 IDENTITY_UNAVAILABLE` at Dispatch.
-See [`brokerTokenRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/broker_token.go), [`heldRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/held_credentials.go) and [`refuseDecisionRelay`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go).
+See [`BrokerTokenRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/broker_token.go), [`HeldRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/held_credentials.go) and [`refuseDecisionRelay`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go).
 
 An otherwise valid personal token can wait up to two seconds for a refresh after an hour.
 If Google cannot be reached, Dispatch holds the person's credentials from 24 hours after the last confirmation until a refresh confirms them.
@@ -271,10 +271,9 @@ The maintenance sweep checks signed-out rows for remaining access and tries each
 For a pass that claims a row, `dispatch: membership pass` reports `confirmed`, `held`, `kept`, `forgot` and `could_not_ask`.
 See [`TestMembershipPassChecksEveryStoredToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/membership_pass_test.go).
 
-To use a local issuer in a test, set `DISPATCH_SIGNIN_ISSUER` to its URL and set `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`.
-Dispatch refuses that override at startup unless the runtime setting `DISPATCH_TEST_HOOKS=1` enables test hooks.
-Leave the override and the hooks unset in deployments.
-See [`testHookBool`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/boot_config_testing.go) and the `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER` case in [`settings_identity_test.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_identity_test.go).
+To use a local issuer, run [the `testhooks` build](/legion/dispatch/server/dispatchd-test/) and set `DISPATCH_SIGNIN_ISSUER` to the local issuer URL.
+Set `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1` for the stand-in issuer.
+See [`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go) and the issuer case in [`settings_hooks_test.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_hooks_test.go).
 
 ### When another Google account takes an address
 
@@ -1630,7 +1629,7 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
-Both settings are refused unless `DISPATCH_TEST_HOOKS=1`.
+Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
 Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
@@ -1852,6 +1851,14 @@ What most of the release passes leave, and how some of them fail:
   restore that includes the projection, restore the source, projection and `workflow_step_fill`
   singleton from the same snapshot with the triggers disabled. Restore their `ENABLE ALWAYS`
   mode before letting the restored database accept writes.
+
+  The step count and first-run views are derived from `workflow_step_order`.
+  When migrating a logical replication setup that still publishes the old step count and
+  first-run tables, migrate the publisher first. Wait for each subscriber to apply past the
+  publisher migration's commit log sequence number before migrating that subscriber. PostgreSQL
+  cannot apply table changes to a view. Restore a data-only backup that contains the old tables
+  at the schema version it was taken from, then migrate the restored database.
+  See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -2090,8 +2097,8 @@ lists no refusal codes for them, a query key they do not declare is not refused,
 and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging at both versions.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
-The test hooks under `/api/v2/_test/`, which a server
-serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
+with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.
