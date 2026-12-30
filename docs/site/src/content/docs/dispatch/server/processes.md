@@ -19,16 +19,12 @@ Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the depl
 A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
 A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 `legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
-Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the first one that holds both repairs of cybermonklabs/legion#13801 (`993265ea`), each qualified: the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order), and the one that makes a write find each issue it names before it locks that issue: the issue in a task write's path, the team issue a take names and the issue a fold names.
-cybermonklabs/legion#13801 makes a create take its project's rank lock before its project-owner locks.
-Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
-PostgreSQL then aborts one request with `40P01`, and that request answers 500.
-cybermonklabs/legion#13801 also makes a task write (a take, a close, an open or an import) take the owner lock of the issue in its path before it finds that the issue exists, and makes a take also lock the team issue it names before it finds that one, which breaks the rule that a release whose create takes no owner lock on its new issue relies on.
-A release that holds only one of the two repairs is still excluded.
-A build that contains `993265ea`, tagged or untagged, stays excluded until the deployment's release record of that build links an independent qualification of both repairs at that build's own source.
-A build that shows the same regression from another composition is excluded too.
-A release that holds both repairs qualifies no other build: each later source needs a qualification of its own, and a missing or incomplete record makes no build a rollback target, whatever another rollback entry names.
-Do not deploy a build that holds cybermonklabs/legion#6846 beside an excluded build, and where such a build serves, do not deploy or roll back to an excluded build; this holds in staging too.
+Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
+Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
+These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
+Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
+A missing or incomplete record allows no such build, also after the first repaired release.
+Where no release with #6846 serves, this rule forbids none of these builds.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -307,7 +303,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
-  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`).
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression (above).
+  Such a build locks a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds them.
 
 - **Board moves between equal neighbours.**
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
