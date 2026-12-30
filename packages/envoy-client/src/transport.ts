@@ -1064,8 +1064,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       ? input.topics
       : formsNoLongerFollowed(input.topics, input.followed);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
-    const isNamed = input.topics.length > 0 || shortKeys !== undefined;
-    if (isNamed && topics.length === 0 && (shortKeys?.size ?? 0) === 0) return;
+    if (topics.length === 0 && shortKeys?.size === 0) return;
     if (input.shortRegistryKeys !== undefined) {
       for (const topic of topics) {
         const key = input.shortRegistryKeys.get(topic);
