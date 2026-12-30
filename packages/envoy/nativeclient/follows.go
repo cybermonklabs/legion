@@ -571,8 +571,11 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 		return
 	case f.sent.stale && (a.Refusal == nil || a.Refusal.Code != native.SessionCallRefusalUnavailable):
 		f.tries = slices.DeleteFunc(f.tries, func(s followSent) bool { return s.stale && s.start == f.sent.start })
-		if !slices.ContainsFunc(f.tries, func(s followSent) bool { return s.number == f.call.number }) {
+		isOut := slices.ContainsFunc(f.tries, func(s followSent) bool { return s.number == f.call.number })
+		if !isOut && (f.call.number != 0 || f.calls == f.owes.since) {
+			others := f.tries
 			f.callEnds(now)
+			f.tries = others
 		}
 		return
 	case a.Refusal == nil:
@@ -708,7 +711,7 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 	case len(f.sent.changes)+len(f.sent.request.Saved) > 0:
 		f.unlisted = followPause{}
 	}
-	if f.sent.start && f.unlisted.times > 1 {
+	if f.sent.start && f.unlisted.times > 1 && f.unlisted.until.IsZero() {
 		f.unlisted.until = now.Add(f.pause(f.unlisted.times - 1))
 	}
 	f.isSignedIn(number, r.List)

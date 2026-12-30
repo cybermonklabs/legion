@@ -827,6 +827,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.
   So the loop hands on the answer to each of them until the call is over, and one that it gives up counts as answered with nothing.
+  An answer to a call that was given up ends the tries of that call alone: the pause and the tries of the sign-in after it stay, since the end of the session has to name the list that one of those can still store.
   What the list is doing is asked in one place (`state` in `follows_recovery.go`), for a first try and for a repeat alike, so no try passes a question to the host or a save that holds the next list.
   A sign-in takes the place of each older call that is none, so the answer to such a call changes nothing; it still names the list that an end of the session has to name, and a wait that it names still holds.
   A list that others always overtake goes again at once after the first `changed` and then with growing pauses.
@@ -837,6 +838,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only those after a `changed`, and after the `no_list` that one change hears again and again, go on, else each token that brings a connection would be a way around them.
   They go on over each change of the session's own rights too, also one that no token brought, since the rights that a token takes can differ after each `changed`.
   So the first list under new rights, and the mail with it, can wait for the rest of a running pause, up to 37 seconds.
+  A whole list that hears `no_list` goes at once for each stay that is new to the recovery, and a stay that was named before counts, since two copies of the service can name two stays in turn.
   A change that hears `no_list` again after the recovery's sign-in was stored waits longer each time, or one service that is behind would bring a round without a pause.
   A `changed` that names the very base of its call leaves that call's pause running, since no right service sends it; only a whole list can hear it, where the list of its base is in force again, and the sign-in follows at once.
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.

@@ -27,6 +27,7 @@ func (s listState) isTheEnd() bool { return s == listWaitsToEnd || s == listEnds
 
 type followRecovery struct {
 	stay         uint64
+	stays        []uint64
 	lastWrite    string
 	noLists      followPause
 	isWhole      bool
@@ -275,19 +276,26 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 
 func (f *follows) noList(r *native.SessionListResult, now time.Time) {
 	f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
-	if whole := &f.recovery; f.sent.isWhole && whole.stay == r.CameBy {
-		if whole.noLists.times > 0 {
-			whole.noLists.until = now.Add(f.pause(whole.noLists.times))
+	var lists followPause
+	var stays []uint64
+	if f.sent.isWhole {
+		lists, stays = f.recovery.noLists, append(slices.Clone(f.recovery.stays), f.recovery.stay)
+		if slices.Contains(stays, r.CameBy) {
+			if lists.times > 0 {
+				lists.until = now.Add(f.pause(lists.times))
+			}
+			lists.times++
 		}
-		whole.noLists.times++
-		whole.lastWrite = r.LastWrite
-		return
+		if f.recovery.stay == r.CameBy {
+			f.recovery.noLists, f.recovery.lastWrite = lists, r.LastWrite
+			return
+		}
 	}
 	saved := f.willHave()
 	if !f.sent.isWhole && len(f.sent.changes)+len(f.sent.request.Saved) > 0 {
-		f.unlisted.times++
+		f.unlisted = followPause{times: f.unlisted.times + 1}
 	}
-	f.recovery, f.noMail.until = followRecovery{stay: r.CameBy, lastWrite: r.LastWrite}, time.Time{}
+	f.recovery, f.noMail.until = followRecovery{stay: r.CameBy, stays: stays, lastWrite: r.LastWrite, noLists: lists}, time.Time{}
 	if f.sent.isWhole || f.fresh {
 		f.asks(nil)
 		return

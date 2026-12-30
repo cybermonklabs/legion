@@ -2019,3 +2019,169 @@ func TestFollows_LO9_AnAnswerToAGivenUpChangeEndsNoGivenUpSignIn(t *testing.T) {
 	r.hearsOf(signIn, changedList("l1", 12, topicC))
 	r.brings("list start")
 }
+
+func TestFollows_LO9_AnAnswerToAGivenUpCallLeavesThePauseOfTheSignInAfterIt(t *testing.T) {
+	t.Parallel()
+	t.Run("the sign-in has gone out and its answer cannot be read", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicC)
+		r.beats("l1", 12)
+		r.brings("list on l1:11")
+		query := r.f.call.number
+		r.beats("l1", 12, wantsNames)
+		r.now = r.now.Add(5 * time.Second)
+		r.brings("list start, on l1:11")
+		r.f.answered(r.f.call.number, nil, r.now)
+		r.hearsOf(query, changedList("l1", 12, topicC))
+		if after := r.waits(); after != 10*time.Second {
+			t.Fatalf("the sign-in goes again after %s, want 10s", after)
+		}
+	})
+	t.Run("the pause is that of the given-up call", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicC)
+		r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		first := r.f.call.number
+		r.now = r.now.Add(5 * time.Second)
+		r.brings("list add a, on l1:11")
+		r.beats("l2", 5)
+		r.f.answered(r.f.call.number, nil, r.now)
+		r.brings()
+		r.hearsOf(first, changedList("l2", 5, topicC))
+		r.brings("list start")
+	})
+	hasATryOut := func(t *testing.T) (r *followRun, signIn uint64) {
+		r = signedInWith(t, topicC)
+		r.wishes(topicC, true)
+		r.brings("list remove c, on l1:11")
+		change := r.f.call.number
+		r.beats("l1", 11, wantsNames)
+		r.now = r.now.Add(5 * time.Second)
+		r.brings("list start, on l1:11")
+		signIn = r.f.call.number
+		r.now = r.now.Add(10 * time.Second)
+		r.brings("list start, on l1:11")
+		r.isRefusedOf(r.f.call.number, native.SessionCallRefusalUnavailable, time.Second)
+		r.isRefusedOf(change, native.SessionCallRefusalListTooLarge, 0)
+		r.brings()
+		return r, signIn
+	}
+	t.Run("a try of the sign-in that is still out counts", func(t *testing.T) {
+		t.Parallel()
+		r, signIn := hasATryOut(t)
+		r.hearsOf(signIn, storedList("l1", 12, topicC))
+		r.brings("save l1:12 [c]")
+		r.saves()
+		r.now = r.now.Add(time.Second)
+		r.brings("list remove c, on l1:12")
+	})
+	t.Run("the end names the list of a try that is still out", func(t *testing.T) {
+		t.Parallel()
+		r, signIn := hasATryOut(t)
+		r.ends()
+		r.brings()
+		r.hearsOf(signIn, storedList("l1", 12, topicC))
+		r.brings("list end l1:12")
+	})
+	t.Run("a try of another given-up call stays", func(t *testing.T) {
+		t.Parallel()
+		r := signedInWith(t, topicC)
+		r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		change := r.f.call.number
+		r.beats("l1", 11, wantsNames)
+		r.now = r.now.Add(5 * time.Second)
+		r.brings("list start, on l1:11")
+		signIn := r.f.call.number
+		r.beats("l2", 5)
+		r.hearsOf(signIn, changedList("l2", 5, topicC))
+		r.brings("list start")
+		r.hearsOf(change, storedList("l1", 12, topicC, topicA))
+		r.ends()
+		r.now = r.now.Add(10 * time.Second)
+		r.brings("list end l1:12")
+	})
+}
+
+func TestFollows_FO24_TwoStaysInTurnBringNoRoundOfWholeLists(t *testing.T) {
+	t.Parallel()
+	r := sendsWhole(t, topicC)
+	stays := func(seq uint64, _ *native.SessionListRequest) native.SessionListResult {
+		return noListIn(7 + 2*(seq%2))
+	}
+	r.hears(stays(0, nil))
+	if got, want := r.contends(7, stays), []string{"0s", "0s", "0s", "5s", "10s", "20s", "30s"}; !slices.Equal(got, want) {
+		t.Fatalf("the whole list goes after %v, want %v", got, want)
+	}
+	r.hears(storedList("l1", 60, topicC))
+	if due := r.f.next(r.now, false); due.news == nil || due.list != nil {
+		t.Fatalf("after the stored list comes %+v, want its save alone", due)
+	}
+	r.saves()
+	r.beats("l1", 0)
+	if after := r.waits(); after != 0 {
+		t.Fatalf("after a stored list the next one goes after %s", after)
+	}
+	r.hears(noListIn(7))
+	if got, want := r.contends(4, stays), []string{"0s", "0s", "0s", "5s"}; !slices.Equal(got, want) {
+		t.Fatalf("in a new recovery the whole list goes after %v, want %v", got, want)
+	}
+}
+
+func TestFollows_FO12_ARemovalNamedBesideAnOpenFollowIsNoNewerThanBefore(t *testing.T) {
+	t.Parallel()
+	hears := func(isNamedAgain bool) (got []string) {
+		r := runsWith(t, savedList(10, topicC, topicB))
+		r.brings("list start, on l1:10")
+		r.hears(noList())
+		r.beats("l1", 12, namesGone(topicC))
+		r.brings("save marked")
+		r.saves()
+		if due := r.f.next(r.now, false); due.news == nil || due.list == nil || !due.list.Whole {
+			t.Fatalf("after the mark comes %+v, want the removal's save and the whole list", due)
+		}
+		if isNamedAgain {
+			r.beats("l1", 12, namesGone(topicC))
+		}
+		r.saves()
+		r.hears(changedList("l1", 11, topicC, topicB))
+		for due := r.f.next(r.now, false); due.news != nil || due.list != nil; due = r.f.next(r.now, false) {
+			if due.news != nil {
+				got = append(got, saveText(due.news))
+				r.saves()
+			}
+			if due.list != nil {
+				var w followWorld
+				w.notes(*due.list)
+				got = append(got, w.calls...)
+			}
+		}
+		return got
+	}
+	with, without := hears(true), hears(false)
+	if !slices.Equal(with, without) || !strings.Contains(with[0], "save l1:11 [c b]") {
+		t.Fatalf("with the heartbeat comes %q, without it %q", with, without)
+	}
+}
+
+func TestFollows_FO24_ALaterSignInBeginsNoPauseOfAChangeAnew(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.contends(4, isBehindWithTheList)
+	r.hears(storedList("l1", 60, topicC))
+	r.brings("save l1:60 [c]")
+	r.saves()
+	r.now = r.now.Add(4 * time.Second)
+	r.beats("l1", 60, wantsNames)
+	r.brings("list start, on l1:60")
+	r.hears(storedList("l1", 61, topicC))
+	if after := r.waits(); after != time.Second {
+		t.Fatalf("the change goes after %s, want 1s", after)
+	}
+	r.hears(noList())
+	if got, want := r.contends(2, isBehindWithTheList), []string{"0s", "10s"}; !slices.Equal(got, want) {
+		t.Fatalf("after the next recovery the change goes after %v, want %v", got, want)
+	}
+}

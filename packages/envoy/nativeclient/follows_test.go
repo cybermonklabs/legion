@@ -1783,6 +1783,7 @@ type listAnswer = native.SessionCallAnswer[native.SessionListResult]
 type steadyFault struct {
 	list        func(w *followWorld, c *airList) *listAnswer
 	isInTurn    bool
+	hasTwoLists bool
 	late        time.Duration
 	host, token string
 	beat        func(h *followBeat)
@@ -1835,6 +1836,39 @@ func steadyAnswers() map[string]func(w *followWorld, c *airList) *listAnswer {
 		"no_list": func(w *followWorld, _ *airList) *listAnswer {
 			return &listAnswer{Result: &native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: w.cameBy}}
 		},
+		"no_list, of two stays in turn": func(w *followWorld, _ *airList) *listAnswer {
+			w.answers++
+			return &listAnswer{Result: &native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: 70 + uint64(w.answers%2)}}
+		},
+		"no_list, with another last write each time": func(w *followWorld, _ *airList) *listAnswer {
+			w.answers++
+			return &listAnswer{Result: &native.SessionListResult{Status: native.SessionListStatusNoList, CameBy: w.cameBy, LastWrite: callID(uint64(w.answers))}}
+		},
+		"changed, of two stays in turn": func(w *followWorld, _ *airList) *listAnswer {
+			w.answers++
+			a := changedList(w.log, 1000+uint64(w.answers), topicB)
+			a.ContextID, a.List.CameBy = w.context, 70+uint64(w.answers%2)
+			return &listAnswer{Result: &a}
+		},
+		"changed, with two lists in turn": func(w *followWorld, _ *airList) *listAnswer {
+			w.answers++
+			a := changedList(w.log, 1000, topicB)
+			if w.answers%2 == 0 {
+				a = changedList(w.log, 1001, topicB, topicC)
+			}
+			a.ContextID, a.List.CameBy = w.context, w.cameBy
+			return &listAnswer{Result: &a}
+		},
+		"changed, of two logs in turn": changed(func(w *followWorld, n int) (string, string, uint64) {
+			return w.context, fmt.Sprint("m", n%2), 5
+		}),
+		"changed, with the rights of two programs in turn": changed(func(w *followWorld, n int) (string, string, uint64) {
+			return fmt.Sprint("theirs ", n%2), w.log, 1000 + uint64(n)
+		}),
+		"try again, after two waits in turn": func(w *followWorld, c *airList) *listAnswer {
+			w.answers++
+			return refused(native.SessionCallRefusalUnavailable, 30000+15000*uint64(w.answers%2))(w, c)
+		},
 	}
 }
 
@@ -1845,7 +1879,7 @@ func steadyFaults() map[string]steadyFault {
 		if list != nil {
 			faults[name+", late"] = steadyFault{list: list, late: 61 * time.Second}
 		}
-		if !strings.HasPrefix(name, "changed") && name != "no_list" {
+		if !strings.HasPrefix(name, "changed") && !strings.HasPrefix(name, "no_list") {
 			continue
 		}
 		for _, late := range []time.Duration{0, 61 * time.Second} {
@@ -1881,6 +1915,10 @@ func steadyFaults() map[string]steadyFault {
 	} {
 		faults["each heartbeat "+name] = steadyFault{list: sound, beat: beat}
 		faults["each heartbeat "+name+", and no list is answered"] = steadyFault{beat: beat}
+	}
+	for name, fault := range faults {
+		fault.hasTwoLists = strings.Contains(name, "two lists in turn")
+		faults[name] = fault
 	}
 	return faults
 }
@@ -1995,6 +2033,9 @@ func (w *followWorld) staysWrong(fault steadyFault, between string) (why string)
 		}
 		if grows := map[bool]time.Duration{false: time.Minute + beat/12, true: 3 * time.Minute}[fault.isInTurn]; slices.ContainsFunc(fresh, func(t time.Time) bool { return w.now.Sub(t) <= grows }) {
 			bound = map[bool]int{false: 10, true: 14}[fault.isInTurn]
+		}
+		if fault.hasTwoLists {
+			bound += 3
 		}
 		for _, verb := range slices.Sorted(maps.Keys(goes)) {
 			var lately []string

@@ -24,6 +24,7 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent,
 		switch {
 		case slices.Contains(sent.request.Add, t), slices.Contains(sent.request.Remove, t) && r.isOlderThan(list, sent.number):
 			delete(f.removals, t)
+		case has.takenOff[t] != "" && f.adds(t):
 		case has.takenOff[t] != "":
 			if list.logID != r.list.logID || r.isOlderThan(list, sent.number) {
 				r.list = list
@@ -52,20 +53,23 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, sent followSent,
 }
 
 func (f *follows) undecided(takenOff map[string]string) map[string]string {
-	adding := slices.Clone(f.adding)
-	for _, try := range f.tries {
-		if !try.stale {
-			adding = append(adding, try.request.Add...)
+	for t := range takenOff {
+		if !f.adds(t) {
+			continue
 		}
-	}
-	for _, t := range adding {
-		if r := f.removals[t]; r != nil && takenOff[t] != "" {
+		if r := f.removals[t]; r != nil {
 			takenOff[t] = r.reason
 		} else {
 			delete(takenOff, t)
 		}
 	}
 	return takenOff
+}
+
+func (f *follows) adds(topic string) bool {
+	return slices.Contains(f.adding, topic) || slices.ContainsFunc(f.tries, func(s followSent) bool {
+		return !s.stale && slices.Contains(s.request.Add, topic)
+	})
 }
 
 func (f *follows) isRemoved(topic string) bool {
