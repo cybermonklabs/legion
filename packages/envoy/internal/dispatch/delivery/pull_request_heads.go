@@ -322,7 +322,9 @@ func markHeadNotStored(err error) error {
 // event time and read time included, so its event time never moves back; the guard still orders two
 // credits of the same kind. An incomplete merged write clears a certified cut-list credit,
 // a negative one included, and so does a failed delivery history read (applyHistoryFailure),
-// whether or not the pull request's ids are known. The write that clears one stamps the row read
+// whether or not the pull request's ids are known. A write that the guard refuses as older clears
+// one only where it read the commits or that read failed: its old title or body, which can name an
+// issue without an id, says nothing of the newer row. The write that clears one stamps the row read
 // only where it carries a read and the row stands read after its upsert, applied or refused, so an
 // event that does not settle the row leaves its unread mark. A permanently refused delivery history
 // read also stamps the row read, but only a merged row at the head and base of the merge GitHub
@@ -839,7 +841,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	unread := written.due || head.FromEvent && wholeReadOf(ctx, head.Repo, head.Number).outcome == wholeReadTransient
-	if cut != nil && !cut.cleared && !head.AttributionComplete && head.State == "merged" {
+	if cut != nil && !cut.cleared && !head.AttributionComplete && head.State == "merged" && (applied || !clearedForID) {
 		stoodRead := false
 		if head.CheckedAt != nil {
 			if err := tx.QueryRow(ctx, `select checked_at is not null from pull_request_heads where repo = $1 and number = $2`,
@@ -1443,7 +1445,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 }
 
 func (head PullRequestHead) creditsWholeHistory() bool {
-	return head.AttributionComplete && head.State == "merged" && head.commitKeys != nil
+	return head.AttributionComplete && head.State == "merged" && (head.commitKeys != nil || head.origin == creditWhole)
 }
 
 var cutListCreditTerms = `state = 'merged' and credit_origin = ` + strconv.Itoa(int(creditCut))

@@ -3054,21 +3054,22 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	storeOldOwner := func(t *testing.T, r *wholeHistoryRig) {
+	storeOldOwner := func(t *testing.T, r *wholeHistoryRig) string {
 		t.Helper()
+		const issue = "ZZOL-5"
 		seedProjectRepository(t, r.ctx, r.pool, "ZZOL", "Old owner", gadgetsRepo)
-		r.issues.bystander = "ZZOL-5"
 		if _, err := r.pool.Exec(r.ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
-			values ($1, 'ZZOL', 5, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1)`, r.issues.bystander); err != nil {
+			values ($1, 'ZZOL', 5, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1)`, issue); err != nil {
 			t.Fatal(err)
 		}
+		return issue
 	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, r *wholeHistoryRig)
 	}{
 		{name: "a refresh gives a qualified issue the credit of an old owner without an id", run: func(t *testing.T, r *wholeHistoryRig) {
-			storeOldOwner(t, r)
+			r.issues.bystander = storeOldOwner(t, r)
 			r.h.history = pullRequest300(r.h.number, r.issues.own, r.issues.bystander).history
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
@@ -3076,7 +3077,7 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantBothRows(t, "after the refresh", r.issues.own)
 		}},
 		{name: "a backfill gives a qualified issue the credit of an old owner without an id", run: func(t *testing.T, r *wholeHistoryRig) {
-			storeOldOwner(t, r)
+			r.issues.bystander = storeOldOwner(t, r)
 			r.h.history = pullRequest300(r.h.number, r.issues.own, r.issues.bystander).history
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
@@ -3084,7 +3085,7 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantBothRows(t, "after the backfill", r.issues.own)
 		}},
 		{name: "an old owner with an id gives way to an issue without one", run: func(t *testing.T, r *wholeHistoryRig) {
-			storeOldOwner(t, r)
+			r.issues.bystander = storeOldOwner(t, r)
 			r.h.history[279].message = r.issues.bystander + ": do a newer step"
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "GDGT", false)
@@ -3178,6 +3179,16 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantOneMoveToNobody(t, "after the backfill", moves)
 			r.recoverOnceTheIDIsRecorded(t)
 		}},
+		{name: "a late, older event names an issue without an id", run: func(t *testing.T, r *wholeHistoryRig) {
+			old := storeOldOwner(t, r)
+			r.storeCutCredit(t)
+			r.loseRepositoryID(t, "ZZOL", false)
+			r.h.retitle(old + ": a step")
+			r.labeled(t, "late", "2026-11-28T10:00:00Z")
+			r.wantCredit(t, "after the late event", r.issues.bystander)
+			r.wantHeadState(t, "after the late event",
+				storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+		}},
 		{name: "a mark made during the read is owed another", run: func(t *testing.T, r *wholeHistoryRig) {
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "GDGT", true)
@@ -3257,13 +3268,19 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			t.Parallel()
 			r := newWholeHistoryRig(t, 22621, true)
 			credited := row.store(t, r)
-			want := storedHeadState{read: true, base: wholeHistoryBase, issue: credited, origin: row.origin}
-			r.wantHeadState(t, "before the id is lost", want)
+			wantKept := func(step string) {
+				t.Helper()
+				r.wantHeadState(t, step, storedHeadState{read: true, base: wholeHistoryBase, issue: credited, origin: row.origin})
+				if !headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number).complete {
+					t.Errorf("%s: #%d's head row is incomplete; want it to keep its complete credit", step, r.h.number)
+				}
+			}
+			wantKept("before the id is lost")
 			r.loseRepositoryID(t, "GDGT", false)
 			r.refresh(t)
-			r.wantHeadState(t, "after a refresh", want)
+			wantKept("after a refresh")
 			r.labeled(t, "label", label)
-			r.wantHeadState(t, "after a label", want)
+			wantKept("after a label")
 		})
 	}
 }
