@@ -1251,7 +1251,7 @@ func TestAViewThatCannotBeReadHoldsUpNoOther(t *testing.T) {
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.example:13370")
 	issue := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The issue the page shows", "a", nil, "")
 	view := core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}
-	apitest.LegionExec(t, rig.Database, `revoke select on legion_reads from dispatch_app`)
+	apitest.LegionExec(t, rig.Database, `alter table legion_reads rename to legion_reads_away`)
 
 	unread, other := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(unread, testserver.SubscribeFrame("i", view))
@@ -1267,7 +1267,7 @@ func TestAViewThatCannotBeReadHoldsUpNoOther(t *testing.T) {
 	}
 	unread.Empty(t, "the other view's first answer")
 
-	apitest.LegionExec(t, rig.Database, `grant select on legion_reads to dispatch_app`)
+	apitest.LegionExec(t, rig.Database, `alter table legion_reads_away rename to legion_reads`)
 	rig.Clock.Set(retry)
 	unread.Snapshot(t, "i")
 }

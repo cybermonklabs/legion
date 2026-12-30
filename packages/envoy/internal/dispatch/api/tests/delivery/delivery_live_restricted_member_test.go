@@ -35,7 +35,7 @@ type limitedReaderRig struct {
 	issue   string
 }
 
-func newLimitedReaderRig(t *testing.T, bobsKind string) *limitedReaderRig {
+func newLimitedReaderRig(t *testing.T) *limitedReaderRig {
 	t.Helper()
 	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, limitedAlice, limitedBob)
@@ -46,7 +46,7 @@ func newLimitedReaderRig(t *testing.T, bobsKind string) *limitedReaderRig {
 	}, nil)
 	rig := &limitedReaderRig{LiveSocketRig: served, hub: served.HubOnClock(clock), notices: notices}
 	rig.issue = testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
-	testserver.SeedMember(t, database, *api.ServerDepsForTest(rig.Served), limitedBob, bobsKind, "OPEN")
+	testserver.SeedMember(t, database, *api.ServerDepsForTest(rig.Served), limitedBob, "full", "OPEN")
 	apitest.SeedHubSettings(t, database)
 	apitest.NameLegionDaemon(t, rig.Handler, "OPEN", "http://legion-open.internal:13370")
 	apitest.SeedLegionObservation(t, database, "OPEN", rig.issue, legion.FieldPhase, `"admitted"`, clock.Now().Add(-time.Hour))
@@ -75,6 +75,16 @@ func (rig *limitedReaderRig) reconcileFails(t *testing.T, failure string) {
 	rig.hub.SettlePastQuiet(t)
 }
 
+func (rig *limitedReaderRig) limitBob(t *testing.T) {
+	t.Helper()
+	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
+	apitest.AccessWrite(t, rig.Database, "make bob a limited member", func(tx pgx.Tx) error {
+		_, err := access.SetMemberKind(t.Context(), tx, limitedBob, model.MemberRestricted)
+		return err
+	})
+	testwait.Receive(t, "the notice that bob is a limited member", epoch)
+}
+
 func requireNoFreshnessBeforeMarker(t *testing.T, client *testserver.SocketClient) {
 	t.Helper()
 	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
@@ -83,8 +93,10 @@ func requireNoFreshnessBeforeMarker(t *testing.T, client *testserver.SocketClien
 
 func TestALimitedMemberIsRefusedEachDeliveryViewAndGetsNoFreshness(t *testing.T) {
 	t.Parallel()
-	rig := newLimitedReaderRig(t, "restricted")
+	rig := newLimitedReaderRig(t)
+	rig.notices.Run(t)
 	full, limited := rig.DialBuild(t, "dev", apitest.AsUser(limitedAlice)), rig.DialBuild(t, "dev", apitest.AsUser(limitedBob))
+	rig.limitBob(t)
 	for sub, view := range rig.views() {
 		full.Send(t, testserver.DeliverySubscribe(sub, view))
 		for answered := false; !answered; {
@@ -105,7 +117,7 @@ func TestALimitedMemberIsRefusedEachDeliveryViewAndGetsNoFreshness(t *testing.T)
 
 func TestOpenDeliveryViewsEndWhenTheirReaderBecomesALimitedMember(t *testing.T) {
 	t.Parallel()
-	rig := newLimitedReaderRig(t, "full")
+	rig := newLimitedReaderRig(t)
 	rig.notices.Run(t)
 	full, turning := rig.DialBuild(t, "dev", apitest.AsUser(limitedAlice)), rig.DialBuild(t, "dev", apitest.AsUser(limitedBob))
 	views := rig.views()
@@ -126,12 +138,7 @@ func TestOpenDeliveryViewsEndWhenTheirReaderBecomesALimitedMember(t *testing.T) 
 	turning.Freshness(t, "bob's verdict beside the board")
 	rig.hub.SettlePastQuiet(t)
 
-	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
-	apitest.AccessWrite(t, rig.Database, "make bob a limited member", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, limitedBob, model.MemberRestricted)
-		return err
-	})
-	testwait.Receive(t, "the notice that bob is a limited member", epoch)
+	rig.limitBob(t)
 	turning.Refusals(t, apicode.RestrictedMember.V1Name(), "timeline", "measures", "pipeline")
 
 	apitest.UpsertPR(t, rig.Database, prNaming(2, rig.hub.Clock.Now().Add(-time.Hour), rig.issue))
