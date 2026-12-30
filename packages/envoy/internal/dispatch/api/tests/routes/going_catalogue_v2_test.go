@@ -37,4 +37,15 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []core.ApiR
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
 	})
+	t.Run("an argument sent as a list at no member fails the build", func(t *testing.T) {
+		table := maps.Clone(v2)
+		table["dispatch_search"] = []goingtools.Route{{
+			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
+			Members: map[string]goingtools.Member{"query": {List: true, Unsent: "the route takes no query"}},
+		}}
+		_, err := api.BuildGoingCatalogueWithForTest(routes, core.ApiV2ForTest, table, nil)
+		if err == nil || !strings.Contains(err.Error(), `dispatch_search: POST /api/v2/projects says of "query"`) {
+			t.Fatalf("the build answered %v, want the list sent at no member refused", err)
+		}
+	})
 }

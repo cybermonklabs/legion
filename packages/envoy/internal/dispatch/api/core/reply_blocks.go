@@ -81,17 +81,17 @@ func (s *Server) OwnerAddress(ctx context.Context, tx pgx.Tx, owner Owner) (issu
 }
 
 func (s *Server) PlanReplyBlock(
-	ctx context.Context, tx pgx.Tx, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
+	ctx context.Context, q Queryer, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *NamedBlock, error) {
-	repair, err := refs.PlanItemIfOwed(ctx, tx, kind, itemID, s.Deps.Origins)
+	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	node, excerpt, found := "", "", false
 	if repair.Owed() {
 		node, excerpt, found = repair.Block(blockID)
-	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, tx, who, kind, itemID, blockID); err != nil {
+	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
@@ -104,7 +104,7 @@ func (s *Server) PlanReplyBlock(
 	var text string
 	if repair.Owed() {
 		text, _ = repair.BlockText(blockID)
-	} else if text, err = refs.CurrentItemBlockText(ctx, tx, kind, node); err != nil {
+	} else if text, err = refs.CurrentItemBlockText(ctx, q, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	if err := block.setQuote(text, quote, occurrence); err != nil {

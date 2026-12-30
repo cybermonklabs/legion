@@ -302,9 +302,9 @@ func (s *Server) LoadComment(ctx context.Context, q Queryer, id string) (model.C
 }
 
 func (s *Server) loadOwnedComment(
-	ctx context.Context, tx pgx.Tx, owner Owner, id string,
+	ctx context.Context, q Queryer, owner Owner, id string,
 ) (model.Comment, error) {
-	comment, err := s.LoadComment(ctx, tx, id)
+	comment, err := s.LoadComment(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 	}
