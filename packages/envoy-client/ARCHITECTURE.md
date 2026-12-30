@@ -122,6 +122,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
+  The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.

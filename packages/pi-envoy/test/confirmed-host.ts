@@ -319,6 +319,7 @@ export async function bootRecordedHost(
     readonly confirmedGap: unknown;
   }[] = [];
   const released: (readonly string[])[] = [];
+  const leftAtListener: (readonly string[])[] = [];
   const answerCall: Parameters<typeof standInFetch>[0] = async (input, init) => {
     const url = new URL(input.toString());
     const answered = dispatch.answer(url, init);
@@ -349,6 +350,7 @@ export async function bootRecordedHost(
     if (url.pathname === "/v1/interests/unsubscribe") {
       released.push(body.topics ?? []);
       for (const topic of body.topics ?? []) listed.get(id)?.delete(topic);
+      leftAtListener.push([...(listed.get(id) ?? [])]);
       return response({});
     }
     if (url.pathname.startsWith("/v1/interests/")) {
@@ -508,6 +510,7 @@ export async function bootRecordedHost(
     dispatch,
     registrations,
     released,
+    leftAtListener,
     typed,
     journal: () => journal,
     shown: (text: string) =>

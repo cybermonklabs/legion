@@ -3063,6 +3063,7 @@ function installRelay(
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
       relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
+      followed: userTopics,
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
       followedChanged: (closed) => ledger.followedChanged(closed),
@@ -3448,7 +3449,7 @@ function installRelay(
   }
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
-    dropFromTopicsAndRegistry(expandSubscriptionTopics(topics), topics).catch((error: unknown) => {
+    dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
       sessionStderr(
         isBusUnanswered(error)
           ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`

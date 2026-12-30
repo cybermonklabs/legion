@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
@@ -648,6 +649,31 @@ describe("the names that the agent asked for", () => {
   ];
   test.each(rows)("%s", (_, payloads, state) => {
     expect(saved(payloads)).toEqual(state);
+  });
+
+  test("a reader whose form has no names follows the same topics, in each record of a run", () => {
+    const text = z.string();
+    const lists = z.object({
+      topics: z.array(text).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
+    });
+    const withoutNames = z.discriminatedUnion("operation", [
+      lists.extend({ operation: z.literal("replace"), topics: z.array(text) }),
+      z.object({ operation: z.literal("change"), added: lists, removed: lists }),
+    ]);
+    const states: readonly LedgerState[] = [
+      { topics: [TOPIC, WIDE], asked: [WIDE] },
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+      { topics: [TOPIC], asked: [TOPIC], unfollowed: [WIDE] },
+      { topics: [], unfollowed: [WIDE, TOPIC] },
+    ];
+    const written = states.map((state, index) => followChange(states[index - 1], state));
+    for (const [index, { asked: _names, ...state }] of states.entries()) {
+      const run = written.slice(0, index + 1);
+      expect(saved(run)).toEqual(states[index]);
+      expect(saved(run.map((payload) => withoutNames.parse(payload)))).toEqual(state);
+    }
   });
 
   test("a save holds only the names that changed", () => {

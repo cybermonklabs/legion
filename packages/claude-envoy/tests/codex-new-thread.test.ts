@@ -286,7 +286,45 @@ test("a topic that a session asked for by its own name stays when it removes the
   expect(await post("again")).toBe("queued")
   expect(await shows(run, first)).toContain("words again")
   expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
-  expect(run.removals).toEqual([[wide], [topic], [topic, wide], [wide], [topic]])
+  const own = legacyAgentSubject(FIRST)
+  expect(run.removals).toEqual([
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+    { topics: [topic, wide], left: [own] },
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+  ])
+})
+
+test("a person's removal of a wide form alone leaves a topic that the session asked for by its own name", async () => {
+  const topic = "notifications.team.deploys"
+  const wide = `${topic}.>`
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic, wide] })
+
+  const by = { kind: "user", id: "alice" }
+  const own = legacyAgentSubject(FIRST)
+  const removal = JSON.stringify({
+    event_id: "evt-removal",
+    source: "dispatch",
+    topic: own,
+    issued_at: Date.now(),
+    payload_summary: "subscription removed",
+    payload: JSON.stringify({
+      issue_key: "DSP-1",
+      type: "subscription.removed",
+      actor: by,
+      payload: { session_id: FIRST, by, topics: [wide] },
+    }),
+  })
+  await sentUntilTaken(run, { subject: own, payload: removal })
+  await run.until("the removal at the listener", () => run.removals.length > 0)
+  expect(run.removals).toEqual([{ topics: [wide], left: [own, topic] }])
+  expect(JSON.parse(await run.callTool("envoy_unsubscribe", {}))).toMatchObject({
+    removed: [topic],
+  })
 })
 
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
