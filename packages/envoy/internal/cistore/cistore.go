@@ -495,6 +495,7 @@ type Store struct {
 	casHook         func(key string)
 	queueHook       func(key string)
 	pendingJobs     sync.Map
+	direct          directReads
 }
 
 type openOpts struct {
@@ -613,6 +614,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
+		direct:          directReads{slots: make(chan struct{}, directReadsAtOnce)},
 		combiners:       map[string]*keyCombiner{},
 		commits:         map[string]map[string]struct{}{},
 		rewatched:       make(chan struct{}),
@@ -800,7 +802,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if key == own {
 			continue
 		}
-		entry, err := kvwatch.ReadListed(ctx, s.kv(), key)
+		entry, err := s.kv().GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -956,7 +958,7 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a read of each from the stream's leader, kvwatch.ReadListed),
+// reads every one of them (headKeys, then a read of each from the stream's leader, bus.KeyValue.GetListedFromLeader),
 // never only the key of the spelling it was asked, and answers the latest put among those that
 // carry the head, so an older record under the asked spelling does not hide a newer one under
 // another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
@@ -1050,7 +1052,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
-	entry, err := kvwatch.ReadListed(ctx, kv, key)
+	entry, err := kv.GetListedFromLeader(ctx, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, time.Time{}, 0, false, nil
 	}
@@ -1121,8 +1123,9 @@ func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 }
 
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
-// (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
-// and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
+// (Key(owner, repo, number, sha)), with one KV Get, from the leader where that finds none
+// (ReadHeadFromLeader), and for a stopped record the stream identity and then the record again from
+// the leader (CarriesHead), and answers what CarriesHead leaves out
 // (HeadRecord): whether the bucket holds a record under the key at all (Found), which tells a
 // missing record from one that carries nothing, the record's snapshot (HeadRecord.Snapshot) and
 // whether it waits on an end (HeadRecord.WaitsOnAnEnd). Its Carriage is what that one record says
@@ -1137,6 +1140,9 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
 	eventline.APIError("Writer.ReadHead", "DIRECT.GET", err)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return w.ReadHeadFromLeader(owner, repo, number, sha)
+	}
 	return w.readHead(key, entry, err)
 }
 
@@ -1145,7 +1151,7 @@ func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord
 	key := Key(owner, repo, number, sha)
 	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	entry, err := w.store.kv().GetFromLeader(read, key)
+	entry, err := w.store.kv().GetListedFromLeader(read, key)
 	return w.readHead(key, entry, err)
 }
 
@@ -1170,7 +1176,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if err != nil {
 		return HeadRecord{}, err
 	}
-	entry, err = kv.GetFromLeader(read, key)
+	entry, err = kv.GetListedFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -1218,7 +1224,7 @@ func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string)
 		return false, time.Time{}, err
 	}
 	for _, key := range keys {
-		entry, err := kvwatch.ReadListed(ctx, kv, key)
+		entry, err := kv.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -1332,7 +1338,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1652,13 +1658,12 @@ const mergeBotRunMarked = "merge bot run marked"
 // head does not change and only the record's content arrives sooner, and it re-arms the record as
 // any other change does, so the summary loop settles each record it changed.
 //
-// It answers only while the copy can be served (kvwatch.Watcher.Servable), waiting within
-// RecordWait for its first read: from the listener's start until that read completes, the commit
-// index names no record, and a delivery answered then would be answered as if its commit had none,
-// with a 200 that GitHub never redelivers; a copy that has stopped following the bucket for longer
-// than its stale bound is refused for the same reason. It answers kvwatch.ErrRefilling instead,
-// which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
-// for the delivery again.
+// It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
+// read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
+// lack a record of the commit, and a delivery answered as if there were none gets a 200, which
+// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
+// failure is the answered error, which the webhook route answers 503 before it publishes anything,
+// and the redelivery sweep asks for the delivery again.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to
@@ -1718,13 +1723,10 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
+	heads, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
 		return nil, err
 	}
-	heads := s.heldHeads(owner, repo, sha)
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
 	for _, head := range heads {

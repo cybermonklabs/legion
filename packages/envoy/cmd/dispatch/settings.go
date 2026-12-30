@@ -207,6 +207,8 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_MARK_WAIT",
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
+	"DISPATCH_TEST_ROOM_REREAD",
+	"DISPATCH_TEST_ROOM_DROP_LEGACY",
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
 	"DISPATCH_TEST_CREDENTIAL_CHECK",
@@ -491,7 +493,7 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	return nil
 }
 func mergeBotModesWithoutRepos(env settingValues) error {
-	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+	if _, err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
 	}
 	return nil

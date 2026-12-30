@@ -23,9 +23,11 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/api
 	internal/cipher/oauth
 	internal/cipher/projectaccess
+	internal/ciphertoken
 	internal/cipherclient
 	natscred
 	internal/bus
+	scripts/testdata/revocation-probe
 	infra/core
 	infra/gcp
 	infra/barrierread
@@ -70,9 +72,8 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/cipherclient,
-natscred, internal/bus, infra/core, infra/gcp, infra/barrierread, infra/census, infra/hubfile,
-infra/accountgate or infra/provider.
+internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
+infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
