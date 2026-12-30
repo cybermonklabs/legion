@@ -88,6 +88,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -884,6 +885,25 @@ test("a press in the composer while Add's menu is open shuts the menu and leaves
     await expect(openMenu(page)).toHaveCount(0);
     await nextFrames(page);
     await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
+  });
+});
+
+test("one Escape shuts the search opened over Add's menu, and the focus is on Add again", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const palette = page.getByRole("combobox", { name: "Search" });
+    await expect(palette).toBeFocused();
+    await expect(openMenu(page), "Add's menu stayed open under the search").toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(palette, "one Escape did not shut the search").toHaveCount(0);
+    await expect(addControl(page), "the search did not give the focus back").toBeFocused();
   });
 });
 
