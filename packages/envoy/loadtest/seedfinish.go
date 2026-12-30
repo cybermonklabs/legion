@@ -182,6 +182,8 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
 		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "Before the meaning-vector graphs, also with -only meaning_vectors, it waits for each index that a release")
+		_, _ = fmt.Fprintln(fs.Output(), "declared in index_build_declarations and left to a server's job, whose builds hold the graphs' build back.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -only search_upkeep, it waits for that first count alone. Each wait for it logs a line, search_upkeep count:,")
 		_, _ = fmt.Fprintln(fs.Output(), "with the times of the starts it saw and of the end.")
@@ -333,6 +335,9 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	if f.imageMigrated {
 		return f.waitImageBootWork(ctx, db)
 	}
+	if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
+		return err
+	}
 	for _, work := range bootwork.Works {
 		present, err := work.Present(ctx, db)
 		if err != nil {
@@ -451,6 +456,11 @@ func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
 	}
 	if err := seedFinishOnly[f.only](ctx, db); err != nil {
 		return err
+	}
+	if work.Name == "meaning_vectors" {
+		if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
+			return err
+		}
 	}
 	f.lg.Printf("waiting for Dispatch's %s alone (-only): %s", work.Name, work.What)
 	if err := f.waitWork(ctx, db, work); err != nil {
