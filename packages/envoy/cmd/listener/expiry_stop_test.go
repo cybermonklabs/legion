@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -630,7 +631,7 @@ func TestADeliveryEndsAWithholdingAndNoAnswer(t *testing.T) {
 
 func withheldByTheListener(_ *testing.T, h *handedOut, _ uint64) {
 	h.refusingRecordWrites(func() {
-		h.relays.refuse(h.run(), h.stream, h.msg, withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, withheldProjectNotHeld))
+		h.relays.refuse(h.run(), h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, withheldProjectNotHeld))
 	})
 }
 
@@ -642,8 +643,12 @@ func takenToItsRolesLane(t *testing.T, h *handedOut, _ uint64) {
 	msg := h.msg
 	msg.Data = marshalListenerEnvelope(t, contracts.Envelope{EventID: "expiry-stop-role", Topic: contracts.RoleTopicPrefix + "expiry-stop-role", Role: "expiry-stop-role",
 		PayloadSummary: "for a role that no session holds"})
+	frame, err := roleframe.Read(msg.Data)
+	if err != nil {
+		t.Fatalf("UNKNOWN: read the role of the message to take over: %v", err)
+	}
 	h.refusingRecordWrites(func() {
-		if taken := h.relays.takeOverFrame(testwait.Context(t), h.sessionID, h.stream, msg, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
+		if taken := h.relays.takeOverFrame(testwait.Context(t), h.sessionID, h.stream, msg, frame, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
 			t.Fatalf("UNKNOWN: the takeover ended with %+v, want the message taken to its role's lane", taken)
 		}
 	})
@@ -817,7 +822,7 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 		return msg
 	}
 	withhold := func(msg bus.SessionMessage) {
-		r.relays.refuse(run, start.StreamID, msg, withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, withheldProjectNotHeld))
+		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, withheldProjectNotHeld))
 	}
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge)
