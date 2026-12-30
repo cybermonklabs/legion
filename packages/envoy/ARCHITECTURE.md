@@ -888,8 +888,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response; interior receipt recovery also requires the receipt to remain within that stream's final tail.
   Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
   A CI-copy reference whose exact read answers not-found is acknowledged as absent on that proof for its recorded copy-stream epoch.
-  It is also acknowledged as absent where the copy stream's leader answers that final observation at another epoch, since the stream that held the copy was made again; interior receipt recovery leaves such an epoch change unresolved.
-  A missing copy stream and any other not-found are logged and returned to the existing NAK retry.
+  It is also acknowledged as absent where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last; interior receipt recovery leaves that answer unresolved.
+  An epoch is only the stream's creation time, so an older epoch or an in-range sequence the newer stream does not list proves nothing.
+  Those answers, a lost sequence, incomplete state, a missing copy stream and any other not-found are logged and returned to the existing NAK retry.
   Session-serving Listener, ListenerHost and Edge grants include the copy stream's exact INFO request beside their existing GET, without adding copy writes or incarnation-advisory subscriptions.
   Broker-issued grants require the updated issuing service and renewed issuance; static built grants require the updated infrastructure release and applied configuration, and explicit custom grants need the same exact read.
   Existing connections with an older issued grant remain unresolved until ordinary renewal or reconnect supplies it.

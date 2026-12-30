@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -339,23 +340,27 @@ func testSessionRelayUnresolvedCICopy(t *testing.T, readableProof, unknownProof 
 	rig.noneThroughMarker(t, client, follower)
 }
 
-func TestSessionRelaySettlesACICopyOnlyWhereItsStreamsLeaderHoldsAnotherEpoch(t *testing.T) {
+type ciCopyStreamCase struct {
+	name           string
+	madeAgain      bool
+	infoUnanswered bool
+	retryCause     string
+}
+
+func TestSessionRelaySettlesACICopyOnlyWhereANewerCopyStreamLacksIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		settles bool
-	}{
-		{name: "copy stream missing"},
-		{name: "final proof unanswered"},
-		{name: "copy stream at a newer epoch", settles: true},
+	for _, row := range []ciCopyStreamCase{
+		{name: "copy stream missing", retryCause: "ENVOY_CI_COPIES is missing"},
+		{name: "final proof unanswered", madeAgain: true, infoUnanswered: true, retryCause: "context deadline exceeded"},
+		{name: "copy stream made again empty", madeAgain: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			testSessionRelayCICopyOfAnEarlierStream(t, row.name, row.settles)
+			testSessionRelayCICopyStreamCase(t, row)
 		})
 	}
 }
 
-func testSessionRelayCICopyOfAnEarlierStream(t *testing.T, state string, settles bool) {
+func testSessionRelayCICopyStreamCase(t *testing.T, row ciCopyStreamCase) {
 	t.Helper()
 	uri := testnats.URL(t)
 	direct := testnats.Connect(t, uri)
@@ -370,12 +375,12 @@ func testSessionRelayCICopyOfAnEarlierStream(t *testing.T, state string, settles
 	if _, err := js.AddStream(&copies); err != nil {
 		t.Fatal(err)
 	}
-	const follower = "ses_ci_earlier_stream"
+	const follower = "ses_ci_copy_stream"
 	const kind = "notifications.github.acme.widgets.ci.>"
 	registerFollowedSession(t, rig.sessionConsumerRig, follower, "first", contracts.LegacyAgentSubject(follower), kind)
 	awaitSessionConsumerStored(t, direct, follower)
 	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "earlier-stream", EventID: "raw", TraceID: "trace"}
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "copy-stream", EventID: "raw", TraceID: "trace"}
 	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +410,7 @@ func testSessionRelayCICopyOfAnEarlierStream(t *testing.T, state string, settles
 	if err := js.DeleteStream(copies.Name); err != nil {
 		t.Fatal(err)
 	}
-	if state != "copy stream missing" {
+	if row.madeAgain {
 		if _, err := js.AddStream(&copies); err != nil {
 			t.Fatal(err)
 		}
@@ -414,8 +419,10 @@ func testSessionRelayCICopyOfAnEarlierStream(t *testing.T, state string, settles
 		}
 	}
 	attempts := reads
-	if state == "final proof unanswered" {
+	if row.madeAgain {
 		attempts = info
+	}
+	if row.infoUnanswered {
 		info.Arm(math.MaxInt)
 	}
 	before := attempts.Sent()
@@ -426,28 +433,33 @@ func testSessionRelayCICopyOfAnEarlierStream(t *testing.T, state string, settles
 	if fence.seq != receiptSeq || fence.item.EventID != receipt.EventID {
 		t.Fatalf("the reference reached the session before its receipt: %+v", fence)
 	}
+	const withheld = "listener withheld a frame from a session"
 	absent := map[string]any{"session_id": follower, "subject": delivery.Topic, "reason": "ci_copy_absent"}
-	if settles {
+	if row.retryCause == "" {
 		requireSettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
-		if logs := rig.harness.logs.String(); len(linesIn(logs, "listener withheld a frame from a session", absent)) == 0 {
+		if logs := rig.harness.logs.String(); len(linesIn(logs, withheld, absent)) == 0 {
 			t.Errorf("the settled reference was not withheld as ci_copy_absent:\n%s", logs)
 		}
 		rig.noneThroughMarker(t, client, follower)
 		return
+	}
+	const warning = "listener could not resolve a CI copy reference; the consumer will retry it"
+	unresolved := map[string]any{"session_id": follower, "stream_seq": float64(refSeq)}
+	logs := testwait.Until(t, "the relay to retry or settle the reference", func() (string, bool) {
+		logs := rig.harness.logs.String()
+		return logs, len(linesIn(logs, warning, unresolved)) > 0 || len(linesIn(logs, withheld, absent)) > 0
+	})
+	if len(linesIn(logs, withheld, absent)) != 0 {
+		t.Fatalf("the reference was withheld as ci_copy_absent without a proof:\n%s", logs)
+	}
+	if cause, _ := linesIn(logs, warning, unresolved)[0]["error"].(string); !strings.Contains(cause, row.retryCause) {
+		t.Errorf("the reference was retried for %q, want a cause naming %q", cause, row.retryCause)
 	}
 	testwait.Until(t, "the relay to try the reference a second time", func() (int, bool) {
 		sent := attempts.Sent() - before
 		return sent, sent >= 2
 	})
 	requireUnsettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
-	logs := rig.harness.logs.String()
-	if len(linesIn(logs, "listener could not resolve a CI copy reference; the consumer will retry it",
-		map[string]any{"session_id": follower, "stream_seq": float64(refSeq)})) == 0 {
-		t.Errorf("the retried reference was not logged as unresolved:\n%s", logs)
-	}
-	if len(linesIn(logs, "listener withheld a frame from a session", absent)) != 0 {
-		t.Errorf("the reference was withheld as ci_copy_absent without a proof:\n%s", logs)
-	}
 }
 
 func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {

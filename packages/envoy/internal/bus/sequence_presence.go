@@ -44,9 +44,10 @@ type SequenceResult struct {
 	Err      error
 }
 
-// ErrStreamEpochChanged is wrapped by the error of an unresolved SequenceResult whose final observation the stream's
-// leader answered at an epoch other than the binding's: the stream that held the target has been made again since.
-var ErrStreamEpochChanged = errors.New("the stream's leader holds it at another epoch")
+// ErrNewerStreamLacksSequence is wrapped by the error of an unresolved SequenceResult whose final observation the
+// stream's leader answered at an epoch newer than the binding's, with complete, consistent state that places the target
+// below the stream's first sequence, among its listed deletions or above its last sequence.
+var ErrNewerStreamLacksSequence = errors.New("the stream's leader holds it at a newer epoch without the sequence")
 
 // ReadSequencePresence collects exact reads from stream before one final absence observation; no observation is reusable by another invocation.
 func (c *Client) ReadSequencePresence(ctx context.Context, stream string, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
@@ -172,6 +173,7 @@ type sequenceSnapshot struct {
 	first, last uint64
 	deleted     []uint64
 	lost        map[uint64]struct{}
+	newerEpoch  bool
 }
 
 func (c *Client) readSequenceSnapshot(ctx context.Context, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
@@ -231,8 +233,6 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 		}
 	} else if response.Created.IsZero() {
 		return sequenceSnapshot{}, errors.New("stream creation time is missing")
-	} else if epoch := StreamEpoch(response.Created); epoch != binding.Epoch {
-		return sequenceSnapshot{}, fmt.Errorf("%w: %d, not %d", ErrStreamEpochChanged, epoch, binding.Epoch)
 	}
 	state := response.State
 	if state == nil || state.Messages == nil || state.First == nil || state.Last == nil {
@@ -300,12 +300,26 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 			snapshot.lost[seq] = struct{}{}
 		}
 	}
+	if binding.StreamID == "" {
+		switch epoch := StreamEpoch(response.Created); {
+		case epoch < binding.Epoch:
+			return sequenceSnapshot{}, fmt.Errorf("the stream's leader holds it at epoch %d, older than %d", epoch, binding.Epoch)
+		case epoch > binding.Epoch:
+			snapshot.newerEpoch = true
+		}
+	}
 	return snapshot, nil
 }
 
 func (s sequenceSnapshot) absence(target SequenceTarget) error {
 	if _, lost := s.lost[target.Sequence]; lost {
 		return errors.New("stream explicitly reports the target lost")
+	}
+	if s.newerEpoch {
+		if target.Sequence < s.first || target.Sequence > s.last || s.lists(target.Sequence) {
+			return ErrNewerStreamLacksSequence
+		}
+		return errors.New("the stream's leader holds it at a newer epoch, and its state does not place the sequence outside it")
 	}
 	if target.ReceiptSequence != 0 && s.last < target.ReceiptSequence {
 		return errors.New("final stream tail precedes the CI receipt")
@@ -316,8 +330,13 @@ func (s sequenceSnapshot) absence(target SequenceTarget) error {
 	if target.Sequence > s.last {
 		return errors.New("owed target exceeds the final stream tail")
 	}
-	if _, deleted := slices.BinarySearch(s.deleted, target.Sequence); deleted {
+	if s.lists(target.Sequence) {
 		return nil
 	}
 	return errors.New("exact GET failed but final stream metadata does not prove deletion")
+}
+
+func (s sequenceSnapshot) lists(seq uint64) bool {
+	_, deleted := slices.BinarySearch(s.deleted, seq)
+	return deleted
 }

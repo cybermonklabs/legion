@@ -107,11 +107,13 @@ func (r *StreamInfoReplies) Detailed() int {
 
 // ExactAbsenceCase changes a real nine-sequence stream reply with hole 2 and target 4.
 type ExactAbsenceCase struct {
-	Name         string
-	Absent       bool
-	PresenceOnly bool
-	CIOnly       bool
-	Change       func(map[string]any)
+	Name   string
+	Absent bool
+	// NewerStreamLacks says that a proof bound to the stream's epoch wraps bus.ErrNewerStreamLacksSequence.
+	NewerStreamLacks bool
+	PresenceOnly     bool
+	CIOnly           bool
+	Change           func(map[string]any)
 }
 
 func (c ExactAbsenceCase) Rewrite(data []byte) ([]byte, error) {
@@ -136,6 +138,7 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 		s := state(r)
 		s["first_seq"], s["messages"], s["num_deleted"], s["deleted"] = 5, 5, 0, []uint64{}
 	}
+	newer := func(r map[string]any) { r["created"] = "2200-01-01T00:00:00Z" }
 	return []ExactAbsenceCase{
 		{Name: "unreadable_target", Change: func(map[string]any) {}},
 		{Name: "genuine_deletion", Absent: true, Change: deleted},
@@ -181,9 +184,15 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 			r["config"].(map[string]any)["metadata"].(map[string]any)[bus.StreamIDMetadataKey] = ""
 		}},
 		{Name: "missing_epoch", CIOnly: true, Change: func(r map[string]any) { deleted(r); delete(r, "created") }},
-		{Name: "replaced_epoch", CIOnly: true, Change: func(r map[string]any) {
+		{Name: "older_epoch", CIOnly: true, Change: func(r map[string]any) {
 			deleted(r)
 			r["created"] = "2000-01-01T00:00:00Z"
+		}},
+		{Name: "newer_epoch_deleted_target", CIOnly: true, NewerStreamLacks: true, Change: func(r map[string]any) { deleted(r); newer(r) }},
+		{Name: "newer_epoch_preferred_nonleader", CIOnly: true, Change: func(r map[string]any) {
+			deleted(r)
+			r["cluster"] = map[string]any{"leader": "other", "replicas": []any{map[string]any{"name": "other", "current": true}}}
+			newer(r)
 		}},
 		{Name: "receipt_above_final_tail", CIOnly: true, Change: func(r map[string]any) {
 			deleted(r)

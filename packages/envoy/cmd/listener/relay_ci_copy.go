@@ -41,7 +41,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		proof := m.cfg.client.ReadSequencePresence(call, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
 			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
-		if proof.Presence == bus.SequenceAbsent || errors.Is(proof.Err, bus.ErrStreamEpochChanged) {
+		if proof.Presence == bus.SequenceAbsent || errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
 			return msg, false, nil
 		}
 		return msg, false, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",

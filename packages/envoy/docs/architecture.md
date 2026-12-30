@@ -1516,8 +1516,17 @@ Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COP
 `natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
 The [capability and deployment rules](../deploy/README.md#rolling-out-the-exact-copy-absence-proof) cover static rendering, callout renewal and account imports.
 Only a proven absence acknowledges the frame as `ci_copy_absent`.
-A final proof that the copy stream's leader answers at an epoch other than the reference's counts as proven absence too (`bus.ErrStreamEpochChanged`): the stream that held the copy was made again, so the copy is gone.
-A readable copy, a missing copy stream, or a final proof that is unanswered, not from the leader, or otherwise unknown keeps the frame unacknowledged, logs the cause and uses the existing NAK retry.
+The leader's final state proves it in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.
+At the reference's own epoch, the reference's sequence is below the stream's first sequence or among its listed deletions.
+At an epoch newer than the reference's, the sequence is below that stream's first sequence, among its listed deletions, or above its last (`bus.ErrNewerStreamLacksSequence`).
+Everything else keeps the frame unacknowledged, logs the cause and uses the existing NAK retry: a readable copy, a missing copy stream, an unanswered or non-leader final proof, incomplete or inconsistent state, an epoch older than the reference's, a sequence the newer stream holds in range without listing it, and a lost sequence, also where it is below the first sequence or listed deleted.
+An epoch is only the stream's creation time, so another epoch alone proves nothing: a server that still holds a deleted stream can answer its older epoch, a restore changes the time, and a receipt can name an older epoch with the live stream's sequence ([recreating `ENVOY_CI_COPIES`](../deploy/README.md#recreating-envoy_ci_copies)).
+
+The rule leaves three cases, each reached only where an operator step was skipped:
+
+- **Two skipped recreations:** with copy streams E1, E2 and E3 made in turn and E3 live, a receipt can name E1 with E3's sequence, and a server that still holds E2 can answer at E2, newer than E1, with that sequence above its last, so the reference settles.
+- **A hub move with a writer running:** a restore whose snapshot lacks the copy settles the reference while only the source hub holds the copy; the move stops every writer first ([the same users](../infra/docs/nats-hub.md#the-same-users)).
+- **The same-epoch paths:** in the receipt race, a stale answer at the reference's own epoch with the sequence below its first settles the reference, and a stale GET that finds an older message at that sequence drops it; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
