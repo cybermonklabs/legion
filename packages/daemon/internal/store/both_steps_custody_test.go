@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -210,6 +212,78 @@ func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			r.wantApprovals(tc.name, tc.want(row)...)
+		})
+	}
+}
+
+func aHoldIsOfOneTaskAndOneApproval(t *testing.T) {
+	t.Parallel()
+	type hold struct {
+		root     string
+		token    claim.Token
+		delivery string
+		approval record.KeptApproval
+	}
+	held := hold{bothStepsTree, "legion-legion-legion-340-architect", "outbox:1",
+		record.KeptApproval{Step: record.DesignStepCriteria, Artifact: "artifact-criteria", Approved: 2, Latest: 3}}
+	r := newKeptRig(t)
+	r.issue(bothStepsTree, bothStepsTree)
+	r.approval("criteria", "artifact-criteria", 0)
+	r.exec(`update readmitted_approvals set held_by_claim = $1, held_by_delivery = $2`, string(held.token), held.delivery)
+	records, undone := record.NewStore(), errors.New("undo what the case wrote")
+	for _, tc := range []struct {
+		name          string
+		change        func(asked *hold)
+		itsTask, same bool
+	}{
+		{"nothing else", func(*hold) {}, true, true},
+		{"another root", func(asked *hold) { asked.root = "LEGION-341" }, false, true},
+		{"another claim", func(asked *hold) { asked.token = "legion-legion-legion-341-architect" }, false, true},
+		{"another delivery", func(asked *hold) { asked.delivery = "outbox:2" }, false, true},
+		{"another step", func(asked *hold) { asked.approval.Step = record.DesignStepSpec }, true, false},
+		{"another document", func(asked *hold) { asked.approval.Artifact = "artifact-replaced" }, true, false},
+		{"another approved version", func(asked *hold) { asked.approval.Approved = 1 }, true, false},
+		{"another latest version", func(asked *hold) { asked.approval.Latest = 4 }, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := held
+			tc.change(&asked)
+			named := asked.approval
+			if !tc.itsTask {
+				named = record.KeptApproval{}
+			}
+			for _, act := range []struct {
+				name        string
+				run         func(ctx context.Context, tx pgx.Tx) (bool, error)
+				says, holds bool
+			}{
+				{"read the hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return records.HoldsApproval(ctx, tx, asked.token, asked.delivery, asked.root, asked.approval)
+				}, tc.itsTask && tc.same, true},
+				{"release the approval named", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return true, records.ReleaseHeldApproval(ctx, tx, asked.token, asked.delivery, asked.root, asked.approval)
+				}, true, !tc.itsTask || !tc.same},
+				{"release each approval not named", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return records.ReleaseUnnamedApproval(ctx, tx, asked.token, asked.delivery, asked.root, named)
+				}, tc.itsTask && !tc.same, !tc.itsTask || tc.same},
+			} {
+				if err := TransactKept(r.ctx, r.store.Pool(), act.name, func(ctx context.Context, tx pgx.Tx) error {
+					says, err := act.run(ctx, tx)
+					if err != nil {
+						return err
+					}
+					var holds bool
+					if err := tx.QueryRow(ctx, "select held_by_delivery is not null from readmitted_approvals").Scan(&holds); err != nil {
+						return err
+					}
+					if says != act.says || holds != act.holds {
+						t.Errorf("%s: the answer is %t and the approval stays held: %t, want %t and %t", act.name, says, holds, act.says, act.holds)
+					}
+					return undone
+				}); !errors.Is(err, undone) {
+					t.Fatalf("%s: %v", act.name, err)
+				}
+			}
 		})
 	}
 }
