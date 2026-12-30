@@ -67,7 +67,6 @@
 ["TestAReplyNamesABlockOfTheItemTheRequestNamed"]	300
 ["TestAReplyThatWaitedForTheOwnerRowIsTheNewest"]	300
 ["TestAReplyToAnAskNamesThePartItAnswers"]	300
-["TestARestoredDecidedWordingMovesTheAsksPartRevision"]	300
 ["TestARestoredPlanVersionCarriesThePlanReviewsOwnKind"]	300
 ["TestARetiredDocumentsChecksPreventNoRisk"]	300
 ["TestAReviewReasonHoldingADecisionBlockIsStored"]	300
@@ -252,7 +251,6 @@
 ["TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped"]	300
 ["TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote"]	300
 ["TestTheEditRouteCountsNoQuoteMatchThatSpansBlocks"]	300
-["TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid"]	300
 ["TestTheNextAskOnTheIssueNamesTheDeclinedAsk"]	300
 ["TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons"]	300
 ["TestTheOldDecisionsMembersAnswerFromTheStore"]	300

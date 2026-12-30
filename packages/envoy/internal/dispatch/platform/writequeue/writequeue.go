@@ -50,6 +50,7 @@ type Writes struct {
 	sealed      bool
 	batch       *store.WriteBatch
 	now         *time.Time
+	conditions  []func() error
 }
 
 // New returns the write queue of tx, which the caller began and Commit ends.
@@ -70,9 +71,6 @@ func (w *Writes) Sealed() bool {
 	return w != nil && w.sealed
 }
 
-// Seal closes a queue that holds no write yet, so that Write runs each write at once.
-func (w *Writes) Seal() { w.sealed = true }
-
 // Queue holds step until Commit or Send runs the queue, in the order of the calls.
 func (w *Writes) Queue(step Step) error {
 	if err := w.Refusal(); err != nil {
@@ -91,6 +89,22 @@ func (w *Writes) AfterWrites(step Step) error {
 	return nil
 }
 
+// Require adds a condition that the transaction must meet to commit. Commit asks it after the
+// last write and read, and Send after the queue went; an error of it ends them as a failed write
+// does.
+func (w *Writes) Require(condition func() error) {
+	w.conditions = append(w.conditions, condition)
+}
+
+func (w *Writes) unmet() error {
+	for _, condition := range w.conditions {
+		if err := condition(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Refusal returns the error with which Queue refuses a write now, or nil while it takes one.
 func (w *Writes) Refusal() error {
 	switch {
@@ -106,6 +120,8 @@ func (w *Writes) Refusal() error {
 // and runs it at once after that batch went.
 func (w *Writes) Write(ctx context.Context, step Step) error {
 	switch {
+	case w == nil:
+		return ErrNoQueue
 	case !w.sealed:
 		w.queue = append(w.queue, step)
 		return nil
@@ -160,7 +176,10 @@ func (w *Writes) Send(ctx context.Context) error {
 	if len(w.afterWrites) > 0 {
 		return errAfterWrites
 	}
-	return store.RunWrite(ctx, w.tx, w.runQueue)
+	if err := store.RunWrite(ctx, w.tx, w.runQueue); err != nil {
+		return err
+	}
+	return w.unmet()
 }
 
 func (w *Writes) runQueue(b *store.WriteBatch) error {
@@ -215,6 +234,9 @@ func (w *Writes) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	if err == nil && read != nil {
 		err = read(ctx, w.tx)
+	}
+	if err == nil {
+		err = w.unmet()
 	}
 	if err != nil {
 		_ = w.tx.Rollback(ctx)

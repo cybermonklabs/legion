@@ -146,7 +146,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	case outcomeDuplicate:
 		logDuplicate(log, decoded, given.Consumer, uint64(given.Deliveries))
 		replayed.Outcome = ReplayAlreadyApplied
-	case outcomeAcked, outcomeNotStored:
+	case outcomeAcked:
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return replayed

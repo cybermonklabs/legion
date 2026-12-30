@@ -76,7 +76,16 @@ type projection struct {
 	// excludes those addresses from both comparisons, so a row no store entry answers by design
 	// is no difference.
 	pastBound string
-	unmarked  string
+	// unmarked counts the rows of the kind's table that name no node and are no difference: an
+	// asks or ask_followers row a process of an earlier release wrote, which graph_edges' old
+	// arms answer. It is a full
+	// `select count(*)` of the rows of the kind's own population - an ask's
+	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
+	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
+	// The row side reads marked rows alone, and the census reports the count as a class of its
+	// own, which the handoff's list for the root names as the test of the three old arms. Empty
+	// for a kind whose row names no node only by a defect.
+	unmarked string
 	// owed is a predicate over node.id, a present node of the kind (for a kind held triple by
 	// triple, the node holding the tuple), that holds where the node's row is owed by a writer
 	// that has not run yet rather than missing: such a node is no node-side difference. Empty for

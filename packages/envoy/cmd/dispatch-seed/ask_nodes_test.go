@@ -12,11 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
@@ -204,9 +204,9 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		switch {
 		case !closed:
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn on %q, which is no closed issue", id, issueKey))
-		case reason != core.WithdrawnReason(issueKey):
+		case reason != asking.WithdrawnReason(issueKey):
 			wrong = append(wrong, fmt.Sprintf("ask %s is withdrawn by the close of %s with the reason %q, not %q",
-				id, issueKey, reason, core.WithdrawnReason(issueKey)))
+				id, issueKey, reason, asking.WithdrawnReason(issueKey)))
 		}
 		return nil
 	}); err != nil {

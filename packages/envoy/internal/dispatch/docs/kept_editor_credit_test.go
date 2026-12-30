@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -76,7 +76,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 			return err
 		}
 		for _, id := range withdrawn {
-			if _, err := WriteAskResolution(ctx, tx, model.Ask{ID: id}, model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, nil); err != nil {
+			if _, err := settleAsk(ctx, tx, service.events, artifactID, id, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, time.Now()))); err != nil {
 				return err
 			}
 		}
@@ -105,35 +105,26 @@ func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 func (f keptEditorSweep) reopen(t *testing.T) {
 	t.Helper()
 	reopener := model.Actor{Kind: "user", ID: "dave@example.com"}
-	reopened := f.decision
-	reopened.State, reopened.Answer, reopened.Resolution = "open", nil, nil
-	restored := []model.Ask{reopened}
+	restored := []string{f.decision.ID}
 	if f.approval != "" {
-		restored = append(restored, model.Ask{ID: f.approval, State: "open"})
+		restored = append(restored, f.approval)
 	}
 	if err := joinedWrite(f.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		// A reopen restores each withdrawn ask through WriteRestoredAsks, which writes its node as
-		// well as its row, and states what it held under the reopen's event, as the reopen route does.
-		held := make([]graphstore.Uncaused, len(restored))
-		if err := WriteRestoredAsks(ctx, tx, restored, reopener, time.Now().UTC(), held); err != nil {
-			return fmt.Errorf("restore the withdrawn asks: %w", err)
-		}
-		if err := write(ctx, tx, func(b *store.WriteBatch) error {
-			for _, written := range held {
-				graphstore.QueueCaused(b, written, graphstore.LatestEvent)
+		// A reopen opens each withdrawn ask again through asks.NowReopened, which writes its node as
+		// well as its row, as the issue's reopen does (usecases/asking RestoreOfIssue).
+		for _, id := range restored {
+			if _, err := settleAsk(ctx, tx, f.service.events, f.artifactID, id, asks.NowReopened(reopener, time.Now())); err != nil {
+				return fmt.Errorf("open the withdrawn ask %s again: %w", id, err)
 			}
-			return nil
-		}); err != nil {
-			return fmt.Errorf("state the restored asks on their nodes: %w", err)
 		}
 		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{f.decision}, reopener, false); err != nil {
 			return err
 		}
-		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1")

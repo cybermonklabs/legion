@@ -6,7 +6,6 @@ go_library(
     name = "graphcensus",
     srcs = [
         "backfill.go",
-        "backfill_asks.go",
         "backfill_block_refs.go",
         "backfill_blocks.go",
         "backfill_comments.go",
@@ -36,7 +35,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -61,7 +60,6 @@ go_test(
     srcs = [
         "backfill_address_bound_test.go",
         "backfill_analyze_bound_test.go",
-        "backfill_ask_event_reads_plan_test.go",
         "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
         "backfill_comment_cause_test.go",
@@ -165,6 +163,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
