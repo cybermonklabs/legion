@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon links newer versions of six modules, which Dispatch's new dependency Huma requires:
+  `spf13/pflag` v1.1.0, `fxamacker/cbor/v2` v2.10.0, `mattn/go-colorable` v0.1.16,
+  `mattn/go-runewidth` v0.0.31, `pelletier/go-toml/v2` v2.4.3 and `go.yaml.in/yaml/v3` v3.0.6. The
+  daemon does not use Huma itself.
+time: 2026-12-28T21:15:00Z
+custom:
+    Issue: INFRA-7486
