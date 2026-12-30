@@ -24,6 +24,10 @@
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"éééééééééééééééééééééééééééééééé\"}"
       },
       {
+        "name": "an end of 1 byte",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i\"}"
+      },
+      {
         "name": "an end with a line separator",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":\"i\\u20281\"}"
       },
@@ -53,6 +57,14 @@
       {
         "name": "mail at the largest host sequence",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"m\",\"at_host\":{\"ses_a\":9007199254740991}}}"
+      },
+      {
+        "name": "mail at the host in a mailbox with the longest id",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"at_host\":{\"ses_a\":1}}}"
+      },
+      {
+        "name": "mail at the host of a session with the longest name",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"m\",\"at_host\":{\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":1}}}"
       },
       {
         "name": "mail beside end is passed over",
@@ -145,6 +157,11 @@
         "reason": "names no session id of the native path"
       },
       {
+        "name": "at_host names a session one byte too long",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"m\",\"at_host\":{\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\":1}}}",
+        "reason": "names no session id of the native path"
+      },
+      {
         "name": "at_host is a list",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"i1\",\"instance_missing\":false,\"plugin\":\"p\",\"plugin_version\":\"1\",\"machine_id\":\"\",\"host\":\"h\",\"dir\":\"/\",\"title\":\"\",\"capabilities\":[]},\"mail\":{\"mailbox_id\":\"m\",\"at_host\":[]}}",
         "reason": "at_host: not a JSON object"
@@ -179,6 +196,11 @@
       {
         "name": "a request id of 31 characters",
         "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"end\":\"i1\"}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id of 33 characters",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef0\",\"end\":\"i1\"}",
         "reason": "request_id is not 32 lowercase hexadecimal characters"
       },
       {
@@ -296,6 +318,10 @@
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":9007199254740991}}"
       },
       {
+        "name": "unavailable with the shortest wait",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1}}"
+      },
+      {
         "name": "bad_request",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
       },
@@ -351,6 +377,10 @@
       {
         "name": "mail stores at their longest ids",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"log_id\":\"lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}"
+      },
+      {
+        "name": "a removal reason at its longest",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\":[\"a\"]},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}"
       }
     ],
     "read_only": [
@@ -368,6 +398,11 @@
         "name": "a code of 64 bytes",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9\"}}",
         "code": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-9"
+      },
+      {
+        "name": "a code of 1 byte",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"c\"}}",
+        "code": "c"
       }
     ],
     "mail_faults": [
@@ -502,6 +537,21 @@
         "reason": "log_id is not"
       },
       {
+        "name": "mailbox id past its length bound",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "mailbox_id is not"
+      },
+      {
+        "name": "an empty mailbox id",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"\",\"log_id\":\"l\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "mailbox_id is not"
+      },
+      {
+        "name": "an empty log id",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"known\",\"mailbox_id\":\"m\",\"log_id\":\"\",\"list_seq\":null,\"list_read\":false,\"newest\":{},\"taken_off\":{},\"gaps\":false,\"given_again\":false,\"replaces_wanted\":false}}}",
+        "reason": "log_id is not"
+      },
+      {
         "name": "unknown with a decimal wait",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\",\"mail\":{\"state\":\"unknown\",\"retry_after_ms\":1.0}}}",
         "reason": "retry_after_ms is not a whole number"
@@ -546,6 +596,16 @@
       {
         "name": "a request id in upper case",
         "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"presence\":\"stands\"}}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id of 31 characters",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcde\",\"refusal\":{\"code\":\"bad_request\"}}",
+        "reason": "request_id is not 32 lowercase hexadecimal characters"
+      },
+      {
+        "name": "a request id of 33 characters",
+        "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef0\",\"refusal\":{\"code\":\"bad_request\"}}",
         "reason": "request_id is not 32 lowercase hexadecimal characters"
       },
       {
