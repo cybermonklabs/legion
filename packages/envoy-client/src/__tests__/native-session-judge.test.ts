@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { Bench, copy, ID, page, read, receipt, start } from "../../test/native/session-judge/cases";
+import {
+  Bench,
+  copy,
+  ID,
+  liveFrame,
+  page,
+  read,
+  receipt,
+} from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionRequest } from "../../test/native/session-judge/types";
-import { liveFrame } from "../../test/native/session-judge/cases";
 
 const refusal = (seq: number, store = "mailbox-1"): SessionRequest => ({
   verb: "refuse",

@@ -5,9 +5,9 @@ import type {
   SessionReceiptRequest,
 } from "@legion/contracts/envoy-native";
 import { sessionMailboxSubject } from "@legion/contracts/envoy-native";
-import { Judge, type Seen } from "./judge";
+import { rightsAt, SESSION } from "./context";
 import { EMPTY_HOST, type Host } from "./host";
-import { SESSION, rightsAt } from "./context";
+import { Judge, type Seen } from "./judge";
 import type { SessionAnswer, SessionRequest } from "./types";
 
 export const NOW = 1_800_000_000_000;

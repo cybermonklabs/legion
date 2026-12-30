@@ -7,24 +7,17 @@ import {
   hostList,
   knownMail,
   list,
+  newFollows,
+  nextList,
   remembered,
   saved,
   send,
   stored,
+  takeAnswer,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  nextList,
-  retryList,
-  saveNews,
-  signIn,
-} from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
+import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
+import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 
 const marked: TopicChange = { ...follow("t", "T"), wasFollowed: true };
@@ -109,7 +102,7 @@ test("rule 10: the save takes the mark off every follow of the topic, and off no
 const lower = (): Follows => {
   const state = saved(answer(remembered(hostList()), stored(list(10, ["T"]))));
   return answer(
-    heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: 9n })),
+    heartbeat(state, state, knownMail({ log_id: "l1", list_seq: 9n })),
     changed(list(9, ["T"]))
   );
 };

@@ -102,6 +102,8 @@ test("EN3: unavailable list ends repeat after the short pause, not the named wai
   expect(
     rig.calls("list").filter((act) => act.kind === "call" && "end" in act.request.request)
   ).toHaveLength(2);
+  rig.answer("list", { status: "ended" }).event({ kind: "presence-ended" }).run();
+  expect(hasEnded(rig.state, rig.now)).toBe(true);
 });
 
 test("EN3: end after close sends its list end without another presence end", () => {
@@ -134,35 +136,36 @@ test("EN3: the host keeps its saved list over the session's own end, and the nex
   });
 });
 
-test("EN3: list end repeats quickly and any outstanding try can answer it", () => {
-  const rig = new Rig()
-    .start()
-    .answer("mail", page())
-    .answer("receipt", {
-      mailbox_id: "m1",
-      log_id: "l1",
-      places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]),
-    });
-  rig.event({ kind: "end", withinMs: 5000 }).run();
-  const first = rig.last("list");
-  expect(first.request.request).toEqual({ end: true, list_id: "list1" });
-  rig.advance(250);
-  expect(
-    rig.calls("list").filter((act) => act.kind === "call" && "end" in act.request.request)
-  ).toHaveLength(2);
-  rig
-    .event({
-      kind: "answer",
-      call: first.call,
-      answer: { request_id: `${first.call}`, result: { status: "ended" } },
-    })
-    .run();
-  rig.event({ kind: "presence-ended" }).run();
-  expect(hasEnded(rig.state, rig.now)).toBe(true);
-  const count = rig.calls("list").length;
-  rig.advance(1000);
-  expect(rig.calls("list")).toHaveLength(count);
-});
+for (const isFirst of [true, false])
+  test(`EN3: list end repeats quickly and any outstanding try can answer it${isFirst ? "" : ", also the last one"}`, () => {
+    const rig = new Rig()
+      .start()
+      .answer("mail", page())
+      .answer("receipt", {
+        mailbox_id: "m1",
+        log_id: "l1",
+        places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]),
+      });
+    rig.event({ kind: "end", withinMs: 5000 }).run();
+    const first = rig.last("list");
+    expect(first.request.request).toEqual({ end: true, list_id: "list1" });
+    rig.advance(250);
+    expect(
+      rig.calls("list").filter((act) => act.kind === "call" && "end" in act.request.request)
+    ).toHaveLength(2);
+    rig
+      .event({
+        kind: "answer",
+        call: isFirst ? first.call : rig.last("list").call,
+        answer: { request_id: "end", result: { status: "ended" } },
+      })
+      .run();
+    rig.event({ kind: "presence-ended" }).run();
+    expect(hasEnded(rig.state, rig.now)).toBe(true);
+    const count = rig.calls("list").length;
+    rig.advance(1000);
+    expect(rig.calls("list")).toHaveLength(count);
+  });
 
 test("EN4: close waits for the first page before sending the pending receipt", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));

@@ -69,13 +69,26 @@ export class OwnService {
     this.live.settings.pageSize = PAGE_COPIES;
   }
 
+  /** @internal The request on its way at `at` hears this refusal, and the service does nothing for it. */
+  refuses(at: number, code: string): void {
+    const { plain } = this;
+    this.becomes({
+      ...plain,
+      pending: plain.pending.map((item, i) =>
+        i === at && item.kind === "request"
+          ? { ...item, fault: { answer: { unknownCode: code } } }
+          : item
+      ),
+    });
+  }
+
   /** @internal The frames from `first` on never arrive anywhere. */
   loses(first: number): void {
     const { plain } = this;
-    this.#becomes({ ...plain, pending: plain.pending.slice(0, first) });
+    this.becomes({ ...plain, pending: plain.pending.slice(0, first) });
   }
 
-  #becomes(plain: ServiceState): void {
+  becomes(plain: ServiceState): void {
     this.#plain = plain;
     this.#live = undefined;
     this.#clock = new HeldClock(this.#clock.time);

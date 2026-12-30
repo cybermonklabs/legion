@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { blocked, canGo, named, reconnect, regular, sent } from "../native/session-waits";
+import { blocked, canGo, named, opened, reconnect, regular, sent } from "../native/session-waits";
 
 test("HB4: answer and reconnect restart shared waits without losing the original standstill", () => {
   let pace = sent({}, 1, 0, () => 0);
@@ -28,6 +28,16 @@ test("RD8: bad_request rests until the next regular heartbeat", () => {
   );
   expect(canGo(pace, 100_000)).toBe(false);
   expect(canGo(regular(pace, 100_000), 100_000)).toBe(true);
+});
+
+test("rule 11: neither an answer nor a regular heartbeat shortens a named wait of a call that rests after bad_request", () => {
+  const pace = blocked(
+    named({}, 60_000, 0, () => 0),
+    10
+  );
+  const open = regular(opened(pace, 20), 30_000);
+  expect(canGo(open, 59_999)).toBe(false);
+  expect(canGo(open, 60_000)).toBe(true);
 });
 
 test("RD3: an unreadable answer keeps its growing pause, and a break ends it", () => {

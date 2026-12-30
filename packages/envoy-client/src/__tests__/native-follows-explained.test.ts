@@ -1,0 +1,138 @@
+import { expect, test } from "bun:test";
+import {
+  answer,
+  asStored,
+  changed,
+  follow,
+  hostList,
+  list,
+  nextList,
+  remembered,
+  restarted,
+  saved,
+  send,
+  stored,
+  takeAnswer,
+  unfollow,
+  wholeListAfterMark,
+} from "../../test/native/follows-bench";
+import { change, type Follows, isHostAsked, reconnect, signIn } from "../native/follows";
+
+const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
+const words = ({ news }: Follows) =>
+  news.map((entry) => [entry.news.takenOff, entry.news.takenOn, entry.news.answered]);
+const follows = (topics: readonly string[] = ["T"], at = 10): Follows =>
+  saved(answer(remembered(hostList(topics, BigInt(at))), stored(list(at, topics))));
+const again = { ...follow("f", "T"), wasFollowed: true as const };
+
+test.each([
+  ["without the mark", follow("f", "T")],
+  ["with the mark", again],
+])("rule 10: a topic that was off is told once though a follow of it waits, %s", (_name, word) => {
+  const sent = send(change(follows(), [follow("x", "X")]));
+  const waiting = change(sent.state, [word]);
+  for (const result of [changed(list(12, ["U"])), stored(list(12, ["X"]))]) {
+    let state = takeAnswer(waiting, sent.call, result, 0, () => 0);
+    expect(state.news.at(-1)?.news.takenOff).toEqual([elsewhere("T")]);
+    expect(state.news.at(-1)?.news.takenOn.filter(({ topic }) => topic === "T")).toEqual([]);
+    state = saved(state);
+    expect(state.savedList?.topics).not.toContain("T");
+    expect(nextList(state, 0)?.changes.map(({ id }) => id)).toContain("f");
+    const next = send(state);
+    state = takeAnswer(next.state, next.call, changed(list(13, ["U"])), 0, () => 0);
+    expect(state.news.flatMap(({ news }) => news.takenOff)).not.toContainEqual(elsewhere("T"));
+  }
+});
+
+test("FO12: a start whose list lacks a topic that a removal took off before the stop tells it, and its follow goes out", () => {
+  let state = answer(remembered(hostList(["T"]), { changes: [again] }), changed(list(11)));
+  expect(words(state)).toEqual([[[elsewhere("T")], [], []]]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
+  state = saved(answer(state, stored(list(11))));
+  expect(nextList(state, 0)).toMatchObject({ add: ["T"], changes: [{ id: "f" }] });
+});
+
+test("rule 10: a topic that this answer names in later is not told as gone, whether its follow was in the call or not", () => {
+  const later = { topics: ["T"], retry_after_ms: 30_000 };
+  const sent = send(change(follows(), [follow("f", "T")]));
+  const own = takeAnswer(sent.state, sent.call, { ...asStored(12, []), later }, 0, () => 0);
+  const start = send(remembered(hostList(["T"]), { changes: [follow("f", "T")] }));
+  const whole = takeAnswer(start.state, start.call, { ...asStored(12, []), later }, 0, () => 0);
+  for (const state of [own, whole])
+    expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+});
+
+test("rule 10: nothing is told of a topic that a waiting end or an own try without an answer explains", () => {
+  const ended = change(follows(), [unfollow("e", "T")]);
+  expect(answer(ended, changed(list(12))).news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+  const tried = reconnect(send(ended).state);
+  const back = change(tried, [follow("f", "T")]);
+  const state = answer(back, changed(list(12)));
+  expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+  expect(nextList(saved(state), 0)?.add).toEqual(["T"]);
+});
+
+test("FO12: a topic that an own try without an answer brought is not told, and its end goes out", () => {
+  const tried = reconnect(send(change(follows([]), [follow("f", "T")])).state);
+  const state = answer(change(tried, [unfollow("e", "T")]), changed(list(12, ["T"])));
+  expect(state.news.flatMap(({ news }) => news.takenOn)).toEqual([]);
+  expect(nextList(saved(state), 0)?.remove).toEqual(["T"]);
+});
+
+test.each([
+  ["no follow", []],
+  ["a waiting follow", [follow("f", "T")]],
+  ["a waiting follow with the mark", [again]],
+])(
+  "FO4: not-known after a lower list tells its missing topic as gone, with %s",
+  (_name, changes) => {
+    let state = change(follows(["T", "U"], 20), changes);
+    const sent = send(change(state, [follow("x", "X")]));
+    state = takeAnswer(sent.state, sent.call, changed(list(15, ["U"])), 0, () => 0);
+    expect(isHostAsked(state)).toBe(true);
+    state = wholeListAfterMark(state, "not-known");
+    expect(words(state)).toEqual([[[elsewhere("T")], [], []]]);
+    expect(state.news.some(({ news }) => news.followsGone)).toBe(false);
+    expect(nextList(state, 0)).toMatchObject({ whole: false, base: { list_seq: 15n } });
+    state = saved(state);
+    expect(state.savedList?.topics).toEqual(["U"]);
+    expect(restarted(state).savedList?.topics).toEqual(["U"]);
+  }
+);
+
+test("FO4: a waiting follow of a topic that is told as gone goes out after the sign-in that was owed", () => {
+  const sent = send(change(follows(["T", "U"], 20), [follow("f", "T")]));
+  let state = signIn(sent.state, "start");
+  state = takeAnswer(state, sent.call, changed(list(15, ["U"])), 0, () => 0);
+  state = wholeListAfterMark(state, "not-known");
+  expect(words(state)).toEqual([[[elsewhere("T")], [], []]]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, add: [] });
+  state = saved(answer(state, stored(list(15, ["U"]))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T"] });
+});
+
+test("rule 13: a topic that the host's list adds back after a lower list is told in takenOn alone", () => {
+  const sent = send(change(follows(["T", "U"], 20), [follow("x", "X")]));
+  let state = takeAnswer(sent.state, sent.call, changed(list(15, ["U"])), 0, () => 0);
+  state = wholeListAfterMark(state, [follow("t", "T"), follow("u", "U")]);
+  expect(words(state)).toEqual([[[], [elsewhere("T")], []]]);
+});
+
+test.each([
+  ["a topic that the host has, taken off and followed again", ["T"], [], ["T"]],
+  ["a topic that the host lacks, followed and taken off again", [], ["T"], []],
+])(
+  "FO21: two changes of another program under one slow save are both told: %s",
+  (_name, before, between, after) => {
+    const first = send(change(follows(before), [follow("x", "X")]));
+    let state = takeAnswer(first.state, first.call, changed(list(12, between)), 0, () => 0);
+    const second = send(state);
+    state = takeAnswer(second.state, second.call, changed(list(13, after)), 0, () => 0);
+    const lost = [[elsewhere("T")], [], []];
+    const back = [[], [elsewhere("T")], []];
+    expect(words(state)).toEqual(before.length > 0 ? [lost, back] : [back, lost]);
+    expect(saved(state).savedList?.topics).toEqual(after);
+  }
+);

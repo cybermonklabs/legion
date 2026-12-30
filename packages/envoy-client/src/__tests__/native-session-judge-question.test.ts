@@ -12,7 +12,7 @@ test("the owed sign-in waits for the host's unanswered whole-list question", () 
   b.judge.asked();
   b.judge.rests(b.seen);
   expect(b.judge.faults).not.toContain(missing);
-  b.judge.named();
+  b.judge.named(b.host);
   b.judge.rests(b.seen);
   expect(b.judge.faults).toContain(missing);
 });

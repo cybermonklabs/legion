@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
-import { copy, known, list, messages, page, STORED } from "../../test/native/session-bench";
+import {
+  copy,
+  known,
+  list,
+  messages,
+  page,
+  reconnect,
+  STORED,
+} from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
-import { heartbeatFence } from "../native/session";
+import { heartbeatFence, textOf } from "../native/session";
 
 const base = { at: { logId: "l1", listSeq: 90211n }, topics: ["T", "U"] };
 const lower = { ...list, list_seq: 90180n, topics: ["U"] };
@@ -107,6 +115,26 @@ for (const number of [90211n, 5000000n]) {
   });
 }
 
+for (const change of ["a new connection", "new rights"] as const)
+  test(`LO11: a lower answer to a try from before ${change} asks the host for nothing and changes nothing`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+    const rig = host
+      .start()
+      .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+      .answer("mail", page());
+    host.saveAll(rig);
+    host.change(rig, [{ id: "end-u", topic: "U", kind: "unfollow" }]);
+    const { call } = rig.last("list");
+    if (change === "a new connection") reconnect(rig);
+    else rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    const state = textOf(rig.state);
+    const acts = rig.acts.length;
+    const result = { status: "changed", context_id: "c", list: lower } as const;
+    rig.event({ kind: "answer", call, answer: { request_id: "old", result } }).run();
+    expect(textOf(rig.state)).toBe(state);
+    expect(rig.acts).toHaveLength(acts);
+  });
+
 for (const cut of ["before-topics", "between-saves", "after-list"] as const) {
   test(`LO11 ${cut}: lower ordinary recovery keeps its durable topics notice and new base`, () => {
     const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
@@ -169,5 +197,35 @@ test("LO3 and rule 13: a live copy of another log restarts no whole list that is
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
   expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 4n });
   rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
+});
+
+test.each([
+  ["the present rights keep it for a page", false, []],
+  ["new rights begin anew with the list that they store", true, ["m1"]],
+])("LO11: a live copy that names a lower list of the program's own: %s", (_name, isNew, given) => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList: base });
+  const rig = host
+    .start()
+    .answer("list", { ...STORED, list: { ...list, list_seq: 90211n, topics: ["T", "U"] } })
+    .answer("mail", page());
+  host.saveAll(rig);
+  const mail = { ...known(), list_seq: null };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  const own = { ...STORED, list: { ...lower, topics: ["T", "U"] } };
+  rig.answer("list", own).answer("mail", page());
+  host.saveAll(rig);
+  if (isNew) {
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    rig.answer("list", own).answer("mail", page());
+  }
+  const live = { mailbox_id: "m1", copy: { ...copy(1), list_seq: 90180n } };
+  const reads = rig.calls("mail").length;
+  rig.event({ kind: "live", own: true, live }).run();
+  expect(messages(rig)).toEqual(given);
+  expect(rig.calls("mail")).toHaveLength(reads + (isNew ? 0 : 1));
+  if (!isNew) rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
 });

@@ -10,17 +10,37 @@ export interface ListObservation {
   readonly host: Pick<Host, "changes" | "topics" | "isAsked">;
   readonly needsStart: boolean;
   readonly wasSaved: boolean;
+  /** @internal The topics whose removal the host had heard of when the list was taken in. */
+  readonly told: readonly string[];
+  /** @internal The host did not know its list: the one of the service stands, and nothing is added back. */
+  readonly isUnknown: boolean;
 }
 
-export function startOwed(facts: Facts): boolean {
+export const startOwed = (facts: Facts): boolean =>
+  facts.storedList?.rights !== facts.rights || needsStart(facts);
+
+/** @internal Whether a sign-in is owed for another reason than new rights. */
+export function needsStart(facts: Facts): boolean {
   const stored = facts.storedList;
   return (
     stored === undefined ||
-    stored.rights !== facts.rights ||
     (facts.noList !== undefined && facts.noList > stored.call) ||
     (facts.startNeededAfter !== undefined && facts.startNeededAfter >= stored.call) ||
     (facts.logHeard !== undefined && facts.logHeard !== stored.list.log_id)
   );
+}
+
+/** @internal Whether the answer to this request asks for what the host alone has: after a loss, or at a marked start. */
+export function addsBack({
+  request,
+  list,
+  host,
+}: Pick<ListObservation, "request" | "list" | "host">): boolean {
+  if ("end" in request) return false;
+  const { base, start, whole } = request;
+  const isOther = base?.log_id !== list.log_id;
+  const isLower = !isOther && base !== null && base.list_seq > list.list_seq;
+  return isLower || (isOther && (whole || (start && host.isAsked)));
 }
 
 export function restoredTopics({
@@ -28,23 +48,18 @@ export function restoredTopics({
   list,
   host,
   wasSaved,
+  told,
+  isUnknown,
 }: ListObservation): readonly string[] {
-  if (wasSaved || "end" in request) return [];
-  const lower =
-    request.base !== null &&
-    request.base.log_id === list.log_id &&
-    request.base.list_seq > list.list_seq;
-  const recovery =
-    lower ||
-    ((request.whole || (request.start && host.isAsked)) &&
-      (request.base === null || request.base.log_id !== list.log_id));
-  if (!recovery) return [];
+  if (wasSaved || isUnknown || "end" in request || !addsBack({ request, list, host })) return [];
+  const removed = new Set([...told, ...[...list.taken_off.values()].flat()]);
   const newest = new Map(host.changes.map((word) => [word.topic, word]));
   return [...newest.values()]
     .filter(
       (word) =>
         word.kind === "follow" &&
         !list.topics.includes(word.topic) &&
+        !removed.has(word.topic) &&
         (word.wasFollowed || host.topics.includes(word.topic))
     )
     .map(({ topic }) => topic);
@@ -54,6 +69,16 @@ export function matches(news: SessionNews, observation: ListObservation): boolea
   return (
     news.list?.at.logId === observation.list.log_id &&
     news.list.at.listSeq === observation.list.list_seq
+  );
+}
+
+/** @internal Where the host has saved this very list already, the notice of its restored topics comes without it. */
+export function tellsRestored(news: SessionNews, observation: ListObservation): boolean {
+  const topics = restoredTopics(observation);
+  return (
+    news.list === undefined &&
+    topics.length > 0 &&
+    topics.every((topic) => news.takenOn.some((word) => word.topic === topic))
   );
 }
 

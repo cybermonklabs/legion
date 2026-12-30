@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { SESSION } from "../../test/native/session-judge/context";
+import { play } from "../../test/native/session-orders/events";
 import { changes } from "../../test/native/session-orders/host-side";
-import { play, NEXT_TOPIC } from "../../test/native/session-orders/events";
-import { hasList, restores } from "../../test/native/session-orders/stored";
 import { startAt } from "../../test/native/session-orders/starts";
+import { hasList, restores } from "../../test/native/session-orders/stored";
+import { NEXT_TOPIC } from "../../test/native/session-orders/topic-events";
 import { World } from "../../test/native/session-orders/world";
 
 test("a list that fan-out still holds permits copies after both list stores lose it", () => {
@@ -53,7 +54,13 @@ test("an unread renewal remains in the key by its own log number", () => {
   };
   const renewed = { ...log, last: entry.log_seq, lists: new Map(log.lists).set(SESSION, entry) };
   left.service.restore({
-    log: { ...renewed, entries: [...log.entries, { kind: "list", session: SESSION, entry }] },
+    log: {
+      ...renewed,
+      entries: [
+        ...log.entries,
+        { kind: "list", session: SESSION, entry, storedAt: left.service.clock.now() },
+      ],
+    },
   });
   const right = new World(left);
   right.service.restore({ log: { ...renewed, entries: log.entries } });

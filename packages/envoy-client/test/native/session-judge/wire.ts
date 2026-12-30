@@ -1,12 +1,12 @@
 import {
-  decodeSessionLiveCopy,
-  sessionMailboxSubject,
   decodeHeartbeatAnswer,
   decodeSessionListRequest,
+  decodeSessionLiveCopy,
   decodeSessionMailRequest,
   decodeSessionReceiptRequest,
   decodeSessionRefuseRequest,
   ROLE_AUTHORITY_HEADER,
+  sessionMailboxSubject,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
 import { rightsAt, SESSION } from "./context";

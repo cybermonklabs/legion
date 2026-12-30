@@ -1,9 +1,10 @@
 import { newSession } from "../../../src/native/session";
-import { FIRST_TOPIC, THIRD_TOPIC, play, type OrderEvent } from "./events";
-import { isLateWith } from "./host-side";
-import { anotherProgramStores } from "./other-program";
 import { SESSION } from "../session-judge/context";
-import { World, HOST_CALLS } from "./world";
+import { type OrderEvent, play } from "./events";
+import { HOST_CALLS, isLateWith } from "./host-side";
+import { anotherProgramStores } from "./other-program";
+import { FIRST_TOPIC, THIRD_TOPIC } from "./topic-events";
+import { World } from "./world";
 
 export const REVIEW_STARTS = [
   "a marked wish without a saved list",
@@ -49,7 +50,7 @@ function marked(withList: boolean): World {
 export function reviewStart(name: string): World | undefined {
   if (name === "a marked wish without a saved list") {
     const world = marked(true);
-    isLateWith(world, "save");
+    isLateWith(world, "save", "whole");
     return world;
   }
   if (name === "a marked whole-list retry") {

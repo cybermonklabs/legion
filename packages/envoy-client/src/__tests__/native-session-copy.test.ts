@@ -13,6 +13,7 @@ import {
 } from "../../test/native/session-bench";
 
 const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
+const bare = { kind: "newer_format" } as const;
 
 const subjects = [
   ["own", agentInputSubject("acme", session, "instruction"), undefined],
@@ -112,6 +113,60 @@ for (const source of ["page", "live"] as const) {
       .run();
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(7n);
   });
+  test(`NF1: ${source} newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered`, () => {
+    const formats = [2 ** 53 - 1, 2 ** 53, 1e30];
+    const copies = [
+      ...formats.map((format, at) =>
+        copy(at + 1, { body: JSON.stringify({ ...JSON.parse(envelopeText("new")), format }) })
+      ),
+      copy(4),
+    ];
+    const rig = new Rig().start();
+    if (source === "page") rig.answer("mail", page(copies));
+    else {
+      ack(rig.answer("mail", page()));
+      for (const mail of copies)
+        rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+    }
+    expect(
+      rig.given().map(({ item }) => (item.kind === "unreadable" ? item.reason : item.kind))
+    ).toEqual([...formats.map((format) => ({ kind: "newer_format", format }) as const), "message"]);
+    for (const { call, item } of rig.given())
+      if (item.kind === "unreadable") rig.event({ kind: "word", call, word: "handled" }).run();
+    const refusals = rig.calls("refuse");
+    expect(
+      refusals.map(({ request }) => request.verb === "refuse" && request.request.reason)
+    ).toEqual([{ kind: "newer_format", format: 2 ** 53 - 1 }, bare, bare]);
+    ack(rig.word("m4", "handled"));
+    rig.advance(60_000);
+    expect(currentReceipt(rig).places.get(session)?.seq ?? 0n).toBe(0n);
+    for (const [at, place] of [1n, 2n, 4n].entries()) {
+      const answer = { request_id: `${at}`, result: { status: "refused" } };
+      rig.event({ kind: "answer", call: refusals[at]?.call ?? 0, answer }).run();
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(place);
+      ack(rig);
+    }
+  });
+  test(`NF1: a ${source} copy whose format is no whole number is refused as unreadable`, () => {
+    const mail = copy(1, {
+      body: JSON.stringify({ ...JSON.parse(envelopeText("new")), format: 1.5 }),
+    });
+    const rig = new Rig().start();
+    if (source === "page") rig.answer("mail", page([mail]));
+    else {
+      rig.answer("mail", page([], 0n));
+      ack(rig);
+      rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+    }
+    const [act] = rig.given();
+    if (act?.kind !== "give") throw new Error("the host has no word of the copy");
+    expect(act.item).toMatchObject({ kind: "unreadable", reason: { kind: "unreadable" } });
+    rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+    expect(rig.last("refuse").request).toMatchObject({
+      request: { seq: 1n, reason: { kind: "unreadable" } },
+    });
+  });
+
   test(`NF2: ${source} a crash before saving a newer-format word leaves its copy unread`, () => {
     const mail = copy(1, { kind: "newer_format", word: "future" });
     const rig = new Rig().start();

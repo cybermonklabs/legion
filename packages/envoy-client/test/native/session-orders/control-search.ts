@@ -1,7 +1,7 @@
+import { boundaryFaults } from "./boundaries";
 import { faultsOfOrder } from "./control-orders";
 import { searchOrders } from "./search";
 import { STARTS } from "./starts";
-import { boundaryFaults } from "./boundaries";
 
 const [depth, start = "", order] = process.argv.slice(2);
 

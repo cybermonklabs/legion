@@ -1,6 +1,6 @@
-import { type Facts, PUT_OFF_MS, type Taken } from "./facts";
-import { gapName, type Host, nameOf } from "./host";
 import { sees } from "./context";
+import { type Facts, PUT_OFF_MS, type Taken } from "./facts";
+import { nameOf } from "./host";
 import type { Copy, Seen } from "./judge";
 import type { SessionItem } from "./types";
 
@@ -25,24 +25,23 @@ export function deliveryFacts(
     const saysSlept = item.followsSlept === true;
     if (saysSlept && !slept.gaps.has(name))
       faults.push(
-        "follows: a gap says that they slept, and is not of the first page after the list"
+        "follows: a gap says that they slept, and no page of the recovery has brought it"
       );
     if (saysSlept && !host.isAsked && ![...slept.gaps.values()].includes("told"))
       faults.push("follows: a gap says that they slept, and the host was not asked for its list");
     if (!saysSlept && slept.gaps.get(name) === "has to")
       faults.push(
-        "follows: the gap of the first page after a lost list does not say that they slept"
+        "follows: a gap that a page of the recovery has brought does not say that they slept"
       );
     if (saysSlept)
       next = {
         ...next,
         slept: {
           ...slept,
-          gaps: new Map([...slept.gaps.keys()].map((gap) => [gap, gap === name ? "told" : "may"])),
+          gaps: new Map(slept.gaps).set(name, "told"),
         },
       };
-    if (facts.gaps.has(name) && facts.gaps.get(name) === undefined)
-      faults.push("3: a gap that the host has saved is told again");
+    if (facts.gaps.has(name)) faults.push("3: a gap that the host has saved is told again");
     return { facts: next, faults };
   }
   const hearing = facts.heard.get(name);
@@ -78,8 +77,13 @@ export function deliveryFacts(
   }
   const isDone = (id: string) =>
     host.handled.has(id) || host.refused.has(id) || facts.passed.has(id);
+  const first = copies.reduce(
+    (last, { id, store, seq }) =>
+      id === name && store === hearing.store && seq < last ? seq : last,
+    at
+  );
   const isLeft = ({ id, store, seq, project }: Copy) =>
-    id !== name && store === hearing.store && seq < at && sees(level, project) && !isDone(id);
+    id !== name && store === hearing.store && seq < first && sees(level, project) && !isDone(id);
   if (copies.some((copy) => isLeft(copy) && !host.open.some((open) => open.name === copy.id)))
     faults.push("2: the host gets a copy before an older one that it has not handled");
   if (

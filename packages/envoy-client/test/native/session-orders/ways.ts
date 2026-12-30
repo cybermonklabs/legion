@@ -38,3 +38,18 @@ export interface Unanswered {
 
 export const awaited = ({ verb, request }: SessionRequest): string =>
   verb === "refuse" ? `refuse ${request.seq}` : verb;
+
+/** @internal Where the frame stands among those on their way: the newest request, or the oldest answer. */
+export function wayOf(
+  { link, ways }: { readonly link: Link | undefined; readonly ways: readonly Way[] },
+  kind: "request" | "answer",
+  verb: string,
+  isOldest = false
+): number {
+  const fits = ways.flatMap((way, at) =>
+    way.kind === kind && way.verb === verb && (kind === "answer" || way.link.name === link?.name)
+      ? [at]
+      : []
+  );
+  return (isOldest || kind === "answer" ? fits[0] : fits.at(-1)) ?? -1;
+}

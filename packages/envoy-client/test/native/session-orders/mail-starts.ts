@@ -1,7 +1,8 @@
-import { FIRST_TOPIC, type OrderEvent, play } from "./events";
+import { type OrderEvent, play } from "./events";
 import { changes, isLateWith } from "./host-side";
 import { observesLists } from "./list-stores";
 import { anotherProgramStores } from "./other-program";
+import { FIRST_TOPIC } from "./topic-events";
 import { World } from "./world";
 
 export const MAIL_STARTS = [

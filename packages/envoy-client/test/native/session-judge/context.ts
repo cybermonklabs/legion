@@ -36,3 +36,8 @@ export function rightsAt(level: number) {
 export function sees(level: number, project: string): boolean {
   return rightsAt(level).projects.includes(project);
 }
+
+/** @internal The names under which other programs write to this session and to its subagents. No list shows them. */
+export const isOwnName = (topic: string): boolean =>
+  topic === `notifications.agent.${SESSION}` ||
+  topic.startsWith(`notifications.agent.subagent~${SESSION}~`);

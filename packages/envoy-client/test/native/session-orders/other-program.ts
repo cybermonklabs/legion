@@ -1,44 +1,60 @@
 import { decodeSessionListAnswer } from "@legion/contracts/envoy-native";
-import { rightsAt, SESSION } from "../session-judge/context";
-import { requestOf } from "./wire";
-import type { World } from "./world";
+import { rightsAt, SESSION, sees } from "../session-judge/context";
+import type { Frame } from "../session-mail/types";
 import { observesLists } from "./list-stores";
+import { heartbeatOf, requestOf } from "./wire";
+import type { World } from "./world";
 
-/** @internal Another process stores the list already in force, or the host's saved topics where no list stands. It makes
- * no new wish for this host and leaves no call on the way. */
-export function anotherProgramStores(world: World): boolean {
+const PROGRAM = "another-program";
+
+/** @internal One call of another process of the session, which leaves nothing on the way. */
+function another(world: World, frame: Frame, hear: (body: Uint8Array) => void = () => {}): void {
   const { service, own } = world;
-  const list = service.list(SESSION);
   const first = world.ways.length;
-  let isStored = false;
   const connection = service.connect(
-    { session: SESSION, program: "another-program", rights: rightsAt(world.level).scope },
-    ({ body }) => {
-      const answer = decodeSessionListAnswer(body);
-      isStored = "result" in answer && answer.result.status === "stored";
-    }
+    { session: SESSION, program: PROGRAM, rights: rightsAt(world.level).scope },
+    ({ body }) => hear(body)
   );
-  service.send(
-    connection,
-    requestOf("another-program", world.level, 1, {
-      verb: "list",
-      request: {
-        start: true,
-        whole: list === undefined,
-        base: list === undefined ? null : { log_id: list.log_id, list_seq: list.list_seq },
-        add: list?.topics ?? world.host.topics,
-        remove: [],
-        saved: [],
-        new_session: false,
-      },
-    })
-  );
+  service.send(connection, frame);
   const asked = service.asked.length - 1;
   own.runs(first);
   observesLists(world);
   own.runs(first, asked);
   service.disconnect(connection);
+}
+
+/** @internal Another process changes the list in force, or stores it as it is. Where no list stands it stores the host's
+ * saved topics. It makes no new wish for this host. */
+export function anotherProgramStores(
+  world: World,
+  change?: { readonly add: readonly string[]; readonly remove: readonly string[] }
+): boolean {
+  const list = world.service.list(SESSION);
+  let isStored = false;
+  another(
+    world,
+    requestOf(PROGRAM, world.level, 1, {
+      verb: "list",
+      request: {
+        start: true,
+        whole: list === undefined,
+        base: list === undefined ? null : { log_id: list.log_id, list_seq: list.list_seq },
+        add: change?.add ?? list?.topics ?? world.host.topics,
+        remove: change?.remove ?? [],
+        saved: [],
+        new_session: false,
+      },
+    }),
+    (body) => {
+      const answer = decodeSessionListAnswer(body);
+      isStored = "result" in answer && answer.result.status === "stored";
+    }
+  );
   return isStored;
+}
+
+export function anotherProgramBeats(world: World): void {
+  another(world, heartbeatOf(PROGRAM, world.level, 1, {}));
 }
 
 export function anotherProgramHandles(world: World): boolean {
@@ -47,15 +63,9 @@ export function anotherProgramHandles(world: World): boolean {
   )?.item;
   if (item?.kind !== "message") return false;
   const { mail } = item;
-  const first = world.ways.length;
-  const { service, own } = world;
-  const connection = service.connect(
-    { session: SESSION, program: "another-program", rights: rightsAt(world.level).scope },
-    () => {}
-  );
-  service.send(
-    connection,
-    requestOf("another-program", world.level, 1, {
+  another(
+    world,
+    requestOf(PROGRAM, world.level, 1, {
       verb: "receipt",
       request: {
         mailbox_id: world.store,
@@ -67,11 +77,14 @@ export function anotherProgramHandles(world: World): boolean {
       },
     })
   );
-  const asked = service.asked.length - 1;
-  own.runs(first);
-  own.runs(first, asked);
-  service.disconnect(connection);
-  world.host = { ...world.host, handled: new Set([...world.host.handled, mail.message_id]) };
-  world.judge.restored(world.store, service.place(SESSION).seq);
+  const passed = world.copies.filter(
+    ({ store, seq, project }) =>
+      store === world.store && seq <= mail.seq && sees(world.level, project)
+  );
+  world.host = {
+    ...world.host,
+    handled: new Set([...world.host.handled, mail.message_id, ...passed.map(({ id }) => id)]),
+  };
+  world.judge.placed(world.service.place(SESSION).seq, world.level, world);
   return true;
 }
