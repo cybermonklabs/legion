@@ -1194,7 +1194,9 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_branch_names_test.go
 # gazelle:exclude copy_dump_test.go
+# gazelle:exclude copy_newer_branches_test.go
 # gazelle:exclude copy_private_ids_test.go
 # gazelle:exclude copy_private_regression_test.go
 # gazelle:exclude copy_value_tuples_test.go
@@ -1204,7 +1206,10 @@ go_test(
     name = "loadtest_copy_private_test",
     size = "small",
     srcs = [
+        "copy_branch_names_test.go",
         "copy_dump_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_newer_branches_test.go",
         "copy_private_ids_test.go",
         "copy_private_regression_test.go",
         "copy_source_test.go",
@@ -1214,6 +1219,7 @@ go_test(
         "testmain_test.go",
         "version_delta_test.go",
     ],
+    data = ["testdata/fillcompat/f860341/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -1235,6 +1241,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/loadtest/githubfake",
         "@com_github_jackc_pgx_v5//:pgx",
