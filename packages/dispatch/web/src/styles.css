@@ -376,7 +376,7 @@ html[data-issue-page-drawn] {
     z-index: var(--layer-rail-overlap);
   }
 
-  [data-ask-card-head] :is([data-ask-more], [data-inbox-snooze]) {
+  [data-ask-card-head] :is([data-ask-more], [data-card-pin], [data-inbox-snooze]) {
     min-width: 44px;
   }
 }

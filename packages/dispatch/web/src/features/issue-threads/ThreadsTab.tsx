@@ -502,9 +502,9 @@ export default function ThreadsTab({
   const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
   const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
   const headActs = useCallback(
-    (threadId: string) =>
+    (threadId: string, onMenuPress?: () => void) =>
       threadId === openedAsk ? (
-        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" />
+        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
       ) : null,
     [issueKey, openedAsk]
   );
