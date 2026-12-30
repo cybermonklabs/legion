@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "listentry",
+    srcs = [
+        "entry.go",
+        "list.go",
+        "nested.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/listentry",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/catchup/jsonobject",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "listentry_test",
+    size = "small",
+    srcs = ["entry_test.go"],
+    deps = [
+        ":listentry",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)
