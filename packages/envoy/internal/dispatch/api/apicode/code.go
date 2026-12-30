@@ -193,7 +193,11 @@ func declare(c Code) Code {
 }
 
 func both(name string, status int, meaning string) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning})
+	return declare(sameInBoth(name, status, meaning))
+}
+
+func sameInBoth(name string, status int, meaning string) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning}
 }
 
 func renamed(v1Name string, status int, name, meaning string) Code {

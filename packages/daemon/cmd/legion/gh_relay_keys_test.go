@@ -578,6 +578,7 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	}
 	wantQuotaReceipt(t, receipts[0], map[string]any{
 		"msg": "github_quota_refusal", "source": "response", "installation": "101",
+		"caller": "legion_gh:api", "method": http.MethodPost,
 		"resource": "graphql", "status": float64(200), "class": "primary", "request_id": requestID,
 	})
 }
