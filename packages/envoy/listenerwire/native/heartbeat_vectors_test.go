@@ -21,7 +21,8 @@ type heartbeatTable struct {
 		Value string `json:"value"`
 		Code  string `json:"code"`
 	} `json:"read_only"`
-	Refused []refusedVector `json:"refused"`
+	Refused    []refusedVector `json:"refused"`
+	MailFaults []refusedVector `json:"mail_faults"`
 }
 
 func (table heartbeatTable) run(t *testing.T, what string, decode func([]byte) error, roundTrip func([]byte) ([]byte, error)) {
@@ -95,6 +96,28 @@ func TestHeartbeatVectors(t *testing.T) {
 		}
 		return native.EncodeReadServiceRecord(record)
 	})
+	for _, row := range vectors.Requests.MailFaults {
+		t.Run("request mail fault/"+row.Name, func(t *testing.T) {
+			request, err := native.DecodeHeartbeatRequest(row.body(), sid)
+			if err != nil || request.Presence == nil || request.Presence.SessionID != sid || request.Mail != nil || !strings.Contains(request.MailFault, row.Reason) {
+				t.Fatalf("read as %+v (%v), want presence and mail fault %q", request, err, row.Reason)
+			}
+			if raw, err := native.EncodeHeartbeatRequest(request); err == nil {
+				t.Errorf("a mail fault was written as %s", raw)
+			}
+		})
+	}
+	for _, row := range vectors.Answers.MailFaults {
+		t.Run("answer mail fault/"+row.Name, func(t *testing.T) {
+			answer, err := native.DecodeHeartbeatAnswer(row.body())
+			if err != nil || answer.Presence != native.HeartbeatPresenceStands || answer.Mail != nil || !strings.Contains(answer.MailFault, row.Reason) {
+				t.Fatalf("read as %+v (%v), want presence and mail fault %q", answer, err, row.Reason)
+			}
+			if raw, err := native.EncodeHeartbeatAnswer(answer); err == nil {
+				t.Errorf("a mail fault was written as %s", raw)
+			}
+		})
+	}
 	for _, row := range vectors.Answers.ReadOnly {
 		answer, err := native.DecodeHeartbeatAnswer([]byte(row.Value))
 		if err != nil || answer.Refusal == nil || *answer.Refusal != (native.HeartbeatRefusal{Code: native.HeartbeatRefusalCode(row.Code)}) {
@@ -155,5 +178,84 @@ func TestEachHeartbeatEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		if raw, err := encode(); err == nil {
 			t.Errorf("%s is written as %s, want it refused", name, raw)
 		}
+	}
+}
+
+func TestHeartbeatMailEncodersRefuseMalformedMail(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	presence := &native.Presence{SessionID: "ses_a", ClientInstanceID: "i1", Plugin: "p", PluginVersion: "1"}
+	for name, mail := range map[string]*native.HeartbeatMailRequest{
+		"mailbox alone":         {MailboxID: "m"},
+		"at host alone":         {AtHost: map[string]uint64{"ses_a": 1}},
+		"zero at host":          {MailboxID: "m", AtHost: map[string]uint64{"ses_a": 0}},
+		"at host past bound":    {MailboxID: "m", AtHost: map[string]uint64{"ses_a": 9007199254740992}},
+		"mailbox id past bound": {MailboxID: strings.Repeat("m", 98), AtHost: map[string]uint64{"ses_a": 1}},
+		"not a session":         {MailboxID: "m", AtHost: map[string]uint64{"bad.session": 1}},
+	} {
+		if raw, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: presence, Mail: mail}); err == nil {
+			t.Errorf("%s was written as %s", name, raw)
+		}
+	}
+	for name, request := range map[string]native.HeartbeatRequest{
+		"mail beside end": {RequestID: id, End: "i1", Mail: &native.HeartbeatMailRequest{}},
+		"mail fault":      {RequestID: id, Presence: presence, MailFault: "fault"},
+	} {
+		if raw, err := native.EncodeHeartbeatRequest(request); err == nil {
+			t.Errorf("%s was written as %s", name, raw)
+		}
+	}
+	for name, change := range map[string]func(*native.HeartbeatMail){
+		"known retry":        func(m *native.HeartbeatMail) { m.RetryAfterMs = 1 },
+		"zero list":          func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(0)) },
+		"list past bound":    func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(9007199254740992)) },
+		"newest past bound":  func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{"ses_a": 9007199254740992} },
+		"invalid session":    func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{"bad.session": 0} },
+		"empty mailbox":      func(m *native.HeartbeatMail) { m.MailboxID = "" },
+		"empty log":          func(m *native.HeartbeatMail) { m.LogID = "" },
+		"invalid topic text": func(m *native.HeartbeatMail) { m.TakenOff = map[string][]string{"reason": {"\xff"}} },
+	} {
+		mail := &native.HeartbeatMail{State: native.HeartbeatMailStateKnown, MailboxID: "m", LogID: "l"}
+		change(mail)
+		if raw, err := native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{RequestID: id, Presence: native.HeartbeatPresenceStands, Mail: mail}); err == nil {
+			t.Errorf("%s was written as %s", name, raw)
+		}
+	}
+	for name, change := range map[string]func(*native.HeartbeatMail){
+		"mailbox":          func(m *native.HeartbeatMail) { m.MailboxID = "m" },
+		"log":              func(m *native.HeartbeatMail) { m.LogID = "l" },
+		"list":             func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(1)) },
+		"list read":        func(m *native.HeartbeatMail) { m.ListRead = true },
+		"newest":           func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{} },
+		"taken off":        func(m *native.HeartbeatMail) { m.TakenOff = map[string][]string{} },
+		"gaps":             func(m *native.HeartbeatMail) { m.Gaps = true },
+		"given again":      func(m *native.HeartbeatMail) { m.GivenAgain = true },
+		"replaces wanted":  func(m *native.HeartbeatMail) { m.ReplacesWanted = true },
+		"zero retry":       func(m *native.HeartbeatMail) { m.RetryAfterMs = 0 },
+		"retry past bound": func(m *native.HeartbeatMail) { m.RetryAfterMs = 9007199254740992 },
+		"later state":      func(m *native.HeartbeatMail) { m.State = "later" },
+	} {
+		mail := &native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: 1}
+		change(mail)
+		if raw, err := native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{RequestID: id, Presence: native.HeartbeatPresenceStands, Mail: mail}); err == nil {
+			t.Errorf("%s beside unknown was written as %s", name, raw)
+		}
+	}
+	if raw, err := native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{RequestID: id, Presence: native.HeartbeatPresenceStands, MailFault: "fault"}); err == nil {
+		t.Errorf("mail fault was written as %s", raw)
+	}
+}
+
+func TestHeartbeatMailKeepsItsFields(t *testing.T) {
+	request, err := native.DecodeHeartbeatRequest([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","presence":{"protocol":1,"session_id":"ses_a","client_instance_id":"i1","instance_missing":false,"plugin":"p","plugin_version":"1","machine_id":"","host":"h","dir":"/","title":"","capabilities":[]},"mail":{"mailbox_id":"m","at_host":{"ses_a":48213,"ses_b":48210}}}`), "ses_a")
+	if err != nil || request.Mail == nil || request.Mail.MailboxID != "m" || request.Mail.AtHost["ses_a"] != 48213 || request.Mail.AtHost["ses_b"] != 48210 {
+		t.Fatalf("host-held mail read as %+v (%v)", request.Mail, err)
+	}
+	answer, err := native.DecodeHeartbeatAnswer([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}`))
+	if err != nil || answer.Mail == nil {
+		t.Fatalf("known mail read as %+v (%v)", answer.Mail, err)
+	}
+	m := answer.Mail
+	if m.State != native.HeartbeatMailStateKnown || m.MailboxID != "m" || m.LogID != "l" || m.ListSeq == nil || *m.ListSeq != 90211 || !m.ListRead || m.Newest["ses_a"] != 48213 || m.Gaps || m.GivenAgain || !m.ReplacesWanted {
+		t.Fatalf("known mail lost a field: %+v", m)
 	}
 }

@@ -416,6 +416,7 @@ export function MentionField({
     });
   }, [fitInline, inline, look]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the look's line to the box, which the effect reads from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
@@ -424,6 +425,7 @@ export function MentionField({
     lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
   }, [body, look]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the inline box again, and the effect reads the text from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
     if (!inline || look !== undefined || node === null) return;

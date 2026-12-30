@@ -43,6 +43,7 @@ for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cach
   printf 'trusted helper\n' > "$origin/$helper"
 done
 chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
+cp "$script_dir/ci-merge.py" "$origin/.github/scripts/ci-merge.py"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')

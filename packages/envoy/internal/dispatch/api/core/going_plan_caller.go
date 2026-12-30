@@ -425,7 +425,7 @@ func readGoingApproval(ctx context.Context, q Queryer, run string, plan int, log
 }
 
 func (s *Server) ServeGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, ResolvedCallerKey{}, caller)
+	ctx = withGoingCaller(ctx, caller)
 	ctx = withGoingMutation(ctx, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
