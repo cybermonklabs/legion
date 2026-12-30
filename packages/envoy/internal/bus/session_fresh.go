@@ -373,6 +373,15 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
 	sel, err := s.fresh.names.Select(ctx, sessionID, nil)
+	return s.freshSelected(sessionID, sel, err)
+}
+
+func (s *SessionConsumers) freshCurrentLeavingOpen(ctx context.Context, sessionID string) (consumernames.Selection, error) {
+	sel, err := s.fresh.names.SelectLeavingOpen(ctx, sessionID)
+	return s.freshSelected(sessionID, sel, err)
+}
+
+func (s *SessionConsumers) freshSelected(sessionID string, sel consumernames.Selection, err error) (consumernames.Selection, error) {
 	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
@@ -383,12 +392,12 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string, current func(context.Context, string) (consumernames.Selection, error)) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return err
 	}
-	sel, err := s.freshCurrent(ctx, sessionID)
+	sel, err := current(ctx, sessionID)
 	if err != nil {
 		return err
 	}

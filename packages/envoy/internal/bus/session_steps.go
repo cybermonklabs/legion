@@ -117,8 +117,8 @@ func neverServed(err error) bool {
 }
 
 type consumerSteps struct {
-	steps   []SessionConsumerStep
-	updated bool
+	steps     []SessionConsumerStep
+	madeAgain bool
 }
 
 type consumerStepsKey struct{}
@@ -134,10 +134,11 @@ func takeStep(ctx context.Context, step SessionConsumerStep) {
 	}
 }
 
-func tookUpdate(ctx context.Context) {
-	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok {
-		taken.updated = true
+func consumerMadeAgain(ctx context.Context, waiting int) error {
+	if taken, ok := ctx.Value(consumerStepsKey{}).(*consumerSteps); ok && waiting == 0 {
+		taken.madeAgain = true
 	}
+	return errConsumerMadeAgain
 }
 
 func stepFound(ctx context.Context, info *jetstream.ConsumerInfo) {

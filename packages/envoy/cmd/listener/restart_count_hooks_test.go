@@ -18,7 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -391,7 +393,7 @@ func TestARefusedRestartCorrectsTheFilterItWrote(t *testing.T) {
 					refuseNextRead()
 					return nil
 				}
-				r.holdsMessage(t)
+				r.leavesMessage(t)
 				r.recordsFirst(t, refuseNextRead)
 				return nil
 			})
@@ -441,18 +443,309 @@ func TestARestartThatDeletesTheFoundConsumerLeavesTheSessionCounted(t *testing.T
 	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
 }
 
+func (r *restartRig) restartUnsaved(t *testing.T, does func()) landedRestart {
+	t.Helper()
+	restarted := make(chan landedRestart, 1)
+	go func() {
+		start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+		restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+	}()
+	held := testwait.Until(t, "the restart to come to the write that saves the start", func() (*testnats.HeldReplies, bool) {
+		held := r.held.Load()
+		return held, held != nil
+	})
+	testwait.Receive(t, "the write that saves the start to go unanswered", held.Withheld())
+	r.hold.Release()
+	if record, _ := freshSessionRecord(t, r.admin, landedCreateSession); record.Op == nil {
+		t.Fatalf("the plant did not take: the record is %+v, want an open operation", record)
+	}
+	does()
+	r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+	return testwait.Receive(t, "the restart to end", restarted)
+}
+
+// A restart takes a topic off the consumer that another listener stored meanwhile, saves the start of
+// the session's next consumer, and then fails, so that consumer is still to be made. The next restart
+// makes it at the saved start, with the newest topics, so every message comes: the ones stored while
+// the restart failed too, on both the topic taken off and one that the old consumer kept, though a
+// pull request waits there and takes the latter. Controls: a correction of the filter that gives the
+// open consumer up, as a filter write that creates nothing does.
+func TestARestartThatLeavesTheNextConsumerOpenLosesNoMessage(t *testing.T) {
+	t.Parallel()
+	const (
+		refused         = "the create is refused"
+		unanswered      = "the create gets no answer within the restart's time"
+		writeUnanswered = "the write that saves the start lands, and its answer does not come within the restart's time"
+	)
+	for _, row := range []struct {
+		fails string
+		gone  bool
+	}{
+		{fails: refused},
+		{fails: unanswered},
+		{fails: writeUnanswered},
+		{fails: refused, gone: true},
+	} {
+		name := row.fails + ", a pull request waits"
+		if row.gone {
+			name = row.fails + ", the consumer is gone"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFresh)
+			sent := map[string]uint64{"held": r.leavesMessage(t)}
+			before, consumers := r.info(t), r.deps.consumers.consumers
+			stores := func() {
+				added := listenerTestEnvelope(heldAddedMessage, "added-"+id.New())
+				ack, err := r.harness.client.JS().Publish(heldAddedMessage, marshalListenerEnvelope(t, added))
+				if err != nil {
+					t.Errorf("store a message on the topic taken off: %v", err)
+					return
+				}
+				sent["on the topic taken off"] = ack.Sequence
+				_, sent["of the session"] = storeAs(t, r.relayRig, landedCreateSession, "later-")
+			}
+			consumers.SetRequeueHold(func(context.Context) error {
+				consumers.SetRequeueHold(nil)
+				r.follows(t, heldAdded)
+				if row.gone {
+					r.vanishes(t)
+				} else {
+					r.leavesRequest(t)
+				}
+				if row.fails == writeUnanswered {
+					r.holdRecordWrites()
+				}
+				return nil
+			})
+			if row.fails != writeUnanswered {
+				consumers.SetCreateFault(func(string) error {
+					consumers.SetCreateFault(nil)
+					stores()
+					if row.fails == unanswered {
+						r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+						return context.DeadlineExceeded
+					}
+					return errCreateRefused
+				})
+			}
+			var failed landedRestart
+			if row.fails == writeUnanswered {
+				failed = r.restartUnsaved(t, stores)
+			} else {
+				failed = r.restart(t)
+			}
+			if failed.pull != nil || failed.outcome != relayRetry || len(sent) != 3 {
+				t.Fatalf("the plant did not take: the restart = %+v after the messages %v, want a retry after three", failed, sent)
+			}
+			made := r.restart(t)
+			if made.pull == nil {
+				t.Fatalf("the restart after the failed one = %+v, want a pull", made)
+			}
+			if !made.start.Created || made.start.Name == before.Name || made.start.StartSeq != sent["held"] {
+				t.Errorf("the restart after the failed one starts %s, created %t, at %d; want another consumer than %s, created at the saved start %d", made.start.Name, made.start.Created, made.start.StartSeq, before.Name, sent["held"])
+			}
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "last-")
+			came := map[uint64]bool{}
+			for !came[last] {
+				msg, err := made.pull.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take the messages of the next start: %v; %v came", err, came)
+				}
+				came[msg.StreamSeq] = true
+			}
+			for name, seq := range sent {
+				if !came[seq] {
+					t.Errorf("the message %s, at %d, never came; %v came", name, seq, came)
+				}
+			}
+		})
+	}
+}
+
+type orderAfterAFailedRestart struct {
+	name       string
+	mode       consumernames.Mode
+	madeAgain  bool
+	waits      bool
+	later      bool
+	confirms   bool
+	unanswered bool
+	elsewhere  bool
+}
+
+// A restart puts its older filter on the consumer and then fails while it replaces that consumer.
+// Meanwhile a message comes on a topic that another listener stored, and one of the session's own. A
+// pull request of another process can take the second and pass the first. The next restart, of this
+// process or of another, still delivers both, with the message that nobody confirmed. Controls: a
+// correction after every failed restart, which loses the rows where a request waits, and none at all,
+// which loses the row where the other process confirms everything.
+func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
+	t.Parallel()
+	fixed, fresh := consumernames.ModeFixed, consumernames.ModeFresh
+	for _, row := range []orderAfterAFailedRestart{
+		{name: "a request waits", mode: fixed, waits: true},
+		{name: "a request waits, and the next restart is another process's", mode: fixed, waits: true, elsewhere: true},
+		{name: "a request waits, and a read of the stream gets no answer", mode: fixed, waits: true, unanswered: true},
+		{name: "made again, and a request waits", mode: fixed, madeAgain: true, waits: true},
+		{name: "made again, and a request waits", mode: fresh, madeAgain: true, waits: true},
+		{name: "made again, a request waits, and the next restart is another process's", mode: fixed, madeAgain: true, waits: true, elsewhere: true},
+		{name: "made again, a request waits, and the next restart is another process's", mode: fresh, madeAgain: true, waits: true, elsewhere: true},
+		{name: "made again, and the other process confirms everything after the failure", mode: fixed, madeAgain: true, confirms: true},
+		{name: "made again, and the other process confirms everything after the failure", mode: fresh, madeAgain: true, confirms: true},
+		{name: "made again, and a request comes after the restart saw it", mode: fixed, madeAgain: true, later: true},
+		{name: "made again, and a request comes after the restart saw it", mode: fresh, madeAgain: true, later: true},
+		{name: "made again, a request comes after the restart saw it, and the next restart is another process's", mode: fixed, madeAgain: true, later: true, elsewhere: true},
+	} {
+		t.Run(fmt.Sprintf("%s names, %s", row.mode, row.name), func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, row.mode)
+			held, before, consumers, other := r.leavesMessage(t), r.info(t), r.deps.consumers.consumers, r.otherProcess(t, row.mode)
+			sent, came := map[string]uint64{"held": held}, map[uint64]bool{}
+			filters := append(slices.Clone(before.Config.FilterSubjects), heldAdded)
+			next := func(pull *bus.SessionPull) bus.SessionMessage {
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("take a message: %v; of %v came %v", err, sent, came)
+				}
+				return msg
+			}
+			requests := func(waiting bool) {
+				testwait.Until(t, fmt.Sprintf("a pull request to wait: %t", waiting), func() (int, bool) {
+					n := r.info(t).NumWaiting
+					return n, n > 0 == waiting
+				})
+			}
+			var taken []bus.SessionMessage
+			var open *bus.SessionPull
+			pulls := func() {
+				var err error
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name); err != nil {
+					t.Fatalf("pull on another process's behalf: %v", err)
+				}
+			}
+			stops := func() { open.Stop(); requests(false) }
+			passes := func() {
+				ack, err := r.harness.client.JS().Publish(heldAddedMessage, marshalListenerEnvelope(t, listenerTestEnvelope(heldAddedMessage, "added-"+id.New())))
+				if err != nil {
+					t.Fatalf("store a message on the topic that was added: %v", err)
+				}
+				sent["on the added topic"] = ack.Sequence
+				_, sent["of the session"] = storeAs(t, r.relayRig, landedCreateSession, "later-")
+				for len(taken) == 0 || taken[len(taken)-1].StreamSeq != sent["of the session"] {
+					taken = append(taken, next(open))
+				}
+				stops()
+			}
+			atTheFailure := func() {
+				if row.later {
+					pulls()
+					requests(true)
+				}
+				if row.waits || row.later {
+					passes()
+				}
+			}
+			consumers.SetRequeueHold(func(context.Context) error {
+				consumers.SetRequeueHold(nil)
+				if row.madeAgain {
+					r.vanishes(t)
+				}
+				r.follows(t, heldAdded)
+				if row.madeAgain {
+					if err := r.createsConsumer(t, before.Name, before.Config, held, filters); err != nil {
+						t.Fatalf("make the consumer again on another process's behalf: %v", err)
+					}
+				}
+				pulls()
+				if row.madeAgain {
+					taken = append(taken, next(open))
+				}
+				if row.waits {
+					requests(true)
+				} else {
+					stops()
+				}
+				if row.unanswered {
+					r.stall.stallFirst(1, "$JS.API.STREAM.INFO."+bus.Stream)
+				}
+				return nil
+			})
+			consumers.SetRequeueFault(func() bool { return true })
+			refused := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+			var failed landedRestart
+			switch {
+			case row.unanswered:
+				restarted := make(chan landedRestart, 1)
+				go func() {
+					start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+					restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+				}()
+				testwait.Next(t, "the read of the stream to go unanswered", &r.stall.dropped, func(request droppedRequest) bool { return strings.HasPrefix(request.subject, "$JS.API.STREAM.INFO.") })
+				atTheFailure()
+				r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+				failed = testwait.Receive(t, "the restart to end", restarted)
+			case row.mode == fixed:
+				consumers.SetDeleteSendFault(func(string) error { consumers.SetDeleteSendFault(nil); atTheFailure(); return refused })
+				failed = r.restart(t)
+			default:
+				consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); atTheFailure(); return errCreateRefused })
+				failed = r.restart(t)
+			}
+			consumers.SetRequeueFault(nil)
+			if failed.pull != nil || failed.outcome != relayRetry || (row.waits || row.later) && sent["of the session"] == 0 {
+				t.Fatalf("the plant did not take: the restart = %+v after the messages %v, want a retry", failed, sent)
+			}
+			if row.confirms {
+				pulls()
+				passes()
+				for _, msg := range taken {
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("confirm a message on another process's behalf: %v", err)
+					}
+					came[msg.StreamSeq] = true
+				}
+				awaitAcked(t, consumers, landedCreateSession, sent["of the session"])
+			}
+			var pull *bus.SessionPull
+			if row.elsewhere {
+				start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, filters)
+				if err == nil {
+					pull, err = other.Pull(testwait.Context(t), landedCreateSession, start.Name)
+				}
+				if err != nil {
+					t.Fatalf("the other process's restart: %v", err)
+				}
+				t.Cleanup(pull.Stop)
+			} else if made := r.restart(t); made.pull != nil {
+				pull = made.pull
+			} else {
+				t.Fatalf("the restart after the failed one = %+v, want a pull", made)
+			}
+			_, last := storeAs(t, r.relayRig, landedCreateSession, "last-")
+			for !came[last] {
+				came[next(pull).StreamSeq] = true
+			}
+			for name, seq := range sent {
+				if !came[seq] {
+					t.Errorf("the message %s, at %d, never came; %v came", name, seq, came)
+				}
+			}
+		})
+	}
+}
+
 // A session whose consumer is gone and whose creates the server refuses has none until a create is
 // taken, however the consumer went, and it enters the gauge once. Control: a relay that counts only
 // a restart which answers that it found none leaves the gauge at 0.
 func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                string
-		deletes, afterwards bool
+		name    string
+		deletes bool
 	}{
-		{name: "the consumer is gone at the restart's update"},
-		{name: "the restart deletes the consumer itself", deletes: true},
-		{name: "the restart deletes the consumer after its update, and the session's row is newer than its filter", deletes: true, afterwards: true},
+		{"the consumer is gone at the restart's update", false},
+		{"the restart deletes the consumer itself", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -460,24 +753,13 @@ func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) 
 			r.leavesMessage(t)
 			name, consumers := r.info(t).Name, r.deps.consumers.consumers
 			missing := seriesValue(t, r.met, consumerMissingMetric)
-			switch {
-			case row.afterwards:
-				consumers.SetRequeueHold(func(context.Context) error {
-					consumers.SetRequeueHold(nil)
-					r.follows(t, heldAdded)
-					r.leavesRequest(t)
-					return nil
-				})
-			case row.deletes:
+			if row.deletes {
 				leavePullRequest(t, r.relayRig, landedCreateSession)
-			default:
+			} else {
 				consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 			}
+			consumers.SetCreateFault(func(string) error { return errCreateRefused })
 			for try := range 3 {
-				consumers.SetCreateFault(func(string) error {
-					consumers.SetCreateFault(nil)
-					return errCreateRefused
-				})
 				failed := r.restart(t)
 				consumers.SetRequeueFault(nil)
 				if _, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name); failed.pull != nil || failed.outcome != relayRetry || !errors.Is(err, natsgo.ErrConsumerNotFound) {

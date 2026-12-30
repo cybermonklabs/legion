@@ -82,11 +82,13 @@ var ErrConsumerLimitReached = errors.New("bus: the stream holds as many consumer
 
 var ErrConsumerWriteUnconfirmed = errors.New("bus: the hub answered a session consumer write that JetStream is temporarily unavailable, which leaves open whether the write was made")
 
-// ErrRestartUpdated goes before the error of a restart that failed after the server took an update of
-// the session's consumer. That update wrote the restart's filter, which can be older than the one
-// that another process stored meanwhile, so the caller sets the filter from the session's newest row
-// whatever the error itself says.
-var ErrRestartUpdated = errors.New("bus: the restart had already updated the session's consumer")
+// ErrRestartUpdated goes before the error of a restart that kept its consumer, found it made again by
+// another process, with no pull request waiting there, and failed after that. The update that showed it
+// wrote the restart's filter, over a newer one if that process stored one, so the caller sets the filter
+// from the session's newest row whatever the error itself says. Where a request waited, the error does not
+// say so: the request can have passed messages that the restart's filter leaves out, and that filter is
+// what tells the next restart, of any process, to make the consumer again from its floor.
+var ErrRestartUpdated = errors.New("bus: the restart had already updated the consumer that another process made")
 
 const clusterNotAvailable jetstream.ErrorCode = 10008
 
@@ -473,7 +475,7 @@ func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjec
 
 func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	if s.fresh != nil {
-		return s.freshUpdateFilter(ctx, sessionID, subjects)
+		return s.freshUpdateFilter(ctx, sessionID, subjects, s.freshCurrent)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -485,6 +487,18 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	}
 	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
+}
+
+// UpdateFilterLeavingOpen is UpdateFilter after a restart that failed. In the fresh mode that restart
+// can have saved a start for a consumer that is not made yet. UpdateFilter creates nothing, so it would
+// give that start up, and the session would keep the old consumer, which can have passed messages that
+// the new one was to deliver. This leaves both alone (consumernames.ErrOpen): the next restart makes
+// the new consumer at the saved start, with the newest filter.
+func (s *SessionConsumers) UpdateFilterLeavingOpen(ctx context.Context, sessionID string, subjects []string) error {
+	if s.fresh != nil {
+		return s.freshUpdateFilter(ctx, sessionID, subjects, s.freshCurrentLeavingOpen)
+	}
+	return s.UpdateFilter(ctx, sessionID, subjects)
 }
 
 // RestartAtFloor readies the session's consumer for a relay's next pull, which is delivered every
@@ -540,7 +554,7 @@ func (s *SessionConsumers) steppedRestart(ctx context.Context, sessionID string,
 	ctx, taken := withConsumerSteps(ctx)
 	start, err := s.restartAtFloor(ctx, sessionID, subjects, drops)
 	start.Steps = taken.steps
-	if err != nil && taken.updated {
+	if err != nil && taken.madeAgain {
 		err = fmt.Errorf("%w: %w", ErrRestartUpdated, err)
 	}
 	return start, err
@@ -609,7 +623,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, crea
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if err == nil && restoreErr == nil && !restored.Created.Equal(created) {
-		return nil, errConsumerMadeAgain
+		return nil, consumerMadeAgain(ctx, max(info.NumWaiting, restored.NumWaiting))
 	}
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
 		return nil, err
@@ -782,7 +796,11 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return keepFailed(err)
 	}
 	if updated != nil && !updated.Created.Equal(info.Created) {
-		return SessionConsumerStart{}, "", nil, errConsumerMadeAgain
+		waiting := updated.NumWaiting
+		if info.NumAckPending == 0 {
+			waiting = 0
+		}
+		return SessionConsumerStart{}, "", nil, consumerMadeAgain(ctx, waiting)
 	}
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
 	if redeliver {
@@ -1754,9 +1772,6 @@ type consumerResponse struct {
 
 func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
 	info, err := s.client.upsertConsumer(ctx, name, config, action)
-	if err == nil && action == "update" {
-		tookUpdate(ctx)
-	}
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
 		return info, err
