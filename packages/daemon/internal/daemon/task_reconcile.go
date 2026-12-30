@@ -1521,9 +1521,6 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 	}
 	actor := ""
 	for i, event := range later {
-		if event.RepeatedPark {
-			continue
-		}
 		park, actor = nil, ""
 		if provenParentPark(event, snapshot.Status) {
 			park = &later[i]
@@ -1535,7 +1532,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 }
 
 func provenParentPark(event intake.TaskStopEvent, status string) bool {
-	return event.Change.ParentParked && event.ActorProven && event.Issue.Status == status
+	return event.Change.ParentParked && event.Issue.Status == status
 }
 
 func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {
