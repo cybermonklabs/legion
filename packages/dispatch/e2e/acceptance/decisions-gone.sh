@@ -53,8 +53,10 @@ sweep_grep() {
 readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
-# Each baseline migration restates the schema, decisions_documents() included.
+# Each baseline migration restates the schema, decisions_documents() included. The loader takes
+# a migration as a baseline by its first line alone (pgmigrate.IsBaselineText).
 readonly baseline_path='^packages/envoy/internal/dispatch/store/migrations/[0-9]{14}_baseline\.up\.sql$'
+readonly baseline_marker='-- pgmigrate:baseline'
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
 readonly retired_citation='dispatch://[A-Z][A-Z0-9]*-[0-9]+/artifact/([a-z0-9]+-)*decisions-md'
@@ -109,9 +111,21 @@ kept_comment_id() {
 }
 
 baseline_decisions_line() {
-  [[ "$1" =~ $baseline_path && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
-    sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
-      grep -qxF "$2"
+  local first
+  [[ "$1" =~ $baseline_path && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] || return 1
+  IFS= read -r first <"$sweep_root/$1" || return 1
+  [[ "${first%$'\r'}" == "$baseline_marker" ]] || return 1
+  awk -v want="$2" '
+    !start && /^CREATE FUNCTION public\.decisions_documents\(\)/ { start = NR }
+    start && !open && match($0, /\$[A-Za-z0-9_]*\$/) {
+      tag = substr($0, RSTART, RLENGTH)
+      open = NR
+      if (index(substr($0, RSTART + RLENGTH), tag)) { shut = NR; exit }
+      next
+    }
+    open && index($0, tag) { shut = NR; exit }
+    END { exit !(shut && want > open && want < shut) }
+  ' "$sweep_root/$1"
 }
 
 literal_sweep() {
@@ -198,6 +212,14 @@ readonly function_copy_path=packages/envoy/internal/dispatch/store/migrations/20
 printf 'CREATE FUNCTION public.decisions_documents() RETURNS void\n    LANGUAGE sql\n    AS $$\n      %s\n  $$;\n' \
   "$baseline_decisions_predicate" >"$work/planted/$function_copy_path"
 readonly function_copy_line=4
+readonly headerless_path=packages/envoy/internal/dispatch/store/migrations/20990101000001_baseline.up.sql
+cp -- "$work/planted/$function_copy_path" "$work/planted/$headerless_path"
+readonly headerless_line=4
+readonly view_after_path=packages/envoy/internal/dispatch/store/migrations/20990101000002_baseline.up.sql
+printf '%s\nCREATE FUNCTION public.decisions_documents() RETURNS void\n    LANGUAGE sql\n    AS $$\n      %s\n$$;\nCREATE VIEW public.planted_decisions AS SELECT a.id FROM public.artifacts a WHERE true\n      %s\n;\nCREATE FUNCTION public.planted_after() RETURNS void\n    LANGUAGE sql\n    AS $$ select 1\n  $$;\n' \
+  "$baseline_marker" "$baseline_decisions_predicate" "$baseline_decisions_predicate" >"$work/planted/$view_after_path"
+readonly view_after_function_line=5
+readonly view_after_line=8
 readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
 mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
 printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
@@ -227,6 +249,9 @@ planted_found=0
 slug_found=0
 baseline_planted_found=0
 function_copy_found=0
+headerless_found=0
+view_after_function_found=0
+view_after_found=0
 go_step_found=0
 declare -A go_settings_found=()
 for hit in "${hits[@]}"; do
@@ -235,6 +260,9 @@ for hit in "${hits[@]}"; do
   [[ "$hit" != "$slug_path:$slug_line: "* ]] || slug_found=1
   [[ "$hit" != "$baseline_migration:$baseline_planted_line: "* ]] || baseline_planted_found=1
   [[ "$hit" != "$function_copy_path:$function_copy_line: "* ]] || function_copy_found=1
+  [[ "$hit" != "$headerless_path:$headerless_line: "* ]] || headerless_found=1
+  [[ "$hit" != "$view_after_path:$view_after_function_line: "* ]] || view_after_function_found=1
+  [[ "$hit" != "$view_after_path:$view_after_line: "* ]] || view_after_found=1
   [[ "$hit" != "$go_step_path:3: "* ]] || go_step_found=1
   [[ "$hit" != "$go_settings_path:"* ]] || go_settings_found["$(cut -d: -f2 <<<"$hit")"]=1
 done
@@ -254,6 +282,17 @@ pass literal "the sweep reports a copy of the catalog predicate outside its func
   fail literal "the sweep reports the catalog function restated in a migration that is no baseline" \
     "the planted predicate at $function_copy_path:$function_copy_line was admitted"
 pass literal "the sweep reports the catalog function restated in a migration that is no baseline"
+[[ "$headerless_found" == 1 ]] ||
+  fail literal "the sweep reports the catalog function in a baseline-named migration without the baseline marker" \
+    "the planted predicate at $headerless_path:$headerless_line was admitted"
+pass literal "the sweep reports the catalog function in a baseline-named migration without the baseline marker"
+[[ "$view_after_function_found" == 0 ]] ||
+  fail literal "the sweep admits the catalog function in a planted baseline whose closing quote has no indent" \
+    "it reported $view_after_path:$view_after_function_line"
+[[ "$view_after_found" == 1 ]] ||
+  fail literal "the sweep reports the catalog predicate in a view after the function ends" \
+    "the planted predicate at $view_after_path:$view_after_line was admitted"
+pass literal "the sweep admits the catalog function in a planted baseline and reports the same predicate in the view after it"
 [[ "$go_step_found" == 1 ]] ||
   fail literal "the sweep reports the restored Go step" "it admitted $go_step_path:3"
 pass literal "the sweep reports the restored Go step"
