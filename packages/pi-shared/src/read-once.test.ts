@@ -117,6 +117,15 @@ test("T16 projects every known identity field and copies strings in ended subage
   expect(stored).toEqual({ ...identity, endedSubagentMessages: [ended] });
 });
 
+test("T16 a malformed ended subagent message drops only that message, not the stored identity", () => {
+  const identity = { eventId: "event-1", sessionId: "session-1", source: "envoy" };
+  const ended = { eventId: "event-2", sessionId: "child-1", source: "envoy" };
+  const facts = storedFacts(
+    card({ envoyIdentity: { ...identity, endedSubagentMessages: [{ eventId: 7 }, ended] } })
+  );
+  expect(facts.details?.envoyIdentity).toEqual({ ...identity, endedSubagentMessages: [ended] });
+});
+
 const skillPrompt = (details: Record<string, unknown>) =>
   storedFacts({ content: "skill body", customType: "skill-prompt", details, role: "custom" });
 

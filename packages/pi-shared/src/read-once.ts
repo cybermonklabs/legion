@@ -23,11 +23,8 @@ const LEGACY_IDENTITY_FIELDS = ["eventId", "dedupeKey", "publicationDigest"] as 
 const keptIdentity = HandledIdentitySchema.strip().extend({
   person: PersonIdentitySchema.strip().optional(),
 });
-const storedIdentity = keptIdentity.extend({
-  endedSubagentMessages: keptIdentity.array().optional(),
-});
 type KeptIdentity = z.output<typeof keptIdentity>;
-type StoredIdentity = z.output<typeof storedIdentity>;
+type StoredIdentity = KeptIdentity & { readonly endedSubagentMessages?: KeptIdentity[] };
 type LegacyIdentity = Partial<Pick<KeptIdentity, (typeof LEGACY_IDENTITY_FIELDS)[number]>> & {
   readonly person?: { readonly id: string };
 };
@@ -102,15 +99,23 @@ function copyIdentity({
   };
 }
 
+function endedMessages(raw: unknown): KeptIdentity[] | undefined {
+  const members =
+    typeof raw === "object" && raw !== null ? Reflect.get(raw, "endedSubagentMessages") : undefined;
+  if (!Array.isArray(members)) return undefined;
+  return members.flatMap((member) => {
+    const parsed = keptIdentity.safeParse(member);
+    return parsed.success ? [copyIdentity(parsed.data)] : [];
+  });
+}
+
 function identityFacts(raw: unknown): StoredIdentity | LegacyIdentity | undefined {
-  const parsed = storedIdentity.safeParse(raw);
+  const parsed = keptIdentity.safeParse(raw);
   if (parsed.success) {
-    const { endedSubagentMessages, ...identity } = parsed.data;
+    const ended = endedMessages(raw);
     return {
-      ...copyIdentity(identity),
-      ...(endedSubagentMessages !== undefined && {
-        endedSubagentMessages: endedSubagentMessages.map(copyIdentity),
-      }),
+      ...copyIdentity(parsed.data),
+      ...(ended !== undefined && { endedSubagentMessages: ended }),
     };
   }
   const facts: { -readonly [Field in keyof LegacyIdentity]: LegacyIdentity[Field] } = {};
