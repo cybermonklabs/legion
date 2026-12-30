@@ -49,7 +49,7 @@ func OldForm(subject string) string {
 		return subject
 	}
 	if claim, ok := RoleClaim(subject); ok {
-		return contracts.RoleTopicPrefix + claim
+		return contracts.RoleTopic(claim)
 	}
 	return subject
 }
@@ -63,30 +63,6 @@ func AgentSession(subject string) (string, bool) {
 		return "", false
 	}
 	return session, true
-}
-
-// OtherAgentForms is every name but the old form of its agent subject that a copy of session's can be
-// recorded on: that subject, and Dispatch's form of the copy, under NoProject and under each of
-// projects. No build publishes on a wildcard project, so its form is left out. It holds only names
-// AgentSession reads as session, none past the longest subject the bus publishes on. A route passes
-// it an id of any length, so it builds and splits no form of an id longer than that.
-func OtherAgentForms(session string, projects []string) []string {
-	if len(session) > contracts.SubjectMaxBytes {
-		return nil
-	}
-	forms := make([]string, 0, 2*len(projects)+2)
-	add := func(form string) {
-		if named, ok := AgentSession(form); ok && named == session && len(form) <= contracts.SubjectMaxBytes {
-			forms = append(forms, form)
-		}
-	}
-	for _, project := range append([]string{contracts.NoProject}, projects...) {
-		add(contracts.AgentSubject(project, session))
-		if form, err := native.DispatchAgentSubject(project, session); err == nil {
-			add(form)
-		}
-	}
-	return forms
 }
 
 // SessionOfSubject is the session whose own subject the given subject is: one AgentSession reads,

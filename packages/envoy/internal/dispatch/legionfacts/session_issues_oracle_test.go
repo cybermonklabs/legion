@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -101,7 +101,7 @@ func TestSessionIssuesAnswersTheBasesIssuesAndFilings(t *testing.T) {
 		absentSession   = "s-not-on-the-page"
 		busyEvents      = 500
 	)
-	daemonSession := ciphertoken.LegionDaemonSessionPrefix + "LEG"
+	daemonSession := cipheroauth.LegionDaemonSessionPrefix + "LEG"
 	person := `{"kind":"user","id":"alice"}`
 	retitledActor := sessionActorJSON(retitledSession, "Legion implementer · LEG-1")
 	busyActor := sessionActorJSON(busySession, "Legion reviewer · LEG-3")

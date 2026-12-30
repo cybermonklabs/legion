@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,6 +107,9 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, sweepRequestKeys(ctx, pool)); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
+	if err := sweepPassError(ctx, sweepRequestInvocations(ctx, pool)); err != nil {
+		slog.Warn("dispatch: invocation sweep failed", "error", err)
+	}
 	proofs := dpopreplay.NewDPoPProofs(pool)
 	_, err := proofs.Sweep(ctx, func() bool { return sweepStopped(ctx) })
 	if err := sweepPassError(ctx, err); err != nil {
@@ -128,7 +132,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if !sweepStopped(ctx) {
 		count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
 		if err := sweepPassError(ctx, err); err != nil {
-			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
+			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) && store.ReadSQLState(err).PgError() == nil {
 				slog.Warn("dispatch: meaning vector owner repair failed", "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector owner repair failed", "error", err)
@@ -144,6 +148,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
+	deleteUnlistedRecipients(ctx, pool)
 }
 
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
@@ -158,4 +163,16 @@ func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Durat
 			slog.Warn("dispatch: delivery sweep failed", "error", err)
 		}
 	})
+}
+
+func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
+	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
+	// it, and a key answers for IdempotencyKeyTTL from its row, which is made before its write.
+	deleted, err := store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool { return sweepStopped(ctx) })
+	if err := sweepPassError(ctx, err); err != nil {
+		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
+	}
+	if deleted > 0 {
+		slog.Info("dispatch: deleted the recipients' rows no answers read lists", "rows", deleted)
+	}
 }
