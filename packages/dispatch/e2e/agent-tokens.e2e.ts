@@ -1437,83 +1437,38 @@ test("at 1280 px with a coarse pointer no press area of the New token dialog's e
   }
 });
 
-type ChoicesEnd = "come" | "cannot load";
-
-async function holdExpiryChoices(
-  page: Page
-): Promise<{ asks: () => number; end: (as: ChoicesEnd) => void }> {
-  const ends = [Promise.withResolvers<ChoicesEnd>()];
-  let asks = 0;
-  await page.route(/\/assets\/panel-parts-[\w-]+\.js$/, async (route) => {
-    const end = ends[asks];
-    asks += 1;
-    ends.push(Promise.withResolvers());
-    await ((await end?.promise) === "come" ? route.continue() : route.fulfill({ status: 404 }));
-  });
-  return { asks: () => asks, end: (as) => ends[asks - 1]?.resolve(as) };
-}
-
-for (const { hasTouch, height, width } of [
-  { hasTouch: false, height: 900, width: 1440 },
-  { hasTouch: true, height: 844, width: 390 },
-]) {
-  test(`at ${width} px New token opens before its expiry choices have come, holds Create token until they come, and nothing moves as they do`, async ({
-    browser,
-  }) => {
-    const alice = await asUser(browser, "alice", { hasTouch, viewport: { height, width } });
-    try {
-      const page = await alice.newPage();
-      const choices = await holdExpiryChoices(page);
-      await page.goto("/settings");
-      await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
-      const dialog = await openNewToken(page);
-      const label = dialog.getByLabel("Label", { exact: true });
-      await expect(label).toBeFocused();
-      const create = dialog.getByRole("button", { name: "Create token" });
-      await expect(create).toHaveAttribute("aria-disabled", "true");
-      await expect(create).toHaveAccessibleDescription("The expiry choices have not loaded.");
-      await expect(dialog.getByRole("radio")).toHaveCount(0);
-      const before = await create.boundingBox();
-
-      choices.end("come");
-      await expect(dialog.getByRole("radio", { name: "90 days" })).toBeChecked();
-      expect(await create.boundingBox(), "Create token as the choices come").toEqual(before);
-      await expect(create).not.toHaveAttribute("aria-disabled");
-      await expect(label).toBeFocused();
-    } finally {
-      await alice.close();
-    }
-  });
-}
-
-test("expiry choices that cannot load say so in their place with a Retry, and the page keeps what was typed in it", async ({
+test("New token says when its script cannot load, the next press asks for it again, and the page keeps what was typed in it", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  const choices = await holdExpiryChoices(page);
+  const [first, second] = [
+    Promise.withResolvers<"refused" | "sent">(),
+    Promise.withResolvers<"refused" | "sent">(),
+  ];
+  let asks = 0;
+  await page.route(/\/assets\/panel-parts-[\w-]+\.js$/, async (route) => {
+    const answer = asks === 0 ? first : second;
+    asks += 1;
+    await ((await answer.promise) === "sent" ? route.continue() : route.fulfill({ status: 404 }));
+  });
   await page.goto("/settings");
-  await expect.poll(choices.asks, { message: "the page asked for the choices" }).toBe(1);
+  await expect.poll(() => asks, { message: "the page asked for the script" }).toBe(1);
   const project = page
     .locator("form")
-    .filter({ has: page.getByRole("button", { name: "New project" }) })
+    .filter({ has: page.getByRole("button", { includeHidden: true, name: "New project" }) })
     .getByLabel("Name", { exact: true });
   await project.fill("Kept name");
-  const dialog = await openNewToken(page);
-  const create = dialog.getByRole("button", { name: "Create token" });
-  const before = await create.boundingBox();
-
-  choices.end("cannot load");
-  const refusal = dialog.getByRole("alert");
-  await expect(refusal).toContainText("Could not load the expiry choices.");
-  expect(await create.boundingBox(), "the buttons once the choices could not load").toEqual(before);
-  await expect(create).toHaveAttribute("aria-disabled", "true");
-  await refusal.getByRole("button", { name: "Retry" }).click();
-  await expect.poll(choices.asks, { message: "Retry asked for the choices" }).toBe(2);
-  choices.end("come");
-  const chosen = dialog.getByRole("radio", { name: "90 days" });
-  await expect(chosen).toBeChecked();
-  await expect(chosen, "the focus Retry held").toBeFocused();
-  await expect(create).not.toHaveAttribute("aria-disabled");
+  const opener = page.getByRole("button", { name: "New token" });
+  await opener.click();
+  first.resolve("refused");
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  await expect(dialog.getByRole("alert")).toContainText("Could not load this dialog.");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  await opener.click();
+  await expect.poll(() => asks, { message: "the second press asked for the script" }).toBe(2);
+  second.resolve("sent");
+  await expect(dialog.getByRole("radio", { name: "90 days" })).toBeChecked();
+  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
   await expect(project, "the page did not load itself again").toHaveValue("Kept name");
 });
 
@@ -2052,4 +2007,49 @@ test("with New token open, Dismiss on the update notice leaves the dialog open w
   await expect(dialog).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(label).toBeFocused();
+});
+
+// SLOW(>=2s): a second Chromium launched, whose scrollbar takes room.
+test("where the scrollbar takes room, the dark layer behind New token covers its strip too, and the page keeps its place", async ({
+  baseURL,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}) => {
+  const browser = await playwright.chromium.launch({
+    ...launchOptions,
+    channel,
+    headless,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+  });
+  try {
+    const alice = await asUser(browser, "alice", {
+      baseURL,
+      viewport: { height: 720, width: 1280 },
+    });
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    const opener = page.getByRole("button", { name: "New token" });
+    await expect(opener).toBeVisible();
+    await page.waitForFunction(() => document.documentElement.scrollHeight > innerHeight);
+    expect(await page.evaluate(() => innerWidth - document.documentElement.clientWidth)).toBe(15);
+    const place = await opener.boundingBox();
+    const dialog = await openNewToken(page);
+    const layer = () =>
+      page.evaluate(() => {
+        const box = document
+          .elementFromPoint(innerWidth - 1, innerHeight / 2)
+          ?.getBoundingClientRect();
+        return box && [box.x, box.y, box.width, box.height];
+      });
+    await expect.poll(layer).toEqual([0, 0, 1280, 720]);
+    const covered = page.getByRole("button", { includeHidden: true, name: "New token" });
+    expect(await covered.boundingBox(), "New token behind the dialog").toEqual(place);
+    await page.mouse.click(1278, 360);
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => innerWidth - document.documentElement.clientWidth)).toBe(15);
+  } finally {
+    await browser.close();
+  }
 });

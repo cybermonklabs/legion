@@ -29,8 +29,6 @@ import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
-import * as loader from "../../components/panel-parts-loader";
-import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -838,70 +836,6 @@ test("New token with a date mints to that date, and refuses one in the past or p
   } finally {
     restore();
     createAgentToken.mockRestore();
-  }
-});
-
-test("New token opens before its expiry choices have come and holds Create token until they do", async () => {
-  const user = userEvent.setup();
-  const createAgentToken = answerMints();
-  const parts = await loader.importPanelParts();
-  const come = Promise.withResolvers<loader.PanelParts>();
-  const load = spyOn(loader, "importPanelParts").mockReturnValue(come.promise);
-  resetPanelParts();
-  const restore = renderSection();
-  try {
-    const dialog = await openNewToken(user);
-    expect(within(dialog).queryByRole("radio")).toBeNull();
-    await writeLabel(user, "early");
-    const create = within(dialog).getByRole("button", { name: "Create token" });
-    expect(create).toHaveAttribute("aria-disabled", "true");
-    expect(create).toHaveAccessibleDescription("The expiry choices have not loaded.");
-    await user.click(create);
-    await user.type(within(dialog).getByLabelText("Label"), "{Enter}");
-    expect(createAgentToken).not.toHaveBeenCalled();
-
-    await act(async () => come.resolve(parts));
-    expect(within(dialog).getByRole("radio", { name: "90 days" })).toBeChecked();
-    expect(within(dialog).getByLabelText("Label")).toHaveFocus();
-    await user.click(create);
-    await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(1));
-  } finally {
-    restore();
-    load.mockRestore();
-    createAgentToken.mockRestore();
-    await loadPanelParts();
-  }
-});
-
-test("expiry choices that cannot load say so in their place, and Retry asks for them again", async () => {
-  const user = userEvent.setup();
-  const parts = await loader.importPanelParts();
-  let asked = Promise.withResolvers<loader.PanelParts>();
-  const load = spyOn(loader, "importPanelParts").mockImplementation(() => asked.promise);
-  resetPanelParts();
-  const restore = renderSection();
-  try {
-    const dialog = await openNewToken(user);
-    await act(async () => asked.reject(new Error("404")));
-    const refusal = within(dialog).getByRole("alert");
-    expect(refusal).toHaveTextContent("Could not load the expiry choices.");
-    asked = Promise.withResolvers<loader.PanelParts>();
-    const retry = within(refusal).getByRole("button", { name: "Retry" });
-    await user.click(retry);
-    expect(load).toHaveBeenCalledTimes(2);
-    expect(retry).toHaveAttribute("aria-disabled", "true");
-    await act(async () => asked.reject(new Error("404")));
-    expect(retry).not.toHaveAttribute("aria-disabled");
-    asked = Promise.withResolvers<loader.PanelParts>();
-    await user.click(retry);
-    await act(async () => asked.resolve(parts));
-    expect(within(dialog).queryByRole("alert")).toBeNull();
-    expect(within(dialog).getByRole("radio", { name: "90 days" })).toBeChecked();
-    expect(dialog.contains(document.activeElement), "the focus left the dialog").toBe(true);
-  } finally {
-    restore();
-    load.mockRestore();
-    await loadPanelParts();
   }
 });
 
