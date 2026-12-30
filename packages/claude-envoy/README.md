@@ -581,7 +581,10 @@ and does not register.
 - The live view reads the session's transcript file into the frames the Agents page draws
   (`src/codex/codex-transcript.ts`, `src/codex/codex-agent-stream.ts`). While a subagent's row
   shows, it also reads that subagent's own rollout in the session's Codex home for its turn starts
-  and ends (`src/codex/codex-child-rollouts.ts`).
+  and ends (`src/codex/codex-child-rollouts.ts`). Once it finds that rollout, the row carries a
+  history cursor, and the subagent's pages hold the rows that the session's page would draw from
+  that rollout, less the records with an `ordinal` below the `subagent_history_start_ordinal` of
+  its first line, which Codex copied from the parent (`src/codex/codex-subagent-rollouts.ts`).
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
