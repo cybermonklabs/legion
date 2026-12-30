@@ -606,8 +606,8 @@ func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
 		}
 		return false
 	}) {
-		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s",
-			key, last, p.api.claims(), key, p.logLines(key, 200), p.diagnose())
+		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s\n%s",
+			key, last, p.api.claims(), key, p.logLines(key, 200), p.admissionReading(t, key), p.diagnose())
 	}
 	return found
 }
@@ -623,6 +623,53 @@ func (p *admittedParkRig) logLines(key string, most int) string {
 		named = append(named[:most/2], append([]string{fmt.Sprintf("… %d lines left out …", len(named)-most)}, named[len(named)-most/2:]...)...)
 	}
 	return strings.Join(named, "\n")
+}
+
+func (p *admittedParkRig) admissionReading(t *testing.T, key string) string {
+	t.Helper()
+	var out strings.Builder
+	for _, tree := range p.trees {
+		if tree.child == key || tree.root == key {
+			fmt.Fprintf(&out, "the same filter finds %d daemon log lines naming %s and %d naming %s\n",
+				admittedParkLines(p.logLines(tree.root, 1<<30)), tree.root, admittedParkLines(p.logLines(tree.child, 1<<30)), tree.child)
+		}
+	}
+	if read := readIssue(t, p.pool, key); read != nil {
+		parent := "none"
+		if read.Parent != nil {
+			parent = *read.Parent
+		}
+		fmt.Fprintf(&out, "the daemon records %s: tree %q, parent %s, status %s, dispatch status %s, phase %s, last dispatch seq %d, handed over %t, stopped by %q\n",
+			key, read.Tree, parent, read.Status, read.DispatchStatus, read.Phase, read.LastDispatchSeq, read.HandedOver, read.StoppedBy)
+	} else {
+		fmt.Fprintf(&out, "the daemon holds no record of %s\n", key)
+	}
+	var slotted bool
+	_ = p.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted)
+	fmt.Fprintf(&out, "%s holds an admission slot: %t\n", key, slotted)
+	status, workflow := dispatchAnswerAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, asPerson)
+	if len(workflow) > 4000 {
+		workflow = workflow[:4000]
+	}
+	fmt.Fprintf(&out, "Dispatch's workflow of %s (%d): %s\n", key, status, workflow)
+	if stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS"); err == nil {
+		consumers := stream.ListConsumers(t.Context())
+		for info := range consumers.Info() {
+			fmt.Fprintf(&out, "consumer %s: pending %d, ack pending %d, redelivered %d, delivered stream seq %d, ack floor stream seq %d, filters %v\n",
+				info.Name, info.NumPending, info.NumAckPending, info.NumRedelivered, info.Delivered.Stream, info.AckFloor.Stream, info.Config.FilterSubjects)
+		}
+		if err := consumers.Err(); err != nil {
+			fmt.Fprintf(&out, "list the notification stream's consumers: %v\n", err)
+		}
+	}
+	return out.String()
+}
+
+func admittedParkLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
 }
 
 func (p *admittedParkRig) liveWorkers(key string) []admittedParkWorker {
