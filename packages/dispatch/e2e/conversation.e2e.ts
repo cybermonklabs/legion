@@ -152,17 +152,14 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
 
     const firstTurn = turn(page, "First bold line");
-    const pin = firstTurn.getByRole("button", { name: "Pin" });
-    await expect(pin).toHaveAttribute("aria-pressed", "false");
+    const pin = firstTurn.getByRole("button", { exact: true, name: "Pin" });
+    await expect(pin).toBeVisible();
     const [turnBox, pinBox] = await Promise.all([firstTurn.boundingBox(), pin.boundingBox()]);
     if (turnBox === null || pinBox === null) throw new Error("turn or pin has no layout box");
     expect(pinBox.x + pinBox.width).toBeGreaterThan(turnBox.x + turnBox.width - 16);
     expect(pinBox.y).toBeLessThan(turnBox.y + 16);
     await pin.click();
-    await expect(firstTurn.getByRole("button", { name: "Unpin" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(firstTurn.getByRole("button", { name: "Unpin" })).toBeVisible();
 
     const margin = page.getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
@@ -170,10 +167,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(pinnedCard).toHaveCount(1);
     await pinnedCard.getByRole("button", { name: "Unpin" }).click();
     await expect(margin.getByText("No pinned items.")).toBeVisible();
-    await expect(firstTurn.getByRole("button", { name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    await expect(pin).toBeVisible();
 
     const screenshot = testInfo.outputPath("conversation-pinned-turn-1280.png");
     await page.screenshot({ path: screenshot, fullPage: true });

@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { type BarSize, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
@@ -27,7 +27,6 @@ export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | un
   );
 }
 
-export type ToolbarButtonSize = "comfortable" | "compact" | "toolbar";
 export type ToolbarButtonTone = "filled" | "pressed" | "quiet" | "tint";
 
 const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
@@ -39,13 +38,13 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
   tint: "font-medium bg-badge-info-raised text-filter-active-ink",
 };
 
-const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
+const WORDS: Readonly<Record<BarSize, string>> = {
   comfortable: `${CONTROL_FACE} px-3`,
   compact: `${CONTROL_FACE} px-2`,
   toolbar: `${CONTROL_FACE} px-2`,
 };
 
-const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
+const GLYPH_ONLY: Readonly<Record<BarSize, string>> = {
   comfortable: `${CONTROL_FACE} min-w-9 px-2 md:min-w-7`,
   compact: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
   toolbar: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
@@ -64,7 +63,7 @@ export type ToolbarButtonProps = Omit<
   readonly glyphOnly?: boolean;
   readonly count?: number;
   readonly joined?: "left" | "right";
-  readonly size?: ToolbarButtonSize;
+  readonly size?: BarSize;
   readonly tone?: ToolbarButtonTone;
 };
 

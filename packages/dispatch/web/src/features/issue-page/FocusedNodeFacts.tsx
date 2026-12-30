@@ -399,7 +399,6 @@ function ItemControls({
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
         <PageButton
-          aria-pressed={pinned}
           onClick={() =>
             writePin(queryClient, issueKey, (dismissed) => ({
               id: pinId,

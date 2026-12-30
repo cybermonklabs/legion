@@ -14,6 +14,7 @@ import {
   Kbd,
   Radio,
   RadioGroup,
+  SOLID_ICONS,
   Switch,
   Textarea,
   TextButton,
@@ -24,6 +25,7 @@ import { type ReactNode, useId, useState } from "react";
 
 export const title = "Controls";
 
+<<<<<<< 89b1123a92abce76c1ad4442fead88e8c699f5b9
 const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order"]],
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
@@ -36,6 +38,15 @@ const ICON_ROWS: readonly (readonly [string, readonly IconName[]])[] = [
   ...NAMED_ICON_ROWS,
   ["icons-bar", ICON_NAMES.filter((name) => !IN_A_NAMED_ROW.has(name))],
 ];
+=======
+const OUTLINE_ICONS = ICON_NAMES.filter((name) => !SOLID_ICONS.has(name));
+
+const ICON_ROWS = [
+  ["icons", OUTLINE_ICONS.slice(0, 6)],
+  ["icons-more", OUTLINE_ICONS.slice(6)],
+  ["icons-solid", ICON_NAMES.filter((name) => SOLID_ICONS.has(name))],
+] as const;
+>>>>>>> f93f8cf7445
 
 const LONG_CHOICE =
   "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
