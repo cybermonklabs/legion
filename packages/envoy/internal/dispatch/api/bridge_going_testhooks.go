@@ -58,8 +58,6 @@ type GoingRunWithPlanForTest = goingRunWithPlan
 
 var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
-const GoingStoppedByPersonForTest = goingStoppedByPerson
-
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
@@ -105,7 +103,4 @@ var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
 var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
-
-var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
-
 var V2DecoderArmOfForTest = (*v2Decoder).armOf
