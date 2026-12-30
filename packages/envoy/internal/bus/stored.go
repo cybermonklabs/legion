@@ -979,7 +979,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				(*begins)()
 			}
 		}
-		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
+		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
+		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
+		refused := refusalThatEnded(replyCtx)
+		stopHearing()
+		if waitErr != nil && refused != nil {
+			return nil, refused
+		}
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
@@ -1070,10 +1076,15 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
+	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
+	defer stopHearing()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-requestCtx.Done():
+	case <-replyCtx.Done():
+		if refused := refusalThatEnded(replyCtx); refused != nil {
+			return nil, refused
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
