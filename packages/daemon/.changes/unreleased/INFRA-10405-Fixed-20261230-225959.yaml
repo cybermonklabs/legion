@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The issue worker again applies a person's edit of an open root's parent, as the daemon did before scheduling moved to Dispatch tasks.
+  So the record names the new parent, and a root that ran under a live tree is told that it stays its own tree.
+time: 2026-12-30T22:59:59Z
+custom:
+  Issue: INFRA-10405
