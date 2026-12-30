@@ -687,7 +687,11 @@ func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query Ref
 }
 
 func referencedByThrough(kind, id string) [2]string {
-	return [2]string{standingAddressKind(kind, id), id}
+	addressed := graphstore.AddressKind(kind, id)
+	if item, _, _, ok := ParseItemBlockNode(id); ok && addressed == BlockNodeKind {
+		addressed = item.BlockKind()
+	}
+	return [2]string{addressed, id}
 }
 
 func referencedByUnnamed(node model.GraphNode, whole map[[2]string]model.GraphNode, taken map[[2]string]bool) model.GraphNode {

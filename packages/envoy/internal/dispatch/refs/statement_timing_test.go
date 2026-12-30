@@ -324,7 +324,7 @@ func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids 
 func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.ServerReader, loader.kind, false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loadNodes(context.Background(), recorder, loader.load, model.ServerReader, loader.kind, false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {
@@ -335,7 +335,10 @@ func (loader timedLoader) render(t *testing.T, runner *benchtime.Runner, ids []s
 
 func (loader timedLoader) wants(ids []string) []any {
 	if loader.kind == BlockNodeKind {
-		_, want := blockNodesAddressed(ids, model.ServerReader)
+		_, want, ownPlan := blockNodesAddressed(ids, model.ServerReader)
+		if ownPlan {
+			return plannedWithValues(want)
+		}
 		return want
 	}
 	return []any{ids, VisibilityArg(model.ServerReader)}
