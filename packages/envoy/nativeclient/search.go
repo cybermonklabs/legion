@@ -21,7 +21,12 @@ type find struct {
 
 type sighting struct {
 	asked  time.Time
+	epoch  uint64
 	holder *native.RoleLeaseHolder
+}
+
+func (s sighting) overtakes(asked time.Time, epoch uint64) bool {
+	return asked.Before(s.asked) && (epoch == 0 || s.epoch == 0 || epoch <= s.epoch)
 }
 
 func without(tries []try, number uint64) []try {
@@ -31,8 +36,8 @@ func without(tries []try, number uint64) []try {
 func (h *holder) goesOut(c *call) {
 	switch c.verb {
 	case native.RoleCallVerbClaim:
-		h.claimSent = c.went
-		h.out = append(h.out, try{number: c.open, went: c.went})
+		h.lastClaim = try{number: c.open, went: c.went}
+		h.out = append(slices.DeleteFunc(slices.Clone(h.out), func(t try) bool { return !c.went.Before(t.went.Add(h.s.times.ClaimLate)) }), h.lastClaim)
 		for _, other := range h.calls() {
 			other.could = nil
 		}
@@ -82,10 +87,15 @@ func (h *holder) settle() {
 	})
 }
 
-func (h *holder) sees(asked time.Time, holder *native.RoleLeaseHolder) {
-	if !asked.Before(h.heard.asked) {
-		h.heard = sighting{asked: asked, holder: holder}
+func (h *holder) sees(asked time.Time, epoch uint64, holder *native.RoleLeaseHolder) (counts bool) {
+	if h.heard.overtakes(asked, epoch) {
+		return false
 	}
+	if asked.Before(h.heard.asked) {
+		asked = h.heard.asked
+	}
+	h.heard = sighting{asked: asked, epoch: epoch, holder: holder}
+	return true
 }
 
 func (h *holder) refusedLate(c *call) {

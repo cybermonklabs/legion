@@ -47,7 +47,9 @@ type call struct {
 	at     time.Time
 	open   uint64
 	could  []try
-	cancel context.CancelFunc
+
+	overtaken bool
+	cancel    context.CancelFunc
 }
 
 type pause struct{ since, until time.Time }
@@ -199,9 +201,13 @@ func (h *holder) answeredLate(c *call, sent try, over *link, raw []byte, err err
 		return
 	}
 	a, err := native.DecodeRoleClaimAnswer(raw)
+	if err != nil {
+		return
+	}
+	isLast, waits := sent.number == h.lastClaim.number, a.Result == native.RoleClaimResultUnavailable
 	switch {
-	case err != nil || a.Result == native.RoleClaimResultUnavailable:
-	case a.HolderEpoch > h.dead:
+	case waits && !isLast:
+	case waits, a.HolderEpoch > h.dead, isLast && slices.Contains(h.calls(), c):
 		c.open, c.went = sent.number, sent.went
 		h.answered(c, sent.number, raw, nil)
 	default:
@@ -330,7 +336,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	case native.RoleCallVerbRead:
 		h.looked(c.went, c.could, v.epoch)
 		if a, err := native.DecodeRoleLeaseRead(raw); err == nil && a.Result != native.LeaseResultNotAllowed {
-			h.sees(c.went, a.Holder)
+			c.overtaken = !h.sees(c.went, a.HolderEpoch, a.Holder)
 			h.dead = max(h.dead, max(a.HolderEpoch, 1)-1)
 		}
 	case native.RoleCallVerbClaim:
@@ -360,11 +366,11 @@ func (h *holder) said(c *call) {
 
 func (h *holder) decided(c *call, v verdict) {
 	names := v.do == lose || v.do == pend
-	switch isOlder := c.went.Before(h.heard.asked); {
-	case names && isOlder && c.verb == native.RoleCallVerbClaim:
+	switch {
+	case names && c.verb == native.RoleCallVerbClaim && h.heard.overtakes(c.went, 0):
 		h.refusedLate(c)
 		return
-	case names && isOlder:
+	case names && c.overtaken:
 		h.forget(c)
 		return
 	}
@@ -372,7 +378,7 @@ func (h *holder) decided(c *call, v verdict) {
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 		if names {
-			h.sees(c.went, v.holder)
+			h.sees(c.went, 0, v.holder)
 		}
 	}
 	if v.do == holdAndClaim && v.epoch <= h.dead {

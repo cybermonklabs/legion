@@ -3431,7 +3431,6 @@ func TestCase_E5_ABeforeEndLookCountsClaimsForTenSeconds(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				r.config.Times.Heartbeat = 5050 * time.Millisecond
-				var first time.Time
 				ending := false
 				var looks []request
 				dial := r.config.Dial
@@ -3444,7 +3443,7 @@ func TestCase_E5_ABeforeEndLookCountsClaimsForTenSeconds(t *testing.T) {
 						if q.Verb == native.RoleCallVerbClaim {
 							delay := 9500 * time.Millisecond
 							if n == 1 {
-								first, delay = q.At, 9*time.Second
+								delay = 9 * time.Second
 							}
 							time.AfterFunc(delay, func() { r.svc.with(func() { r.svc.serve(q) }) })
 							return
@@ -3458,7 +3457,7 @@ func TestCase_E5_ABeforeEndLookCountsClaimsForTenSeconds(t *testing.T) {
 					}}, nil
 				}
 				r.start(t)
-				r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond)
+				first := r.svc.await(native.RoleCallVerbClaim, reviewer, 1, time.Millisecond).At
 				after(time.Until(first.Add(7 * time.Second)))
 				r.Release(reviewer)
 				after(time.Until(first.Add(11500 * time.Millisecond)))

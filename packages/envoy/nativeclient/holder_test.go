@@ -663,8 +663,8 @@ func TestARefusalThatIsLate(t *testing.T) {
 	}{
 		"nobody has the role":                       {do: lose, claims: true},
 		"nobody has it, and it was pending":         {do: pend, claims: true},
-		"another session has it":                    {do: lose, before: func(h *holder) { h.sees(time.Now(), other) }, lost: true},
-		"an older look named nobody":                {do: lose, before: func(h *holder) { h.sees(time.Now(), other); h.sees(time.Now().Add(-time.Second), nil) }, lost: true},
+		"another session has it":                    {do: lose, before: func(h *holder) { h.sees(time.Now(), 0, other) }, lost: true},
+		"an older look named nobody":                {do: lose, before: func(h *holder) { h.sees(time.Now(), 0, other); h.sees(time.Now().Add(-time.Second), 0, nil) }, lost: true},
 		"the host has asked again":                  {do: lose, before: func(h *holder) { h.newWish(wish{open: true}) }},
 		"the session has the lease":                 {do: lose, before: func(h *holder) { h.held, h.epoch = true, 8 }},
 		"the program ends":                          {do: lose, before: func(h *holder) { h.ending = true }},
@@ -676,7 +676,7 @@ func TestARefusalThatIsLate(t *testing.T) {
 			h.claimed(false)
 			c := h.nextAsk(time.Now())
 			c.went = time.Now().Add(-3 * time.Second)
-			h.sees(time.Now().Add(-2*time.Second), nil)
+			h.sees(time.Now().Add(-2*time.Second), 0, nil)
 			if run.before != nil {
 				run.before(h)
 			}
@@ -918,7 +918,7 @@ func TestALookGoesBesideAReleaseThatWaits(t *testing.T) {
 	} {
 		h, now := loneHolder(), time.Now()
 		h.link = &link{s: h.s}
-		h.held, h.epoch, h.claimSent = true, 1, now
+		h.held, h.epoch, h.lastClaim.went = true, 1, now
 		h.release(now)
 		h.asking = h.newRelease()
 		h.asking.at = now.Add(30 * time.Minute)
@@ -1055,27 +1055,67 @@ func TestALateLossNamesANewHolderAndEndsAnOlderHold(t *testing.T) {
 	t.Parallel()
 	const first = "01a2a80a-e8ad-7241-9081-1218b905bbb0"
 	const second = "01a2a80a-e8ad-7241-9081-1218b905ccc0"
-	for _, held := range []bool{false, true} {
+	for _, run := range []struct{ held, overtaken bool }{{false, false}, {true, false}, {true, true}} {
 		h, now := loneHolder(), time.Now()
+		h.s.cfg.Session, h.s.cfg.ClientInstanceID = "01a2a80a-e8ad-7241-9081-1218b905aaa0", "mine"
 		h.wanted = true
 		h.lost(&native.RoleLeaseHolder{Session: first, ClientInstanceID: "first", HolderState: native.HolderLive})
 		look := h.newAsk(afterLoss)
 		look.open, look.went, look.knew = 1, now.Add(-6*time.Second), 7
 		h.losing = look
 		h.lost(nil)
-		if held {
+		if run.held {
 			h.claimed(false)
 			h.hold(9, now)
+		}
+		if run.overtaken {
+			later := h.newAsk(beside)
+			later.open, later.went, later.knew = 2, now.Add(-time.Second), 9
+			h.looks = append(h.looks, later)
+			h.answered(later, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
+				Session: h.s.cfg.Session, ClientInstanceID: h.s.cfg.ClientInstanceID, HolderState: native.HolderLive,
+			}}), nil)
+			if !h.hasLease() {
+				t.Fatal("a look that names the own hold ends it")
+			}
 		}
 		h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: &native.RoleLeaseHolder{
 			Session: second, ClientInstanceID: "second", HolderState: native.HolderLive,
 		}}), nil)
-		if held {
+		if run.held {
 			if h.hasLease() || h.told != WordLost || h.loser.Session != second {
-				t.Errorf("the newer named holder leaves an older hold: held %t, word %s, holder %s", h.hasLease(), h.told, h.loser.Session)
+				t.Errorf("the newer named holder leaves an older hold, overtaken %t: held %t, word %s, holder %s", run.overtaken, h.hasLease(), h.told, h.loser.Session)
 			}
 		} else if h.told != WordLost || h.loser.Session != second {
 			t.Errorf("the late name leaves the host with %s by %s, want lost by %s", h.told, h.loser.Session, second)
+		}
+	}
+}
+
+func TestAnOlderLookNamesNoOlderHolder(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	names := func(asked time.Time, epoch uint64, session string) {
+		look := h.newAsk(beside)
+		h.tries++
+		look.open, look.went = h.tries, asked
+		h.looks = append(h.looks, look)
+		h.answered(look, look.open, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: epoch, Holder: &native.RoleLeaseHolder{
+			Session: session, ClientInstanceID: "theirs", HolderState: native.HolderLive,
+		}}), nil)
+	}
+	const first, second, third = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0", "01a2a80a-e8ad-7241-9081-1218b905ddd0"
+	h.wanted = true
+	h.lost(&native.RoleLeaseHolder{Session: first, ClientInstanceID: "theirs", HolderState: native.HolderLive})
+	for _, look := range []struct {
+		age   time.Duration
+		epoch uint64
+		names string
+		want  string
+	}{{time.Second, 10, second, second}, {2 * time.Second, 9, first, second}, {3 * time.Second, 11, third, third}, {1500 * time.Millisecond, 10, second, third}} {
+		names(now.Add(-look.age), look.epoch, look.names)
+		if h.loser.Session != look.want {
+			t.Fatalf("after a look of %s ago that names epoch %d the host has heard of %s, want %s", look.age, look.epoch, h.loser.Session, look.want)
 		}
 	}
 }
@@ -1391,5 +1431,18 @@ func TestALateAnswerToAClaimSettlesItUnderThePresentRightsAlone(t *testing.T) {
 	answers(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther})
 	if got := numbers(h.out); !slices.Equal(got, []uint64{2}) || !h.wish.open || h.asking != c || len(h.row.words) != 0 {
 		t.Errorf("after a late refusal the claims %d can win, the wish is open %t, and the host hears %v, want the repeat to decide", got, h.wish.open, h.row.words)
+	}
+}
+
+func TestAClaimWithoutAnAnswerIsToldWhileTheNextOneWaits(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.wanted = true
+	h.asking = h.newClaim(routine)
+	h.asking.open, h.asking.went, h.asking.at = 1, now.Add(-6*time.Second), now.Add(-time.Second)
+	h.losing = h.newAsk(afterLoss)
+	h.step()
+	if h.lastCall.verb != native.RoleCallVerbClaim || h.lastCall.answer != "none" || h.asking.open != 0 {
+		t.Fatalf("the last call is %q, answered %q, and the claim is open %t; want a claim without an answer", h.lastCall.verb, h.lastCall.answer, h.asking.open != 0)
 	}
 }

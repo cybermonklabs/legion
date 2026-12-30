@@ -731,6 +731,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
   A receipt goes only once the host says that its own record of the item is durable, so a crash between the two brings the item again and loses nothing.
   An answer counts only for the present epoch, rights and connection.
+  Two answers count beyond that: a page answered `superseded` ends its epoch also after the rights have changed, and each try of a claim counts for 12 minutes, also after its repeat has gone.
+  Of two answers about the holder the one that names the higher epoch counts, however old its question is; between equal epochs the later question counts.
   New rights stop what waits for the host in the step that publishes them: a later stop could end the delivery of a new connection that has read them already.
   What waits also stops before an old connection closes: a close can take long, and until then the host would get messages that were read over it.
   A gap that the host has not saved outlives its connection, and waits until the new read has got to where it was read: else it would pass an older message that the read brings later.

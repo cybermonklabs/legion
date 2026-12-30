@@ -4245,6 +4245,78 @@ func TestARefusalOlderThanANewerClaimTakesNothing(t *testing.T) {
 	})
 }
 
+func TestTheServicesWaitForTheLastClaimHolds(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct{ firstWins, gaveUp bool }{
+		"the first claim has no answer":            {false, false},
+		"the first claim is answered in between":   {true, false},
+		"the host has given the role up meanwhile": {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbClaim && n == 1 && run.firstWins:
+						l := r.svc.grant(reviewer, mySession, myProcess)
+						return &treatment{delay: 8 * time.Second, answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: l.epoch})}
+					case q.Verb == native.RoleCallVerbClaim && n == 1:
+						return &treatment{loseRequest: true}
+					case q.Verb == native.RoleCallVerbClaim && n == 2:
+						return &treatment{delay: 4 * time.Second, answer: unavailable(q.Verb, time.Minute)}
+					}
+					return nil
+				}
+				r.start(t)
+				begun := time.Now()
+				tenureClaim(t, r, reviewer, false)
+				after(7 * time.Second)
+				if run.gaveUp {
+					r.Release(reviewer)
+				}
+				after(8 * time.Second)
+				tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 2)
+				tenureClaim(t, r, reviewer, false)
+				after(3 * time.Minute)
+				pushWithin(t, "the claim after the service's wait goes", r.svc.nth(native.RoleCallVerbClaim, reviewer, 3).At.Sub(begun), 69*time.Second, 86*time.Second)
+			})
+		})
+	}
+}
+
+func TestALateLookThatNamesTheNextHolderEndsTheHold(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		begun, looks := time.Now(), 0
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRead {
+				if looks++; looks == 1 {
+					return &treatment{delay: 14 * time.Second}
+				}
+			}
+			return nil
+		}
+		r.start(t)
+		after(78 * time.Second)
+		epoch := r.svc.leaseOf(reviewer).epoch
+		r.svc.take(reviewer)
+		pushRaw(r, reviewer.Name, epoch)
+		after(6 * time.Second)
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		tenureClaim(t, r, reviewer, false)
+		after(time.Until(begun.Add(91 * time.Second)))
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
+		if looks < 2 {
+			t.Fatalf("%d looks have gone, want the heartbeat's to overtake the first", looks)
+		}
+		r.svc.take(reviewer)
+		after(3 * time.Second)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld, nativeclient.WordLost)
+	})
+}
+
 func TestTheAnswerToAClaimCountsAfterItsRepeatHasGone(t *testing.T) {
 	t.Parallel()
 	for slow, lookKeeps := range map[time.Duration]time.Duration{8 * time.Second: 0, 10 * time.Minute: 5 * time.Second} {

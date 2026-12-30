@@ -65,7 +65,7 @@ type holder struct {
 	claimDue   bool
 	claimAt    time.Time
 	claimWhy   purpose
-	claimSent  time.Time
+	lastClaim  try
 	unowned    []find
 	heard      sighting
 	lookedAt   time.Time
@@ -204,6 +204,7 @@ func (h *holder) run() {
 func (h *holder) step() (next time.Time) {
 	now := h.now()
 	h.takeAnswers(now)
+	h.waited(now)
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
 		h.lost(nil)
 	}
@@ -251,6 +252,9 @@ func (h *holder) step() (next time.Time) {
 	}
 	sooner(h.lossBy)
 	sooner(h.still.next)
+	for _, c := range h.claimsOut() {
+		sooner(c.at)
+	}
 	if h.link != nil {
 		for _, c := range h.sendable() {
 			sooner(h.due(c))
@@ -365,6 +369,18 @@ func (h *holder) nextAsk(now time.Time) *call {
 
 func (h *holder) hasLease() bool { return h.held && !h.leaseless }
 
+func (h *holder) claimsOut() []*call {
+	return slices.DeleteFunc(h.calls(), func(c *call) bool { return c.verb != native.RoleCallVerbClaim || c.open == 0 })
+}
+
+func (h *holder) waited(now time.Time) {
+	for _, c := range h.claimsOut() {
+		if !now.Before(c.at) {
+			c.open, c.paused, h.lastCall = 0, false, lastCall{verb: c.verb, answer: "none", at: now}
+		}
+	}
+}
+
 func (h *holder) mayRead() bool {
 	return h.hasLease() && !h.ending && !h.releasing && h.readWanted && !h.row.holds()
 }
@@ -437,7 +453,7 @@ func (h *holder) react(c *call, v verdict) {
 			h.giveUp(v.epoch, now)
 		}
 	case claimAgain:
-		h.sees(c.went, nil)
+		h.sees(c.went, 0, nil)
 		h.claimAgain(now)
 	case askHolder:
 		h.superseded(now)
@@ -937,7 +953,7 @@ func (h *holder) renews() bool {
 }
 
 func (h *holder) mayArrive() bool {
-	return !h.claimSent.IsZero() && h.lookedAt.Before(h.claimSent.Add(h.s.times.ClaimLate))
+	return !h.lastClaim.went.IsZero() && h.lookedAt.Before(h.lastClaim.went.Add(h.s.times.ClaimLate))
 }
 
 func (h *holder) given(rights bool) {
