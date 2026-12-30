@@ -20,7 +20,6 @@ import {
   DialogTitle,
   DialogTrigger,
   Icon,
-  innermostModal,
   Menu,
   MenuItem,
   MenuPopup,
@@ -142,7 +141,7 @@ export function Page() {
   const [action, setAction] = useState("None");
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (event.key === "j" && innermostModal() === null) setPageKeys((count) => count + 1);
+      if (event.key === "j") setPageKeys((count) => count + 1);
     };
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
