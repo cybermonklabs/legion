@@ -14,23 +14,6 @@ export interface ShellSearch {
   readonly onOpen: () => void;
 }
 
-export const ShellSearchContext = createContext<ShellSearch | undefined>(undefined);
-
-export function ShellSearchButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
-  const search = useContext(ShellSearchContext);
-  if (search === undefined) return null;
-  return (
-    <IconButton
-      aria-expanded={search.open}
-      aria-haspopup="dialog"
-      icon="search"
-      label="Search and actions"
-      onClick={search.onOpen}
-      variant={variant}
-    />
-  );
-}
-
 export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
   const hold = navigation?.hold;

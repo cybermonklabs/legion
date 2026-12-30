@@ -254,8 +254,7 @@ test("the compact header holds the counts and no Search control of its own", asy
   expect(screen.queryByRole("button", { name: "Search and actions" })).toBeNull();
 });
 
-test("the issue page on a phone opens the bar with one tap of its own header", async () => {
-  const user = userEvent.setup();
+test("the outline issue page on a phone holds no Search control in its header", async () => {
   renderShellAt(390, 0, 0, [], "/issues/CORE-1?issue_page=new");
   const outlineReads = [
     ...stubReads(),
@@ -264,26 +263,10 @@ test("the issue page on a phone opens the bar with one tap of its own header", a
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   try {
-    const search = await screen.findByRole("button", { name: "Search and actions" });
-    expect(search.getAttribute("aria-expanded")).toBe("false");
-    expect(search.getAttribute("title")).toBeNull();
-    const navigation = screen.getByRole("button", { name: "Open navigation" });
-    expect(search.className, "the look of Search beside Open navigation").toBe(
-      navigation.className
-    );
-    const row = search.parentElement;
-    expect(row?.className).toContain("flex-wrap");
-    expect(row?.className).not.toContain("flex-nowrap");
-    expect(row?.className).toContain("[&>[data-details]]:ml-auto");
-    expect(row?.querySelector(":scope > .flex-1")).toBeNull();
-    expect(row?.className).toContain("gap-y-3");
-    const crumb = [...(row?.querySelectorAll("span") ?? [])].find(
-      (one) => one.textContent === "CORE"
-    );
-    expect(crumb?.className).not.toContain("hidden");
-    expect(crumb?.parentElement?.className).toContain("gap-y-3");
-    await user.click(search);
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+    const details = await screen.findByTestId("issue-details-control");
+    const row = details.parentElement;
+    expect(row?.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
   } finally {
     for (const read of outlineReads) read.mockRestore();
   }
