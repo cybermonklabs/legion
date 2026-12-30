@@ -119,6 +119,8 @@ func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
 					commits[index] = fmt.Sprintf("%040x", 0xc100+index)
 					rig.Record(t, commits[index], "k1", "pass", commits[index])
 				}
+				last := commits[0]
+				other.Record(t, "the other read's pass", "k1", "pass", last)
 				gate := newPullsGate()
 				rig.github.Holds(gate.Hold)
 				before := rig.github.Snapshot()
@@ -128,26 +130,25 @@ func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
 					started := testwait.Receive(t, "the read's first commits to reach GitHub", gate.arrived)
 					queued = slices.DeleteFunc(slices.Clone(queued), func(sha string) bool { return sha == started })
 				}
-				if len(queued) != 1 {
-					t.Fatalf("the read left %v unasked, want one commit", queued)
+				if !slices.Equal(queued, []string{last}) {
+					t.Fatalf("the read left %v unasked, want %s", queued, last)
 				}
-				rig.github.Answer(pullsKey(parityRepo, queued[0]), discoveryAnswered(parityOpenPull(62, queued[0], rig.issue)))
-				other.Record(t, "the other read's pass", "k1", "pass", queued[0])
+				rig.github.Answer(pullsKey(parityRepo, last), discoveryAnswered(parityOpenPull(62, last, rig.issue)))
 				finishing := other.start(t, t.Context(), discoveryWriter)
-				if asked := testwait.Receive(t, "the other read's commit to reach GitHub", gate.arrived); asked != queued[0] {
-					t.Fatalf("the other read asked GitHub about %s, want %s", asked, queued[0])
+				if asked := testwait.Receive(t, "the other read's commit to reach GitHub", gate.arrived); asked != last {
+					t.Fatalf("the other read asked GitHub about %s, want %s", asked, last)
 				}
-				want := fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, queued[0])
+				want := fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, last)
 				var answer *discoveryAnswer
 				if fails {
 					want, answer = notKnownResult, &discoveryServerError
 				}
-				gate.Answer(queued[0], answer)
+				gate.Answer(last, answer)
 				other.Finish(t, testwait.Receive(t, "the other read to answer", finishing), discoveryWriter, "the read that finishes the queued commit")
 				gate.Release()
 				read := rig.Finish(t, testwait.Receive(t, "the read to answer", reading), caller, "the read that queued the commit")
-				wantAsked(t, rig.github.Since(before), pullsKey(parityRepo, queued[0]), 1)
-				rig.wantStands(t, read, "k1", queued[0], want)
+				wantAsked(t, rig.github.Since(before), pullsKey(parityRepo, last), 1)
+				rig.wantStands(t, read, "k1", last, want)
 			})
 		})
 	}

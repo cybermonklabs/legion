@@ -327,7 +327,7 @@ func TestOverlappingResultsReadsEachLogTheirOwnCause(t *testing.T) {
 		failure string
 	}{
 		{rig, unheadedCommit, discoveryServerError, "500"},
-		{&other, secondUnheadedCommit, discoveryRefused, "403"},
+		{&other, secondUnheadedCommit, discoveryRefused, "cannot read the repository"},
 	}
 	for _, read := range reads {
 		read.rig.Record(t, "the pass at "+read.commit, "k1", "pass", read.commit)
