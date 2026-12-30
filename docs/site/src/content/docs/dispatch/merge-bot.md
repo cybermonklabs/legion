@@ -677,10 +677,13 @@ each unit not merged yet it:
    of the staging's last push, whose result the staging ended on. The title stays the
    repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
    14, exactly one of each). A pull request with the label `urgent-release`, in any capitals, gets
-   a first line `Release-Lane: urgent` before them, which runs the release of its push beside the
-   release build under way (`release.yaml`'s second group). Where that push has no run, the request
-   sends no `commit_message`, or only the `Release-Lane: urgent` line for such a pull request,
-   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   a first line `Release-Lane: urgent` before them. `release.yaml` reads only a line of the message
+   that is exactly that text, in any capitals, so the title or a line with more words does not
+   count. Such a push runs its release in `release.yaml`'s second group, beside the release build
+   under way. Planning, and each package's publication, Legion's included, still run one release
+   at a time across both groups. Where that push has no run, the request sends no
+   `commit_message`, or only the `Release-Lane: urgent` line for such a pull request, and the bot
+   logs that at Info before the call. GitHub squashes onto the branch as it stands at
    the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
    the merge is still the bot's own, and the landing stops there. The bot records that merge and the
    stop together, also after it lost the lease, so no later pass merges the next unit on that commit.

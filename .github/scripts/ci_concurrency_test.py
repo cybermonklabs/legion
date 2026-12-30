@@ -448,8 +448,11 @@ def clean_replay(workflows, target_first):
 
 class ExpressionTest(unittest.TestCase):
     def test_operators_return_operands_and_compare_like_github(self):
-        context = {"github": {"run_attempt": "1", "event": {"pull_request": {"number": 7, "draft": False, "title": "Release-Lane: urgent"},
-                                                             "head_commit": {"message": "fix (#7)\n\nRelease-Lane: Urgent"}}}}
+        context = {"github": {"run_attempt": "1", "event": {
+            "pull_request": {"number": 7, "draft": False, "title": "Release-Lane: urgent",
+                             "body": "fix (#8)\n\nRelease-Lane: urgent only during incidents"},
+            "head_commit": {"message": "fix (#7)\n\nRelease-Lane: Urgent"}}}}
+        urgent_line = "contains(format(fromJSON('\"{0}\\n\"'), %s), fromJSON('\"\\nRelease-Lane: urgent\\n\"'))"
         cases = {
             "github.run_attempt != '1' && 'rerun' || 'first'": "first",
             "github.event.pull_request.draft && 'draft' || 'ready'": "ready",
@@ -457,8 +460,9 @@ class ExpressionTest(unittest.TestCase):
             "!(github.event.missing.value || '')": True,
             "'ABC' == 'abc'": True,
             "github.run_attempt == 1": True,
-            "contains(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\"'))": True,
-            "contains(github.event.pull_request.title, fromJSON('\"\\nRelease-Lane: urgent\"'))": False,
+            urgent_line % "github.event.head_commit.message": True,
+            urgent_line % "github.event.pull_request.title": False,
+            urgent_line % "github.event.pull_request.body": False,
             "contains(fromJSON('[\"a\", \"B\"]'), 'b')": True,
         }
         for expression, expected in cases.items():
@@ -629,6 +633,26 @@ class ReplacedHeadTest(unittest.TestCase):
         started = repo.push("refs/heads/probe", "6" * 40)
         self.assertEqual("cancelled", repo.state(started["a.yaml"]))
         self.assertEqual("skipped", repo.state(started["b.yaml"]))
+
+    def test_only_a_whole_release_lane_line_puts_a_main_push_in_the_urgent_release_group(self):
+        workflows = current_workflows()
+        member = "Train-Run: 1\nTrain-Member: #1 " + "a" * 40
+        cases = {
+            "fix: a change (#1)": "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgent": "release-packages-main-urgent",
+            "fix: a change (#1)\n\nRelease-Lane: urgent\n" + member: "release-packages-main-urgent",
+            "fix: a change (#1)\n\nRelease-Lane: urgent only during incidents": "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgent only during incidents\n" + member: "release-packages-main",
+            "fix: a change (#1)\n\nRelease-Lane: urgently": "release-packages-main",
+            "Release-Lane: urgent": "release-packages-main",
+        }
+        for message, group in cases.items():
+            with self.subTest(message=message):
+                repo = Repository(workflows)
+                run = repo.push("refs/heads/main", MAIN_SHA, message=message)["release.yaml"]
+                held = [entry["group"] for entry in repo.entries
+                        if entry["run"] == run and entry["group"].startswith("release-packages-")]
+                self.assertEqual([group], held)
 
     def test_a_staging_push_cancels_no_other_staging_run(self):
         repo = Repository(current_workflows())

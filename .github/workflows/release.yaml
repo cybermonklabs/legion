@@ -20,7 +20,7 @@ cache-mode: read
 
 concurrency:
   group: >-
-    release-packages-${{ github.event_name == 'push' && (contains(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) && 'main-urgent' || 'main') || github.run_id }}
+    release-packages-${{ github.event_name == 'push' && (contains(format(fromJSON('"{0}\n"'), github.event.head_commit.message), fromJSON('"\nRelease-Lane: urgent\n"')) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 
 env:
