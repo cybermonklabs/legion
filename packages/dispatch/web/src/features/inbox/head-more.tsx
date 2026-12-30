@@ -7,6 +7,7 @@ import { walkMenuItems } from "../../components/MoreMenu";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
 import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
@@ -113,6 +114,11 @@ export function AskMoreMenu({
       onKeyDown={(event) => {
         if (open && !event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key))
           event.stopPropagation();
+      }}
+      onKeyDownCapture={(event) => {
+        if (open && event.key === "Escape" && !inputMethodKey(event)) {
+          event.preventDefault();
+        }
       }}
     >
       {/* biome-ignore lint/plugin/native-control: the head's More trigger, a ghost control (dsGhostControl) that narrows below 14 rem of head and is held at 44 px on a coarse pointer by styles.css; the design IconButton takes no className, so it cannot do either */}

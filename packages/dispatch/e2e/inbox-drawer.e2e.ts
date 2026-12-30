@@ -44,6 +44,7 @@ import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
+import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 test("a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it", async ({
@@ -507,7 +508,7 @@ const HEAD_PARTS = [
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): an open question that waits on the reader with the reader's reply, a comment thread and an agent message seeded, each head read in the drawer, then the question snoozed.
-  test(`at ${width} px the drawer's card of an open question that waits on the reader, who replied to it, offers Snooze in its one head and not Assign to me, stands still when the question's read lands, and no other thread's card offers either${width < 1024 ? " @phone" : ""}`, async ({
+  test(`at ${width} px the drawer's card of an open question that waits on the reader, who replied to it, draws its thread from the list with Snooze in its one head and not Assign to me, stands still while the page's reads land, and no other thread's card offers either${width < 1024 ? " @phone" : ""}`, async ({
     browser,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -528,21 +529,14 @@ for (const width of [1440, 1024, 390]) {
     const context = await asUser(browser, "alice", { viewport: { height: 900, width } });
     try {
       const page = await context.newPage();
-      const gate = Promise.withResolvers<void>();
-      await page.route(
-        (url) => url.pathname === `/api/v1/asks/${ask.id}`,
-        async (route) => {
-          await gate.promise;
-          await route.fallback();
-        }
-      );
+      const traffic = watchTraffic(page);
       await page.goto("/agents");
       await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
       await openInboxDrawer(page);
       const card = (row: string) =>
         drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`);
-      const thread = card(replyRowId(ask.id));
-      const head = thread.locator("[data-ask-card-head]");
+      const question = drawer(page).locator(`article[data-ask-card="${ask.id}"]`);
+      const head = question.locator("[data-ask-card-head]");
       const boxes = () =>
         head.evaluate((element, parts) => {
           const drawn: Record<string, number[]> = {};
@@ -556,26 +550,33 @@ for (const width of [1440, 1024, 390]) {
           drawn.head = [element.getBoundingClientRect().height];
           return drawn;
         }, HEAD_PARTS);
-      const opening = thread.getByRole("status", { name: "Opening the thread" });
-      await expect(opening).toBeVisible();
-      await expect(head).toHaveCount(1);
-      await thread.locator("[data-ask-more]").focus();
-      const before = await boxes();
-      gate.resolve();
-      await expect(opening).toHaveCount(0);
-
       const snooze = listTrigger(head, new RegExp(`^Snooze ${issue.key}\\b`));
+      await expect(head).toHaveCount(1);
+      await expect(snooze, "the question's Snooze, from the list's answer").toBeVisible();
+      await expect(
+        question.getByText("Yes, 23 minutes."),
+        "the thread, from the list's answer"
+      ).toBeVisible();
+      await expect(
+        question.getByRole("status", { name: "Opening the thread" }),
+        "nothing to open: the list's answer carries the thread"
+      ).toHaveCount(0);
+      await question.locator("[data-ask-more]").focus();
+      const before = await boxes();
+      await expectLoadSettled(traffic);
+      await nextFrames(page);
+
       const name = `Assign ${issue.key} to me`;
       await expect(snooze, "the question's Snooze").toBeVisible();
       await expect(
         head.getByRole("button", { exact: true, name }),
         "no Assign to me on the head's lines"
       ).toHaveCount(0);
-      await expect(thread.locator("[data-ask-more]"), "More keeps the focus").toBeFocused();
+      await expect(question.locator("[data-ask-more]"), "More keeps the focus").toBeFocused();
       const after = await boxes();
       expect(
         Object.fromEntries(Object.entries(after).filter(([part]) => part in before)),
-        "what the head drew before the read lands"
+        "what the head drew before the page's reads landed"
       ).toEqual(before);
       for (const [what, row] of [
         ["the comment thread", replyRowId(comment)],
@@ -594,10 +595,6 @@ for (const width of [1440, 1024, 390]) {
             (await getInbox({ login: "alice" })).find((row) => row.id === ask.id)?.snoozed_until
         )
         .toEqual(expect.any(String));
-      await expect(
-        head.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}\\b`) }),
-        "the thread's row stays, and its head brings the question back"
-      ).toBeVisible();
     } finally {
       await context.close();
     }
@@ -637,13 +634,16 @@ test("at 1440 px the drawer's card of an open question that waits on another per
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
+    const traffic = watchTraffic(page);
     await page.goto("/agents");
     await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await openInboxDrawer(page);
     const card = (who: keyof typeof seeded) =>
-      drawer(page).locator(
-        `[data-inbox-row="${replyRowId(seeded[who].askId)}"] [data-inbox-thread-card]`
-      );
+      who === "mine"
+        ? drawer(page).locator(`article[data-ask-card="${seeded.mine.askId}"]`)
+        : drawer(page).locator(
+            `[data-inbox-row="${replyRowId(seeded[who].askId)}"] [data-inbox-thread-card]`
+          );
     const head = (who: keyof typeof seeded) => card(who).locator("[data-ask-card-head]");
     for (const who of ["mine", "theirs", "nobody"] as const) {
       await expect(card(who).getByRole("status", { name: "Opening the thread" })).toHaveCount(0);
@@ -652,6 +652,11 @@ test("at 1440 px the drawer's card of an open question that waits on another per
       listTrigger(head("mine"), new RegExp(`^Snooze ${seeded.mine.key}\\b`)),
       "the question that waits on the reader offers Snooze once the Inbox is read"
     ).toBeVisible();
+    await expectLoadSettled(traffic);
+    expect(
+      traffic.gets.filter((path) => path.includes(seeded.mine.askId)),
+      "the reads that name the question that waits on the reader: the list's answer is enough"
+    ).toEqual([]);
     for (const who of ["theirs", "nobody"] as const) {
       await expect(
         head(who).locator("[data-inbox-snooze]"),

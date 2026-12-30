@@ -81,7 +81,7 @@ export async function renderRecipients({
       </MemoryRouter>
     );
   };
-  const view = render(recipients(props));
+  let view = render(recipients(props));
   const user = userEvent.setup();
   await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
   return {
@@ -90,6 +90,10 @@ export async function renderRecipients({
     queryClient,
     rerender: (next: Partial<AskRecipientsProps>) =>
       view.rerender(recipients({ ...props, ...next })),
+    reopen: () => {
+      view.unmount();
+      view = render(recipients(props));
+    },
     unmount: () => {
       view.unmount();
       listAgentStates.mockRestore();

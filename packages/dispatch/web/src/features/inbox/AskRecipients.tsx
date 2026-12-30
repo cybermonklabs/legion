@@ -324,7 +324,7 @@ export function AskRecipients({
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
-              text={reachLabel({ count, unknownRoute })}
+              text={subscribersQuery.isError ? heading : reachLabel({ count, unknownRoute })}
             />
           </span>
           <ChevronIcon expanded={opened} />
