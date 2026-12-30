@@ -690,7 +690,8 @@ def test_the_notes_go_once_nobody_can_write_into_them(
     lists = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
     lists %= str(root.parent / "scratch")
     line = HELPERS["itself, left behind"]
-    tool(library, f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", lists)
+    soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
+    tool(library, f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", soon, lists)
     assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
 
 
