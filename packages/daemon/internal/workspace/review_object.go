@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -75,6 +76,8 @@ type reviewObjectStore struct {
 	repo     ghrepo.Repository
 	format   reviewFormat
 	limits   reviewBounds
+	clock    Clock
+	log      func(string)
 
 	verified    map[string]bool
 	commits     map[string]reviewCommit
@@ -228,7 +231,7 @@ func newReviewStore(ctx context.Context, run Runner, root string, format reviewF
 	}
 	store := &reviewObjectStore{
 		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
-		format: format, limits: reviewLimits,
+		format: format, limits: reviewLimits, clock: clock.Real(), log: func(line string) { fmt.Fprintln(os.Stderr, line) },
 		verified: make(map[string]bool), commits: make(map[string]reviewCommit), streams: make(map[string]*streamCommand),
 	}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format="+format.name, metadata); err != nil {

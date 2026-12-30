@@ -138,6 +138,7 @@ type issuePod struct {
 	bookmark   string
 	defaultRef string
 	fetched    bool
+	refetch    bool
 }
 
 func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, clock Clock, bound time.Duration, start procgroup.Starter, log func(string)) Source {
@@ -512,6 +513,9 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	settings, options, err := partialCloneFetch(ctx, run, gitDir, cloneDir, url)
 	if err != nil {
 		return 0, 0, nil, err
+	}
+	if issue.refetch {
+		options = append(options, "--refetch")
 	}
 	argv := slices.Concat(isolatedGit, settings, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"}, options, []string{url}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
