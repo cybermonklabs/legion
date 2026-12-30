@@ -613,7 +613,8 @@ func main() {
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
@@ -1483,6 +1484,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   groupReader,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader

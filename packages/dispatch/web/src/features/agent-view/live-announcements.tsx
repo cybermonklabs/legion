@@ -56,7 +56,10 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
           const answered = results[part.toolCallId] !== undefined;
           const streaming = message.streaming === true;
           if (readAgentStreamToolKind(part.kind) !== "question") {
-            const drawn = askQuestionOf(part.toolName, part.argsText, answered, streaming);
+            const drawn =
+              part.kind === undefined
+                ? askQuestionOf(part.toolName, part.argsText, answered, streaming)
+                : undefined;
             return drawn === undefined ? [] : [part.toolCallId];
           }
           const status = readAgentStreamToolStatus(part.status) ?? "in_progress";

@@ -210,6 +210,7 @@ export function AgentConversationPage({
     replays,
     responding,
     restored,
+    rowsSince,
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
@@ -576,9 +577,11 @@ export function AgentConversationPage({
           replayCount={replays}
           replayedIds={replayedIds}
           resetKey={sessionId}
+          rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
