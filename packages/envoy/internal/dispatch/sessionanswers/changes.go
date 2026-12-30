@@ -134,7 +134,7 @@ var positionQuery = `
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
 		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
 		cross join lateral (
-			select e.* from event_delivery e where e.id = d.id offset 0
+			select e.* from event_delivery e where e.id = d.id
 		) e
 		where ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
