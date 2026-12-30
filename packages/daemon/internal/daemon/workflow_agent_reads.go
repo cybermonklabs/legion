@@ -200,6 +200,9 @@ func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.Lau
 	}
 	keep := func(ctx context.Context, tx pgx.Tx) error {
 		if observed != nil {
+			if err := record.KeepAwaitedStartRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
+				return err
+			}
 			if err := record.KeepAwaitedEndRead(ctx, tx, project, observed.issue, observed.boundary, key, read); err != nil {
 				return err
 			}
@@ -213,7 +216,7 @@ func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.Lau
 	if observed == nil {
 		err = store.Transact(ctx, w.pool, keep)
 	} else {
-		err = store.TransactScoped(ctx, w.pool, "keep the model read of an ended step", treelock.ForIssues(observed.issue), keep)
+		err = store.TransactScoped(ctx, w.pool, "keep a step's covering model read", treelock.ForIssues(observed.issue), keep)
 	}
 	if err != nil {
 		w.log.Warn("workflow: a launch's model totals were not kept", "claim", string(key.Claim), "generation", key.Generation, "error", err)

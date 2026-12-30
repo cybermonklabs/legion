@@ -414,7 +414,7 @@ type Store interface {
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
-	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
+	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error
 	KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error
 	LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error)
 	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error

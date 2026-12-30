@@ -28,6 +28,7 @@ type LateCount struct {
 	SetModelWritten bool         `json:"setModelWritten"`
 	Starts          int64        `json:"starts,omitempty"`
 	StartGeneration uint64       `json:"startGeneration,omitempty"`
+	StartRead       *LaunchRead  `json:"startRead,omitempty"`
 	AwaitRead       *AwaitedEnd  `json:"awaitRead,omitempty"`
 	EndRead         *LaunchRead  `json:"endRead,omitempty"`
 	StartReadAt     time.Time    `json:"startReadAt,omitzero"`
@@ -177,7 +178,7 @@ func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project str
 	}
 	rows, err := tx.Query(ctx, `select pending.count from step_late_counts pending
 		where pending.project = $1 and (
-			pending.count ? 'endRead'
+			pending.count ?| array['startRead', 'endRead']
 			or (cardinality(pending.awaits) = 0 and pending.count ? 'starts'
 				and not (pending.count ?| array['startGeneration', 'awaitRead', 'boundaryAwaits']))
 			or exists (

@@ -415,7 +415,8 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 
 type startTotalsState struct {
 	*StartTotals
-	AwaitRead bool `json:"awaitRead,omitempty"`
+	AwaitRead     bool   `json:"awaitRead,omitempty"`
+	BoundaryNanos *int64 `json:"startBoundaryUnixNanos,omitempty"`
 }
 
 func (s *Postgres) KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error {
@@ -444,8 +445,10 @@ func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, 
 	return s.keepStartTotals(ctx, tx, ref, startTotalsState{StartTotals: &totals})
 }
 
-func (s *Postgres) KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error {
-	return s.keepStartTotals(ctx, tx, ref, startTotalsState{StartTotals: &totals, AwaitRead: true})
+func (s *Postgres) KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error {
+	return s.keepStartTotals(ctx, tx, ref, startTotalsState{
+		StartTotals: &totals, AwaitRead: true, BoundaryNanos: new(boundary.UnixNano()),
+	})
 }
 
 func (s *Postgres) keepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals startTotalsState) error {
@@ -466,15 +469,39 @@ func (s *Postgres) keepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, 
 	return nil
 }
 
-func KeepStartRead(ctx context.Context, tx pgx.Tx, ref StepRef, agent claim.Token, totals StartTotals) (bool, error) {
-	encoded, err := json.Marshal(totals)
+func KeepStartRead(ctx context.Context, tx pgx.Tx, ref StepRef, agent claim.Token, totals StartTotals, boundary time.Time) (bool, error) {
+	state := startTotalsState{StartTotals: &totals, BoundaryNanos: new(boundary.UnixNano())}
+	encoded, err := json.Marshal(state)
 	if err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `update step_starts set start_totals = (start_totals - 'awaitRead') || $7::jsonb where `+runKey+
 		` and run in ('open', 'ended') and claim = $8
-		  and (start_totals - 'endBoundaryUnixNanos') = (($7::jsonb - 'read') || '{"awaitRead":true}'::jsonb)`, ref.keyArgs(encoded, string(agent))...)
+		  and ((start_totals - 'endBoundaryUnixNanos') = (($7::jsonb - 'read') || '{"awaitRead":true}'::jsonb)
+		    or ($7::jsonb ? 'read' and (start_totals - 'endBoundaryUnixNanos') = $7::jsonb))`,
+		ref.keyArgs(encoded, string(agent))...)
 	return tag.RowsAffected() == 1, err
+}
+
+// KeepAwaitedStartRead attaches a covering authenticated read to its run and any already committed end.
+func KeepAwaitedStartRead(ctx context.Context, tx pgx.Tx, project, issue string, boundary time.Time, key LaunchKey, read LaunchRead) error {
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `with saved as (
+		update step_starts s
+		set start_totals = (s.start_totals - 'awaitRead') || jsonb_build_object('read', $6::jsonb)
+		where s.issue = $2 and s.claim = $3 and s.run in ('open', 'ended')
+		  and s.start_totals @> jsonb_build_object('awaitRead', true, 'generation', $5::bigint, 'startBoundaryUnixNanos', $4::bigint)
+		  and exists (select 1 from issues i where i.key = s.issue and i.project = $1)
+		returning s.record->>'id' as id
+	)
+	update step_late_counts pending set count = jsonb_set(pending.count, '{startRead}', $6::jsonb)
+	from saved where pending.id = saved.id and pending.project = $1 and pending.issue = $2
+	  and pending.agent = $3 and (pending.count->>'startGeneration')::bigint = $5`,
+		project, issue, string(key.Claim), boundary.UnixNano(), int64(key.Generation), encoded)
+	return err
 }
 
 func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {

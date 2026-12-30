@@ -42,18 +42,37 @@ func (c restartLiveReadConn) ModelTotals(ctx context.Context) (runtime.LaunchTot
 	return totals, err
 }
 
+type restartStartRead int
+
+const (
+	startCallbackRuns restartStartRead = iota
+	startCallbackLostBeforeEnd
+	startCallbackLostAfterEnd
+)
+
 func TestAnEndedStepRecoversACoveringLiveReadAtBoot(t *testing.T) {
 	t.Parallel()
 	t.Run("third_call_before_end", func(t *testing.T) {
-		checkLiveReadRestart(t, true)
+		checkLiveReadRestart(t, true, startCallbackRuns)
 	})
 	t.Run("third_call_after_end", func(t *testing.T) {
-		checkLiveReadRestart(t, false)
+		checkLiveReadRestart(t, false, startCallbackRuns)
 	})
 }
 
-func checkLiveReadRestart(t *testing.T, coversEnd bool) {
+func TestAnEndedStepRecoversACoveringStartWhenItsCallbackIsInterrupted(t *testing.T) {
+	t.Parallel()
+	t.Run("start_read_commits_before_the_end_fact", func(t *testing.T) {
+		checkLiveReadRestart(t, true, startCallbackLostBeforeEnd)
+	})
+	t.Run("end_fact_commits_before_the_start_read", func(t *testing.T) {
+		checkLiveReadRestart(t, true, startCallbackLostAfterEnd)
+	})
+}
+
+func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRead) {
 	t.Helper()
+	interruptStart := startMode != startCallbackRuns
 	ctx := t.Context()
 	r := newPauseDaemonRig(t, nil)
 	pool, records := r.st.Pool(), r.records
@@ -153,7 +172,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 	oldRuntime := &workflowRuntime{log: log, pool: pool, records: records, totalsClock: clock,
 		totalsRead: func(_ []claim.Token, reads workflow.FactReads) { collected <- reads }}
 	oldRuntime.outboxWake.Store(&outbox{supervisor: oldSupervisor})
-	var endSample workflow.FactTotals
+	var startSample, endSample workflow.FactTotals
 	var ending bool
 	registered := make(chan record.LaunchKey, 1)
 	engine := workflow.New(records, workflow.Config{
@@ -163,6 +182,10 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 			sample := oldRuntime.collectFactTotals(issue, find)
 			if ending {
 				endSample = *sample
+			} else {
+				startSample = *sample
+			}
+			if ending || interruptStart {
 				sample.AfterRead = func(launch record.LaunchKey, _ func(context.Context, *record.LaunchRead)) {
 					registered <- launch
 				}
@@ -183,12 +206,16 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 			t.Fatalf("model call = %#v, want %s on %v", got, model, key)
 		}
 	}
-	respond := func(value shimwire.Totals) runtime.LaunchTotals {
+	requestTotals := func() shimwire.ModelTotals {
 		t.Helper()
 		request, ok := peer.next().(shimwire.ModelTotals)
 		if !ok || request.ID == "" {
-			t.Fatalf("the worker did not receive a model totals request for read %d", value.Read)
+			t.Fatal("the worker did not receive a model totals request")
 		}
+		return request
+	}
+	respond := func(request shimwire.ModelTotals, value shimwire.Totals) runtime.LaunchTotals {
+		t.Helper()
 		peer.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &value})
 		reply := testwait.Receive(t, "the worker stream to authenticate the live totals", replies)
 		if reply.err != nil || reply.totals.Generation != key.Generation || !reflect.DeepEqual(reply.totals.Totals, value) {
@@ -222,17 +249,50 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
 		t.Fatalf("start the planner's run: result %+v, error %v", result, err)
 	}
-	respond(startTotals)
+	if interruptStart {
+		if got := testwait.Receive(t, "the open run to subscribe for its start read", registered); got != key {
+			t.Fatalf("the open run subscribed to %+v, want %+v", got, key)
+		}
+		open := readRun()
+		if !open.AwaitStartRead || open.StartTotals == nil || open.StartTotals.Read != nil {
+			t.Fatalf("the unobserved start sample already attached to run %+v", open)
+		}
+	}
+	startRequest := requestTotals()
+	respondStart := func() {
+		t.Helper()
+		startReply := respond(startRequest, startTotals)
+		if !startReply.Covers(startSample.Boundary) {
+			t.Fatalf("the authenticated start reply did not cover %s: %+v", startSample.Boundary, startReply)
+		}
+		if interruptStart {
+			var newest record.LaunchRead
+			if err := pool.QueryRow(ctx, `select newest from claim_launches where claim = $1 and generation = $2`,
+				string(key.Claim), int64(key.Generation)).Scan(&newest); err != nil || !reflect.DeepEqual(newest.Totals, startTotals) {
+				t.Fatalf("the authenticated start did not commit to the original launch: newest %+v, error %v", newest, err)
+			}
+		}
+	}
+	if startMode != startCallbackLostAfterEnd {
+		respondStart()
+	}
 	run := readRun()
-	if run.Kept.ID == "" || run.Mark != record.RunOpen || run.Claim != key.Claim || run.AwaitStartRead ||
-		run.StartTotals == nil || !run.StartTotals.Live || run.StartTotals.Generation != key.Generation ||
-		run.StartTotals.Read == nil || !reflect.DeepEqual(run.StartTotals.Read.Totals, startTotals) {
-		t.Fatalf("the original run = %+v, want an open generation-2 run with its one-call start", run)
+	if run.Kept.ID == "" || run.Mark != record.RunOpen || run.Claim != key.Claim ||
+		run.StartTotals == nil || !run.StartTotals.Live || run.StartTotals.Generation != key.Generation {
+		t.Fatalf("the original run = %+v, want an open generation-2 run", run)
+	}
+	if !interruptStart && (run.AwaitStartRead || run.StartTotals.Read == nil || !reflect.DeepEqual(run.StartTotals.Read.Totals, startTotals)) {
+		t.Fatalf("the original run = %+v, want an open run with its one-call start", run)
 	}
 
-	answer()
-	if coversEnd {
+	if startMode == startCallbackLostAfterEnd {
+		endTotals = startTotals
+		endTotals.Read = 2
+	} else {
 		answer()
+		if coversEnd {
+			answer()
+		}
 	}
 	ending = true
 	result, err = complete(t, ctx, pool, "end-live-read-restart", intake.HandoffComplete{
@@ -254,18 +314,29 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 		r.cfg.Project, issue.Key, run.Kept.ID, string(key.Claim)).Scan(&pending, &awaits); err != nil {
 		t.Fatalf("read the pending end of run %s: %v", run.Kept.ID, err)
 	}
-	if pending.Record.Generation != issue.Generation || pending.Starts != run.Ref.Starts() || pending.StartGeneration != 0 ||
+	var wantStartGeneration uint64
+	var wantStart *shimwire.Totals
+	var wantStartAt time.Time
+	if run.StartTotals.Read == nil {
+		wantStartGeneration = key.Generation
+	} else {
+		wantStart, wantStartAt = &startTotals, run.StartTotals.Read.At
+	}
+	if pending.Record.Generation != issue.Generation || pending.Starts != run.Ref.Starts() || pending.StartGeneration != wantStartGeneration ||
 		pending.AwaitRead == nil || pending.AwaitRead.Span != 0 || pending.AwaitRead.Generation != key.Generation ||
 		len(pending.Awaits) != 0 || len(awaits) != 0 || len(pending.Spans) != 1 || pending.Spans[0].End != nil ||
-		!reflect.DeepEqual(pending.Spans[0].Start, &startTotals) || !pending.StartReadAt.Equal(run.StartTotals.Read.At) ||
+		!reflect.DeepEqual(pending.Spans[0].Start, wantStart) || !pending.StartReadAt.Equal(wantStartAt) ||
 		pending.EndBoundary.IsZero() || !pending.EndBoundary.Equal(endSample.Boundary) {
-		t.Fatalf("pending count of %s = %+v, indexed final awaits %v, want one start call and only AwaitRead for launch 2 at %s",
-			run.Kept.ID, pending, awaits, endSample.Boundary)
+		t.Fatalf("pending count of %s = %+v, indexed final awaits %v, want start wait on generation %d and AwaitRead for launch 2 at %s",
+			run.Kept.ID, pending, awaits, wantStartGeneration, endSample.Boundary)
+	}
+	if startMode == startCallbackLostAfterEnd {
+		respondStart()
 	}
 	if !coversEnd {
 		answer()
 	}
-	observed := respond(endTotals)
+	observed := respond(requestTotals(), endTotals)
 	if !observed.ObservedAt.After(pending.EndBoundary) || observed.StableSince.IsZero() ||
 		observed.StableSince.After(pending.EndBoundary) == coversEnd || observed.Covers(pending.EndBoundary) != coversEnd {
 		t.Fatalf("live read is stable from %s through %s, want coverage %t of committed end %s",
@@ -346,6 +417,9 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool) {
 	}
 	amendment := after[2]
 	want := []record.ModelCalls{{Model: model, Calls: 2}}
+	if startMode == startCallbackLostAfterEnd {
+		want = []record.ModelCalls{}
+	}
 	if amendment.StartedAt != nil || amendment.EndedAt != nil || amendment.Agent != string(key.Claim) ||
 		amendment.Generation != issue.Generation || amendment.Answers == nil || !slices.Equal(*amendment.Answers, want) {
 		t.Fatalf("boot amendment for %s from launch 2 = %+v, answers %s, want only an amendment with %v",

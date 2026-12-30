@@ -18,17 +18,31 @@ func (e *Engine) keepLateStart(ctx context.Context, tx pgx.Tx, ref record.StepRe
 	if err != nil || !ok || count.StartGeneration != key.Generation {
 		return false, err
 	}
-	span := &count.Spans[0]
-	if read == nil || (count.EndReadAt != nil && !readFollows(*read, record.LaunchRead{Totals: *span.End, At: *count.EndReadAt})) {
+	if !applyLateStart(&count, read) {
 		return false, e.store.DropLateCount(ctx, tx, id)
 	}
+	return true, e.store.KeepLateCount(ctx, tx, count)
+}
+
+func applyLateStart(count *record.LateCount, read *record.LaunchRead) bool {
+	span := &count.Spans[0]
+	if read == nil || (count.EndReadAt != nil && !readFollows(*read, record.LaunchRead{Totals: *span.End, At: *count.EndReadAt})) {
+		return false
+	}
 	count.StartGeneration = 0
+	count.StartRead = nil
 	count.StartReadAt = read.At
 	span.Start = &read.Totals
 	if span.SetModel == "" {
 		span.SetModel = read.Totals.SetModel
 	}
-	return true, e.store.KeepLateCount(ctx, tx, count)
+	return true
+}
+
+func applyCommittedStart(count *record.LateCount) {
+	if count.StartRead != nil && !applyLateStart(count, count.StartRead) {
+		count.Spans[0].Start = &shimwire.Totals{Unavailable: true}
+	}
 }
 
 func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef, id string, key record.LaunchKey, read *record.LaunchRead) (bool, error) {
@@ -75,6 +89,7 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, count := range dropped {
+		applyCommittedStart(&count)
 		spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 		if err != nil {
 			return err
@@ -281,13 +296,15 @@ func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 
 func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
 	awaitedRead := count.AwaitRead != nil
+	recoveredStart := count.StartRead != nil
+	applyCommittedStart(&count)
 	spans, missing, err := e.applyCommittedEnds(ctx, tx, &count)
 	if err != nil {
 		return err
 	}
 	waiting := count.StartGeneration != 0 || count.AwaitRead != nil || len(missing) > 0
 	if waiting && !countsUnavailable(spans) {
-		if len(missing) == len(count.Awaits) && awaitedRead == (count.AwaitRead != nil) {
+		if !recoveredStart && len(missing) == len(count.Awaits) && awaitedRead == (count.AwaitRead != nil) {
 			return nil
 		}
 		for i, span := range spans {

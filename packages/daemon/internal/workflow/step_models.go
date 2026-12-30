@@ -201,14 +201,14 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.Step
 	}
 	began := launches.StartTotals(used)
 	if used == nil && began.Live && !pending[key] && applied.totals != nil && applied.totals.AfterRead != nil {
-		if err := e.store.KeepPendingStartTotals(ctx, tx, ref, began); err != nil {
+		if err := e.store.KeepPendingStartTotals(ctx, tx, ref, began, applied.boundary); err != nil {
 			return err
 		}
 		log := stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key}
 		e.afterModelRead(ctx, ref, log.step, key, func(ctx context.Context, tx pgx.Tx, read *record.LaunchRead) (bool, error) {
 			sampled := began
 			sampled.Read = read
-			kept, err := record.KeepStartRead(ctx, tx, ref, key.Claim, sampled)
+			kept, err := record.KeepStartRead(ctx, tx, ref, key.Claim, sampled, applied.boundary)
 			if err != nil || !kept {
 				return false, err
 			}
