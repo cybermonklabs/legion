@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -185,7 +186,9 @@ func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
 		}
 		callerKeyCount(t, client, bus.ExceptionTopicPrefix+topic, 1)
 	}
-	for _, lane := range []string{bus.KeptRoleSubject(role), bus.KeptDaemonSubject(project, "source-reported"), bus.SessionResumeSubjectPrefix + target} {
+	bustest.CarryPrivateRecords(t, client.JS())
+	private := contracts.PrivateSubject("INFRA", contracts.DispatchRecordSubject("INFRA", "INFRA-1", "plan.recorded"))
+	for _, lane := range []string{bus.KeptRoleSubject(role), bus.KeptDaemonSubject(project, "source-reported"), bus.SessionResumeSubjectPrefix + target, private} {
 		forged := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "source-own-lane-"+id.New())
 		forged.Source = "github"
 		sourceRuleStore(t, client, lane, forged, "")
