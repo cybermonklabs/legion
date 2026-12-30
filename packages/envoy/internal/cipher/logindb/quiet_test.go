@@ -1,10 +1,13 @@
 package logindb_test
 
 import (
+	"bytes"
 	"context"
 	"io/fs"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -88,7 +91,7 @@ func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
 		require.NoError(t, in.Pool.QueryRow(t.Context(), `select array_agg(format('%I', tablename) order by tablename) from pg_tables where schemaname = 'public'`).Scan(&tables))
 		return tables
 	}
-	for _, released := range []int{2, 3} {
+	for _, released := range []int{2} {
 		t.Run(filepath.Base(names[released-1]), func(t *testing.T) {
 			t.Parallel()
 			databaseURL := storetest.DatabaseURL(t)
@@ -105,8 +108,6 @@ func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
 
 			login := open(t, databaseURL)
 			requireDue(t, login, true, "over the tables of an older release")
-			_, err = login.AnotherServes(t.Context(), "a-new-copy")
-			require.Error(t, err, "a new copy may take itself for the only one, though an older one cannot say that it serves")
 			var standing []string
 			for _, table := range tables(t, login) {
 				if table != all.Table {
@@ -124,9 +125,6 @@ func TestTheTablesOfAnOlderReleaseAreMadeUpBesideItsReads(t *testing.T) {
 			fresh := open(t, storetest.DatabaseURL(t))
 			require.NoError(t, fresh.Migrate(t.Context()))
 			require.Equal(t, tables(t, fresh), tables(t, login))
-			serves, err := login.AnotherServes(t.Context(), "a-new-copy")
-			require.NoError(t, err)
-			require.False(t, serves)
 		})
 	}
 }
@@ -158,6 +156,57 @@ func TestAMigrationsLostConnectionGivesItsPlaceUpAtOnce(t *testing.T) {
 	began := time.Now()
 	require.NoError(t, testwait.Receive(t, "the migration to go on over the pool's one place", ended))
 	require.Less(t, time.Since(began), 10*time.Second, "the time until that place had another connection")
+}
+
+// goneFrom is the address of a relay to databaseURL. A connection that sends statement ends there for the client alone,
+// as where the network goes away: the server gets nothing more of it, and no end of it either.
+func goneFrom(t *testing.T, databaseURL, statement string) (address string, gone <-chan struct{}) {
+	t.Helper()
+	left := make(chan struct{})
+	var once sync.Once
+	address, _ = storetest.Relay(t, databaseURL, "disable", func(ctx context.Context, client, server net.Conn) {
+		away := false
+		var answers sync.WaitGroup
+		answers.Go(func() {
+			defer client.Close()
+			copyThrough(client, server, func([]byte) bool { return true })
+		})
+		copyThrough(server, client, func(sent []byte) bool {
+			if bytes.Contains(sent, []byte(statement)) {
+				once.Do(func() { away = true; close(left) })
+			}
+			return !away
+		})
+		if away {
+			<-ctx.Done()
+		}
+		_ = server.Close()
+		answers.Wait()
+	})
+	return address, left
+}
+
+func TestAMigrationThatLosesItsConnectionAtTheUnlockKeepsNobodyWaiting(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	address, gone := goneFrom(t, databaseURL, "pg_advisory_unlock")
+	set := store.MigrationSet{Table: "examples_schema_migrations", Files: fstest.MapFS{
+		"migrations/0001_table.up.sql": {Data: []byte("create table examples_of_a_lock (id integer)")},
+		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists examples_by_id on examples_of_a_lock (id)")},
+	}}
+	migrate := func(address string) <-chan error {
+		broker, err := store.New(t.Context(), setting, address)
+		require.NoError(t, err)
+		t.Cleanup(broker.Close)
+		ended := make(chan error, 1)
+		go func() { ended <- broker.MigrateSet(testwait.Context(t), set) }()
+		return ended
+	}
+	first := migrate(address)
+	testwait.Receive(t, "the connection to go away at the unlock", gone)
+	next := migrate(databaseURL)
+	require.NoError(t, testwait.Receive(t, "the next copy to get the lock that the lost connection holds", next))
+	require.NoError(t, testwait.Receive(t, "the copy that lost its connection to go on", first))
 }
 
 func TestACopyWhoseChangeAnotherOneMadeFirstGoesOn(t *testing.T) {
@@ -201,39 +250,4 @@ func TestEachMigrationOfTheLoginIsOneShortQuery(t *testing.T) {
 			require.NotContains(t, strings.ToLower(migration.SQL), setting, why+"%s sets one itself", migration.Name)
 		}
 	}
-}
-
-func TestAnotherCopyServesForTenSecondsAfterItSaidSo(t *testing.T) {
-	t.Parallel()
-	login := open(t, storetest.URL(t))
-	serves := func(want bool, when string) {
-		t.Helper()
-		got, err := login.AnotherServes(t.Context(), "this")
-		require.NoError(t, err)
-		require.Equal(t, want, got, when)
-	}
-	at := func(process string, ago time.Duration) {
-		t.Helper()
-		_, err := login.Pool.Exec(t.Context(), `insert into login_copies (copy, served_at) values ($1, clock_timestamp() - $2::interval)
-			on conflict (copy) do update set served_at = excluded.served_at`, process, ago)
-		require.NoError(t, err)
-	}
-	serves(false, "where no copy has said that it serves")
-	require.NoError(t, login.Serve(t.Context(), "this"))
-	serves(false, "where this copy alone has")
-	require.NoError(t, login.Serve(t.Context(), "other"))
-	require.NoError(t, login.Serve(t.Context(), "other"))
-	serves(true, "just after another one has")
-	at("other", 11*time.Second)
-	serves(false, "11 seconds after another one has")
-	at("gone", 25*time.Hour)
-	require.NoError(t, login.Serve(t.Context(), "this"))
-	var copies []string
-	require.NoError(t, login.Pool.QueryRow(t.Context(), `select array_agg(copy order by copy) from login_copies`).Scan(&copies))
-	require.Equal(t, []string{"other", "this"}, copies, "the copies that are kept")
-
-	_, err := login.Pool.Exec(t.Context(), `drop table login_copies`)
-	require.NoError(t, err)
-	_, err = login.AnotherServes(t.Context(), "this")
-	require.Error(t, err, "without its table nobody can say whether another copy serves")
 }

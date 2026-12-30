@@ -1,0 +1,33 @@
+# nats-session-path-login-pools-given-back-together: the pool of the stop is held until the pool of the mail paths is prepared too, so the operator waits for connections that he does not need.
+# package: ./internal/cipher/logindb/
+# must fail: TestAPoolServesWhileAnotherOneIsStillPrepared
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -175,14 +175,15 @@
+ 	d.mu.Lock()
+ 	pools := slices.Clone(d.pools)
+ 	d.mu.Unlock()
+-	var preparing sync.WaitGroup
++	var preparing, all sync.WaitGroup
++	all.Add(len(pools))
+ 	for _, pool := range pools {
+-		preparing.Go(func() { pool.prepareAll(ctx) })
++		preparing.Go(func() { pool.prepareAll(ctx, &all) })
+ 	}
+ 	preparing.Wait()
+ }
+ 
+-func (p preparedPool) prepareAll(ctx context.Context) {
++func (p preparedPool) prepareAll(ctx context.Context, all *sync.WaitGroup) {
+ 	taken := make([]*pgxpool.Conn, p.Config().MaxConns)
+ 	left := make([]error, len(taken))
+ 	var preparing sync.WaitGroup
+@@ -190,6 +191,8 @@
+ 		preparing.Go(func() { taken[i], left[i] = p.takePrepared(ctx) })
+ 	}
+ 	preparing.Wait()
++	all.Done()
++	all.Wait()
+ 	for _, conn := range taken {
+ 		if conn != nil {
+ 			conn.Release()

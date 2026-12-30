@@ -208,6 +208,65 @@ func TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared(t *testing.T) {
 	require.Equal(t, 3, made.soFar()-before, "the trips to the database of the first sign-in once the tables are made")
 }
 
+func TestAPoolWhoseConnectionsWentSilentIsWholeAgainBeforeTheFirstSignIn(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	require.NoError(t, open(t, databaseURL).Migrate(t.Context()))
+	var silence atomic.Bool
+	address, _ := relayed(t, databaseURL, func() func([]byte) bool {
+		openedAfter := silence.Load()
+		return func([]byte) bool { return openedAfter || !silence.Load() }
+	}, func() {})
+	login := open(t, address)
+	pool := pathPool(t, login, 3)
+	requirePrepared(t, pool, "before its connections go silent")
+	silence.Store(true)
+
+	login.PreparePools(t.Context())
+	require.EqualValues(t, 3, pool.Stat().IdleConns(), "the open connections once the pool is prepared")
+	require.EqualValues(t, 6, pool.Stat().NewConnsCount(), "the connections that the pool opened, of which 3 went silent")
+	requirePrepared(t, pool, "that took the place of a silent one")
+}
+
+func TestAPoolServesWhileAnotherOneIsStillPrepared(t *testing.T) {
+	t.Parallel()
+	login := open(t, storetest.URL(t))
+	asked := make(chan struct{}, 2)
+	quick, err := login.OpenPool("the quick one", 1, func(context.Context, *pgx.Conn) error {
+		asked <- struct{}{}
+		return nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(quick.Close)
+	goOn := make(chan struct{})
+	var opened atomic.Bool
+	slow, err := login.OpenPool("the slow one", 1, func(context.Context, *pgx.Conn) error {
+		if opened.Swap(true) {
+			<-goOn
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(slow.Close)
+	letSlowGoOn := sync.OnceFunc(func() { close(goOn) })
+	t.Cleanup(letSlowGoOn)
+	openAll(t, quick)
+	openAll(t, slow)
+	testwait.Receive(t, "the quick pool's connection to open", asked)
+
+	prepared := make(chan struct{})
+	go func() {
+		login.PreparePools(t.Context())
+		close(prepared)
+	}()
+	testwait.Receive(t, "the quick pool to be prepared", asked)
+	conn, err := quick.Acquire(testwait.Context(t))
+	require.NoError(t, err, "a connection of the quick pool while the slow one is still prepared")
+	conn.Release()
+	letSlowGoOn()
+	testwait.Receive(t, "both pools to be prepared", prepared)
+}
+
 func TestAConnectionThatGoesSilentAtItsStartLeavesThePool(t *testing.T) {
 	t.Parallel()
 	address, silent, _ := silentFrom(t, storetest.URL(t), "session_paths")
