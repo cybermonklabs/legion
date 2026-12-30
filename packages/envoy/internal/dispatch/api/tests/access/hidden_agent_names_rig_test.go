@@ -134,6 +134,10 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		world.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place the seen agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenAgent, apitest.SightSeen)
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
+		}
+		world.tie(t, secretAgent, apitest.SightControl)
 		world.tie(t, seenAgent, apitest.SightControl)
 		world.listener.set(func(l *agentListener) {
 			follows := []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}

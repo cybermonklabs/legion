@@ -121,6 +121,7 @@ func TestAContendedClaimNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(w *agentWorld) { w.claimedBy(t, w.Seen.Issue, secretAgent) })
 	apitest.SeedExec(t, w.Rig.Database, "place a second agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, otherSecretAgent, apitest.SightHidden)
+	w.tie(t, otherSecretAgent, apitest.SightControl)
 	var lookups atomic.Int32
 	w.listener.set(func(l *agentListener) {
 		l.onLookup = func() {
@@ -475,13 +476,15 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 	comment := func(login, route, key string, targets ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = nullif($2, '') where key = $1`, w.Seen.Issue, route)
-		mentions := make([]map[string]any, len(targets))
-		for index, target := range targets {
-			mentions[index] = map[string]any{"target": target}
+		body := map[string]any{"body": "A word to who follows."}
+		if len(targets) != 0 {
+			mentions := make([]map[string]any, len(targets))
+			for index, target := range targets {
+				mentions[index] = map[string]any{"target": target}
+			}
+			body["mentions"], body["delivery"] = mentions, "steer"
 		}
-		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", map[string]any{
-			"body": "A word to who follows.", "delivery": "steer", "mentions": mentions,
-		}, login, key)
+		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", body, login, key)
 	}
 	seen := model.WriteRecipient{Kind: "session", ID: seenAgent, State: "subscribed"}
 	for _, row := range []struct {
