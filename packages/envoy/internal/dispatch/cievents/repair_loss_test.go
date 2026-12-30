@@ -17,9 +17,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -141,6 +143,9 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "GET /rate_limit":
+			reset := time.Now().Add(time.Hour).Unix()
+			fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
 		case "GET /repos/octo-org/octo-repo/check-runs/91":
 			reads.Add(1)
 			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
@@ -149,11 +154,11 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	})
+	}, githubapp.WithRateCounter(githubrate.NewCounter()))
 	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if got := reads.Load(); got != want {
@@ -557,7 +562,7 @@ func newCIAllowanceRepairRig(t *testing.T, receipts []exactCIReceipt, unknown ui
 
 func passCIAllowance(t *testing.T, rig *exactCIRepairRig, unknown uint64, wantReads []uint64) error {
 	t.Helper()
-	return passCIAllowanceWithBudget(t, rig, unknown, wantReads, rig.step.readsPerPass())
+	return passCIAllowanceWithBudget(t, rig, unknown, wantReads, rig.step.ReadsPerPass)
 }
 
 func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint64, wantReads []uint64, budget int) error {
@@ -567,7 +572,7 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 	if through == 0 {
 		through = int64(rig.tail)
 	}
-	page, err := rig.step.receiptPage(testwait.Context(t), rig.epoch, 1, through, cursor.after, lossReceiptScanLimit)
+	page, err := rig.step.receiptPage(testwait.Context(t), "octo-org", rig.epoch, 1, through, cursor.after, lossReceiptScanLimit)
 	if err != nil || len(page) == 0 {
 		t.Fatalf("read selected allowance page after %+v: %d receipts, %v", cursor, len(page), err)
 	}
@@ -576,7 +581,9 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 		rig.fault.Fail(bustest.SequenceRead, "", -1)
 	}
 	before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
-	passErr := rig.step.recoverLoss(githubreads.WithBudget(testwait.Context(t), budget))
+	ctx, p := testwait.Context(t), rig.newPass(t)
+	githubreads.Raise(rig.step.installationOf(ctx, p, "octo-org").ctx, budget-rig.step.ReadsPerPass)
+	passErr := rig.step.recoverLoss(ctx, p)
 	reads := rig.fault.Reads()[before:]
 	if len(reads) != len(wantReads) {
 		t.Errorf("allowance presence reads = %+v, want raw sequences %v", reads, wantReads)
@@ -834,7 +841,7 @@ func TestCIInteriorErrorsWithUnknownDoNotWrap(t *testing.T) {
 						cancel()
 					}
 				})
-				if err := rig.step.recoverLoss(githubreads.WithBudget(ctx, 2)); !errors.Is(err, context.Canceled) {
+				if err := rig.step.recoverLoss(ctx, rig.newPass(t)); !errors.Is(err, context.Canceled) {
 					t.Errorf("cancelled interior pass = %v, want context cancellation", err)
 				}
 				if got := rig.info.Detailed() - snapshots; got != 0 {
@@ -1348,6 +1355,88 @@ func TestCIStopCauseEligibilityQueryFailureKeepsCheckpoint(t *testing.T) {
 	requireCIPageDebts(t, rig, 0, false, 0)
 	requireCIAllowanceRequests(t, rig, 0,
 		"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
+}
+
+// The scan inside the retained range walks each account's receipts under that account's own
+// allowance. octo-org and acme each lost three copies, their receipts in turn, and each may send two
+// requests a pass with its token minted: the first pass reads two objects of each and leaves the
+// cursor at the earlier of the places the two accounts stopped, and the second reads the last of
+// each, so no object is read twice. The control: one allowance for both would read two in all.
+func TestCIInteriorReadsEachAccountUnderItsOwnAllowance(t *testing.T) {
+	t.Parallel()
+	rig := newExactCIRepairRig(t,
+		exactCIReceipt{raw: 4, receipt: 10, id: 91, guid: "octo-first"},
+		exactCIReceipt{raw: 5, receipt: 11, id: 92, guid: "acme-first", owner: "acme"},
+		exactCIReceipt{raw: 6, receipt: 12, id: 93, guid: "octo-second"},
+		exactCIReceipt{raw: 7, receipt: 13, id: 94, guid: "acme-second", owner: "acme"},
+		exactCIReceipt{raw: 8, receipt: 14, id: 95, guid: "octo-third"},
+		exactCIReceipt{raw: 9, receipt: 15, id: 96, guid: "acme-third", owner: "acme"})
+	for _, receipt := range rig.receipts {
+		if err := rig.js.DeleteMsg(bus.Stream, receipt.raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for account := range exactCIInstallations {
+		if _, err := rig.app.client.RepositoryToken(testwait.Context(t), account, "octo-repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.step.ReadsPerPass = 2
+	for _, want := range []struct {
+		reads  []string
+		cursor interiorCursor
+	}{
+		{
+			reads: []string{"/repos/acme/octo-repo/check-runs/92", "/repos/acme/octo-repo/check-runs/94",
+				"/repos/octo-org/octo-repo/check-runs/91", "/repos/octo-org/octo-repo/check-runs/93"},
+			cursor: interiorCursor{through: 15, after: lossPosition{6, 12, "octo-second"}},
+		},
+		{reads: []string{"/repos/acme/octo-repo/check-runs/96", "/repos/octo-org/octo-repo/check-runs/95"}},
+	} {
+		before := len(rig.app.requests())
+		if err := rig.pass(t); err != nil {
+			t.Fatal(err)
+		}
+		var reads []string
+		for _, request := range rig.app.requests()[before:] {
+			reads = append(reads, request.path)
+		}
+		slices.Sort(reads)
+		if !slices.Equal(reads, want.reads) {
+			t.Errorf("the pass sent %v, want %v", reads, want.reads)
+		}
+		requireCIPageCursor(t, rig, want.cursor)
+	}
+}
+
+// A copy of one account that the scan can prove neither present nor absent holds the cursor before
+// an earlier read of another account that was never sent. acme's lost copy 4 costs its lookup and its
+// mint, which are its two requests, so its read is unsent; octo-org's copy 5 is readable and its copy
+// 6 is unknown. The cursor stays at the start, and the next pass, acme's token minted, reads acme's
+// object and moves the cursor to octo-org's last proven copy.
+func TestCIUnknownOfOneAccountHoldsAnothersUnsentRead(t *testing.T) {
+	t.Parallel()
+	rig := newExactCIRepairRig(t,
+		exactCIReceipt{raw: 4, receipt: 7, id: 91, guid: "acme-unsent", owner: "acme"},
+		exactCIReceipt{raw: 5, receipt: 8, id: 92, guid: "octo-readable"},
+		exactCIReceipt{raw: 6, receipt: 9, id: 93, guid: "octo-unknown"})
+	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+		t.Fatal(err)
+	}
+	rig.step.ReadsPerPass = 2
+	rig.fault.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.SequenceRead && read.Seq == 5 {
+			rig.fault.Fail(bustest.SequenceRead, "", -1)
+		}
+	})
+	requireUnresolvedCISequence(t, 6, rig.pass(t))
+	requireCIAllowanceRequests(t, rig, 0,
+		"GET /repos/acme/octo-repo/installation", "POST /app/installations/2/access_tokens")
+	requireCIPageCursor(t, rig, interiorCursor{})
+	rig.fault.Heal()
+	requireUnresolvedCISequence(t, 6, rig.pass(t))
+	requireCIAllowanceRequests(t, rig, 2, "GET /repos/acme/octo-repo/check-runs/91")
+	requireCIPageCursor(t, rig, interiorCursor{through: 9, after: lossPosition{5, 8, "octo-readable"}})
 }
 
 func requireCIStopCauseReadableFirstPage(t *testing.T, rig *exactCIRepairRig) {
