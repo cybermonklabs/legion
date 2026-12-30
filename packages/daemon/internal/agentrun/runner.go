@@ -3,7 +3,8 @@
 //
 // The runner is the program's client. It opens the agent's conversation, starts and stops its turns,
 // answers the Envoy plugin and the dispatch command on one Unix socket (package launcherwire), and
-// tells the daemon how each turn ended. The launcher, the program, the daemon and the network can
+// tells the daemon how each turn ended. More ACP clients join the conversation on a socket of their
+// own (package acphub). The launcher, the program, the daemon and the network can
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
@@ -32,6 +33,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -40,6 +43,7 @@ const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
 	closeTimeout = 10 * time.Second
+	leaveTimeout = time.Second
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -60,21 +64,22 @@ const (
 // lives can write its prompt into the conversation after the runner has looked for it, and then the
 // message of that prompt is there twice.
 //
-// The socket listens before the program starts, and answers not-open until the conversation is open.
+// The agent's socket listens before the program starts, and answers not-open until the conversation is
+// open. The socket of the clients also listens then, and answers when the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
-	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
-		if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
+		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
-		listener, err := net.Listen("unix", settings.Socket)
+		listener, err := net.Listen("unix", socket)
 		if err != nil {
-			return nil, fmt.Errorf("listen for the agent: %w", err)
+			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
 		return listener, nil
 	}, time.Now)
 }
 
-func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func() (net.Listener, error), now func() time.Time) error {
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func(socket string) (net.Listener, error), now func() time.Time) error {
 	kept, err := journal.Open(settings.Journal, now)
 	if err != nil {
 		return err
@@ -87,11 +92,18 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if !kept.Locked() {
 		settings.Log.Warn("the file system has no locks, so nothing keeps a second launcher away from the journal", "journal", settings.Journal)
 	}
-	listener, err := listen()
+	listener, err := listen(settings.Socket)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
+	var clients net.Listener = nobody{}
+	if settings.Clients != "" {
+		if clients, err = listen(settings.Clients); err != nil {
+			return err
+		}
+	}
+	defer func() { _ = clients.Close() }()
 	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("make the directory of the saved requests: %w", err)
 	}
@@ -111,7 +123,10 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
-	err = r.run(ctx, listener)
+	if r.hub, err = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log); err != nil {
+		return err
+	}
+	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
 
@@ -122,6 +137,7 @@ type runner struct {
 	daemon   Daemon
 	log      *slog.Logger
 	journal  *journal.Journal
+	hub      *acphub.Hub
 	life     context.Context
 	poked    chan struct{}
 	lost     chan error
@@ -150,14 +166,20 @@ type runner struct {
 	untaken      map[string]bool
 }
 
-func (r *runner) run(ctx context.Context, listener net.Listener) error {
+func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
 	defer func() { _ = listener.Close() }()
+	defer func() { _ = clients.Close() }()
 	defer end()
+	left := make(chan struct{})
+	work.Go(func() {
+		defer close(left)
+		r.hub.Serve(life, clients)
+	})
 
 	if err := r.recover(ctx); err != nil {
 		return err
@@ -190,6 +212,7 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	r.prompts.Wait()
 	r.interrupt()
 	r.caughtUp(life)
+	r.letGo(ctx, clients, left)
 	r.tellOnce(life)
 	if ran {
 		r.tellReports(ctx)
@@ -198,6 +221,19 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 		return nil
 	}
 	return err
+}
+
+func (r *runner) letGo(ctx context.Context, clients net.Listener, left <-chan struct{}) {
+	reason := legionacp.EndedProgram
+	if ctx.Err() != nil {
+		reason = legionacp.EndedStopped
+	}
+	r.hub.Close(reason)
+	_ = clients.Close()
+	select {
+	case <-left:
+	case <-time.After(leaveTimeout):
+	}
 }
 
 func (r *runner) tellReports(ctx context.Context) {
@@ -231,6 +267,7 @@ func (r *runner) recover(ctx context.Context) error {
 			started:      open.Started,
 			shown:        r.journal.Message(open.Message).State == journal.MessageStarted,
 			ending:       &journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+			told:         true,
 			done:         make(chan struct{}),
 		}
 		r.catchUp(ctx)
@@ -288,7 +325,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
-	session, err := r.program.Open(ctx, conn, r.settings.Conversation, r.owes())
+	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
@@ -301,8 +338,12 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
+	r.hub.Open(opened.ID, conn.Agent())
+	if !r.owes() {
+		r.calls = nil
+	}
 	for i := range r.calls {
-		r.calls[i].owed = r.owes()
+		r.calls[i].owed = true
 	}
 	if !r.owes() || !r.free() {
 		r.announce()

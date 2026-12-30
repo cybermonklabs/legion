@@ -312,6 +312,7 @@ func TestSteerIgnoresACallersIdleBehavior(t *testing.T) {
 // holds the wire, and not the package's own servers function, which changes nothing on it.
 func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 	t.Parallel()
+	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("the role")}}
 	for _, tc := range []struct {
 		name, method string
 		want         []string
@@ -319,11 +320,11 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 		call         func(*Conn) error
 	}{
 		{"Resume", acp.AgentMethodSessionResume, nil, `"mcpServers"`, func(c *Conn) error {
-			_, err := c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", Meta: map[string]any{"vendor.example/k": "v"}})
+			_, err := c.Resume(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", SystemPrompt: role, Meta: map[string]any{"vendor.example/k": "v"}})
 			return err
 		}},
 		{"Load", acp.AgentMethodSessionLoad, []string{`"mcpServers":[]`}, `"mcpServers":null`, func(c *Conn) error {
-			_, err := c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", Meta: map[string]any{"vendor.example/k": "v"}})
+			_, err := c.Load(t.Context(), "ses-7", ReopenRequest{Cwd: "/w/dir", SystemPrompt: role, Meta: map[string]any{"vendor.example/k": "v"}})
 			return err
 		}},
 	} {
@@ -333,7 +334,8 @@ func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- tc.call(c) }()
 			m := a.next(tc.method)
-			for _, want := range append([]string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`}, tc.want...) {
+			for _, want := range append([]string{`"sessionId":"ses-7"`, `"cwd":"/w/dir"`, `"vendor.example/k":"v"`,
+				`"systemPrompt":{"content":[{"text":"the role","type":"text"}],"mode":"append"}`}, tc.want...) {
 				if !strings.Contains(string(m.Params), want) {
 					t.Errorf("%s carried %s, want %s in it", tc.method, m.Params, want)
 				}

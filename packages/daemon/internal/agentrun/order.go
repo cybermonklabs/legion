@@ -263,6 +263,10 @@ func (r *runner) saveNext() (more bool, err error) {
 	}
 	t := r.turn
 	over := t != nil && t.ending != nil
+	if over && !t.told {
+		t.told = true
+		r.hub.TurnEnded(t.id, t.messageID(), stopReason(t.ending.Reason))
+	}
 	r.mu.Unlock()
 	if !over {
 		return false, nil
@@ -278,6 +282,7 @@ func (r *runner) saveStart(t *turn) error {
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
+	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
 }

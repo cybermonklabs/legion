@@ -1,0 +1,720 @@
+package acphub_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
+)
+
+const session = "ses-1"
+
+type message struct {
+	ID     json.RawMessage   `json:"id"`
+	Method string            `json:"method"`
+	Params json.RawMessage   `json:"params"`
+	Result json.RawMessage   `json:"result"`
+	Error  *acp.RequestError `json:"error"`
+}
+
+type line struct {
+	Session string `json:"sessionId"`
+	Update  struct {
+		Kind    string `json:"sessionUpdate"`
+		Turn    string `json:"turn"`
+		Message string `json:"messageId"`
+		Reason  string `json:"stopReason"`
+		Ended   string `json:"reason"`
+		Content struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		Meta struct {
+			Turn string `json:"dev.theorem.legion/turn"`
+		} `json:"_meta"`
+	} `json:"update"`
+	Meta struct {
+		Line  int64  `json:"dev.theorem.legion/line"`
+		At    int64  `json:"dev.theorem.legion/at"`
+		Model string `json:"model"`
+	} `json:"_meta"`
+}
+
+type stops struct {
+	mu    sync.Mutex
+	turns []string
+}
+
+func (s *stops) Stop(turn string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turns = append(s.turns, turn)
+}
+
+func (s *stops) stopped() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.turns)
+}
+
+type listener struct {
+	open   chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *listener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.open:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *listener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *listener) Addr() net.Addr { return &net.UnixAddr{} }
+
+type rig struct {
+	t        *testing.T
+	hub      *acphub.Hub
+	agent    *stops
+	listener *listener
+	served   chan struct{}
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	agent := &stops{}
+	hub, err := acphub.New(t.TempDir(), agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{t: t, hub: hub, agent: agent, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
+	ctx, end := context.WithCancel(context.Background())
+	go func() {
+		defer close(r.served)
+		hub.Serve(ctx, r.listener)
+	}()
+	t.Cleanup(func() {
+		end()
+		_ = r.listener.Close()
+		<-r.served
+	})
+	return r
+}
+
+func opened(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t)
+	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}})
+	return r
+}
+
+func (r *rig) says(texts ...string) {
+	r.t.Helper()
+	for _, text := range texts {
+		r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`, session, text)))
+	}
+}
+
+type client struct {
+	t        *testing.T
+	conn     net.Conn
+	asked    int
+	messages chan message
+}
+
+func (r *rig) dial() *client {
+	r.t.Helper()
+	near, far := net.Pipe()
+	r.listener.open <- far
+	return &client{t: r.t, conn: near}
+}
+
+func (r *rig) connect() *client {
+	r.t.Helper()
+	c := r.dial()
+	c.listen()
+	return c
+}
+
+func (c *client) listen() {
+	c.messages = make(chan message, 10_000)
+	go func() {
+		defer close(c.messages)
+		lines := bufio.NewReader(c.conn)
+		for {
+			data, err := lines.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var m message
+			if err := json.Unmarshal(data, &m); err != nil {
+				c.t.Errorf("the hub sent %q: %v", data, err)
+				return
+			}
+			c.messages <- m
+		}
+	}()
+}
+
+func (c *client) send(request map[string]any) {
+	c.t.Helper()
+	request["jsonrpc"] = "2.0"
+	data, err := json.Marshal(request)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if _, err := c.conn.Write(append(data, '\n')); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *client) ask(method string, params any) int {
+	c.t.Helper()
+	c.asked++
+	c.send(map[string]any{"id": c.asked, "method": method, "params": params})
+	return c.asked
+}
+
+func (c *client) next() message {
+	c.t.Helper()
+	select {
+	case m, open := <-c.messages:
+		if !open {
+			c.t.Fatal("the hub closed the connection")
+		}
+		return m
+	case <-time.After(time.Hour):
+		c.t.Fatal("no message in an hour")
+	}
+	return message{}
+}
+
+func (c *client) answer(id int) message {
+	c.t.Helper()
+	m := c.next()
+	if string(m.ID) != fmt.Sprint(id) {
+		c.t.Fatalf("got %+v, want the answer %d", m, id)
+	}
+	return m
+}
+
+func call[R any](c *client, method string, params any) (result R) {
+	c.t.Helper()
+	m := c.answer(c.ask(method, params))
+	if m.Error != nil {
+		c.t.Fatalf("%s answered the error %v", method, m.Error)
+	}
+	if err := json.Unmarshal(m.Result, &result); err != nil {
+		c.t.Fatal(err)
+	}
+	return result
+}
+
+func (c *client) refused(method string, params any) *acp.RequestError {
+	c.t.Helper()
+	m := c.answer(c.ask(method, params))
+	if m.Error == nil {
+		c.t.Fatalf("%s answered %s, want an error", method, m.Result)
+	}
+	return m.Error
+}
+
+func (c *client) line() line {
+	c.t.Helper()
+	m := c.next()
+	if m.Method != acp.ClientMethodSessionUpdate {
+		c.t.Fatalf("got %+v, want an update", m)
+	}
+	return parsed(c.t, m.Params)
+}
+
+func parsed(t *testing.T, params json.RawMessage) (l line) {
+	t.Helper()
+	if err := json.Unmarshal(params, &l); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func (c *client) silent() {
+	c.t.Helper()
+	synctest.Wait()
+	select {
+	case m, open := <-c.messages:
+		if !open {
+			c.t.Fatal("the hub closed the connection")
+		}
+		c.t.Fatalf("got %+v, want nothing", m)
+	default:
+	}
+}
+
+type joined struct {
+	Session string `json:"sessionId"`
+	Policy  string `json:"historyPolicy"`
+	Meta    struct {
+		Log   string `json:"dev.theorem.legion/log"`
+		First int64  `json:"dev.theorem.legion/first"`
+		Last  int64  `json:"dev.theorem.legion/last"`
+		Turn  string `json:"dev.theorem.legion/turn"`
+		Start int64  `json:"dev.theorem.legion/logStart"`
+
+		State []json.RawMessage `json:"dev.theorem.legion/state"`
+	} `json:"_meta"`
+}
+
+func joining(access string) map[string]any {
+	return map[string]any{
+		"clientInfo": map[string]any{"name": "test", "version": "1"}, "historyPolicy": "pending_only",
+		"_meta": map[string]any{legionacp.KeyActingFor: "person:ana@example.com", legionacp.KeyAccess: access},
+	}
+}
+
+func (r *rig) join(access string) (*client, joined) {
+	r.t.Helper()
+	c := r.connect()
+	return c, call[joined](c, legionacp.MethodAttach, joining(access))
+}
+
+func (c *client) history(from, to int64) (int64, []line) {
+	c.t.Helper()
+	page := call[struct {
+		From    int64             `json:"from"`
+		To      int64             `json:"to"`
+		Updates []json.RawMessage `json:"updates"`
+	}](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": from, "to": to})
+	if page.To != to {
+		c.t.Fatalf("the part ends at line %d, want %d", page.To, to)
+	}
+	lines := make([]line, len(page.Updates))
+	for i, update := range page.Updates {
+		lines[i] = parsed(c.t, update)
+		if want := page.From + int64(i); lines[i].Meta.Line != want {
+			c.t.Fatalf("line %d of the part has the number %d, want %d", i, lines[i].Meta.Line, want)
+		}
+	}
+	return page.From, lines
+}
+
+func texts(lines []line) string {
+	said := make([]string, len(lines))
+	for i, l := range lines {
+		said[i] = l.Update.Content.Text
+	}
+	return strings.Join(said, " ")
+}
+
+func TestAClientThatJoinsLateGetsEachLineOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.says("one", "two", "three")
+		c, state := r.join("watch")
+		if state.Session != session || state.Policy != "pending_only" || state.Meta.First != 1 || state.Meta.Last != 3 || state.Meta.Log == "" {
+			t.Fatalf("the join answered %+v, want the session, and the lines 1 to 3 of a named log", state)
+		}
+		r.says("four")
+		if live := c.line(); live.Meta.Line != 4 || live.Update.Content.Text != "four" || live.Session != session {
+			t.Fatalf("the first live line is %+v, want number 4", live)
+		}
+		if from, lines := c.history(1, state.Meta.Last); from != 1 || texts(lines) != "one two three" {
+			t.Fatalf("the part before the join begins at %d and is %q, want the first three lines", from, texts(lines))
+		}
+		c.silent()
+	})
+}
+
+func TestAClientThatLostItsConnectionGetsWhatCameInBetween(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		first, before := r.join("watch")
+		r.says("one", "two")
+		first.line()
+		seen := first.line().Meta.Line
+		_ = first.conn.Close()
+		r.says("three", "four")
+		again, after := r.join("watch")
+		if after.Meta.Log != before.Meta.Log {
+			t.Fatalf("the log is %q after the second join and was %q", after.Meta.Log, before.Meta.Log)
+		}
+		if from, lines := again.history(seen+1, after.Meta.Last); from != seen+1 || texts(lines) != "three four" {
+			t.Fatalf("what came in between begins at %d and is %q, want three and four", from, texts(lines))
+		}
+	})
+}
+
+func TestJoiningAmongManyLinesLosesNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		const lines = 2_000
+		said := make(chan struct{})
+		go func() {
+			defer close(said)
+			for i := range lines {
+				r.says(fmt.Sprint(i + 1))
+			}
+		}()
+		var clients sync.WaitGroup
+		for range 8 {
+			clients.Go(func() {
+				c, state := r.join("watch")
+				for want := state.Meta.Last + 1; want <= lines; want++ {
+					if got := c.line(); got.Meta.Line != want || got.Update.Content.Text != fmt.Sprint(want) {
+						t.Errorf("got line %d with the text %q, want number %d", got.Meta.Line, got.Update.Content.Text, want)
+						return
+					}
+				}
+			})
+		}
+		<-said
+		clients.Wait()
+	})
+}
+
+func TestAPartOfTheHistoryHoldsTheNewestLinesThatFit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		big := strings.Repeat("x", 400_000)
+		r.says(big+"1", big+"2", big+"3", big+"4", big+"5")
+		c, state := r.join("watch")
+		var got []string
+		for to := state.Meta.Last; to > 0; {
+			from, lines := c.history(1, to)
+			if len(lines) == 0 {
+				t.Fatalf("the part up to line %d is empty", to)
+			}
+			for _, l := range slices.Backward(lines) {
+				got = append(got, strings.TrimLeft(l.Update.Content.Text, "x"))
+			}
+			if len(lines) > 2 {
+				t.Fatalf("one part has %d lines of 400,000 bytes, want at most 1 MiB", len(lines))
+			}
+			to = from - 1
+		}
+		if want := "5 4 3 2 1"; strings.Join(got, " ") != want {
+			t.Fatalf("read back to the first line, the parts gave %q, want %q", got, want)
+		}
+	})
+}
+
+func TestALineLargerThanAPartStillComes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.says("small", strings.Repeat("x", 3<<20))
+		c, _ := r.join("watch")
+		if from, lines := c.history(1, 2); from != 2 || len(lines) != 1 || len(lines[0].Update.Content.Text) != 3<<20 {
+			t.Fatalf("got the part from line %d with %d lines, want line 2 alone", from, len(lines))
+		}
+	})
+}
+
+func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		stuck := r.dial()
+		stuck.ask(legionacp.MethodAttach, joining("watch"))
+		answer := bufio.NewReader(stuck.conn)
+		if _, err := answer.ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		other, _ := r.join("watch")
+		began := time.Now()
+		for i := range 5_000 {
+			r.says(fmt.Sprint(i))
+			if got := other.line().Update.Content.Text; got != fmt.Sprint(i) {
+				t.Fatalf("the other client got %q, want %d", got, i)
+			}
+		}
+		if waited := time.Since(began); waited != 0 {
+			t.Fatalf("the other client waited %v for the one that takes nothing", waited)
+		}
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		rest := make(chan error, 1)
+		go func() {
+			for {
+				if _, err := answer.ReadBytes('\n'); err != nil {
+					rest <- err
+					return
+				}
+			}
+		}()
+		select {
+		case <-rest:
+		case <-time.After(time.Hour):
+			t.Fatal("the client that took nothing for 31 seconds is still connected")
+		}
+	})
+}
+
+func TestTheProgramsOwnFieldsStay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		r.hub.Update(json.RawMessage(`{"sessionId":"ses-1","new":[1],"update":{"sessionUpdate":"a_new_kind","deep":{"n":12345678901234567890,"t":"<&>"}},"_meta":{"model":"m-1"}}`))
+		m := c.next()
+		if l := parsed(t, m.Params); l.Meta.Line != 1 || l.Meta.Model != "m-1" || l.Update.Kind != "a_new_kind" {
+			t.Fatalf("got the line %s", m.Params)
+		}
+		for _, part := range []string{`"new":[1]`, `"deep":{"n":12345678901234567890,"t":"<&>"}`} {
+			if !strings.Contains(string(m.Params), part) {
+				t.Errorf("the line %s lost %s", m.Params, part)
+			}
+		}
+	})
+}
+
+func (r *rig) update(session, update string) {
+	r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s}`, session, update)))
+}
+
+func TestAJoinHasWhatStillHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.update(session, `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"}]}`)
+		r.hub.Open(session, acp.InitializeResponse{})
+		r.update(session, `{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`)
+		r.update(session, `{"sessionUpdate":"session_info_update","updatedAt":"now"}`)
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Look","state":{"state":"running"}}`)
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-2","title":"Test","state":{"state":"running"}}`)
+		r.update("child-2", `{"sessionUpdate":"session_info_update","title":"a title of the child"}`)
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-2","state":{"state":"idle","stopReason":"end_turn"}}`)
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","description":"reads"}`)
+		_, state := r.join("watch")
+		var got []string
+		for _, held := range state.Meta.State {
+			var params struct {
+				Update json.RawMessage `json:"update"`
+			}
+			if err := json.Unmarshal(held, &params); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, fmt.Sprintf("%d %s", parsed(t, held).Meta.Line, params.Update))
+		}
+		want := []string{
+			`1 {"availableCommands":[{"name":"compact"}],"sessionUpdate":"available_commands_update"}`,
+			`3 {"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"now"}`,
+			`8 {"description":"reads","sessionId":"child-1","sessionUpdate":"subagent_update","state":{"state":"running"},"title":"Look"}`,
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the join has the state\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		began := time.Now().UnixMilli()
+		time.Sleep(time.Minute)
+		r.says("old")
+		r.hub.Open(session, acp.InitializeResponse{})
+		r.says("new")
+		at := time.Now().UnixMilli()
+		time.Sleep(time.Minute)
+		c, state := r.join("watch")
+		if state.Meta.Start != began {
+			t.Errorf("the log began at %d, want %d", state.Meta.Start, began)
+		}
+		if _, lines := c.history(1, 2); lines[0].Meta.At != 0 || lines[1].Meta.At != at {
+			t.Errorf("the lines came at %d and %d, want none and %d", lines[0].Meta.At, lines[1].Meta.At, at)
+		}
+	})
+}
+
+func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.says("one")
+		r.update("child-1", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from the child"}}`)
+		r.says("two")
+		c, state := r.join("watch")
+		for id, want := range map[string]string{session: "one two", "child-1": "from the child", "child-0": ""} {
+			page := call[struct {
+				From    int64             `json:"from"`
+				Updates []json.RawMessage `json:"updates"`
+			}](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": id, "from": 1, "to": state.Meta.Last})
+			var lines []line
+			for _, update := range page.Updates {
+				lines = append(lines, parsed(t, update))
+			}
+			if page.From != 1 || page.Updates == nil || texts(lines) != want {
+				t.Errorf("the lines of %s from %d are %q, want %q from 1", id, page.From, texts(lines), want)
+			}
+		}
+	})
+}
+
+func TestEachTurnHasItsStartAndItsEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		watching, _ := r.join("watch")
+		r.hub.TurnStarted("turn-1", "m-1")
+		if began := watching.line(); began.Update.Kind != "_turn_started" || began.Update.Turn != "turn-1" || began.Update.Message != "m-1" {
+			t.Fatalf("got %+v, want the start of turn-1 for m-1", began)
+		}
+		if _, state := r.join("watch"); state.Meta.Turn != "turn-1" {
+			t.Fatalf("a join during the turn answered the turn %q, want turn-1", state.Meta.Turn)
+		}
+		r.hub.TurnEnded("turn-1", "m-1", acp.StopReasonCancelled)
+		if ended := watching.line(); ended.Update.Kind != "turn_complete" || ended.Update.Meta.Turn != "turn-1" || ended.Update.Message != "m-1" || ended.Update.Reason != "cancelled" {
+			t.Fatalf("got %+v, want the end of turn-1 as cancelled", ended)
+		}
+		if _, state := r.join("watch"); state.Meta.Turn != "" {
+			t.Fatalf("a join after the turn answered the turn %q, want none", state.Meta.Turn)
+		}
+	})
+}
+
+func TestOnlyAClientThatMayWriteStopsATurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.TurnStarted("turn-1", "")
+		stop := func(access string, meta map[string]any) []string {
+			c, _ := r.join(access)
+			c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": session, "_meta": meta}})
+			synctest.Wait()
+			return r.agent.stopped()
+		}
+		named := map[string]any{legionacp.KeyTurn: "turn-0"}
+		for _, access := range []string{"watch", ""} {
+			if got := stop(access, named); len(got) != 0 {
+				t.Fatalf("a client with the access %q stopped %q", access, got)
+			}
+		}
+		if got := stop("write", named); !slices.Equal(got, []string{"turn-0"}) {
+			t.Fatalf("the stop named %q, want the turn that the client named", got)
+		}
+		if got := stop("write", nil); !slices.Equal(got, []string{"turn-0", "turn-1"}) {
+			t.Fatalf("a stop with no turn named %q, want the running turn", got)
+		}
+	})
+}
+
+func TestTheRightOfAConnectionStays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		if refused := c.refused(legionacp.MethodAttach, joining("write")); refused.Code != -32600 {
+			t.Fatalf("a second join answered the error %d, want -32600", refused.Code)
+		}
+		c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": session, "_meta": map[string]any{legionacp.KeyTurn: "turn-1"}}})
+		synctest.Wait()
+		if got := r.agent.stopped(); len(got) != 0 {
+			t.Fatalf("a client that joined to watch stopped %q", got)
+		}
+	})
+}
+
+func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.says("from the saved conversation")
+		c := r.connect()
+		id := c.ask(acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
+		c.silent()
+		r.hub.Open(session, acp.InitializeResponse{
+			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
+			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
+		})
+		var hello acp.InitializeResponse
+		if err := json.Unmarshal(c.answer(id).Result, &hello); err != nil {
+			t.Fatal(err)
+		}
+		if hello.ProtocolVersion != 1 || hello.AgentInfo == nil || hello.AgentInfo.Name != "program" || !hello.AgentCapabilities.PromptCapabilities.Image {
+			t.Fatalf("initialize answered %+v, want the program's name and what a prompt can hold", hello)
+		}
+		if hello.AgentCapabilities.LoadSession {
+			t.Fatal("initialize offers session/load, which the hub does not serve")
+		}
+		var offered legionacp.ExtensionSet
+		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
+			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
+		}
+		if state := call[joined](c, legionacp.MethodAttach, joining("watch")); state.Meta.Last != 1 {
+			t.Fatalf("the join answered the last line %d, want the one from the saved conversation", state.Meta.Last)
+		}
+	})
+}
+
+func TestRequestsThatTheHubRefuses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.says("one")
+		c, _ := r.join("watch")
+		other := joining("watch")
+		other["sessionId"] = "ses-0"
+		for _, refused := range []struct {
+			method string
+			params any
+			code   int
+		}{
+			{legionacp.MethodAttach, other, -32001},
+			{legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": 2}, -32602},
+			{legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 0, "to": 1}, -32602},
+			{legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 2, "to": 1}, -32602},
+			{legionacp.MethodSessionHistory, "no object", -32602},
+			{acp.AgentMethodSessionNew, map[string]any{"cwd": "/"}, -32601},
+		} {
+			if got := c.refused(refused.method, refused.params); got.Code != refused.code {
+				t.Errorf("%s with %v answered the error %d, want %d", refused.method, refused.params, got.Code, refused.code)
+			}
+		}
+	})
+}
+
+func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		r.says("last words")
+		r.hub.Close("stopped")
+		if got := c.line().Update.Content.Text; got != "last words" {
+			t.Fatalf("got %q before the end, want the last words", got)
+		}
+		if ended := c.line(); ended.Update.Kind != "_session_ended" || ended.Update.Ended != "stopped" {
+			t.Fatalf("got %+v, want the end of the session", ended)
+		}
+		select {
+		case m, open := <-c.messages:
+			if open {
+				t.Fatalf("got %+v after the end", m)
+			}
+		case <-time.After(time.Hour):
+			t.Fatal("the connection is still open an hour after the end")
+		}
+	})
+}
+
+func TestTheLinesLeaveNoFileBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		hub, err := acphub.New(dir, &stops{}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
+		left, err := os.ReadDir(dir)
+		if err != nil || len(left) != 0 {
+			t.Fatalf("the directory holds %v (%v) while the hub runs, want nothing that a crash can leave", left, err)
+		}
+	})
+}

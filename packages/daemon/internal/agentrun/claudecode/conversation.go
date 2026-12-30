@@ -1,21 +1,16 @@
 package claudecode
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
-	"io"
-	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 )
 
 type conversation struct {
@@ -61,7 +56,7 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) (bool, error) {
 		return c.took(path, sought.ID)
 	}
 	found := false
-	_, err = readRows(path, 0, func(line row) bool {
+	_, err = rows.Read(path, 0, marks, func(line row) bool {
 		found = line.prompt() != "" && line.is(sought)
 		return !found
 	})
@@ -75,7 +70,7 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 		return agentrun.Place{}, err
 	}
 	var place agentrun.Place
-	_, err = readRows(path, 0, func(line row) bool {
+	_, err = rows.Read(path, 0, marks, func(line row) bool {
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
@@ -105,7 +100,7 @@ func (c *Claude) took(path, id string) (bool, error) {
 	if c.kept.path != path {
 		c.kept = conversation{path: path, prompts: make(map[string]bool)}
 	}
-	read, err := readRows(path, c.kept.read, func(line row) bool {
+	read, err := rows.Read(path, c.kept.read, marks, func(line row) bool {
 		if prompt := line.prompt(); prompt != "" {
 			c.kept.prompts[prompt] = true
 		}
@@ -121,7 +116,7 @@ func (c *Claude) cost(id string) (float64, error) {
 		return 0, err
 	}
 	spent := 0.0
-	_, err = readRows(path, 0, func(line row) bool {
+	_, err = rows.Read(path, 0, marks, func(line row) bool {
 		if line.Type == "cost-state" {
 			spent = line.Cost
 		}
@@ -153,8 +148,7 @@ func (r row) prompt() string {
 }
 
 func (r row) is(sought agentrun.Sought) bool {
-	at := r.Timestamp.Truncate(time.Millisecond)
-	if !at.After(sought.Since.Truncate(time.Millisecond)) || !sought.Until.IsZero() && !at.Before(sought.Until.Truncate(time.Millisecond)) {
+	if !sought.At(r.Timestamp) {
 		return false
 	}
 	want, whole := written(sought.Blocks)
@@ -221,33 +215,4 @@ func link(uri string) string {
 	return "[@" + cmp.Or(path[strings.LastIndexByte(path, '/')+1:], path) + "](" + uri + ")"
 }
 
-var kinds = [][]byte{[]byte(`"type":"user"`), []byte(`"type":"attachment"`), []byte(`"type":"cost-state"`), []byte(`"subtype":"compact_boundary"`)}
-
-func readRows(path string, from int64, visit func(row) bool) (int64, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return from, err
-	}
-	defer func() { _ = file.Close() }()
-	if _, err := file.Seek(from, io.SeekStart); err != nil {
-		return from, err
-	}
-	reader := bufio.NewReaderSize(file, 1<<16)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if errors.Is(err, io.EOF) {
-			return from, nil
-		}
-		if err != nil {
-			return from, err
-		}
-		from += int64(len(line))
-		if !slices.ContainsFunc(kinds, func(kind []byte) bool { return bytes.Contains(line, kind) }) {
-			continue
-		}
-		var read row
-		if json.Unmarshal(line, &read) == nil && !visit(read) {
-			return from, nil
-		}
-	}
-}
+var marks = []string{`"type":"user"`, `"type":"attachment"`, `"type":"cost-state"`, `"subtype":"compact_boundary"`}

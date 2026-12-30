@@ -239,7 +239,7 @@ func runWorker(t *testing.T, daemon *roleDaemon) *workerRun {
 		Agent: agentrun.Agent{Issue: custodyTestIssue, Role: string(daemon.role)}, Run: "g1",
 		Directory: filepath.Join(dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "implementer",
-		Socket: filepath.Join(dir, "agent.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
+		Socket: filepath.Join(dir, "agent.sock"), Clients: filepath.Join(dir, "acp.sock"), Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
 		Log: quietLogger(),
 	}
 	program, err := claudecode.Prepare(claudecode.Settings{

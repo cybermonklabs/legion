@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,6 +117,19 @@ type TurnError struct {
 	Message   string    `json:"message,omitempty"`
 	Retryable *bool     `json:"retryable,omitempty"`
 	RetryAt   time.Time `json:"retry_at,omitzero"`
+}
+
+// Retryable says whether the same request can succeed later, when the model's API answered it with this
+// HTTP status. It is nil for a refused login, which a person can repair at any time.
+func Retryable(status int) *bool {
+	switch {
+	case status == http.StatusRequestTimeout, status == http.StatusConflict, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
+		return new(true)
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return nil
+	default:
+		return new(false)
+	}
 }
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and

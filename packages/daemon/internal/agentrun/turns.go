@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -39,6 +40,7 @@ type turn struct {
 	result       *journal.Ending
 	over         bool
 	ending       *journal.Ending
+	told         bool
 	counted      bool
 	keys         []string
 	done         chan struct{}
@@ -61,7 +63,9 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
-	if !t.sent {
+	if t.sent {
+		r.hub.Message(t.messageID(), legionacp.ActorLegion, t.blocks)
+	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
 		r.notify()
 	}
@@ -417,6 +421,7 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
+	h.hub.Update(update.Raw)
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()

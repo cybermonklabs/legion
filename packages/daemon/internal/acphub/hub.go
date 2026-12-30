@@ -1,0 +1,228 @@
+// Package acphub lets more ACP clients join the agent program that Legion runs. ACP is the protocol
+// between a client and an agent program, and the program itself talks to one client only: the runner
+// in package agentrun. The hub gives what the program sends to every client that joined on a local
+// socket, and gives what a client asks for to the runner. The names of the connection are in package
+// legionacp.
+//
+// Each update has a number, the same for every client. A client that joins learns the last number and
+// gets each later line. It asks for the earlier ones by number, so the change from the old lines to
+// the new ones has no gap and no repeat.
+//
+// The lines are in a file that has no name, and in memory the hub keeps only where each line ends. A
+// client is a place in that file. So a slow client holds up nobody and costs no memory, and the lines
+// go when the process ends.
+//
+// One connection is one client. What it says of the person behind it, and of the right to write, is
+// believed, so only programs that may say this can reach the socket.
+package acphub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
+)
+
+const (
+	acceptAgain       = time.Second
+	updateUserMessage = "user_message_chunk"
+)
+
+// Agent is the agent as the clients can change it. A call comes from a client that may write.
+//
+// Stop stops the turn, and no other. It returns at once.
+type Agent interface {
+	Stop(turn string)
+}
+
+// Hub is the hub of one run of an agent program.
+type Hub struct {
+	agent Agent
+	log   *slog.Logger
+	name  string
+	began time.Time
+
+	mu      sync.Mutex
+	lines   *lines
+	changed chan struct{}
+	session string
+	program acp.InitializeResponse
+	turn    string
+	state   map[topic]standing
+	closed  bool
+}
+
+// New gives a hub that keeps its lines in a file in dir, which exists.
+func New(dir string, agent Agent, log *slog.Logger) (*Hub, error) {
+	kept, err := openLines(dir)
+	if err != nil {
+		return nil, fmt.Errorf("make the file for the lines of the agent's clients: %w", err)
+	}
+	return &Hub{
+		agent: agent, log: log, name: uuid.NewString(), began: time.Now(),
+		lines: kept, changed: make(chan struct{}), state: make(map[topic]standing),
+	}, nil
+}
+
+// Serve serves the clients that connect, until ctx or listener ends, and returns when none is left. The
+// lines are gone then. It is called once.
+func (h *Hub) Serve(ctx context.Context, listener net.Listener) {
+	var clients sync.WaitGroup
+	defer h.forget()
+	defer clients.Wait()
+	for {
+		conn, err := listener.Accept()
+		if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			return
+		}
+		if err != nil {
+			h.log.Error("the socket for the agent's clients did not take a connection", "error", err)
+			_ = backoff.Sleep(ctx, acceptAgain)
+			continue
+		}
+		clients.Go(func() { (&client{hub: h, conn: conn}).serve(ctx) })
+	}
+}
+
+// Open says that the session is open in the program, whose answer to initialize is program. A client
+// gets no answer before.
+func (h *Hub) Open(session string, program acp.InitializeResponse) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.session, h.program = session, program
+	h.notify()
+}
+
+// Update adds the params of a session/update of the program, also from before Open.
+func (h *Hub) Update(params json.RawMessage) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.add(params)
+}
+
+// TurnStarted adds the start of a turn. message is the ID of the message that the turn is for, and is
+// empty when the program started the turn itself.
+func (h *Hub) TurnStarted(turn, message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.turn = turn
+	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
+}
+
+// Message adds a message that went into the conversation, and who wrote it. The program does not send
+// it itself before the next start.
+func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, block := range blocks {
+		h.say(acp.SessionUpdateUserMessageChunk{
+			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block,
+			Meta: metaOf(legionacp.KeyActingFor, actor),
+		})
+	}
+}
+
+// TurnEnded adds the end of the turn that runs.
+func (h *Hub) TurnEnded(turn, message string, reason acp.StopReason) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.turn = ""
+	h.say(legionacp.TurnComplete{
+		SessionUpdate: legionacp.UpdateTurnComplete, StopReason: reason, Message: message, Meta: metaOf(legionacp.KeyTurn, turn),
+	})
+}
+
+// Close adds the end of the session as the last line. Each connection closes when its client has it.
+func (h *Hub) Close(reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.say(legionacp.SessionEnded{SessionUpdate: legionacp.UpdateSessionEnded, Reason: reason})
+	h.closed = true
+	h.notify()
+}
+
+func (h *Hub) forget() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = true
+	if err := h.lines.file.Close(); err != nil {
+		h.log.Warn("the file with the lines did not close", "error", err)
+	}
+}
+
+type notification struct {
+	Session string `json:"sessionId"`
+	Update  any    `json:"update"`
+}
+
+func (h *Hub) say(update any) {
+	params, err := encode(notification{h.session, update})
+	if err != nil {
+		h.log.Error("an update of the launcher does not encode", "error", err)
+		return
+	}
+	h.add(params)
+}
+
+func (h *Hub) add(params json.RawMessage) {
+	if h.closed {
+		return
+	}
+	var at time.Time
+	if h.session != "" {
+		at = time.Now()
+	}
+	numbered, err := number(params, h.lines.last()+1, at)
+	if err == nil {
+		err = h.lines.add(numbered)
+	}
+	if err != nil {
+		h.log.Error("the agent's clients do not get an update", "error", err)
+		return
+	}
+	h.keep(params, at)
+	h.notify()
+}
+
+func (h *Hub) notify() {
+	close(h.changed)
+	h.changed = make(chan struct{})
+}
+
+func (h *Hub) opened(ctx context.Context) bool {
+	for {
+		h.mu.Lock()
+		session, closed, changed := h.session, h.closed, h.changed
+		h.mu.Unlock()
+		if session != "" || closed {
+			return session != ""
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
+}
+
+func metaOf(pairs ...any) acp.Meta {
+	meta := make(acp.Meta, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		if err := meta.Set(pairs[i].(string), pairs[i+1]); err != nil {
+			panic(err)
+		}
+	}
+	return meta
+}

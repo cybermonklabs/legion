@@ -1,0 +1,119 @@
+package launcher
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+const openSocketsEnv = "LEGION_LAUNCHER_TEST_OPEN_SOCKETS"
+
+func init() { mainHelpers[openSocketsEnv] = openSockets }
+
+func openSockets() {
+	for _, path := range filepath.SplitList(os.Getenv(openSocketsEnv)) {
+		fmt.Printf("%s %s\n", filepath.Base(path), openSocket(path))
+	}
+}
+
+func openSocket(path string) string {
+	if err := os.Chdir(filepath.Dir(path)); err != nil {
+		return "refused"
+	}
+	conn, err := net.Dial("unix", filepath.Base(path))
+	if err != nil {
+		return "refused"
+	}
+	_ = conn.Close()
+	return "opened"
+}
+
+func TestTheAgentCannotOpenTheSocketOfItsClients(t *testing.T) {
+	t.Parallel()
+	for name, microVM := range map[string]bool{"in a microVM": true, "outside one": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleCommandRig(t)
+			r.m.cfg.MicroVM = microVM
+			r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
+			dir := generationDir(r.m.private, 5)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "role.md"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			settings, _, err := r.m.agentSettings(shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{
+				Program: shimwire.AgentProgramClaudeCode, Role: r.role,
+				RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
+			}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onlyMode := filepath.Join(dir, "mode.sock")
+			for _, path := range []string{settings.Clients, onlyMode} {
+				listener, err := net.Listen("unix", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = listener.Close() })
+				if err := os.Chmod(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn, err := net.Dial("unix", settings.Clients)
+			if err != nil {
+				t.Fatalf("a process outside the role cannot open the socket: %v", err)
+			}
+			_ = conn.Close()
+
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := []string{
+				filepath.Join(r.cover.FixedRoot, RolePrivateDir, filepath.Base(dir), filepath.Base(onlyMode)),
+				settings.Clients,
+				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
+			defer cancel()
+			active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}), agentSpawned: make(chan struct{})}
+			process, err := (&agentHost{m: r.m, generation: 5, active: active}).Start(ctx, agentrun.Command{
+				Argv: []string{self}, Environment: append(os.Environ(), openSocketsEnv+"="+strings.Join(paths, string(filepath.ListSeparator))),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			said := make(chan string, 1)
+			go func() {
+				text, _ := io.ReadAll(process)
+				said <- string(text)
+			}()
+			defer func() {
+				if err := process.End(ctx); err != nil {
+					t.Error(err)
+				}
+			}()
+			select {
+			case text := <-said:
+				want := []string{"mode.sock opened", "acp.sock refused", "acp.sock refused"}
+				if got := strings.Split(strings.TrimSpace(text), "\n"); !slices.Equal(got, want) {
+					t.Fatalf("the agent program found %q, want %q; the launcher's log: %s", got, want, r.m.log.stderr.(*lockedBuffer).String())
+				}
+			case <-time.After(waitBound(t)):
+				t.Fatal("the agent program did not end")
+			}
+		})
+	}
+}

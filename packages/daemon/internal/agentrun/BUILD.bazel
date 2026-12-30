@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "agentrun",
     srcs = [
+        "clients.go",
         "edges.go",
         "order.go",
         "prompts.go",
@@ -15,10 +16,12 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/agentrun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/backoff",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
     ],
@@ -29,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "cancel_test.go",
+        "clients_test.go",
         "conversation_test.go",
         "ended_test.go",
         "export_test.go",
@@ -57,6 +61,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
     ],

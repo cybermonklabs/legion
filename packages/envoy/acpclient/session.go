@@ -22,6 +22,9 @@ type ReopenRequest struct {
 	// empty list where session/load states one and nothing where session/resume does not, so this
 	// package passes the caller's list on unchanged.
 	McpServers []acp.McpServer
+	// SystemPrompt is the session's system prompt. An agent does not keep that of session/new, so a
+	// caller that wants it again gives it again.
+	SystemPrompt *acp.SystemPrompt
 	// Meta goes in the request's _meta.
 	Meta map[string]any
 }
@@ -66,10 +69,11 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	}
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.ResumeSessionResponse, error) {
 		return c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
-			SessionId:  id,
-			Cwd:        r.Cwd,
-			McpServers: r.McpServers,
-			Meta:       meta,
+			SessionId:    id,
+			Cwd:          r.Cwd,
+			McpServers:   r.McpServers,
+			SystemPrompt: r.SystemPrompt,
+			Meta:         meta,
 		})
 	})
 	if err != nil {
@@ -91,10 +95,11 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	}
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.LoadSessionResponse, error) {
 		return c.csc.LoadSession(ctx, acp.LoadSessionRequest{
-			SessionId:  id,
-			Cwd:        r.Cwd,
-			McpServers: r.McpServers,
-			Meta:       meta,
+			SessionId:    id,
+			Cwd:          r.Cwd,
+			McpServers:   r.McpServers,
+			SystemPrompt: r.SystemPrompt,
+			Meta:         meta,
 		})
 	})
 	if err != nil {

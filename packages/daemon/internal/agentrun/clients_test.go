@@ -1,0 +1,291 @@
+package agentrun_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+type viewer struct {
+	r    *rig
+	conn net.Conn
+	log  string
+	last int64
+
+	mu      sync.Mutex
+	asked   int
+	answers map[string]json.RawMessage
+	lines   []string
+	closed  bool
+}
+
+func (r *rig) view(access string) *viewer {
+	r.t.Helper()
+	v := &viewer{r: r, conn: r.clients.dial(), answers: make(map[string]json.RawMessage)}
+	go v.listen()
+	var joined struct {
+		Meta struct {
+			Log  string `json:"dev.theorem.legion/log"`
+			Last int64  `json:"dev.theorem.legion/last"`
+		} `json:"_meta"`
+	}
+	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: access}})
+	v.log, v.last = joined.Meta.Log, joined.Meta.Last
+	return v
+}
+
+func (v *viewer) listen() {
+	lines := bufio.NewScanner(v.conn)
+	lines.Buffer(nil, 4<<20)
+	for lines.Scan() {
+		var message struct {
+			ID     json.RawMessage   `json:"id"`
+			Params json.RawMessage   `json:"params"`
+			Result json.RawMessage   `json:"result"`
+			Error  *acp.RequestError `json:"error"`
+		}
+		if err := json.Unmarshal(lines.Bytes(), &message); err != nil || message.Error != nil {
+			v.r.t.Errorf("the hub sent %s (%v)", lines.Text(), err)
+			continue
+		}
+		v.mu.Lock()
+		if message.ID != nil {
+			v.answers[string(message.ID)] = message.Result
+		} else if text := told(v.r.t, message.Params); text != "" {
+			v.lines = append(v.lines, text)
+		}
+		v.mu.Unlock()
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.closed = true
+}
+
+func told(t *testing.T, params json.RawMessage) string {
+	t.Helper()
+	var line struct {
+		Update struct {
+			Kind    string `json:"sessionUpdate"`
+			Turn    string `json:"turn"`
+			Message string `json:"messageId"`
+			Stop    string `json:"stopReason"`
+			Reason  string `json:"reason"`
+			Content struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			Meta struct {
+				Turn string `json:"dev.theorem.legion/turn"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(params, &line); err != nil {
+		t.Errorf("the line %s: %v", params, err)
+	}
+	switch update := line.Update; update.Kind {
+	case "user_message_chunk":
+		return "in: " + update.Content.Text
+	case "agent_message_chunk":
+		return "out: " + update.Content.Text
+	case legionacp.UpdateTurnStarted:
+		return fmt.Sprintf("begins %s for %q", update.Turn, update.Message)
+	case legionacp.UpdateTurnComplete:
+		return fmt.Sprintf("ends %s with %s", update.Meta.Turn, update.Stop)
+	case legionacp.UpdateSessionEnded:
+		return "over: " + update.Reason
+	default:
+		return ""
+	}
+}
+
+func (v *viewer) send(request map[string]any) {
+	v.r.t.Helper()
+	request["jsonrpc"] = "2.0"
+	data, err := json.Marshal(request)
+	if err != nil {
+		v.r.t.Fatal(err)
+	}
+	if _, err := v.conn.Write(append(data, '\n')); err != nil {
+		v.r.t.Fatal(err)
+	}
+	synctest.Wait()
+}
+
+func (v *viewer) call(result any, method string, params map[string]any) {
+	v.r.t.Helper()
+	v.asked++
+	v.send(map[string]any{"id": v.asked, "method": method, "params": params})
+	v.mu.Lock()
+	answer, given := v.answers[fmt.Sprint(v.asked)]
+	v.mu.Unlock()
+	if !given {
+		v.r.t.Fatalf("%s got no answer", method)
+	}
+	if err := json.Unmarshal(answer, result); err != nil {
+		v.r.t.Fatal(err)
+	}
+}
+
+func (v *viewer) stop(turn string) {
+	v.r.t.Helper()
+	v.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{
+		"sessionId": v.r.opened, "_meta": map[string]any{legionacp.KeyTurn: turn},
+	}})
+}
+
+func (v *viewer) earlier() (lines []string) {
+	v.r.t.Helper()
+	var part legionacp.SessionHistoryResult[json.RawMessage]
+	v.call(&part, legionacp.MethodSessionHistory, map[string]any{"sessionId": v.r.opened, "from": 1, "to": v.last})
+	for _, line := range part.Updates {
+		if text := told(v.r.t, line); text != "" {
+			lines = append(lines, text)
+		}
+	}
+	return lines
+}
+
+func (v *viewer) wants(want ...string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	wantLines(v.r.t, v.lines, want...)
+}
+
+func wantLines(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("the client has the lines\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Fail." {
+				turn.Show()
+				return agentruntest.Overloaded()
+			}
+			return turn.Reply("Done.")
+		}
+		first, second := r.view("write"), r.view("watch")
+		began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The job ended.") })
+		synctest.Wait()
+		own := r.daemon.ends()[1].Turn
+		failed := r.turn("m-2", "Fail.").next().(launcherwire.TurnStarted)
+		synctest.Wait()
+		for _, v := range []*viewer{first, second} {
+			v.mu.Lock()
+			if len(v.lines) > 5 && strings.HasPrefix(v.lines[4], "out: ") {
+				v.lines[4], v.lines[5] = v.lines[5], v.lines[4]
+			}
+			v.mu.Unlock()
+			v.wants(
+				`begins `+began.Turn+` for "m-1"`, "in: Do it.", "out: Done.", "ends "+began.Turn+" with end_turn",
+				`begins `+own+` for ""`, "out: The job ended.", "ends "+own+" with end_turn",
+				`begins `+failed.Turn+` for "m-2"`, "in: Fail.", "ends "+failed.Turn+" with _failed",
+			)
+		}
+	})
+}
+
+func TestAClientStopsTheTurnThatItNames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.view("write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		v.stop("another turn")
+		if r.running() != turn {
+			t.Fatal("a stop that names another turn ended the one that runs")
+		}
+		v.stop(turn)
+		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "ends "+turn+" with cancelled")
+		wantReasons(t, r, launcherwire.EndReasonStopped)
+	})
+}
+
+func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				return turn.Reply("Done.")
+			}
+			turn.Show()
+			return turn.Hold()
+		}
+		before := r.view("watch")
+		done := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		before.wants(`begins `+done+` for "m-1"`, "in: Do it.", "out: Done.", "ends "+done+" with end_turn", "over: stopped")
+		if !before.closed {
+			t.Error("the connection is still open after the end of the agent")
+		}
+
+		r.launch()
+		again := r.view("watch")
+		if again.log == before.log {
+			t.Error("the lines of the new start have the name of the old ones")
+		}
+		wantLines(t, again.earlier(), "in: Do it.", "out: Done.")
+
+		cut := r.turn("m-2", "Go on.").next().(launcherwire.TurnStarted).Turn
+		r.crash()
+		again.wants(`begins `+cut+` for "m-2"`, "in: Go on.", "ends "+cut+" with _interrupted", "over: program_ended")
+
+		r.launch()
+		third := r.view("watch")
+		wantLines(t, third.earlier()[:3], "in: Do it.", "out: Done.", "in: Go on.")
+	})
+}
+
+func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		stuck := r.clients.dial()
+		if _, err := fmt.Fprintf(stuck, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{}}`+"\n", legionacp.MethodAttach); err != nil {
+			t.Fatal(err)
+		}
+		asked := time.Now()
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(asked); took > time.Second {
+			t.Errorf("the end of the agent took %v, want at most a second", took)
+		}
+	})
+}
+
+func TestAnAgentThatNoClientCanJoinStillWorks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.settings.Clients = ""
+		r.launch()
+		r.turn("m-1", "Do it.")
+		synctest.Wait()
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

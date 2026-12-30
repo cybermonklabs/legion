@@ -40,6 +40,7 @@ type rig struct {
 	opened   string
 
 	listener *pipes
+	clients  *pipes
 	stop     context.CancelFunc
 	ended    chan error
 	watch    func()
@@ -66,6 +67,7 @@ func newRig(t *testing.T) *rig {
 		RoleType:       "implementer",
 		NewTries:       3,
 		Socket:         filepath.Join(dir, "agent.sock"),
+		Clients:        filepath.Join(dir, "acp.sock"),
 		Journal:        filepath.Join(dir, "journal"),
 		Saved:          filepath.Join(dir, "saved"),
 		Log:            slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -108,7 +110,8 @@ func (r *rig) launch() {
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	r.stop, r.listener, r.ended = stop, &pipes{open: make(chan net.Conn), closed: make(chan struct{}), watch: r.watch}, make(chan error, 1)
-	settings, listener, ended := r.settings, r.listener, r.ended
+	r.clients = &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
+	settings, listener, clients, ended := r.settings, r.listener, r.clients, r.ended
 	now := time.Now
 	if r.watch != nil {
 		now = func() time.Time {
@@ -116,7 +119,7 @@ func (r *rig) launch() {
 			return time.Now()
 		}
 	}
-	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, now) }()
+	go func() { ended <- agentrun.RunOn(ctx, settings, program, r.host, r.daemon, listener, clients, now) }()
 	synctest.Wait()
 	if state := r.daemon.last(); state.Conversation != "" {
 		r.opened = state.Conversation

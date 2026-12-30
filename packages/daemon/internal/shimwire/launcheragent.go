@@ -21,9 +21,14 @@ const (
 	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
 )
 
-// AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
-// behind its adapter. LauncherHello.AgentPrograms names it, and LauncherAgentOrder.Program carries it.
-const AgentProgramClaudeCode = "claude-code"
+// The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
+// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
+// one.
+const (
+	AgentProgramClaudeCode = "claude-code"
+	AgentProgramCodex      = "codex"
+	AgentProgramOhMyPi     = "oh-my-pi"
+)
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
 // its order. The launcher then ends the program, and opens no other conversation in its place.
@@ -39,6 +44,9 @@ const LauncherExitConversationUnknown = -4
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
+//
+// Beside are the commands of programs that run beside the agent and join it as ACP clients (package
+// legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -54,6 +62,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string               `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
+	Beside         [][]string           `json:"beside,omitempty"`
 }
 
 type LauncherToolServer struct {

@@ -21,6 +21,7 @@ func agentOrder() LauncherStart {
 			PluginDirs:     []string{"/plugins/legion"},
 			ToolServers:    []LauncherToolServer{{Name: "legion", Command: "/opt/bun", Args: []string{"channel.js"}, Env: map[string]string{"DATA": "/state/data"}}},
 			SkillInstaller: "/opt/legion/bin/activate-role", ProviderEnvDir: "/var/run/legion/providers", NewTries: 5,
+			Beside: [][]string{{"/opt/envoy", "agent"}},
 		}}
 }
 
@@ -68,7 +69,7 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
 			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
-			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5}}`, agentOrder()},
+			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]]}}`, agentOrder()},
 		{"a question for the task", `{"type":"launcher_start_task","id":"task-1","generation":9,"session":"ses_1"}`,
 			LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}},
 		{"may start", `{"type":"launcher_start_task_answer","id":"task-1","state":"may-start","launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}}`,

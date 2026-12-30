@@ -21,6 +21,7 @@ func TestSocketAnswersEachExampleRequest(t *testing.T) {
 	r := newRig(t)
 	r.settings.Run = "g1"
 	r.settings.Socket = testtmp.Socket(t, "agent.sock")
+	r.settings.Clients = testtmp.Socket(t, "acp.sock")
 	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		return turn.Hold()
