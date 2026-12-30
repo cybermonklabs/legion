@@ -457,6 +457,43 @@ impl Plugin for Inside {
     }
 }
 
+/// The store of the last run of this process that ran without other stores, for the next run with the same store and plug-in
+/// ([`opened_to_run`]). One run at a time takes it.
+static KEPT: Mutex<Option<StillOpen>> = Mutex::new(None);
+
+/// A store that stays open after its run, with the path that it was asked for by and the plug-in and version that it serves.
+struct StillOpen {
+    asked: PathBuf,
+    maker: (String, String),
+    store: Store,
+}
+
+// SAFETY: a store has `Rc` and `RefCell` in it, so two threads may not use it at once, and no `Rc` that points into it may
+// be held elsewhere when another thread takes it. One is kept only after its engine and all that its run gave out were
+// dropped ([`settle`]): then all owners of what is in it are in it, and the mutex gives it to one thread at a time.
+unsafe impl Send for StillOpen {}
+
+/// The store of a run: the one that the last run of this process left ([`KEPT`]), where it is of the same path, plug-in
+/// and version and takes what came since ([`Store::again`]); else one opened anew, as each run opened it before. A run that
+/// takes results from other stores too opens its own anew.
+fn opened_to_run(asked: &Asked) -> Result<Store> {
+    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(StillOpen {
+        asked: path,
+        maker,
+        mut store,
+    }) = kept
+        && asked.keep_from.is_empty()
+        && path == asked.store
+        && maker == (asked.name.clone(), asked.version.clone())
+        && store.again().is_ok()
+    {
+        profile::note("store_kept_open", 1);
+        return Ok(store);
+    }
+    Store::open_to_run(&asked.store)
+}
+
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
 struct Asked {
     does_run: bool,
@@ -514,11 +551,18 @@ fn whole(
     host: Py<PyAny>,
     from: Receiver<Result<Said>>,
     clock: Times,
-) -> Result<Vec<Told>> {
+) -> Result<(Vec<Told>, Option<StillOpen>)> {
     let open = Span::new(Class::Open);
+    // What the store stays open for, where it does ([`opened_to_run`])
+    let stays = (asked.does_run && asked.keep_from.is_empty()).then(|| {
+        (
+            asked.store.clone(),
+            (asked.name.clone(), asked.version.clone()),
+        )
+    });
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
-        (Store::open_to_run(&asked.store)?, None)
+        (opened_to_run(&asked)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
@@ -650,15 +694,22 @@ fn whole(
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_followed", engine.followed() as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
-    {
+    let store = {
         let _span = profile::Span::new(profile::Class::Free);
-        drop(engine);
-    }
+        engine.into_store()
+    };
     plugin.end()?;
     for (one, what) in accept::unfit() {
         aside::tell(&accept::unfit_line(&one, &what));
     }
-    Ok(told)
+    let kept = stays
+        .filter(|_| store.stays_open())
+        .map(|(asked, maker)| StillOpen {
+            asked,
+            maker,
+            store,
+        });
+    Ok((told, kept))
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
@@ -812,7 +863,7 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    let told = told.map_err(|error| match error.early() {
+    let (told, kept) = told.map_err(|error| match error.early() {
         Some(early) => ReadTooEarly::new_err((
             error.to_string(),
             early.unit.clone(),
@@ -821,7 +872,13 @@ fn settle(
         )),
         None => PyRuntimeError::new_err(error.to_string()),
     })?;
-    Ok(pythonize(py, &told)?.unbind())
+    let given = pythonize(py, &told).map(Bound::unbind);
+    // Not before: what the run gave out can hold what is in the store ([`StillOpen`]).
+    drop(told);
+    if let Some(kept) = kept {
+        *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+    }
+    Ok(given?)
 }
 
 /// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
