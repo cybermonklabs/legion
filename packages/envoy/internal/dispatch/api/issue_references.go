@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -87,6 +88,14 @@ func (s *server) issueReferenceMembers(
 	artifacts, err := s.loadArtifactsByRefKey(ctx, s.Deps.Store.Pool, refKeys, latestOnly)
 	if err != nil {
 		return nil, refs.References{}, err
+	}
+	if core.ViewerHidesRows(ctx) {
+		closure.Links, closure.LinkedFrom = slices.Clone(closure.Links), slices.Clone(closure.LinkedFrom)
+		for _, links := range [][]model.ReferenceLink{closure.Links, closure.LinkedFrom} {
+			if err := core.ProjectApprovalReferenceLinks(ctx, s.Deps.Store.Pool, links); err != nil {
+				return nil, refs.References{}, err
+			}
+		}
 	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
 	for _, closureMember := range closure.Members {

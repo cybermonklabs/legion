@@ -121,6 +121,9 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
+	if err := hideListedStepSessions(ctx, tx, read); err != nil {
+		return fmt.Errorf("read which sessions of the listed steps the caller sees: %w", err)
+	}
 	for index := range items {
 		first := read[items[index].Key]
 		items[index].Steps, items[index].StepCount = &first.records, &first.runs

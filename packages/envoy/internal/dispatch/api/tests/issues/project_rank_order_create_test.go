@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -138,6 +139,14 @@ func TestAProjectIsCreatedWhileAnotherIsPrivate(t *testing.T) {
 		t.Helper()
 		return f.Send(t, http.MethodPost, path, map[string]string{"key": key, "name": key}, apitest.AccessFull)
 	}
+	ownEvent := func(key string) string {
+		t.Helper()
+		var id int64
+		if err := f.Database.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, key).Scan(&id); err != nil {
+			t.Fatalf("read the event of the create of %s: %v", key, err)
+		}
+		return fmt.Sprintf(`"event_ids":[%d]`, id)
+	}
 	stored := func(key string) (projects, settings, events int) {
 		t.Helper()
 		if err := f.Database.Pool.QueryRow(t.Context(), `
@@ -161,7 +170,8 @@ func TestAProjectIsCreatedWhileAnotherIsPrivate(t *testing.T) {
 		apitest.RequireTaken(t, "the creator reads "+key, access, http.StatusOK)
 		answer := apitest.DecodeBody[map[string]any](t, response)
 		delete(answer, "created_at")
-		return strings.ReplaceAll(apitest.AsJSON(t, answer), key, "<key>")
+		encoded := strings.ReplaceAll(apitest.AsJSON(t, answer), key, "<key>")
+		return strings.Replace(encoded, ownEvent(key), `"event_ids":["its own"]`, 1)
 	}
 
 	public := map[string]string{}

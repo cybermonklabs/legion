@@ -124,9 +124,20 @@ func TestAnIssuesCollaboratorsLeaveOutAHiddenAgent(t *testing.T) {
 // A title belongs to whoever wrote it, so a visible agent can have one that its reader may not see.
 func TestAVisibleCollaboratorsHiddenTitleReadsAsNone(t *testing.T) {
 	t.Parallel()
-	const title = "Title from a post in the private project"
+	const title, reaching, reachingTitle = "Title from a post in the private project", "agent-of-no-project", "Title of an agent that wrote in the private project"
 	rig := newShownRosterRig(t)
 	seedStoredTitle(t, rig, visibleHolder, apitest.PrivateTestProject, title)
+	apitest.SeedExec(t, rig.Database, "an agent of no project that wrote in the private one",
+		`insert into agent_sessions (id, placed_by_broker, person, target_project_keys) values ($1, true, $2, $3)`,
+		reaching, apitest.BrokerTestPerson, []string{apitest.PrivateTestProject})
+	apitest.SeedExec(t, rig.Database, "its title", `insert into session_titles (session_id, title, titled_at, writer_actor)
+		values ($1, $2, now(), jsonb_build_object('kind', 'session', 'id', $1))`, reaching, reachingTitle)
+	reached := rig.Issue(t, apitest.BrokerTestProject, "An agent that also wrote in the private project", nil)
+	insertIssueEvent(t, rig.Database, reached, "comment.created", `{"kind":"session","id":"`+reaching+`"}`, time.Now())
+	reads := "/api/v1/issues/" + reached + "/collaborators"
+	if body := rig.read(t, reads, fullOutsider); !strings.Contains(body, reachingTitle) {
+		t.Errorf("while everything is public, an outsider reads the collaborators %s, want the title %q", body, reachingTitle)
+	}
 	issue := rig.Issue(t, apitest.BrokerTestProject, "A visible agent with a hidden title", nil)
 	rig.post(t, issue, visibleHolder, apitest.BrokerTestProject)
 	titleShown := func(login string) *string {
@@ -154,5 +165,8 @@ func TestAVisibleCollaboratorsHiddenTitleReadsAsNone(t *testing.T) {
 		if body := rig.read(t, "/api/v2/issues/"+issue+"/collaborators", login); !strings.Contains(body, visibleHolder) || strings.Contains(body, title) {
 			t.Errorf("%s reads the v2 collaborators %s, want the visible agent without the title", login, body)
 		}
+	}
+	if body := rig.read(t, reads, fullOutsider); !strings.Contains(body, reaching) || strings.Contains(body, reachingTitle) {
+		t.Errorf("an outsider reads the collaborators %s, want the agent of no project without its title", body)
 	}
 }

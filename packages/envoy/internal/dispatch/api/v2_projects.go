@@ -502,7 +502,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := core.ProjectNearCopyChecks(r.Context(), pool, checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

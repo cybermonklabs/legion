@@ -4,7 +4,9 @@ package issues_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,5 +81,51 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	patch("remove the links", map[string]any{"external_links": []map[string]string{}})
 	if !unread() {
 		t.Fatalf("the head is read after %s dropped the link, want unread", key)
+	}
+}
+
+func TestALinkReachesAPullRequestItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/hidden-delivery"
+	for _, state := range []string{"open", "merged"} {
+		for _, hidden := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, hidden %t", state, hidden), func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{MergeWindowRepos: []string{repo}})
+				testserver.SeedMember(t, rig.Database, rig.Deps, fullOutsider, "full", "")
+				counted := rig.Issue(t, apitest.PrivateTestProject, "The pull request counts for this", nil)
+				linking := rig.Issue(t, apitest.BrokerTestProject, "Links the pull request", nil)
+				apitest.SeedExec(t, rig.Database, "map the repository", `insert into repo_projects (repo, project, created_by)
+					values ($1, $2, '{"kind":"user","id":"alice"}')`, repo, apitest.PrivateTestProject)
+				apitest.SeedExec(t, rig.Database, "store the head", `insert into pull_request_heads
+					(repo, number, head_sha, head_ref, base_ref, state, issue_key, checked_at)
+					values ($1, 7, $2, 'work', 'main', $3, $4, now())`, repo, strings.Repeat("7", 40), state, counted)
+				if hidden {
+					rig.MakePrivate(t)
+				}
+				for _, change := range []struct {
+					path  string
+					links []map[string]string
+				}{
+					{"/api/v1/issues/", []map[string]string{{"url": "https://github.com/" + repo + "/pull/7"}}},
+					{"/api/v2/issues/", []map[string]string{}},
+				} {
+					response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, change.path+linking, map[string]any{"external_links": change.links}, fullOutsider)
+					apitest.RequireTaken(t, "change the links at "+change.path, response, http.StatusOK)
+					var unread, owed bool
+					if err := rig.Database.Pool.QueryRow(t.Context(), `
+						select checked_at is null, exists (select from pull_request_link_reads where repo = $1 and number = 7)
+						from pull_request_heads where repo = $1 and number = 7`, repo).Scan(&unread, &owed); err != nil {
+						t.Fatalf("read the head: %v", err)
+					}
+					if !unread || owed != (state == "open") {
+						t.Errorf("after %d links at %s the head is unread: %t, and its window read is owed: %t; want unread and owed: %t",
+							len(change.links), change.path, unread, owed, state == "open")
+					}
+					apitest.SeedExec(t, rig.Database, "stamp the head read again", `update pull_request_heads set checked_at = now() where repo = $1 and number = 7`, repo)
+					apitest.SeedExec(t, rig.Database, "read what the window was owed", `delete from pull_request_link_reads where repo = $1`, repo)
+				}
+			})
+		}
 	}
 }

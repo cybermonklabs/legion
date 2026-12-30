@@ -125,7 +125,10 @@ func (s *server) shownController(ctx context.Context, record projectControllerRe
 // ProjectKeyedController gives body, the kept answer of a repeated controller write, as ctx's reader may see it now, and
 // whether that changed it. The sessions that the repeated request sends itself stay.
 func (s *server) ProjectKeyedController(ctx context.Context, body []byte) ([]byte, bool, error) {
-	var kept projectControllerRecord
+	var kept struct {
+		projectControllerRecord
+		Recipients json.RawMessage `json:"write_recipients,omitempty"`
+	}
 	if err := json.Unmarshal(body, &kept); err != nil {
 		return nil, false, fmt.Errorf("read a kept controller answer: %w", err)
 	}
@@ -136,11 +139,12 @@ func (s *server) ProjectKeyedController(ctx context.Context, body []byte) ([]byt
 			_ = json.Unmarshal(input.StatusSession, &statusSession)
 		}
 	}
-	shown, err := s.shownController(ctx, kept, session, statusSession)
+	shown, err := s.shownController(ctx, kept.projectControllerRecord, session, statusSession)
 	if err != nil || core.StringPointersEqual(shown.Session, kept.Session) && core.StringPointersEqual(shown.StatusSession, kept.StatusSession) {
 		return body, false, err
 	}
-	projected, err := json.Marshal(shown)
+	kept.projectControllerRecord = shown
+	projected, err := json.Marshal(kept)
 	return projected, true, err
 }
 
