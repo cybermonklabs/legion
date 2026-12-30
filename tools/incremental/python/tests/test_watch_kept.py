@@ -1432,6 +1432,17 @@ def test_what_a_stage_took_goes_to_all_where_nobody_knows_what_it_left(
     assert stage(both.asks_own)["files"] == ["own.txt", "table.txt"]
 
 
+def test_what_no_module_shows_is_said_too_where_a_stage_took_something(
+    stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    tables = load(KEPT_IN_TWO)
+    stage(tables.asks_table)
+    stage(read_own)
+    record = stage(tables.asks_table)
+    assert record["files"] == ["table.txt"]
+    assert record["missed"] == [_stage._LEFT_UNSEEN.format("own.txt")]
+
+
 @pytest.mark.parametrize("most", ["_MOST_LEFT", "_MOST_PATHS"])
 def test_of_many_stages_that_left_something_the_oldest_two_become_one(
     most: str,
@@ -1488,13 +1499,14 @@ def test_two_stages_that_saw_another_thing_at_a_place(is_other_way: bool) -> Non
         seen.since["a"] = moment
         seen.untold["c"] = 1
     missing.hollow.update({"a", "d"})
-    missing.reads["d"] = None
+    missing.reads["d"] = missing.before_python["e"] = None
     of_both = _stage.Seen()
     for one in (there, missing) if is_other_way else (missing, there):
         of_both.take_over(one)
     assert of_both.hollow == {"d"}, "one of the two read something in `a`"
     assert of_both.got == {"a": _hooks.SOMETHING, "b": _hooks.SOMETHING}
     assert (of_both.since, of_both.untold["c"]) == ({"a": 5}, 2)
+    assert of_both.before_python == {"e": None}
     assert missing.got["a"] == _hooks.NOTHING, "and each still says what it saw"
 
 
