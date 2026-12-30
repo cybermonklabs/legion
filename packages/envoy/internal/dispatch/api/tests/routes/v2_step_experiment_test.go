@@ -88,7 +88,9 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 		want         apicode.Code
 	}{
 		{"an undeclared query key", experimentOf(issue, run) + "?zz_undeclared=1", pair("planning", "c"), apicode.QueryKeyUnknown},
-		{"an issue that does not exist", experimentOf("LEG-99999", run), pair("planning", "c"), apicode.IssueNotFound},
+		// The proven daemon's token names its project, LEG, so withinProjectScope refuses a key no
+		// issue has before the handler reads it, as the issue key census states for these writes.
+		{"an issue that does not exist", experimentOf("LEG-99999", run), pair("planning", "c"), apicode.ProjectScope},
 		{"a body naming neither", experimentOf(issue, run), pair("", ""), apicode.StepInput},
 		{"a body naming the variant alone", experimentOf(issue, run), pair("", "c"), apicode.StepInput},
 		{"an experiment outside the daemon's rule for names", experimentOf(issue, run), pair("Planning", "c"), apicode.StepInput},

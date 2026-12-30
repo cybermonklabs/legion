@@ -89,7 +89,8 @@ func TestAttestationWriteRequiresProvenDaemonSession(t *testing.T) {
 // The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
 // person reads every attestation of the issue at both, in key order. A write that leaves out a
 // member, a place that is no whole number and a verdict outside its words are 400 STEP_INPUT naming
-// each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
+// each. The proven daemon's token names its project, LEG, so a write to an issue Dispatch does not
+// hold resolves to no project and withinProjectScope refuses it with 403 PROJECT_SCOPE.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewStepTestHandler(t)
@@ -150,8 +151,8 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 		}
 	}
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), v1Step, "pass"))
-	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
-		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() {
+		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 403 PROJECT_SCOPE", missing.Code, missing.Body.String())
 	}
 }
 
