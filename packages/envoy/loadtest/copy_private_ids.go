@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -49,6 +51,18 @@ type copyForeignKey struct {
 	cols, refs []string
 }
 
+func (f copyForeignKey) name() string {
+	return fmt.Sprintf("%s(%s) -> %s(%s)", f.table, strings.Join(f.cols, ", "), f.ref, strings.Join(f.refs, ", "))
+}
+
+func (f copyForeignKey) on(child, parent string) string {
+	on := make([]string, len(f.cols))
+	for i := range f.cols {
+		on[i] = fmt.Sprintf("%s.%s = %s.%s", parent, quoteIdent(f.refs[i]), child, quoteIdent(f.cols[i]))
+	}
+	return strings.Join(on, " and ")
+}
+
 type copyIDSchema struct {
 	projectCols, issueCols map[string][]string
 	fks                    map[string][]copyForeignKey
@@ -65,7 +79,7 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 		cross join lateral unnest(c.conkey, c.confkey) with ordinality as k(col, fcol, ord)
 		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.col
 		join pg_attribute af on af.attrelid = c.confrelid and af.attnum = k.fcol
-		where c.contype = 'f' and c.connamespace = 'public'::regnamespace
+		where c.contype = 'f' and c.connamespace = 'public'::regnamespace and c.conparentid = 0
 		group by c.oid, c.conrelid, c.confrelid
 		order by 1, 2, 3`)
 	if err != nil {
@@ -115,7 +129,18 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	}); err != nil {
 		return nil, fmt.Errorf("read the owner columns: %w", err)
 	}
-	for table, rule := range copyRules {
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if present[table] == nil {
+			continue
+		}
+		if rule.Table == copyRuleReplicate || rule.Table == copyRuleGlobal {
+			for _, column := range []string{rule.ProjectKeyCol, rule.IssueKeyCol} {
+				if column != "" && !present[table][column] {
+					return nil, fmt.Errorf("read the owner columns: missing declared owner %s.%s", table, column)
+				}
+			}
+		}
 		add(s.projectCols, table, rule.ProjectKeyCol)
 		add(s.issueCols, table, rule.IssueKeyCol)
 	}
@@ -124,19 +149,7 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 }
 
 func (s *copyIDSchema) holdsPrivateRows(table string, seen map[string]bool) bool {
-	if len(s.projectCols[table])+len(s.issueCols[table]) > 0 || s.nodes[table] != "" || copyRules[table].ValueTuplesOf != "" {
-		return true
-	}
-	if seen[table] {
-		return false
-	}
-	seen = withTable(seen, table)
-	for _, f := range s.fks[table] {
-		if f.ref != table && s.holdsPrivateRows(f.ref, seen) {
-			return true
-		}
-	}
-	return false
+	return s.private(table, "t", 0, seen) != "false"
 }
 
 func withTable(seen map[string]bool, table string) map[string]bool {
@@ -145,13 +158,14 @@ func withTable(seen map[string]bool, table string) map[string]bool {
 	return out
 }
 
-const copyIDDepth = 2
-
 func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]bool) string {
 	seen = withTable(seen, table)
 	var privates []string
-	if rule := copyRules[table]; depth == 0 && alias == "t" && strings.TrimSpace(rule.PrivateScrubWhere) != "" {
-		privates = append(privates, "("+rule.PrivateScrubWhere+")")
+	if rule := strings.TrimSpace(copyRules[table].PrivateScrubWhere); rule != "" {
+		if alias != "t" {
+			rule = fmt.Sprintf("exists (select 1 from (select %s.*) t where %s)", alias, rule)
+		}
+		privates = append(privates, "("+rule+")")
 	}
 	for _, col := range s.projectCols[table] {
 		privates = append(privates, alias+"."+quoteIdent(col)+" = any($1::text[])")
@@ -165,29 +179,129 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 		privates = append(privates, fmt.Sprintf("exists (select 1 from %s n where n.kind = %s.kind and n.id = %s.id and %s)",
 			quoteIdent(table), alias, alias, privateNodeWhere(tuples, slices.Contains(s.projectCols[table], "project_key"))))
 	}
-	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && !seen[nodes] && depth < copyIDDepth {
+	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && !seen[nodes] {
 		node := fmt.Sprintf("n%d", depth)
 		privates = append(privates, fmt.Sprintf("exists (select 1 from %[1]s %[2]s where %[2]s.kind = %[3]s.from_kind and %[2]s.id = %[3]s.from_id and %[4]s)",
 			quoteIdent(nodes), node, alias, s.private(nodes, node, depth+1, seen)))
 	}
-	if depth < copyIDDepth {
-		for i, f := range s.fks[table] {
-			if seen[f.ref] || !s.holdsPrivateRows(f.ref, nil) {
-				continue
-			}
-			parent := fmt.Sprintf("p%d_%d", depth, i)
-			on := make([]string, len(f.cols))
-			for j := range f.cols {
-				on[j] = fmt.Sprintf("%s.%s = %s.%s", parent, quoteIdent(f.refs[j]), alias, quoteIdent(f.cols[j]))
-			}
-			privates = append(privates, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)",
-				quoteIdent(f.ref), parent, strings.Join(on, " and "), s.private(f.ref, parent, depth+1, seen)))
+	for i, f := range s.fks[table] {
+		if seen[f.ref] {
+			continue
 		}
+		parent := fmt.Sprintf("p%d_%d", depth, i)
+		owned := s.private(f.ref, parent, depth+1, seen)
+		if owned == "false" {
+			continue
+		}
+		privates = append(privates, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)",
+			quoteIdent(f.ref), parent, f.on(alias, parent), owned))
 	}
 	if len(privates) == 0 {
 		return "false"
 	}
-	return "(" + strings.Join(privates, " or ") + ")"
+	predicate := "(" + strings.Join(privates, " or ") + ")"
+	if depth == 0 && !strings.Contains(predicate, "$1") {
+		predicate += " and ($1::text[] is null or true)"
+	}
+	return predicate
+}
+
+type copyOwnershipEdge struct {
+	table, ref, name, on string
+	walked               bool
+}
+
+func (s *copyIDSchema) ownershipEdges() []copyOwnershipEdge {
+	var edges []copyOwnershipEdge
+	add := func(f copyForeignKey, walked bool) {
+		edge := copyOwnershipEdge{table: f.table, ref: f.ref, name: f.name(), on: f.on("t", "p"), walked: walked}
+		if !slices.ContainsFunc(edges, func(e copyOwnershipEdge) bool { return e.name == edge.name }) {
+			edges = append(edges, edge)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(s.fks)) {
+		for _, f := range s.fks[table] {
+			add(f, true)
+		}
+	}
+	for _, nodes := range slices.Sorted(maps.Keys(s.nodes)) {
+		tuples := s.nodes[nodes]
+		add(copyForeignKey{table: tuples, ref: nodes, cols: []string{"from_kind", "from_id"}, refs: []string{"kind", "id"}}, true)
+		edges = append(edges, copyOwnershipEdge{table: nodes, ref: "issues", name: nodes + "(kind, id) -> " + tuples + "(from_kind, from_id, kind, to_kind, to_id) -> issues(key)",
+			on: fmt.Sprintf("exists (select 1 from %s tie where tie.from_kind = t.kind and tie.from_id = t.id and tie.kind = '%s' and tie.to_kind = 'issue' and tie.to_id = p.key)", quoteIdent(tuples), graphstore.TuplePartOf)})
+	}
+	for _, owner := range []struct {
+		table string
+		cols  map[string][]string
+	}{{"projects", s.projectCols}, {"issues", s.issueCols}} {
+		for _, table := range slices.Sorted(maps.Keys(owner.cols)) {
+			for _, col := range owner.cols[table] {
+				add(copyForeignKey{table: table, ref: owner.table, cols: []string{col}, refs: []string{"key"}}, false)
+			}
+		}
+	}
+	slices.SortFunc(edges, func(a, b copyOwnershipEdge) int { return strings.Compare(a.name, b.name) })
+	return edges
+}
+
+func (s *copyIDSchema) ownershipCanReach(table, target string, seen map[string]bool) bool {
+	if table == target {
+		return true
+	}
+	if seen[table] {
+		return false
+	}
+	seen = withTable(seen, table)
+	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && s.ownershipCanReach(nodes, target, seen) {
+		return true
+	}
+	for _, f := range s.fks[table] {
+		if s.ownershipCanReach(f.ref, target, seen) {
+			return true
+		}
+	}
+	if len(s.projectCols[table]) > 0 && s.ownershipCanReach("projects", target, seen) {
+		return true
+	}
+	if (len(s.issueCols[table]) > 0 || s.nodes[table] != "") && s.ownershipCanReach("issues", target, seen) {
+		return true
+	}
+	return false
+}
+
+func (s *copyIDSchema) needsOwnershipCheck(edge copyOwnershipEdge) bool {
+	return !edge.walked || s.ownershipCanReach(edge.ref, edge.table, nil)
+}
+
+func (s *copyIDSchema) ownershipQuery(edge copyOwnershipEdge) string {
+	return fmt.Sprintf("select count(*) from %s t where not coalesce(%s, false) and exists (select 1 from %s p where %s and %s) and ($1::text[] is null or true)",
+		quoteIdent(edge.table), s.private(edge.table, "t", 0, nil), quoteIdent(edge.ref), edge.on, s.private(edge.ref, "p", 0, nil))
+}
+
+func (s *copyIDSchema) validateOwnership(ctx context.Context, pool *store.Pool, privateProjects []string) error {
+	var failures []error
+	for _, edge := range s.ownershipEdges() {
+		if s.parted[edge.table] || s.parted[edge.ref] {
+			failures = append(failures, fmt.Errorf("%s: partition-local ownership is unsupported", edge.name))
+			continue
+		}
+		if !s.needsOwnershipCheck(edge) {
+			continue
+		}
+		var count int64
+		if err := pool.QueryRow(ctx, s.ownershipQuery(edge), privateProjects).Scan(&count); err != nil {
+			if refused := store.ReadSQLState(err).PgError(); refused != nil {
+				err = fmt.Errorf("SQLSTATE %s", refused.Code)
+			}
+			failures = append(failures, fmt.Errorf("%s: closure query failed: %w", edge.name, err))
+		} else if count > 0 {
+			failures = append(failures, fmt.Errorf("%s: %d candidate-public rows reference candidate-private parents", edge.name, count))
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return fmt.Errorf("private ownership is not closed: %w", err)
+	}
+	return nil
 }
 
 func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
@@ -340,6 +454,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	schema, err := readCopyIDSchema(ctx, pool)
 	if err != nil {
+		return nil, err
+	}
+	if err := schema.validateOwnership(ctx, pool, privateProjects); err != nil {
 		return nil, err
 	}
 	tables := copyIDTables(schema, byTable)
