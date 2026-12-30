@@ -2391,6 +2391,25 @@ func TestANotJudgedTitleNamesItsOwnFactBeforeOneTheReplaySortsFirst(t *testing.T
 	}
 }
 
+// The fact readiness writes for a set of code owners it cannot check, an owner named by an email
+// address, is the one whose path the title quotes, also where the path holds " in #" and a number:
+// the writer and the title share the fact's words. Control: a writer with words of its own gives
+// a title that does not quote the path or that names #30.
+func TestTheTitleQuotesThePathOfTheOwnersAReadinessCannotCheck(t *testing.T) {
+	t.Parallel()
+	s := window(pull(3, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
+		p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+		p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/notes in #30/", Owners: []string{"owner@example.com"}}}
+	}))
+	head, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 3)
+	if want := []string{"the owners of docs/notes in #30/ in #3"}; v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
+		t.Fatalf("#3 = kind %d on %q, want Not judged on %q", v.Kind, v.Unread, want)
+	}
+	if want := `Not judged: #3 waits for the owners of "docs/notes in #30/" in it`; head.Title != want {
+		t.Fatalf("#3's title = %q, want %q", head.Title, want)
+	}
+}
+
 // A holder that a fact it read already keeps from ready holds nothing, whatever the fact it did not
 // read turns out to say, so a lower pull request whose change conflicts with it is judged as though
 // it were not there, and the window asks nothing of their changes; the holder's own verdict still
