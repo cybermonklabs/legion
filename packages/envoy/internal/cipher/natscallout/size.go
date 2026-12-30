@@ -99,11 +99,11 @@ func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.Key
 	if err != nil {
 		return nil, err
 	}
-	now := deps.now()
+	req.Received = deps.now()
 	sizes := make([]answerSize, 0, len(admitted))
 	for _, a := range admitted {
-		a.decision.Expires = now.Add(natsgrant.CalloutUserLife)
-		user, refused := admit(account, settings.Protected, level, req, now, a.decision, nil)
+		a.decision.Expires = req.Received.Add(natsgrant.CalloutUserLife)
+		user, refused := admit(account, settings.Protected, level, req, a.decision, nil, req.Received)
 		if refused != nil {
 			return nil, fmt.Errorf("natscallout: the sign-in answer to %s cannot be measured: %w", a.subject, refused)
 		}

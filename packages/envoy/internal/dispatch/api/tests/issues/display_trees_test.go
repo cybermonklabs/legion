@@ -481,7 +481,7 @@ func builtShapedComments(comments []model.Comment, trees bool) []displaymodel.Sh
 }
 
 // The parallel reading answers exactly what reading each text where it stands answered: the same
-// trees, each against its own row, in the order the rows came in (buildDisplayTrees).
+// trees, each against its own row, in the order the rows came in.
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
