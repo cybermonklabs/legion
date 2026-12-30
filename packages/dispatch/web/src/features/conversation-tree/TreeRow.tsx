@@ -914,10 +914,14 @@ function TreeRowView({
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (
             <div
-              className="col-span-full min-w-0 py-1 text-sm leading-prose whitespace-pre-wrap text-page-words [overflow-wrap:anywhere]"
+              className="col-span-full min-w-0 py-1 text-sm leading-prose text-page-words [overflow-wrap:anywhere]"
               data-tree-reason=""
             >
-              {closed.reason}
+              {isNear ? (
+                <MarkdownBody markdown={closed.reason} taskComments={WHOLE_TEXT} />
+              ) : (
+                <span className="whitespace-pre-wrap">{closed.reason}</span>
+              )}
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}

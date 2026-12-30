@@ -1290,3 +1290,35 @@ test("an answer the reader did not give offers no change: no Edit in its menu, a
     back();
   }
 });
+
+test("the reason a question was closed draws an address as every other text in the tree does", async () => {
+  const page = samplePage();
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.q2
+        ? {
+            ...node,
+            resolution: {
+              at: "2026-12-22T10:00:00Z",
+              by: READER,
+              kind: "retracted" as const,
+              reason: `Replaced by a clearer question under dispatch://requirement/${IDS.r1}`,
+            },
+          }
+        : node
+    ),
+  });
+  await withTree(given, async ({ row, user }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await pick(user, q2);
+    await waitFor(() => {
+      const reason = q2.querySelector("[data-tree-reason]");
+      expect(reason?.textContent).toContain("Each requirement stands under");
+      expect(reason?.textContent).not.toContain("dispatch://");
+      expect(
+        reason?.querySelector(`[data-dispatch-ref="dispatch://requirement/${IDS.r1}"]`)
+      ).not.toBeNull();
+    });
+  });
+});
