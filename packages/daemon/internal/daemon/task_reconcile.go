@@ -2103,9 +2103,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
 		return err
 	}
-	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
-		return err
-	}
 	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 	if err != nil {
 		return err
