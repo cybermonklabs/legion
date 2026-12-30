@@ -79,7 +79,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 			window.runtime = rt
 			return &releaseWindowRuntime{Runtime: rt, window: window}
 		},
-	}, idleRigSeed{name: name, roles: []claim.Role{claim.RoleArchitect}, pull: true, noTask: true})
+	}, idleRigSeed{name: name, roles: []claim.Role{claim.RoleArchitect}, pull: true})
 	defer func() {
 		if t.Failed() {
 			t.Log(rig.diagnose())
