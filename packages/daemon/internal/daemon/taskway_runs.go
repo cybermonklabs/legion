@@ -442,15 +442,20 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	return nil
 }
 
+// AgentRun answers from the registry that the supervision's connections read.
+func (t *taskwayRuns) AgentRun(token claim.Token) (taskway.Run, bool) {
+	_, registry, _ := t.held()
+	if registry == nil {
+		return taskway.Run{}, false
+	}
+	return registry.AgentRun(token)
+}
+
 func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
 	if t == nil {
 		return false
 	}
-	_, registry, _ := t.held()
-	if registry == nil {
-		return false
-	}
-	run, ordered := registry.AgentRun(token)
+	run, ordered := t.AgentRun(token)
 	return ordered && run.Generation == generation
 }
 

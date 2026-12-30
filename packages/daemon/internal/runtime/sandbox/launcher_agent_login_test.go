@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -218,6 +219,8 @@ type tellingAgentRuns struct {
 	mu     sync.Mutex
 	states []shimwire.LauncherChild
 }
+
+func (r *tellingAgentRuns) AgentRun(claim.Token) (taskway.Run, bool) { return taskway.Run{}, false }
 
 func (r *tellingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
 	return nil

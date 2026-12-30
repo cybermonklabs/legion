@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -199,6 +200,9 @@ func configure(opts Options) (*Runtime, error) {
 	}
 	if err := checkSupervision(opts); err != nil {
 		return nil, err
+	}
+	if opts.AgentRuns != nil {
+		r.conns = taskway.Conns(opts.Conns, opts.AgentRuns, r)
 	}
 	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
 	r.retireProjectRulesApply = opts.RetireProjectRulesApply

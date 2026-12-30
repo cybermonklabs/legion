@@ -351,15 +351,20 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 
 func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *atomic.Int32 {
 	t.Helper()
-	session := g.r.launchers.accept(token, testTree, time.Time{},
-		shimwire.LauncherHello{LauncherID: "reader-" + string(token), PodUID: podUID, ReadsWorkspace: true})
+	return readingLauncherOf(t, g, token,
+		shimwire.LauncherHello{LauncherID: "reader-" + string(token), PodUID: podUID, ReadsWorkspace: true}, shimwire.LauncherState{})
+}
+
+func readingLauncherOf(t *testing.T, g *rig, token claim.Token, hello shimwire.LauncherHello, state shimwire.LauncherState) *atomic.Int32 {
+	t.Helper()
+	session := g.r.launchers.accept(token, testTree, time.Time{}, hello)
 	server, client := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
 	reads := &atomic.Int32{}
 	go func() {
 		writer := shimwire.NewWriter(client)
-		if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+		if err := writer.WriteFrame(state); err != nil {
 			return
 		}
 		frames := shimwire.NewReader(bufio.NewReader(client))
@@ -378,8 +383,8 @@ func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *at
 			}
 		}
 	}()
-	testwait.Eventually(t, "the launcher of pod "+podUID+" that reads a workspace", func() bool {
-		reader, _ := g.r.launchers.podLaunchers(testTree, podUID)
+	testwait.Eventually(t, "the launcher of pod "+hello.PodUID+" that reads a workspace", func() bool {
+		reader, _ := g.r.launchers.podLaunchers(testTree, hello.PodUID)
 		return reader == session
 	})
 	return reads
