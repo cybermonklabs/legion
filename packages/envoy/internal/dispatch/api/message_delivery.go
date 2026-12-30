@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,7 +48,7 @@ const acceptedAsUserTurn = "user_turn"
 
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`

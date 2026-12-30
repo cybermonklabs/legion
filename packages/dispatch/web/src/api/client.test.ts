@@ -12,6 +12,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import { dispatchNow } from "./dispatch-clock";
 import type { CommentRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
@@ -523,4 +524,22 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
     else Object.defineProperty(document, "hidden", hidden);
     rumSpies.mockRestore();
   }
+});
+
+test("the read of an agent's stored posts tells the page Dispatch's time by its Date header", async () => {
+  const served = Date.parse("2026-09-27T21:16:16Z");
+  const api = createApiClient(
+    scriptedFetch([
+      () =>
+        Response.json(
+          { items: [], total: 0 },
+          { headers: { Date: new Date(served).toUTCString() } }
+        ),
+    ]).fetch
+  );
+  expect(dispatchNow()).toBeUndefined();
+  await api.listAgentComments("planner-session");
+  const read = dispatchNow() ?? Number.NaN;
+  expect(read - served).toBeGreaterThanOrEqual(0);
+  expect(read - served).toBeLessThan(1_000);
 });
