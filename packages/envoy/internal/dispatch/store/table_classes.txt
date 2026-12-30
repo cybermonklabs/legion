@@ -349,6 +349,7 @@ repository_default_branch_read_retries open repositories
 repository_default_branches open repositories
 request_key_steps server content
 request_keys server content
+role_epochs server content
 route_roster owned content
 route_roster_session_projects server content
 schema_migrations none issues

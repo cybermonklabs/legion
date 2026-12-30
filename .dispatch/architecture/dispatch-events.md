@@ -12,5 +12,5 @@ depends_on:
   envoy: build
   envoy-listener: build
   envoy-role-service: runtime
-paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy, packages/envoy/internal/dispatch/recipients]
+paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy, packages/envoy/internal/dispatch/recipients, packages/envoy/internal/dispatch/roleservicetest]
 ---

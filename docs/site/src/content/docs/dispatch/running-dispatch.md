@@ -82,8 +82,8 @@ It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
 
 `DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
-At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
-Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot, slash or backslash in it: the outbox takes such an id, `service` does not.
+Without the id, with one of those characters in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
@@ -95,7 +95,18 @@ It logs an error, `dispatch outbox: role sends are not taken`, when somebody has
 - `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
 
 Dispatch writes each of these lines once a minute at most, and `count` is how many sends the line stands for.
+At `service` the role service also says who holds a role, so a process with the `api` role needs it as one with the `worker` role does.
+While it gives no answer, a session's answer to a message for a role gets `503` where Dispatch has to know the holder, and the lists of agents and of routed issues answer as they do without the listener.
+The error `dispatch: Envoy does not let Dispatch read who holds a role` says that somebody has to act, at most once a minute for each `reason`: `right_refused`, as above, or `not_allowed`, when the role service does not let Dispatch's identity read a role.
+
 To go back, set `listener`: the waiting messages then go out that way.
+That works only while the listener still serves every role.
+So at `listener`, a server with `ENVOY_MACHINE_ID` and the `api` or the `worker` role asks the role service before it serves:
+
+- If the role service serves a group of roles already, the server refuses to start and names `DISPATCH_ROLE_DELIVERY`.
+- If the listener serves every role, or no role service that holds roles runs, the server starts.
+- If there is no answer for ten seconds, the server logs the error `dispatch: Envoy did not say who serves roles` and starts.
+  Check the setting then, since the server can be sending to roles that the listener no longer serves.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -630,7 +641,7 @@ During an outage the deploy order is the only guard against a release whose gran
 outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
 started during the outage is not ready until its first confirmation after NATS returns.
 
-At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `api` or the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
 Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
@@ -677,7 +688,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
   when NATS is turned off.
 - `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
-  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It is `null` in a process that asks the role service nothing: at `listener`, with neither the `api` nor the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that

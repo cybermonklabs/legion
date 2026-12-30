@@ -185,7 +185,7 @@ func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, deli
 	if delivery.session != nil {
 		session = *delivery.session
 	}
-	kept, err := s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
+	kept, err := s.keptMessageReplier(r.Context(), s.Deps.Store.Pool, delivery.message.ID, delivery.attempt)
 	if err != nil {
 		return err
 	}
