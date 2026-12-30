@@ -1,0 +1,56 @@
+table "check_result_supersessions" has no copy rule
+replicate table "check_results" text-bearing column "run_branch" (text/text) is not classified
+table "check_state_pull_scope_owed" has no copy rule
+replicate table "check_state_sets" text-bearing column "pull_checks" (jsonb/jsonb) is not classified
+replicate table "check_states" text-bearing column "ci_job_name" (text/text) is not classified
+replicate table "check_states" text-bearing column "ci_log_url" (text/text) is not classified
+replicate table "check_states" text-bearing column "ci_result_id" (text/text) is not classified
+table "delivery_rank_order_wakes" has no copy rule
+table "doc_room_state" has no copy rule
+table "issue_close_requests" has no copy rule
+global table "merge_bot_merges" text column "drain_id" (text/text) is not classified
+global table "merge_bot_merges" text column "failure_plan" (jsonb/jsonb) is not classified
+global table "merge_window_passes" text column "missing_facts" (jsonb/jsonb) is not classified
+table "project_repository_ids" has no copy rule
+global table "pull_request_heads" text column "base_sha" (text/text) is not classified
+global table "pull_request_heads" text column "base_sha_head" (text/text) is not classified
+global table "pull_request_heads" text column "base_sha_ref" (text/text) is not classified
+global table "pull_request_heads" text column "pull_request_author" (text/text) is not classified
+global table "pull_request_heads" text column "verified_head_repository" (text/text) is not classified
+global table "pull_request_heads" text column "verified_repository_head_sha" (text/text) is not classified
+table "qualified_need_activation" has no copy rule
+table "qualified_need_legacy_instances" has no copy rule
+table "repository_default_branch_read_retries" has no copy rule
+table "repository_default_branches" has no copy rule
+table "workflow_merge_inclusions" has no copy rule
+replicate table "workflow_nodes" text-bearing column "plan_cancellation_answers" (jsonb/jsonb) is not classified
+table "workflow_people_waits" has no copy rule
+table "workflow_plan_cancellation_answers" has no copy rule
+replicate table "workflow_run_launches" text-bearing column "agent_key" (text/text) is not classified
+replicate table "workflow_run_launches" key-named column "agent_key" (text/text) is not classified
+replicate table "workflow_run_launches" text-bearing column "end_result" (text/text) is not classified
+replicate table "workflow_run_launches" text-bearing column "placement" (jsonb/jsonb) is not classified
+replicate table "workflow_run_launches" text-bearing column "review_base" (text/text) is not classified
+replicate table "workflow_run_launches" text-bearing column "review_comparison" (jsonb/jsonb) is not classified
+replicate table "workflow_run_launches" text-bearing column "scope_end" (jsonb/jsonb) is not classified
+table "workflow_run_report_acceptances" has no copy rule
+table "workflow_run_report_refusals" has no copy rule
+replicate table "workflow_run_reports" text-bearing column "historical_body" (text/text) is not classified
+replicate table "workflow_run_reports" text-bearing column "protected_test_evidence" (jsonb/jsonb) is not classified
+replicate table "workflow_run_reports" text-bearing column "result_pull_request" (jsonb/jsonb) is not classified
+replicate table "workflow_run_reports" text-bearing column "task_decision" (text/text) is not classified
+table "workflow_task_attempt_inputs" has no copy rule
+table "workflow_task_attempts" has no copy rule
+table "workflow_task_carried_heads" has no copy rule
+table "workflow_task_ci_failures" has no copy rule
+table "workflow_task_defects" has no copy rule
+table "workflow_task_failure_rounds" has no copy rule
+table "workflow_task_github_readiness_owed" has no copy rule
+table "workflow_task_import_continuations" has no copy rule
+table "workflow_task_imports" has no copy rule
+table "workflow_task_pull_requests" has no copy rule
+table "workflow_task_readiness_base_tips" has no copy rule
+table "workflow_task_readiness_repositories" has no copy rule
+table "workflow_task_slots" has no copy rule
+table "workflow_task_take_requests" has no copy rule
+table "workflow_task_waits" has no copy rule
