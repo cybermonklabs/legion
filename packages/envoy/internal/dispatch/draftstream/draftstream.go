@@ -18,6 +18,9 @@ import (
 // Source reads the run's draft so far (JSON null for none) and whether the run is done.
 type Source func(ctx context.Context) (draft json.RawMessage, done bool, err error)
 
+// Poll is how often a stream looks for more of a draft.
+const Poll = 200 * time.Millisecond
+
 // Options are how Serve reads: each Poll, for at most Bound, on Clock.
 type Options struct {
 	Poll, Bound time.Duration

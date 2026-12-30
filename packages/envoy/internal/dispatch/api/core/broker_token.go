@@ -69,7 +69,7 @@ func WithoutResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), ResolvedCallerKey{}, nil))
 }
 
-func ErrNoBrokerConfigured() *ApiError {
+func ErrNoBrokerConfigured() *apicode.Refused {
 	return Errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
@@ -196,7 +196,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 	return actor
 }
 
-func BrokerTokenRefusal(err error) (*ApiError, bool) {
+func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true

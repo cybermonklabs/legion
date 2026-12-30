@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,7 +27,8 @@ import (
 
 var unmarkedGates = []string{
 	"select 1 from project_controllers where",
-	"select kind from asks where",
+	asks.FactsStatement,
+	"select coalesce(a.project_key, '') from",
 	"select generation from user_sessions where",
 	"select refresh_token, now() - confirmed_at",
 	"select access_token from github_connections",

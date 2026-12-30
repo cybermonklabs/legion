@@ -35,13 +35,13 @@ var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"github.(*Server).githubAccount", "api.(*server).issueChildBranch", "core.(*Server).IssueCoverage", "api.(*server).issueEventBasis",
 		"core.(*Server).readDuplicateCandidates", "core.(*Server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
-		"api.(*server).readIssueParts", "core.(*Server).ReadOwnerAskRows", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheckRows",
-		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.ReadIssueWriteRows", "core.relatedMatchKeywords", "core.sendAskDetails",
+		"api.(*server).readIssueParts", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheckRows",
+		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.IssueDescendants", "refs.loadArtifactNodes", "refs.loadCommentNodes",
 		"refs.readLinkRows",
 	},
-	"it shares its round trip with the content that the handler reads": {"api.(*server).getAsk", "core.(*Server).ReadAskListDetails", "api.(*server).commitRunReport"},
+	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "api.(*server).commitRunReport"},
 	"its answer is the same for every caller":                          {"core.(*Server).ReadLegionIssue", "core.(*Server).writeIssueAttempt", "core.ReadNewComment"},
 	"it asks who may make one change to a record":                      {"core.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
@@ -253,6 +253,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
 		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
 		{What: "a credential's read of a head's checks", Gate: "api.(*server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath("v1", own.Issue, apitest.CiVerificationHead()), nil)},
+		{What: "a person's stream of an ask's rewrite", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask+"/rewrites/stream", nil)},
 		{What: "an approve-only token's answer to an ask", Gate: "api.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
 			answer := caller.Presenting(t, http.MethodPost, "/api/v1/asks/"+own.Ask+"/answer", approver, map[string]any{"text": "This way.", "expected_edited_at": nil})
 			answer.Header.Set(contracts.IdempotencyKeyHeader, "an-approve-only-answer")
@@ -364,10 +365,6 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		})},
 		{What: "their read of an ask at a past time", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: atPresentCut("/api/v1/asks/" + ask)},
 		{What: "their read of an issue's asks at a past time", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: atPresentCut(issue + "/asks")},
-		{What: "their read of a past ask", Gate: "core.(*Server).LeaveOutPastWaitingOn", Status: http.StatusOK, Send: inside(func(ctx context.Context) error {
-			past := asof.WithCut(ctx, asof.CutAt(time.Now()))
-			return api.ServerLeaveOutPastWaitingOnForTest(timed, past, []model.Ask{{ID: ask, WaitingOnPerson: apitest.AccessRestricted}}, func(int) string { return "" })
-		})},
 	}
 }
 

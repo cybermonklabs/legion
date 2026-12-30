@@ -1000,7 +1000,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 
 // A Rewrite's stream is observed while it is open, as a definition's is, and its end adds nothing.
 //
-// Control: streamAskRewrite leaving its timer to timeAuth is observed only as the stream ends, and
+// Control: AskKit.Stream leaving its timer to timeAuth is observed only as the stream ends, and
 // the row finds the run over.
 func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	t.Parallel()

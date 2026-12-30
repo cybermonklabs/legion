@@ -268,7 +268,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Run("a rewrite's, whose read of its draft outlasts it", func(t *testing.T) {
 		t.Parallel()
 		hold, _ := apitest.HeldReply(t)
-		held := apitest.NewHeldStatement(t, api.AskRewriteDraftStatementForTest)
+		held := apitest.NewHeldStatement(t, "then r.draft end, running")
 		rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Tracer: held, Rules: []modeltest.Rule{{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Hold: hold}}}})
 		id := rig.Ask(apitest.RewriteQuestion)
 		rig.Rewrite(id)
