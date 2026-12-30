@@ -1,180 +1,160 @@
 import type {
   SessionLiveCopy,
-  SessionMailCopy,
   SessionMailPage,
-  SessionMailRequest,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
+import {
+  type Dropped,
+  debtsAfter,
+  type Facts,
+  liveDuty,
+  owesStart,
+  readFaults,
+} from "./mailbox-order-duties";
+import { MailboxGaps } from "./mailbox-order-gaps";
 import type { Refused } from "./mailbox-order-host";
 import { MailboxIdentities } from "./mailbox-order-identities";
 import { MailboxNames } from "./mailbox-order-names";
-import { PlaceJudge } from "./mailbox-order-places";
+import { PlaceJudge, type SentReceipt } from "./mailbox-order-places";
+import { MailboxReading } from "./mailbox-order-reading";
 import { PageRest } from "./mailbox-order-rest";
 import { type MailService, type Receipt, SESSION } from "./mailbox-order-service";
 import {
   type Duty,
   type LiveGate,
   type Question,
+  type ReadDemand,
   type ReadGate,
   STATEMENTS,
   type Statement,
   type Taken,
 } from "./mailbox-order-statements";
+import { ReadTurns } from "./mailbox-order-turns";
 
-/** Judges a library by requests, answers, what the host gets and says, and the service. */
 export class MailboxJudge {
   readonly faults: string[] = [];
+  readonly reading = new MailboxReading();
   store?: string;
-  number?: bigint;
+  readonly #skips: ReadonlySet<Statement>;
+  readonly #turns = new ReadTurns();
   readonly #known = new MailboxIdentities();
-  readonly #places = new PlaceJudge(this.#known, (...fault) => this.fail(...fault));
-  #dropped: { readonly id: string; readonly seq: bigint }[] = [];
-  #reach = 0n;
-  #top = 0n;
-  readonly #tops = new Map<string, bigint>();
+  readonly #gaps = new MailboxGaps();
+  readonly #places = new PlaceJudge(this.#known, this.#gaps, (...fault) => this.fail(...fault));
   readonly #rest = new PageRest();
-  #reading = 0;
-  #recovery = 0;
-  #isRecovering = false;
-  #turn = 0;
   readonly #names = new MailboxNames();
+  #dropped: readonly Dropped[] = [];
+
+  constructor(skips: ReadonlySet<Statement> = new Set()) {
+    this.#skips = skips;
+  }
 
   get hasRead(): boolean {
     return this.#known.bound !== undefined;
   }
 
-  follow(store: string | undefined): void {
+  get isReadOut(): boolean {
+    return this.#turns.isOut;
+  }
+
+  follow(store: string | undefined, isByOldWord = false): void {
     if (store === this.store) return;
-    this.#names.leaves(this.store);
-    if (this.store !== undefined) this.#tops.set(this.store, this.#top);
+    if (isByOldWord && store !== undefined && this.#known.wasLeft(store))
+      this.fail("back", `${store} for ${this.store}`);
+    if (this.store !== undefined) this.#turns.begins();
+    this.#names.follows(this.store, store);
+    this.#rest.follows(store);
     this.#known.changesMailbox(this.store, store);
+    this.#places.follows(store);
+    this.reading.follows(store);
     this.store = store;
-    this.number = undefined;
-    this.#places.leavesMailbox();
-    this.#reach = 0n;
-    this.#top = this.#tops.get(store ?? "") ?? 0n;
     this.#dropped = [];
-    this.#rest.clears();
-    this.#turn += 1;
   }
 
   names(store: string): void {
-    this.#names.names(store, this.store);
+    this.reading.names();
+    if (this.#names.names(store, this.store, true)) this.#turns.begins();
   }
 
-  hears(seq: bigint): void {
-    if (seq > this.#top) this.#top = seq;
-    if (seq > (this.number ?? 0n) && seq > this.#reach) this.#reach = seq;
+  beats(store: string, seq: bigint): void {
+    this.reading.tells(store, seq);
   }
 
-  asks(
-    request: Omit<SessionMailRequest, "request_id"> | undefined,
-    gate: ReadGate
-  ): Question | undefined {
-    const duty = this.#readDuty(gate);
-    if (request === undefined) {
-      if (duty === "must") this.fail(this.#isRecovering ? "owed" : "read", "none goes");
-      return undefined;
-    }
-    if (duty === "must not") this.fail("early", "one goes");
-    const after = request.after.get(SESSION);
-    const { reach = 0n } = request;
-    const isSettling = this.#names.duty !== "must not" && after === undefined;
-    if (after !== this.number && !isSettling)
-      this.fail("number", `a read after ${after}, not ${this.number}`);
-    if (reach < this.#reach && !isSettling) this.fail("reach", `${reach} for ${this.#reach}`);
-    if (reach > this.#top) this.fail("reach", `${reach} was never heard of here`);
-    if ((after !== undefined || reach > 0n) && request.mailbox_id !== this.store)
-      this.fail("reach", "a number without its mailbox");
-    return {
-      isNumbered: after !== undefined,
-      reading: this.#reading,
-      recovery: this.#recovery,
-      turn: this.#turn,
+  asks(demand: ReadDemand | undefined, gate: ReadGate): Question | undefined {
+    for (const [statement, detail] of readFaults(this.#facts(gate.now), gate, demand))
+      this.fail(statement, detail);
+    if (demand === undefined) return undefined;
+    return this.#turns.asks({
+      sentAt: gate.now,
+      store: this.store,
+      after: demand.after.get(SESSION),
+      reach: demand.reach ?? 0n,
       heard: this.#names.heard,
-      isFirst: this.number === undefined && this.#names.duty === "must not",
-    };
+    });
   }
 
-  page(question: Question, page: SessionMailPage, taken: Taken | undefined, now: number): void {
-    const isOther = this.store !== undefined && page.mailbox_id !== this.store;
-    const isOld =
-      question.recovery !== this.#recovery ||
-      (isOther ? question.isNumbered : question.reading !== this.#reading);
-    const isDue = !isOther && question.turn === this.#turn;
+  givesUp(question: Question): void {
+    this.#turns.givesUp(question);
+  }
+
+  pageDuty(question: Question, { mailbox_id: store }: SessionMailPage): Duty {
+    const isDoubtful = this.#names.isDoubtful(store, question.heard);
+    return this.#turns.pageDuty(question, store, this.store, isDoubtful);
+  }
+
+  page(
+    question: Question,
+    page: SessionMailPage,
+    duty: Duty,
+    taken: Taken | undefined,
+    now: number
+  ): void {
+    const { mailbox_id: store } = page;
+    const { after } = question;
     const through = page.through.get(SESSION);
     if (through === undefined) throw new Error("the service names each mailbox");
-    const hasRest = page.more || page.retry_after_ms !== undefined;
-    if (taken === undefined) {
-      if (isDue) this.fail("read", "a page that counts is not taken");
-      if (isOther) {
-        if (!question.isNumbered) this.names(page.mailbox_id);
-        return;
-      }
-      for (const copy of page.copies) this.#known.numbers(copy);
-      if (isOld) this.#rest.doubtsOld(page, now);
-      else if (hasRest || through.seq > (this.number ?? 0n)) this.#rest.doubts(page, now);
+    this.#turns.givesUp(question);
+    const isUnread = page.more && after !== undefined && through.seq <= after;
+    if (isUnread && taken === undefined) return;
+    if (isUnread) this.fail("unread", `it ends at ${through.seq} after ${after}`);
+    for (const copy of page.copies) this.#known.hears(copy, store);
+    this.reading.tellsPage(store, page.copies, through.seq);
+    if (after === undefined) this.#places.startPage(store, page.copies[0]?.seq ?? through.seq + 1n);
+    this.#gaps.page(page.gaps);
+    if (taken !== undefined) {
+      if (duty === "must not") this.fail("number", "a page that only counts as dropped is taken");
+      this.#takes(question, page, through, taken, now);
       return;
     }
-    this.#isRecovering = false;
-    if (isOld) this.fail("number", "a page of an older reading is taken");
-    if (!isOther && question.isFirst && through.seq < (this.number ?? 0n))
-      this.fail("number", `a second first page takes ${this.number} back to ${through.seq}`);
-    this.follow(page.mailbox_id);
-    this.#names.settles(question.heard, page.mailbox_id);
-    this.#turn += 1;
-    const isNew = this.number === undefined || !question.isNumbered;
-    if (isNew) {
-      this.number = undefined;
-      this.#known.bound = undefined;
-      this.#known.begins(through.seq, page.host_handled ?? null);
-      const first = page.copies[0]?.seq ?? through.seq + 1n;
-      if (first <= this.#places.answered) this.#places.goesBack();
-    }
-    if (isNew || isDue) this.#rest.takes(page, now);
-    else if (hasRest || this.#rest.kind !== "none") this.#rest.doubts(page, now);
-    this.#known.pageLog = page.log_id;
-    this.#moves(through);
-    this.#dropped = this.#dropped.filter(({ seq }) => seq > through.seq);
-    for (const copy of page.copies) this.#known.shows(copy);
-    this.#known.passes(through.seq, page.copies);
-    const given = new Set(taken.copies.map(({ message_id }) => message_id));
-    for (const { message_id: id, seq } of page.copies) {
-      if (seq > this.#top) this.#top = seq;
-      if (given.has(id)) continue;
-      const at = this.#known.at(id);
-      if (at === "finished") this.#known.passesOver(id);
-      else if (at !== "in hand") this.fail("given", id);
-    }
-    for (const copy of taken.copies)
-      if (!this.#known.gives(copy)) this.fail("twice", copy.message_id);
-    if (taken.gaps.some((gap) => this.#known.isSaved(gap))) this.fail("gap", "one comes again");
-    this.#known.advances();
+    if (duty === "must") this.fail("read", "a page that counts is not taken");
+    this.#misses(store, page.copies);
+    if (this.store === undefined || store === this.store) this.#rest.waits(page, now);
+    if (store !== this.store) this.#names.names(store, this.store, false);
   }
 
   live(live: SessionLiveCopy, kind: string, gate: LiveGate): void {
     const { copy, mailbox_id: store } = live;
     const isTaken = kind === "give" || kind === "known";
-    const isHeard = store === this.store && kind !== "mailbox";
+    const isHeard = store === this.store;
     if (copy.kind === "gap") {
       if (isTaken) this.fail("gated", "fan-out's gap");
-      if (isHeard) this.hears(copy.seq);
+      this.reading.hearsLive(store, copy.seq);
       return;
     }
-    const id = copy.message_id;
-    const duty = this.#liveDuty(store, copy, gate);
+    const { message_id: id, seq } = copy;
+    const duty = isHeard ? liveDuty(this.#facts(gate.now), copy, gate) : "must not";
     if (isTaken && duty === "must not") this.fail("gated", id);
     if (!isTaken && duty === "must") this.fail("live", id);
-    if (!isTaken && isHeard && copy.seq > (this.number ?? 0n))
-      this.#dropped.push({ id, seq: copy.seq });
-    if (!isHeard) return;
-    this.#known.hears(copy);
-    this.hears(copy.seq);
-    if (!isTaken) return;
+    const { number, reached } = this.reading;
+    const counts = this.reading.hearsLive(store, seq);
+    if (!isTaken && counts && seq > reached)
+      this.#dropped = [...this.#dropped, { id, seq, canBePassed: number === undefined }];
+    this.#known.hears(copy, store);
+    if (!isTaken) this.#misses(store, [copy]);
+    if (!isHeard || !isTaken) return;
     this.#known.shows(copy);
-    this.#moves(copy);
-    if (kind === "known") this.#known.passesOver(id);
-    else if (!this.#known.gives(copy)) this.fail("twice", id);
+    this.reading.moves(seq);
+    this.#known.reaches(copy);
+    if (kind === "give" && !this.#known.gives(copy)) this.fail("twice", id);
     this.#known.advances();
   }
 
@@ -186,114 +166,135 @@ export class MailboxJudge {
     this.#known.refuses(id, seq);
   }
 
+  gives(gap: string): void {
+    const statement = this.#gaps.gives(gap);
+    if (statement !== undefined) this.fail(statement, "one comes again");
+  }
+
   saves(gap: string): void {
-    this.#known.saves(gap);
+    this.#gaps.saves(gap);
   }
 
   drops(copies: readonly { readonly store: string; readonly copy: Refused }[]): void {
     for (const { store, copy } of copies) {
       this.#known.drops(copy.message_id);
-      if (store === this.store && copy.seq > this.#reach) this.#reach = copy.seq;
+      if (store === this.store) this.reading.owes(copy.seq);
     }
   }
 
   readsAnew(): void {
-    if (this.number !== undefined) this.#reading += 1;
-    this.#restarts(true);
+    this.#turns.begins();
+    this.#restarts();
   }
 
   recovers(): void {
-    this.#recovery += 1;
-    this.#isRecovering = true;
-    this.#turn += 1;
-  }
-
-  connects(): void {
-    this.#places.connects();
-    this.cuts();
+    this.#turns.recovers();
   }
 
   cuts(): void {
-    this.forgets(false);
-    this.#reading += 1;
+    this.#turns.cuts();
+    this.#places.cuts();
     this.#known.bound = undefined;
-    this.#restarts(false);
+    this.#restarts();
   }
 
-  receipt(receipt: Receipt | undefined, log: string, isSafe: boolean, now: number): void {
-    this.#places.receipt(receipt, log, isSafe, now);
+  receipt(receipt: Receipt | undefined, log: string, isSafe: boolean): SentReceipt | undefined {
+    if (this.hasRead) return this.#places.receipt(receipt, log, isSafe);
+    if (receipt !== undefined) this.fail("first", "one goes");
+    return undefined;
   }
 
-  answers(receipt: Receipt, place: bigint, now: number): void {
-    this.#known.confirms(receipt.gaps, receipt.store === this.store ? receipt.handled : null);
-    this.#places.answers(receipt, place, this.store, now);
+  answers(sent: SentReceipt, place: bigint): void {
+    this.#gaps.confirms(sent.gaps);
+    if (sent.receipt.store === this.store) this.#known.confirms(sent.receipt.handled);
+    this.#places.answers(sent, place);
   }
 
-  loses(now: number): void {
-    this.#places.loses(now);
+  loses(sent: SentReceipt): void {
+    this.#places.givesUp(sent);
   }
 
-  forgets(isReadOpen: boolean): void {
+  forgets(): void {
+    const isReadOpen = owesStart(this.#facts(0)) || this.#turns.calls.length > 0;
     this.#known.forgets(this.#places.answered, isReadOpen);
   }
 
   settles(phase: number, service: MailService, since: bigint, isAtRest: boolean): void {
     if (this.faults.length > 0) return;
     const after = ["with no word from outside", "after a heartbeat", "on a new connection"][phase];
-    if (!isAtRest) this.fail("rest", `it goes on and on ${after}`);
-    if (this.#isRecovering) this.fail("rest", `the recovery has no page ${after}`);
-    if (this.#known.firstOpen !== undefined) this.fail("rest", `one is unfinished ${after}`);
-    if (this.#reach > (this.number ?? 0n)) this.fail("rest", `a number is not reached ${after}`);
-    const isOwed = (id: string, seq: bigint): boolean =>
-      this.#known.at(id) !== "finished" && service.visible.some((copy) => copy.seq === seq);
-    for (const { id, seq } of this.#dropped)
-      if (this.store === service.store && seq > service.place && isOwed(id, seq))
-        this.fail("rest", `${id} came live and is not given ${after}`);
-    if (phase === 0) return;
-    for (const { message_id: id, seq } of service.visible)
-      if (seq > since && isOwed(id, seq)) this.fail("rest", `${id} is not given ${after}`);
-    const isTold = service.showsFall(phase === 2);
-    if (isTold && service.place < service.last)
-      this.fail("rest", `the place stays behind ${after}`);
-    if (service.gaps.length > 0) this.fail("rest", `a gap stays open ${after}`);
+    const debts = debtsAfter(this.#facts(0), {
+      service,
+      phase,
+      since,
+      isAtRest,
+      firstOpen: this.#known.firstOpen,
+      firstHeld: this.#known.firstHeld,
+      dropped: this.#dropped,
+      isFinished: (id) => this.#known.at(id) === "finished",
+    });
+    for (const debt of debts) this.fail("rest", `${debt} ${after}`);
   }
 
   fail(statement: Statement, detail: string): void {
-    this.faults.push(`${STATEMENTS[statement]} (${detail})`);
+    if (!this.#skips.has(statement)) this.faults.push(`${STATEMENTS[statement]} (${detail})`);
   }
 
-  #readDuty({ now, hasWaiting, isFree, gaps, until }: ReadGate): Duty {
-    const hold = this.#rest.holds(now);
-    if (this.number === undefined) {
-      if (now < until || hold === "yes") return "must not";
-      return hold === "no" ? "must" : "may";
+  #facts(now: number): Facts {
+    const { number, reach, top } = this.reading;
+    return {
+      store: this.store,
+      number,
+      reach,
+      top,
+      isMore: this.#rest.isMore,
+      isRecovering: this.#turns.isRecovering,
+      named: this.#names.named,
+      hold: this.#rest.holds(this.store, now),
+      words: this.#known.words,
+    };
+  }
+
+  #takes(
+    question: Question,
+    page: SessionMailPage,
+    through: SessionPlace,
+    taken: Taken,
+    now: number
+  ): void {
+    this.follow(page.mailbox_id);
+    this.#names.settles(question.heard, page.mailbox_id);
+    this.#turns.ends();
+    if (this.reading.number === undefined || question.after === undefined) {
+      this.reading.number = undefined;
+      this.#known.bound = undefined;
+      const first = question.after === undefined ? page.copies[0] : undefined;
+      this.#known.begins(through.seq, page.host_handled ?? null, first && first.seq - 1n);
     }
-    const isHeld = hasWaiting || !isFree;
-    if (this.#names.duty === "must") return isHeld || hold !== "no" ? "may" : "must";
-    if (isHeld || hold === "yes") return this.#names.duty;
-    if (hold === "perhaps") return "may";
-    const isAsked = this.#reach > this.number || gaps || this.#isRecovering;
-    if (isAsked || this.#rest.kind === "stands") return "must";
-    return this.#rest.kind === "unsure" || this.#top > this.number ? "may" : this.#names.duty;
+    this.#rest.takes(page, now);
+    this.#known.pageLog = page.log_id;
+    this.reading.moves(through.seq);
+    this.#known.endsAt(through);
+    this.#known.goesOver(question, through.seq, page.copies);
+    this.#dropped = this.#dropped.filter(({ seq }) => seq > through.seq);
+    for (const copy of page.copies) this.#known.shows(copy);
+    const given = new Set(taken.copies.map(({ message_id }) => message_id));
+    for (const { message_id: id } of page.copies) {
+      const at = this.#known.at(id);
+      if (!given.has(id) && at !== "finished" && at !== "in hand") this.fail("given", id);
+    }
+    for (const copy of taken.copies)
+      if (!this.#known.gives(copy)) this.fail("twice", copy.message_id);
+    for (const gap of taken.gaps) this.gives(gap);
+    this.#known.advances();
   }
 
-  #liveDuty(store: string, copy: SessionMailCopy, gate: LiveGate): Duty {
-    const isNext = store === this.store && copy.before !== undefined && copy.before === this.number;
-    if (!isNext || !gate.isFree || gate.hasWaiting || !gate.isOfList) return "must not";
-    if (this.#rest.kind === "unsure" || this.#names.duty !== "must not") return "may";
-    return this.#rest.kind === "none" ? "must" : "must not";
+  #misses(store: string, copies: SessionMailPage["copies"]): void {
+    this.#known.misses(store, copies, this.#turns.asked, this.#places.answeredAt(store));
   }
 
-  #moves(spot: SessionPlace): void {
-    if (spot.seq > this.#top) this.#top = spot.seq;
-    if (this.number === undefined || spot.seq > this.number) this.number = spot.seq;
-    this.#known.reaches(spot);
-    if (this.#reach <= this.number) this.#reach = 0n;
-  }
-
-  #restarts(isFirm: boolean): void {
-    this.#rest.restarts(isFirm);
-    this.number = undefined;
-    this.#turn += 1;
+  #restarts(): void {
+    this.#rest.isMore = false;
+    this.reading.number = undefined;
+    this.#dropped = this.#dropped.map((one) => ({ ...one, canBePassed: true }));
   }
 }

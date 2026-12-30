@@ -16,16 +16,17 @@ export const REPAIRED_TOPICS: readonly KnownOrder[] = [
   {
     name: "a removal that is saved while a list names the topic for an older word",
     order: [
-      "the service takes t off",
-      "the host ends u",
+      "a move adds u",
       ...CALL,
+      ...SAVE,
+      ...CALL,
+      ...SAVE,
       "the list is asked",
       "the list is judged",
-      "t is open again, and another program follows it",
-      "the save goes out",
+      "the service takes u off",
+      ...BEAT,
+      ...SAVE,
       "the list is answered",
-      "the list is asked",
-      "the save succeeds",
     ],
   },
   {
