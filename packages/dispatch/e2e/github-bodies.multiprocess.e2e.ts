@@ -25,6 +25,8 @@ import {
 import { githubBodiesRun } from "./harness-github-events";
 import { expect, test } from "./test";
 
+const repositoryCacheSubject = "notifications.github.repository_cache";
+
 function ownRepository(label: string): string {
   return `ebc-${randomBytes(4).toString("hex")}/${label}`;
 }
@@ -69,6 +71,24 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
   expect(typeof payload.kind, `${subject}'s payload kind`).toBe("string");
 }
 
+function pushedBranch(delivery: SignedDelivery): string | undefined {
+  if (delivery.event !== "push") return undefined;
+  const { ref } = JSON.parse(delivery.body.toString("utf8")) as { ref: string };
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : undefined;
+}
+
+function expectRepositoryCacheNotification(
+  { envelope, subject }: StoredDeliveryEnvelope,
+  fullName: string,
+  branch: string
+) {
+  expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);
+  expect(JSON.parse(envelope.payload as string), `${subject}'s payload`).toEqual({
+    repository: fullName,
+    branch,
+  });
+}
+
 function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
   const over = repositoryOverrides(fullName);
   const rows: [GithubEvent, string, boolean, Record<string, unknown>?][] = [
@@ -111,14 +131,22 @@ test("EB-C1 only pull requests, reviews and pushes store a body projection when 
     for (const { delivery, repository } of nonCIDeliveries(fullName)) {
       await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
         const stored = await postAndRead(nc, delivery);
-        const copies = stored.filter((copy) => copy.subject === bodySubject);
+        const branch = pushedBranch(delivery);
         const carries =
           githubBodiesRun &&
           ["pull_request", "pull_request_review", "push"].includes(delivery.event);
-        expect(copies.length, `the body copies of the ${delivery.event} delivery`).toBe(
-          carries ? 1 : 0
-        );
+        expect(
+          stored.slice(1).map((copy) => copy.subject),
+          `the subjects after the ${delivery.event} delivery's own`
+        ).toEqual([
+          ...(branch === undefined ? [] : [repositoryCacheSubject]),
+          ...(carries ? [bodySubject] : []),
+        ]);
         for (const copy of stored) {
+          if (branch !== undefined && copy.subject === repositoryCacheSubject) {
+            expectRepositoryCacheNotification(copy, fullName, branch);
+            continue;
+          }
           expectBodyAsTheRunAsks(copy, delivery);
           if (repository) {
             const payload = JSON.parse(copy.envelope.payload as string) as Record<string, unknown>;
@@ -143,12 +171,14 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
   try {
     const stored = await postAndRead(nc, delivery);
     const repository = `notifications.github.${fullName.replace("/", ".")}`;
-    expect(stored.map((copy) => copy.subject)).toEqual(
-      githubBodiesRun
-        ? [`${repository}.push.branch.main`, `${repository}.body`]
-        : [`${repository}.push.branch.main`]
-    );
-    for (const { envelope } of stored) {
+    expect(stored.map((copy) => copy.subject)).toEqual([
+      `${repository}.push.branch.main`,
+      repositoryCacheSubject,
+      ...(githubBodiesRun ? [`${repository}.body`] : []),
+    ]);
+    const [own, cache, copy] = stored;
+    expectRepositoryCacheNotification(cache, fullName, "main");
+    for (const { envelope } of githubBodiesRun ? [own, copy] : [own]) {
       if (githubBodiesRun) {
         expect(envelope.github_event).toBe("push");
         expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
@@ -178,7 +208,6 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
       });
     }
     if (githubBodiesRun) {
-      const [own, copy] = stored;
       expect(
         { ...copy.envelope, topic: own.envelope.topic },
         "the body copy's marker envelope beside its push's, past their subjects"
