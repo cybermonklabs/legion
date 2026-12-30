@@ -438,6 +438,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
+    ],    "telemetry_containers_node_changed_audience_test": [
+        "TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads",
     ],
 }
 
@@ -460,6 +462,7 @@ _PART_BUDGETS = {
     "telemetry_containers_public_view_isolation_github_use_test": ("small", 60),
     "telemetry_containers_public_view_isolation_issue_events_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
+    "telemetry_containers_node_changed_audience_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -589,6 +592,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_public_view_isolation_github_use_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_issue_events_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_node_changed_audience_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -736,6 +740,7 @@ go_test(
         "later_migrations_test.go",
         "linear_views_test.go",
         "no_loss_test.go",
+        "node_changed_audience_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
