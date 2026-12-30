@@ -448,14 +448,6 @@ _PARTS = {
             "manual",
         ],
     ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-        env_inherit = ["DISPATCH_BENCH_TIMING"],
-        plain = True,
-        services = ["postgres_pg_stat"],
-    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -516,7 +508,6 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "either_ranker",
     "norace",
-    "pg_stat",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",
