@@ -5,19 +5,46 @@ import (
 	"crypto/rand"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
-// askOnOwnReply sends request with a reply address of its own, prefix followed by 128 random bits, and answers the
-// message that has that address for its subject. nats.go's Request takes whatever arrives under the connection's shared
-// inbox for the answer to the one request that waits, and a push consumer has the server deliver a stored message there
-// under its stream subject. It waits for nats.go's connection lock, so its caller bounds it.
-func askOnOwnReply(ctx context.Context, conn *nats.Conn, prefix string, request *nats.Msg) (*nats.Msg, error) {
+type replyPrefix func(conn *nats.Conn) string
+
+func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { return prefix } }
+
+func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
+
+func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
+	if client == nil {
+		return nil, ErrReconnecting
+	}
+	ctx, cancel := client.withinBucketRead(ctx)
+	defer cancel()
+	return RequestOnConnectionWithoutWait(ctx, client, func(ctx context.Context) (*nats.Msg, error) {
+		return refusedByContext(client, ctx, func() []string { return []string{request.Subject} }, func(ctx context.Context) (*nats.Msg, error) {
+			conn := client.Connection()
+			if conn == nil {
+				return nil, ErrReconnecting
+			}
+			return askOnce(ctx, conn, prefix(conn), request)
+		})
+	})
+}
+
+func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.Msg) (*nats.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	request.Reply = prefix + rand.Text()
 	replies, err := conn.SubscribeSync(request.Reply)
 	if err != nil {
 		return nil, Reconnecting(err)
 	}
 	defer func() { _ = replies.Unsubscribe() }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := conn.PublishMsg(request); err != nil {
 		return nil, Reconnecting(err)
 	}
@@ -30,4 +57,11 @@ func askOnOwnReply(ctx context.Context, conn *nats.Conn, prefix string, request 
 			return message, nil
 		}
 	}
+}
+
+func (c *Client) withinBucketRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, bounded := ctx.Deadline(); bounded {
+		return ctx, func() {}
+	}
+	return clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
 }

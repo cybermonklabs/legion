@@ -26,7 +26,7 @@ const (
 )
 
 // ReadPrivacyAnswer reads the existing answer from the bucket's leader without creating storage. It takes no message
-// but the server's own answer to this read (askOnOwnReply), since a listener that reads PrivacyAnswerOpen asks Dispatch
+// but the server's own answer to this read (askOnce), since a listener that reads PrivacyAnswerOpen asks Dispatch
 // about nobody.
 func ReadPrivacyAnswer(ctx context.Context, client *Client) (LeaderEntry, error) {
 	request, err := json.Marshal(map[string]string{"last_by_subj": privacyAnswerSubject})
@@ -118,7 +118,7 @@ func askPrivacyAnswer(ctx context.Context, client *Client, request *nats.Msg) (*
 			if conn == nil {
 				return nil, ErrReconnecting
 			}
-			return askOnOwnReply(ctx, conn, conn.NewInbox()+".", request)
+			return askOnce(ctx, conn, conn.NewInbox()+".", request)
 		})
 	})
 }
