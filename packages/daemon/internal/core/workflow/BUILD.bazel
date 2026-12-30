@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "agent_available_bound_test.go",
         "approval_after_rejoin_table_test.go",
+        "approval_carry_test.go",
         "approval_fail_input_test.go",
         "attest_wait_owed_test.go",
         "attester_done_inputs_test.go",
