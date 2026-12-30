@@ -135,9 +135,10 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 	return marked, err
 }
 
-// Agreements are the marks that a person put on answers, the newest first, on the asks with the ids
-// or, where ids is nil, on any, with how many there are beside the page.
-func (r *Reads) Agreements(ctx context.Context, login string, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
+// AgreementsUnchecked are the marks that a person put on answers, the newest first, on the asks with
+// the ids or, where ids is nil, on any, with how many there are beside the page. It checks nobody
+// against the asks: a person reads their own marks.
+func (r *Reads) AgreementsUnchecked(ctx context.Context, login string, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
 	marks = []model.MyAgreementRow{}
 	found, err := r.db.Query(ctx, agreementsStatement, login, ids, page.Limit, page.Offset)
 	if err != nil {
