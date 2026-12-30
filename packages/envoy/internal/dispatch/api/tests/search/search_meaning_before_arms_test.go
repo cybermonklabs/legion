@@ -606,9 +606,13 @@ func requireMainsSearches(t *testing.T, past bool) {
 				})
 				return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 			}
-			want := read(main.Settings)
+			walked, exact := read(main.Settings), read(slices.Concat(main.Settings, beforeArmsExactRead))
+			want := walked
+			if past {
+				want = exact
+			}
 			beforeArmsRequireSame(t, form.name, got, want)
-			beforeArmsRequireControl(t, form.name, want, read(slices.Concat(main.Settings, beforeArmsExactRead)), form.approximate)
+			beforeArmsRequireControl(t, form.name, walked, exact, form.approximate)
 			if shape := beforeArmsShape(t, database, body); shape != form.shape {
 				t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
 			}
@@ -638,9 +642,9 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	requireMainsSearches(t, false)
 }
 
-// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds what
-// TestASearchBeforeTheVectorArmsRunAnswersMainsRows does, for a search at a past time, whose arms
-// keep the rows their walk found however few.
+// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
+// main's statement with its arms read exactly: such a search compares every text, so it finds the
+// nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)

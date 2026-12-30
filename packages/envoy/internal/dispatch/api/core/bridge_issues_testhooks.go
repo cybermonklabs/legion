@@ -80,6 +80,8 @@ const DuplicateMinTermsForTest = duplicateMinTerms
 
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
+var ErrListenerSilenceForTest = errListenerSilence
+
 var EventPayloadJSONForTest = eventPayloadJSON
 
 var ExternalURLForTest = externalURL
@@ -363,7 +365,15 @@ var ProgressScanTargetsForTest = (*progressScan).targets
 
 var ProjectWrittenIssueForTest = ProjectWrittenIssue
 
+var QueuedRouteRosterFinishForTest = (*queuedRouteRoster).finish
+
+type QueuedRouteRosterForTest = queuedRouteRoster
+
 func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now }
+
+func QueuedRouteRosterSentForTest(v *queuedRouteRoster) time.Time { return v.sent }
+
+func QueuedRouteRosterSetNowForTest(v *queuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadKeptKeysForTest = readKeptKeys
 
@@ -390,15 +400,47 @@ var ResolveIssueWaitsForTest = resolveIssueWaits
 
 type RiskTextsForTest = RiskTexts
 
-func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.builtSent }
+func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
+func RosterCacheForgetForTest(v *RosterCache) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.fetched, v.built.sent = RouteRoster{}, time.Time{}
+}
+
 type RosterCacheForTest = RosterCache
+
+var RosterCacheKeepForTest = (*RosterCache).keep
 
 var RosterCacheRememberForTest = (*RosterCache).remember
 
+func RosterCacheSetTookForTest(v *RosterCache, took time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.took = took
+}
+
+func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.storing, v.pending
+}
+
 func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+
+func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
+
+type RosterFetchForTest = rosterFetch
+
+func RosterFetchRosterForTest(v *rosterFetch) RouteRoster { return v.roster }
+
+func RosterFetchStoredForTest(v *rosterFetch) <-chan struct{} { return v.stored }
+
+func RosterStorageRosterForTest(v *rosterStorage) RouteRoster { return v.roster }
+
+func RosterStorageStoredForTest(v *rosterStorage) <-chan struct{} { return v.stored }
 
 func RouteRosterAnsweredForTest(v *RouteRoster) bool { return v.Answered }
 
@@ -422,9 +464,26 @@ var RouteRosterReachForTest = RouteRoster.Reach
 
 func RouteRosterReasonForTest(v *RouteRoster) string { return v.Reason }
 
+func RouteRosterSentAtForTest(v RouteRoster, sent time.Time) RouteRoster {
+	v.sent = sent
+	return v
+}
+
+func RouteRosterSentForTest(v RouteRoster) time.Time { return v.sent }
+
+var RouteRosterStateForTest = RouteRoster.state
+
+const RouteRosterStateQueryForTest = routeRosterStateQuery
+
+const RouteRosterStoreTimeoutForTest = routeRosterStoreTimeout
+
 const RouteRosterTimeoutForTest = RouteRosterTimeout
 
 var ScanIssueRowForTest = ScanIssueRow
+
+var ServerSendRouteRosterForTest = (*Server).sendRouteRoster
+
+var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
 
 var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
@@ -461,6 +520,8 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
+
+const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 

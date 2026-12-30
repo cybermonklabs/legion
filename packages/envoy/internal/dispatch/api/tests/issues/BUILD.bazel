@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
+        "ask_roster_read_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",
         "closed_issue_writes_test.go",
@@ -359,6 +360,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -369,6 +371,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",

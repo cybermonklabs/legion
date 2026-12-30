@@ -101,12 +101,9 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
-	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-	if !ok {
-		return ctx, model.Viewer{}, ErrNoRequestViewer
-	}
-	if lazy.Read.Load() && lazy.Err != nil {
-		return ctx, model.Viewer{}, lazy.Err
+	lazy, err := requestedViewer(ctx)
+	if err != nil {
+		return ctx, model.Viewer{}, err
 	}
 	tx, transaction := q.(pgx.Tx)
 	var boundary context.Context
@@ -142,6 +139,28 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 		}
 	}
 	return withReadViewer(ctx, fresh), read, nil
+}
+
+func WithSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context, model.Viewer, error) {
+	lazy, err := requestedViewer(ctx)
+	if err != nil {
+		return ctx, model.Viewer{}, err
+	}
+	if lazy.held {
+		return ctx, lazy.Viewer, nil
+	}
+	return withReadViewer(ctx, &LazyViewer{Caller: lazy.Caller, Viewer: read}), read, nil
+}
+
+func requestedViewer(ctx context.Context) (*LazyViewer, error) {
+	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !ok {
+		return nil, ErrNoRequestViewer
+	}
+	if lazy.Read.Load() && lazy.Err != nil {
+		return nil, lazy.Err
+	}
+	return lazy, nil
 }
 
 type RequestViewerKey struct{}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -30,14 +31,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.RequestCredentialArgument(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	admitted, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
 		return
 	}
 	ctx := r.Context()
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, texttrees.Wanted(r), reader)
+	asks, err := s.readInboxAsks(ctx, caller, admitted, project, assignee, unassigned, texttrees.Wanted(r), reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -60,33 +61,29 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, asks)
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func (s *server) readInboxAsks(ctx context.Context, caller, admitted model.Actor, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
+	credential, err := access.CredentialArgument(admitted)
 	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if ctx, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
-	shown, err := s.AskUses().Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, asks.Waiting(credential, project, assignee, unassigned), asking.Showing{
-		Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees,
-		Beside: func(b *pgx.Batch, answer *asks.Answer) {
-			var issueKeys []string
-			for _, ask := range answer.Asks {
-				if ask.Issue != nil {
-					issueKeys = append(issueKeys, ask.Issue.Key)
+	uses, waiting := s.AskUses(), asks.Waiting(credential, project, assignee, unassigned)
+	shown, err := uses.Snapshot(ctx, admitted, func(ctx context.Context, tx pgx.Tx, _ model.Viewer, refused error) (asking.Shown, error) {
+		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, Refused: refused,
+			Beside: func(b *pgx.Batch, answer *asks.Answer) {
+				var issueKeys []string
+				for _, ask := range answer.Asks {
+					if ask.Issue != nil {
+						issueKeys = append(issueKeys, ask.Issue.Key)
+					}
 				}
-			}
-			gates = core.QueueApprovalGates(ctx, b, issueKeys)
-		},
+				gates = core.QueueApprovalGates(ctx, b, issueKeys)
+			},
+		})
 	})
 	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil && !shown.Threads.EndedTransaction() {
 		return nil, err
 	}
 	for _, gate := range gates {

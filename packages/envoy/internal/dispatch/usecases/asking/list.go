@@ -48,19 +48,19 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 		return Listed{}, err
 	}
 	var listed Listed
-	err = a.Reads.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer) error {
+	listed.Shown, err = a.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer, refused error) (Shown, error) {
 		first := &store.ReadBatch{}
 		asks.QueueSnapshotTime(first, &listed.AsOf)
 		page := &list.Page
 		if source := list.Source; source != nil {
 			page = nil
 			if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
-				return err
+				return Shown{}, err
 			}
 			first = nil
 			var err error
 			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
-				return err
+				return Shown{}, err
 			}
 			list.Filter.IDs = make([]string, 0, len(listed.Questions))
 			for _, question := range listed.Questions {
@@ -69,14 +69,9 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				}
 			}
 		}
-		var err error
-		listed.Shown, err = a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
-			Showing{first: first, Threads: list.Threads, Answers: true})
-		return err
+		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
+			Showing{first: first, Threads: list.Threads, Answers: true, Refused: refused})
 	})
-	if listed.Threads.EndedTransaction() {
-		err = nil
-	}
 	return listed, err
 }
 
