@@ -1,16 +1,22 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
 
-var _ = declareRoute(routeDecl{
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/artifacts/{id}/_test/compaction-pauses/{point}",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "Test hook: pause the next compaction after-fold, after it owns the document and folds its rows, before its write transaction.",
-	Handler:     (*server).armCompactionPause,
-	TestHook:    true,
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Reason: "a test hook's document id, naming the document a compaction will reach"},
-	Shape:       routeShape{Status: http.StatusNoContent},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).armCompactionPause(arg0, arg1)
+	},
+	TestHook:   true,
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Reason: "a test hook's document id, naming the document a compaction will reach"},
+	Shape:      core.RouteShape{Status: http.StatusNoContent},
 })

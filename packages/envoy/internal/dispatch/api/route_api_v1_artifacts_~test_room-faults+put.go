@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/artifacts/_test/room-faults",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightDeployment,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightDeploymentForAPI,
 	Description: "Test hook: {drop_sent, drop_received, hold, drop_legacy, reread_off, owner_closed} " +
 		"sets every fault of this process's document rooms at once, so a fault the body leaves out ends, those that DISPATCH_TEST_ROOM_REREAD and DISPATCH_TEST_ROOM_DROP_LEGACY set among them. " +
 		"drop_sent and drop_received name kinds of room bus message: relay, signal, awareness, query, owner. " +
@@ -18,8 +19,10 @@ var _ = declareRoute(routeDecl{
 		"drop_legacy names PostgreSQL channels of the document rooms whose notifications this process ignores. " +
 		"reread_off stops the periodic reread. owner_closed leaves the process's own subject, so another process reads it as gone. " +
 		"Answers 204; an unknown kind or channel is 400 INVALID_BODY and changes nothing.",
-	Handler:    (*server).setRoomFaults,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).setRoomFaults(arg0, arg1)
+	},
 	TestHook:   true,
-	WriteClass: scopeDeployment,
-	Shape:      routeShape{Status: http.StatusNoContent, Request: roombus.FaultSettings{}},
+	WriteClass: core.ScopeDeploymentForAPI,
+	Shape:      core.RouteShape{Status: http.StatusNoContent, Request: roombus.FaultSettings{}},
 })
