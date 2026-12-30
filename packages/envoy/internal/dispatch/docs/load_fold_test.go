@@ -31,6 +31,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	if err != nil {
 		t.Fatalf("merge the unfoldable log: %v", err)
 	}
+	// Each fixture's history and the reading it must give are built once, by the same oracle code,
+	// before either mode runs: they depend on the fixtures alone. Each mode stores its own copy of the
+	// history, and every store, load and check of a load stays inside the mode.
+	histories := make([]foldedFixture, len(fixtures))
+	for index, fixture := range fixtures {
+		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+		histories[index] = foldedFixture{name: fixture.Name, history: history, want: readMerged(t, history)}
+	}
 	database := storetest.Open(t)
 	rooms, err := database.Pool.Rooms()
 	if err != nil {
@@ -91,12 +99,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
-				for index, fixture := range fixtures {
-					history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+				for _, built := range histories {
+					history := cloneHistory(built.history)
 					artifactID := stored(t, history)
-					want := readMerged(t, history)
-					requireReadsAs(t, fixture.Name+": the load", load(t, artifactID), want)
-					requireReadsAs(t, fixture.Name+": the cold read", coldRead(t, artifactID), want)
+					requireReadsAs(t, built.name+": the load", load(t, artifactID), built.want)
+					requireReadsAs(t, built.name+": the cold read", coldRead(t, artifactID), built.want)
+					if changed := changedUpdate(history, built.history); changed >= 0 {
+						t.Fatalf("%s: storing and loading the history changed update %d of the %d handed in", built.name, changed, len(history))
+					}
 				}
 			})
 			t.Run("parked items", func(t *testing.T) {
@@ -117,6 +127,34 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 			})
 		})
 	}
+}
+
+// foldedFixture is one fixture's stored history and the reading the merged history gives.
+type foldedFixture struct {
+	name    string
+	history [][]byte
+	want    documentReading
+}
+
+func cloneHistory(history [][]byte) [][]byte {
+	cloned := make([][]byte, len(history))
+	for index, update := range history {
+		cloned[index] = bytes.Clone(update)
+	}
+	return cloned
+}
+
+// changedUpdate returns the index of the first update of got that differs from want, or -1.
+func changedUpdate(got, want [][]byte) int {
+	if len(got) != len(want) {
+		return min(len(got), len(want))
+	}
+	for index := range got {
+		if !bytes.Equal(got[index], want[index]) {
+			return index
+		}
+	}
+	return -1
 }
 
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
