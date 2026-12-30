@@ -791,10 +791,8 @@ var copyRules = map[string]copyTableRule{
 		TextCols:     []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
 		PKCols:       []string{"repo", "number"},
 		PrivateScrubWhere: `(
-			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and (i.project_key = any($1::text[])
-				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
-			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and (i.project_key = any($1::text[])
-				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
+			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
+			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
 		)`,
 		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's and an author-only issue's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
 	},
