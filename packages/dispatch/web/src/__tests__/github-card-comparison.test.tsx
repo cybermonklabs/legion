@@ -37,16 +37,19 @@ type NewsCase = `${'focus' | 'notice'}-news-${(typeof newsOffsets)[number]}`;
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | NewsCase;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | (typeof roundFifteenCases)[number] | NewsCase;
 const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
 ] as const;
 const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'check-resumes-after-missed-slots', 'mixed-check-sources'] as const;
 const roundFourteenCases = ['pagination-cooldown', 'cached-workflow'] as const;
+const roundFifteenCases = ['mixed-loss', 'workflow-prefix-invalidation'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
-type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string };
+type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string; reader?: 'other' };
+type CheckFetch = { at: number; verify: boolean; from: number };
+type VerdictChange = { at: number; verdict: string; whole: boolean | undefined; verifyPending: boolean | undefined };
 
 class ProxyModel {
   readonly hits: Hit[] = [];
@@ -191,6 +194,7 @@ const cases: Timing[] = [
   ...roundElevenCases,
   ...roundTwelveCases,
   ...roundFourteenCases,
+  ...roundFifteenCases,
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
   ...newsOffsets.flatMap((offset): NewsCase[] => [`focus-news-${offset}`, `notice-news-${offset}`]),
@@ -203,6 +207,22 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const errors = quietConsoleError();
   const client = appQueryClient();
   const fake = new ProxyModel();
+  // Every check-list refresh and every change of the card's check answer, for the floor and the
+  // verdict timeline below. A refresh that starts while the answer owes a verification is marked.
+  const checkFetches: CheckFetch[] = [];
+  const verdictChanges: VerdictChange[] = [];
+  const stopWatch = client.getQueryCache().subscribe((cacheEvent) => {
+    if (cacheEvent.type !== 'updated' || cacheEvent.query.queryKey[0] !== 'github-link-checks') return;
+    const data = cacheEvent.query.state.data as { verdict?: string; whole?: boolean; verifyPending?: boolean } | undefined;
+    if (cacheEvent.action.type === 'fetch') {
+      checkFetches.push({ at: Date.now(), verify: data?.verifyPending === true, from: fake.hits.length });
+    } else if (cacheEvent.action.type === 'success' && data?.verdict !== undefined) {
+      const last = verdictChanges.at(-1);
+      if (last?.verdict !== data.verdict || last.whole !== data.whole || last.verifyPending !== data.verifyPending) {
+        verdictChanges.push({ at: Date.now(), verdict: data.verdict, whole: data.whole, verifyPending: data.verifyPending });
+      }
+    }
+  });
   const startsSettled = name.startsWith('settled-') ||
     ['visible-focus', 'short-focus', 'age', 'warm-mount', 'age-reopen', 'lost-whole', 'lost-reopen-signal', 'pull-without-notice'].includes(name);
   if (startsSettled) fake.result(A, 'success');
@@ -317,6 +337,8 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     let upstreamGaps: Record<string, number | null> | undefined;
     let trace: string[] | undefined;
     let stopTrace: (() => void) | undefined;
+    let verified: CardObservation | undefined;
+    let invalidatedAfterUpstream: boolean | undefined;
     const checkPath = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
     const listReads = () => fake.hits.filter((hit) => hit.path === checkPath);
     const changeVisibility = (state: 'visible' | 'hidden') => {
@@ -426,6 +448,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         deliver({ type: 'events_start', sub, since: '0', replay_complete: true });
         await at(35_000);
         intermediate = inspect();
+        // A pass entirely from the stored record is verified once the floor allows.
+        if (name === 'lost-whole') {
+          await at(65_000);
+          verified = inspect();
+        }
         break;
       case 'rate-limit': {
         await at(1_000);
@@ -708,6 +735,74 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         manualRun = true;
         await at(35_000);
         intermediate = inspect();
+        await at(65_000);
+        verified = inspect();
+        break;
+      }
+      case 'mixed-loss': {
+        // The reviewer's round-14 probe. The record becomes incomplete just after the proxy answers
+        // a check page from it, so the same pass reads the workflow runs from GitHub. A failure
+        // that only GitHub lists appears at +60 s, and no notice reports it.
+        const read = fake.read.bind(fake);
+        fake.read = async (path, init) => {
+          const response = await read(path, init);
+          if (path === checkPath && response.headers.get('X-Dispatch-Source') === 'stored') fake.result(A, 'success', false);
+          return response;
+        };
+        await at(26_000);
+        fake.result(A, 'success', true);
+        behind();
+        await at(35_000);
+        intermediate = inspect();
+        await at(60_000);
+        fake.missingFailure = true;
+        break;
+      }
+      case 'workflow-prefix-invalidation': {
+        // The reviewer's round-14 probe. Workflow page 1 reaches GitHub. A separate reader then gets
+        // changed check runs, which invalidates that page and lists a manual run's metadata, and the
+        // record becomes whole, so page 2 comes from it. The manual run's failed check is left out
+        // only by a verdict that reads page 1 again.
+        const workflow = `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=`;
+        const read = fake.read.bind(fake);
+        const body = fake.body.bind(fake);
+        let armed = false;
+        let manualMetadata = false;
+        fake.body = (path, stored = false) => {
+          if (armed && path === workflow + '1') {
+            const runs = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, check_suite_id: index + 1000, event: 'pull_request', path: '.github/workflows/build.yml' }));
+            if (manualMetadata) runs[0] = { id: 1, check_suite_id: 99, event: 'workflow_dispatch', path: '.github/workflows/manual.yml' };
+            return { total_count: 100, workflow_runs: runs };
+          }
+          if (path === workflow + '2') return { total_count: 100, workflow_runs: [] };
+          if (armed && path === checkPath) return { check_runs: [
+            { id: 50, name: 'Build', status: 'completed', conclusion: 'success', check_suite: { id: 42 } },
+            { id: 51, name: 'Manual', status: 'completed', conclusion: 'failure', check_suite: { id: 99 } },
+            ...(manualMetadata ? [{ id: 52, name: 'Auxiliary', status: 'completed', conclusion: 'success', check_suite: { id: 98 } }] : []),
+          ] };
+          return body(path, stored);
+        };
+        fake.read = async (path, init) => {
+          const response = await read(path, init);
+          if (armed && path === workflow + '1' && !manualMetadata) {
+            const upstream = fake.hits.at(-1)?.upstream;
+            manualMetadata = true;
+            await read(checkPath, { headers: { 'Cache-Control': 'no-cache', 'X-Dispatch-Source': 'github' } });
+            const other = fake.hits.at(-1);
+            if (other !== undefined) other.reader = 'other';
+            invalidatedAfterUpstream = upstream === 200 && fake.cache.get(path)?.stale === true;
+            fake.result(A, 'success', true);
+          }
+          return response;
+        };
+        await at(27_000);
+        fake.result(A, 'success', false);
+        armed = true;
+        behind();
+        await at(35_000);
+        intermediate = inspect();
+        await at(65_000);
+        verified = inspect();
         break;
       }
       case 'obsolete-check-in-ready-batch': {
@@ -847,15 +942,20 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     expect(sockets.latest()).toBe(socket);
     expect(socket.readyState).toBe(1);
     const ten = tally(fake.hits);
-    if (['mixed-check-sources', 'pagination-cooldown', 'cached-workflow'].includes(name)) {
+    // Upstream starts per page path, from the card's own requests: a separate reader's are left out.
+    const upstreamGapsOf = (hits: readonly Hit[]) => {
       const starts = new Map<string, number[]>();
-      for (const hit of fake.hits) {
+      for (const hit of hits) {
         if (hit.upstream !== undefined) starts.set(hit.path, [...(starts.get(hit.path) ?? []), hit.at]);
       }
-      upstreamGaps = Object.fromEntries([...starts].map(([path, times]) => [
+      return Object.fromEntries([...starts].map(([path, times]) => [
         path.replace(`repos/${REPO}/`, ''),
         times.length < 2 ? null : Math.min(...times.slice(1).map((time, index) => time - times[index])),
       ]));
+    };
+    const cardHits = () => fake.hits.filter((hit) => hit.reader === undefined);
+    if (['mixed-check-sources', 'pagination-cooldown', 'cached-workflow', ...roundFifteenCases].includes(name)) {
+      upstreamGaps = upstreamGapsOf(cardHits());
     }
     stopTrace?.();
     const chargedReads = shortestGaps === undefined
@@ -890,10 +990,53 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(fake.hits.filter((hit) => hit.upstream === 503)).toHaveLength(1);
     }
     expect(ten.proxy).toBe(ten.stored + ten.fresh + ten.github);
-    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, checksAfterShow, chargedReads, releasedCompleteness, upstreamGaps, trace, adjacentReads: adjacentReads === undefined ? undefined : {
+    const pageGaps = upstreamGapsOf(cardHits());
+    const otherReaderGaps = name === 'workflow-prefix-invalidation' ? upstreamGapsOf(fake.hits) : undefined;
+    // For each check refresh, the time from the last list request of the refresh before it to its
+    // own first list request.
+    const refreshGaps: { at: number; verify: boolean; gap: number | null }[] = [];
+    let lastListAt: number | undefined;
+    checkFetches.forEach((fetch, index) => {
+      const pages = fake.hits.slice(fetch.from, checkFetches[index + 1]?.from)
+        .filter((hit) => hit.reader === undefined && (hit.path.includes('/check-runs?') || hit.path.includes('/actions/runs?')));
+      const first = pages[0];
+      const lastPage = pages.at(-1);
+      if (first === undefined || lastPage === undefined) return;
+      refreshGaps.push({ at: first.at - started, verify: fetch.verify, gap: lastListAt === undefined ? null : first.at - lastListAt });
+      lastListAt = lastPage.at;
+    });
+    const verdicts = verdictChanges.map((change) => ({ ...change, at: change.at - started }));
+    console.log('GITHUB_CARD_MATRIX ' + JSON.stringify({ name, initial, intermediate, verified, end, ten, hour, frames, residualAppearance, recovery, observedFor, lastListBeforeFailure, focusedVerdict, firstRateAt, earlyRetryReads, shortestGaps, afterBurst, newsWait, unfurlMountCharges, obsoleteReads, checksAfterShow, chargedReads, releasedCompleteness, upstreamGaps, pageGaps, otherReaderGaps, refreshGaps, verdicts, invalidatedAfterUpstream, trace, adjacentReads: adjacentReads === undefined ? undefined : {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
     } }));
+    if (!baseline) {
+      for (const [path, gap] of Object.entries(pageGaps)) {
+        if (gap !== null && (path.includes('check-runs?') || path.includes('actions/runs?'))) expect(gap, path).toBeGreaterThanOrEqual(30_000);
+      }
+      for (const refresh of refreshGaps) {
+        if (refresh.gap !== null) expect(refresh.gap, `check refresh at +${refresh.at} ms`).toBeGreaterThanOrEqual(30_000);
+      }
+    }
+    // The card shows no failure from the probe's change at +27 s on: a false failure in these rows.
+    const failedAfterChange = verdicts.some((change) => change.at >= 27_000 && change.verdict === 'failure');
+    if (!baseline && name === 'mixed-loss') {
+      const afterGap = cardHits().filter((hit) => hit.at >= started + 26_000);
+      const workflow = `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`;
+      expect(afterGap.find((hit) => hit.path === checkPath)?.proxy).toBe('stored');
+      expect(afterGap.find((hit) => hit.path === workflow)?.proxy).not.toBe('stored');
+      const starts = afterGap.filter((hit) => hit.path === workflow && hit.upstream !== undefined).map((hit) => hit.at);
+      expect(starts.filter((at) => at < (starts[0] ?? 0) + 30_000)).toHaveLength(1);
+      expect(end.checks).toBe('failure');
+    }
+    if (!baseline && name === 'workflow-prefix-invalidation') {
+      expect(invalidatedAfterUpstream).toBe(true);
+      expect(cardHits().some((hit) => hit.at >= started + 27_000 && hit.path.endsWith('&page=2') && hit.proxy === 'stored')).toBe(true);
+      expect(intermediate?.checks).not.toBe('failure');
+      expect(failedAfterChange).toBe(false);
+      expect(verified?.checks).toBe('success');
+      expect(end.checks).toBe('success');
+    }
     if (name === 'mixed-check-sources') {
       const workflow = `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`;
       const starts = fake.hits
@@ -919,7 +1062,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         }
       }
     }
-    if (!baseline && name === 'cached-workflow') expect(intermediate?.checks).toBe('success');
+    if (!baseline && name === 'cached-workflow') {
+      expect(intermediate?.checks).not.toBe('failure');
+      expect(failedAfterChange).toBe(false);
+      expect(verified?.checks).toBe('success');
+    }
     if (shortestGaps !== undefined) {
       for (const [resource, gap] of Object.entries(shortestGaps)) {
         expect(gap ?? -1, resource).toBeGreaterThanOrEqual(30_000);
@@ -946,8 +1093,12 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (name === 'rapid-ci') expect(end.checks).toBe('success');
     if (name === 'rate-limit') expect(end.checks).toBe('failure');
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
-    if (!baseline && (name === 'warm-whole' || name === 'lost-whole' || name === 'whole-then-focus')) {
+    if (!baseline && (name === 'warm-whole' || name === 'whole-then-focus')) {
       expect(intermediate?.checks).toBe('failure');
+      expect(end.checks).toBe('failure');
+    }
+    if (!baseline && name === 'lost-whole') {
+      expect(verified?.checks).toBe('failure');
       expect(end.checks).toBe('failure');
     }
     if (name === 'whole-to-incomplete') {
@@ -998,6 +1149,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   } finally {
     window.clearInterval(heartbeat);
     if (name === 'obsolete-check-in-ready-batch') notifyManager.setScheduler((notify) => notify());
+    stopWatch();
     errors.mockRestore();
     view.unmount();
     liveSocketFor(client).close();

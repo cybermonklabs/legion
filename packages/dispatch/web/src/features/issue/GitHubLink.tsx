@@ -54,61 +54,39 @@ const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
 const STORED_SOURCE = "stored";
 
-interface HeadPage {
-  readonly source: string;
-  readonly kept: boolean;
-  readonly items: unknown[];
-}
-
 interface ListAnswer {
   readonly sources: Set<string>;
   kept: boolean;
-  stopped: boolean;
 }
 
-// Every page request that goes out records a read start, so the next refresh waits out the floor
-// from the last page of this one. A page reused from this refresh records nothing. A page that did
-// not come from Dispatch's stored record is kept for reuse in the rest of the refresh.
+// Every page request records a read start, so the next refresh waits out the floor from the last
+// page of this one.
 async function readEveryPage<T>(
   path: string,
   field: string,
   answer: ListAnswer,
   headers: Readonly<Record<string, string>>,
-  githubPages: Map<string, HeadPage>,
-  recordStart: () => void,
-  stopAtStored = false
+  recordStart: () => void
 ): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const url = `${path}${separator}per_page=${pageSize}&page=${page}`;
-    let result = githubPages.get(url);
-    if (result === undefined) {
-      recordStart();
-      const response = await api.githubRest(url, { headers });
-      const retryAt = githubRetryAt(response);
-      if (retryAt !== undefined && retryAt > Date.now()) {
-        throw new ApiError(503, { code: "GITHUB_RATE_LIMITED" }, retryAt - Date.now());
-      }
-      const pageItems = ((await response.json()) as Record<string, unknown>)[field];
-      if (!Array.isArray(pageItems)) {
-        throw new Error(`GitHub answered ${path} with no ${field} list`);
-      }
-      result = {
-        source: response.headers.get(SOURCE_HEADER) ?? "",
-        kept: response.headers.has("Age"),
-        items: pageItems,
-      };
-      if (result.source !== STORED_SOURCE) githubPages.set(url, result);
+    recordStart();
+    const response = await api.githubRest(`${path}${separator}per_page=${pageSize}&page=${page}`, {
+      headers,
+    });
+    const retryAt = githubRetryAt(response);
+    if (retryAt !== undefined && retryAt > Date.now()) {
+      throw new ApiError(503, { code: "GITHUB_RATE_LIMITED" }, retryAt - Date.now());
     }
-    answer.sources.add(result.source);
-    answer.kept ||= result.kept;
-    if (stopAtStored && result.source === STORED_SOURCE) {
-      answer.stopped = true;
-      return items;
+    const pageItems = ((await response.json()) as Record<string, unknown>)[field];
+    if (!Array.isArray(pageItems)) {
+      throw new Error(`GitHub answered ${path} with no ${field} list`);
     }
-    items.push(...(result.items as T[]));
-    if (result.items.length < pageSize) return items;
+    answer.sources.add(response.headers.get(SOURCE_HEADER) ?? "");
+    answer.kept ||= response.headers.has("Age");
+    items.push(...(pageItems as T[]));
+    if (pageItems.length < pageSize) return items;
   }
 }
 
@@ -120,36 +98,28 @@ interface HeadLists {
   readonly workflowRuns: WorkflowRun[];
 }
 
-// A first pass ends at the first check-run page from Dispatch's stored record, before any workflow
-// page, and verification reads the lists from GitHub. A first pass that did not stop kept every
-// check-run page, so verification fetches no check-run page after a workflow page it reuses. So
-// every workflow page a verdict uses was read after every check-run page it uses, and the proxy's
-// invalidation of workflow answers on a changed check-run answer reaches each workflow page the
-// verdict reads.
-async function readHeadLists(
+// One refresh reads the check runs, then the workflow runs, every page once. It never reads a page
+// again: a pass that got any page from Dispatch's stored record leaves its verification to a later
+// refresh, which the scheduler starts once the floor allows.
+async function readHeadChecks(
   repositoryPath: string,
   headSHA: string,
   headers: Readonly<Record<string, string>>,
-  githubPages: Map<string, HeadPage>,
-  recordStart: () => void,
-  firstPass: boolean
+  recordStart: () => void
 ): Promise<HeadLists> {
-  const answer: ListAnswer = { sources: new Set<string>(), kept: false, stopped: false };
+  const answer: ListAnswer = { sources: new Set<string>(), kept: false };
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
     answer,
     headers,
-    githubPages,
-    recordStart,
-    firstPass
+    recordStart
   );
-  const workflowRuns = answer.stopped ? [] : await readEveryPage<WorkflowRun>(
+  const workflowRuns = await readEveryPage<WorkflowRun>(
     `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
     "workflow_runs",
     answer,
     headers,
-    githubPages,
     recordStart
   );
   return {
@@ -159,30 +129,6 @@ async function readHeadLists(
     stored: answer.sources.has(STORED_SOURCE),
     workflowRuns,
   };
-}
-
-async function readHeadChecks(
-  repositoryPath: string,
-  headSHA: string,
-  revalidate: boolean,
-  verifyWhole: boolean,
-  recordStart: () => void
-): Promise<HeadLists> {
-  const githubPages = new Map<string, HeadPage>();
-  const head = await readHeadLists(
-    repositoryPath,
-    headSHA,
-    { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
-    githubPages,
-    recordStart,
-    true
-  );
-  if (!head.mixed && !head.stored) return head;
-  const verified = await readHeadLists(repositoryPath, headSHA, {
-    ...GITHUB_REVALIDATION_HEADERS,
-    [SOURCE_HEADER]: GITHUB_SOURCE,
-  }, githubPages, recordStart, false);
-  return { ...verified, stored: head.stored && !head.mixed };
 }
 
 const evaluatedEvents: Record<string, true> = {
@@ -271,26 +217,39 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         whole: boolean;
         verdict: string;
         noticeGeneration: number | undefined;
+        verifyPending: boolean;
       }>(queryKey);
       const gap = takeGitHubGap(client, queryKey);
       const notice = githubRecordNotice(client, queryKey);
       const freshNotice = notice !== undefined && notice.generation !== previous?.data?.noticeGeneration;
       const knownWhole = freshNotice ? notice.whole : previous?.data?.whole === true && !gap;
-      const revalidate = gap || (freshNotice && knownWhole) ||
+      // The read that verifies a pass with stored pages is pinned to GitHub and revalidates,
+      // whatever the notices say about completeness.
+      const verify = previous?.data?.verifyPending === true;
+      const pinned = knownWhole || verify;
+      const revalidate = verify || gap || (freshNotice && knownWhole) ||
         (previous !== undefined && (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
       const head = await readHeadChecks(
         `repos/${address?.owner}/${address?.name}`,
         headSHA ?? "",
-        revalidate,
-        knownWhole,
+        { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(pinned ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) },
         () => recordGitHubCheckListRead(client, queryKey)
       );
+      const verifyPending = !pinned && (head.mixed || head.stored);
       const latestNotice = githubRecordNotice(client, queryKey);
       const whole = latestNotice !== undefined && latestNotice.generation !== notice?.generation
         ? latestNotice.whole
-        : knownWhole || head.stored;
+        : knownWhole || (head.stored && !head.mixed);
       const noticeGeneration = notice?.generation;
-      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true, whole, noticeGeneration };
+      if (head.kept && previous?.data !== undefined) {
+        return { ...previous.data, kept: true, whole, noticeGeneration, verifyPending };
+      }
+      // Until the verification, a pass whose pages came from both sources keeps the card's verdict,
+      // since its two lists may describe the head at different moments. With no verdict yet it shows
+      // its own. A pass entirely from the stored record shows that record's verdict.
+      if (verifyPending && head.mixed && previous?.data !== undefined) {
+        return { verdict: previous.data.verdict, kept: false, whole, noticeGeneration, verifyPending };
+      }
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
         ({ conclusion, status }) => conclusion === null || status !== "completed"
@@ -305,7 +264,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           : checkRuns.length > 0
             ? "success"
             : "no checks yet";
-      return { verdict, kept: head.kept, whole, noticeGeneration };
+      return { verdict, kept: head.kept, whole, noticeGeneration, verifyPending };
     },
     retry: false,
   });
