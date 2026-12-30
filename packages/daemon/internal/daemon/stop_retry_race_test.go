@@ -79,18 +79,14 @@ var (
 	claimReadFrame = frameOf((*supervise.Machine).Claim)
 )
 
-func goroutineStacks() []string {
+func waitsOnADecision(header string) bool {
 	buf := make([]byte, 1<<20)
 	n := goruntime.Stack(buf, true)
 	for n == len(buf) {
 		buf = make([]byte, 2*len(buf))
 		n = goruntime.Stack(buf, true)
 	}
-	return strings.Split(string(buf[:n]), "\n\n")
-}
-
-func waitsOnADecision(header string) bool {
-	for _, g := range goroutineStacks() {
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
 		if strings.HasPrefix(g, header) {
 			return strings.Contains(g, stopRowFrame) && strings.Contains(g, claimReadFrame)
 		}
