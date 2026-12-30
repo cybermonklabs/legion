@@ -351,6 +351,12 @@ for (const [width, height] of [
     await field.pressSequentially("[[lease");
     const list = page.getByRole("listbox");
     await expect(list).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [box, line] = [await list.boundingBox(), await field.boundingBox()];
+        return box !== null && line !== null && box.y >= line.y + line.height;
+      }, "it comes to stand under the line")
+      .toBe(true);
     expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
     const box = await list.boundingBox();
     const room = page.viewportSize();
@@ -360,10 +366,6 @@ for (const [width, height] of [
     expect(box.x + box.width, "and its right edge").toBeLessThanOrEqual(room.width);
     expect(box.y, "and its top").toBeGreaterThanOrEqual(0);
     expect(box.y + box.height, "and its foot").toBeLessThanOrEqual(room.height);
-    const at = await field.boundingBox();
-    expect(at === null ? -1 : box.y, "it stands under the line").toBeGreaterThanOrEqual(
-      at === null ? 0 : at.y + at.height
-    );
   });
 }
 
