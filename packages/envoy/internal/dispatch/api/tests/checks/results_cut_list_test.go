@@ -112,6 +112,14 @@ func TestACheckAtAHeadThatACutCommitListCreditsIsNotKnown(t *testing.T) {
 			if !row.cut {
 				return
 			}
+			for _, step := range []struct {
+				listRead string
+				want     stateAt
+			}{{"open", routeYes}, {row.listRead, routeUnknown}} {
+				creditedFrom(t, rig.Database, 70, row.source, step.listRead)
+				testserver.SettleOwed(t, rig)
+				wantPublished(t, "once a read stores "+step.listRead, rig, "k1", cutListRepo, apitest.EachHeadH1, step.want)
+			}
 			creditedFrom(t, rig.Database, 70, "external_link", row.listRead)
 			testserver.SettleOwed(t, rig)
 			wantBoth(t, "once a link credits it", rig, route, "k1", cutListRepo, apitest.EachHeadH1, cutListRepo, routeYes)
