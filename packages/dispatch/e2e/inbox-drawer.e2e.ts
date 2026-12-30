@@ -82,7 +82,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 900, width: 673 });
-    await page.goto(`/issues/${issueKey}`);
+    await page.goto("/settings");
     await openInboxDrawer(page);
     const bar = controlRow(drawer(page));
     await pickInboxField(page, "project", /^CORE,/, drawer(page));

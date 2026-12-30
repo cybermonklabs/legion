@@ -60,7 +60,7 @@ for (const hasTouch of [false, true]) {
       try {
         const page = await context.newPage();
         await page.setViewportSize({ height: 900, width: 640 + BESIDE_THE_BAR });
-        await page.goto(`/issues/${issueKey}`);
+        await page.goto("/settings");
         await openInboxDrawer(page);
         await pickInboxField(page, "project", /^CORE,/, drawer(page));
         const bar = controlRow(drawer(page));
