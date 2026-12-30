@@ -49,8 +49,7 @@ func TestTheMoveToolCannotConnectToTheHub(t *testing.T) {
 	require.NoError(t, err)
 	hub := startJSReadHub(t, services)
 	hub.connectsAs(t, jsreadAccount, natsgrant.JSReadInbox, "jsread/"+jsreadAccount)
-	option, _ := natscred.Service(hourLong(account))
-	nc, err := nats.Connect(hub.url, option, nats.NoReconnect(), nats.Timeout(5*time.Second))
+	nc, err := nats.Connect(hub.url, natscred.Service(hourLong(account)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	if err == nil {
 		nc.Close()
 	}

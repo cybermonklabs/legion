@@ -520,8 +520,8 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
-// environment names (socks5Proxy). A caller
+// environment names (natscred.FromEnvironment), or as WithCredential's credential, through the
+// SOCKS5 proxy environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
