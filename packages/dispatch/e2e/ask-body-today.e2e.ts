@@ -871,7 +871,7 @@ test("in today's comments margin an agent's decision keeps each word of its head
 });
 
 // SLOW(>=2s): seed an approval and a pictured ask block, then open them in the reading pane.
-test("the reading pane keeps its approval view and the block draws the body without its question", async ({
+test("the reading pane keeps its approval view, and a decision's block in its document draws the question and no button", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -895,6 +895,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const frame = block(pane);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
+  await expect(
+    frame.getByRole("button"),
+    "the decision's block in its document draws no button"
+  ).toHaveCount(0);
   const urgency = pane.locator("[data-ask-card-head] [data-ask-head-urgency]");
   await expect(urgency).toHaveAttribute("data-ask-urgency", "high");
   await expect(urgency).toHaveText("High");
