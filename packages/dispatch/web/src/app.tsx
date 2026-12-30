@@ -989,15 +989,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               </div>
               <div className={`ml-auto min-h-9 shrink-0 ${CONTROL_ROW}`}>
                 {workspace.shown ? (
-                  <Button
+                  <IconButton
                     aria-expanded={agentSheetOpen}
-                    aria-label="Open agents"
+                    icon="rows"
+                    label="Open agents"
                     onClick={() => setAgentSheetOpen(true)}
                     ref={agentSheetTrigger}
-                    variant="plain"
-                  >
-                    ▤
-                  </Button>
+                  />
                 ) : null}
                 <Button
                   aria-expanded={navigationOpen}

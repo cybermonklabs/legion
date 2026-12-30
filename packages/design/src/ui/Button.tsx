@@ -238,17 +238,35 @@ function CountWords({ count, label }: { readonly count: ButtonCount; readonly la
   );
 }
 
-export type ButtonProps = PressProps & {
-  readonly children: string;
-  readonly count?: ButtonCount;
-} & (
+export type ButtonProps = PressProps &
+  (
     | {
+        readonly children: string;
+        readonly count?: ButtonCount;
         readonly variant?: StandardButtonVariant | "plain";
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly variant: Exclude<OwnLookVariant, LinkVariant>; readonly icon?: never }
-    | { readonly variant: LinkVariant; readonly icon?: never; readonly wrap?: boolean }
+    | {
+        readonly children: string;
+        readonly count?: ButtonCount;
+        readonly variant: Exclude<OwnLookVariant, LinkVariant>;
+        readonly icon?: never;
+      }
+    | {
+        readonly children: string;
+        readonly count?: ButtonCount;
+        readonly variant: LinkVariant;
+        readonly icon?: never;
+        readonly wrap?: boolean;
+      }
+    | {
+        readonly "aria-label": string;
+        readonly children?: never;
+        readonly count?: never;
+        readonly variant: OwnLookVariant;
+        readonly icon: IconName;
+      }
   );
 
 export type InlineButtonProps = Omit<PressProps, "type"> &
@@ -265,7 +283,11 @@ export function Button(props: ButtonProps | InlineButtonProps) {
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {count === undefined ? children : <CountWords count={count} label={children} />}
+      {count === undefined || children === undefined ? (
+        children
+      ) : (
+        <CountWords count={count} label={children} />
+      )}
     </PressButton>
   );
 }

@@ -601,7 +601,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
     if (isEngineAttachment(event)) {
       yield {
-        eventKind: "notice",
+        ...(message.name !== "teammate_mailbox" && { eventKind: "notice" }),
         id: uuid,
         origin: contextOrigin(origin) ?? "Claude Code",
         role: "event",
