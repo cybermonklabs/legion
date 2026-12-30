@@ -602,7 +602,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="self-start">
+        <div className="flex self-start">
           <Button
             onClick={(event) => {
               const control = event.currentTarget;
