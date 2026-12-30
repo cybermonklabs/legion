@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -119,4 +120,21 @@ func TestAProblemFormUploadRefusesAnInterruptedMultipartBodyInFixedWords(t *test
 			holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
 		})
 	}
+}
+
+// A keyed write reads its whole body before its route does, and refuses one whose read fails
+// partway in the same fixed words.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
+func TestAKeyedProblemFormWriteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
+	const canary = "ghs_" + "canaryOfAFailedKeyedRead"
+	logged := apitest.CaptureDebugLog(t)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues", &bodyCutMidway{
+		start: `{"project":`, cause: errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
+	})
+	request.Header = apitest.AsUser("alice")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "unreadable-body")
+	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/issues")
 }

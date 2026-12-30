@@ -21,6 +21,9 @@ var decodeCapRefusals = map[string][]testserver.TourRefusal{
 	"POST /api/v2/artifacts/{id}/edits": {
 		{Name: "an edit of a document at the decode cap whose room a browser holds open", Change: refusalEditPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
 	},
+	"PUT /api/v2/asks/{id}/state": {
+		{Name: "an answer of a block ask whose document is at the decode cap", Change: refusalAnswerPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
+	},
 	"DELETE /api/v2/comments/{id}": {
 		{Name: "a comment anchored in a document at the decode cap", Change: refusalDeletePastTheDecodeCap, Code: apicode.CapExceededTooLarge},
 	},
@@ -30,6 +33,9 @@ var decodeCapRefusals = map[string][]testserver.TourRefusal{
 	},
 	"POST /api/v2/issues/{key}/status-writes": {
 		{Name: "a close that withdraws a block ask whose document is at the decode cap", Change: refusalStatusWritePastTheDecodeCap, Code: apicode.CapExceededTooLarge},
+	},
+	"POST /api/v2/projects/{key}/legion-outages": {
+		{Name: "an end whose close withdraws a block ask whose document is at the decode cap", Change: refusalOutageEndPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
 	},
 }
 
@@ -60,6 +66,20 @@ func refusalEditPastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, reque
 	tour.AtTheDecodeCap(t, request.Path["id"])
 	tour.HoldRoomOpen(t, request.Path["id"])
 	return request
+}
+
+func refusalAnswerPastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = tour.AskBlockAtTheDecodeCap(t, tour.Issue(t).Key)
+	return request
+}
+
+func refusalOutageEndPastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	_, joined, end := outageJoinThenEnd(t, tour, request)
+	tour.AskBlockAtTheDecodeCap(t, apitest.DecodeBody[core.LegionOutageRecord](t, joined).Issue)
+	return end
 }
 
 func refusalDeletePastTheDecodeCap(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

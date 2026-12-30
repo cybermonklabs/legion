@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -321,6 +322,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
+	},
+	"GET /api/v2/messages/{id}": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
+	},
+	"GET /api/v2/messages/{id}/corrections": {
+		{Name: "a direct thread read while the listener reads its successors", Change: refusalSuccessorsPending, Code: apicode.EnvoyUnavailable},
 	},
 	"PATCH /api/v2/artifacts/{id}": {
 		{Name: "a rename to a decisions document", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
@@ -788,5 +795,15 @@ func refusalContinuationExpired(pattern string) func(*testing.T, *testserver.Rou
 		later, id := refusalContinuationToken(t, tour, pattern, request)
 		apitest.ExpireContinuation(t, tour.Database, id)
 		return later
+	}
+}
+
+func refusalSuccessorsPending(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	testcleanup.Add(t, tour.Listener.HoldSuccessors(apitest.TourRecipient))
+	return testserver.TourRequest{
+		Path:  map[string]string{"id": tour.DirectMessage(t)},
+		Query: url.Values{"session": {"session-tour-successor"}},
+		As:    testserver.TourBearer("agent-token"),
 	}
 }

@@ -131,6 +131,14 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		core.WriteJSON(w, http.StatusOK, rows)
 	})
+	mux.HandleFunc("/v1/sessions/{id}/successors", func(w http.ResponseWriter, r *http.Request) {
+		session := r.PathValue("id")
+		if !state.SuccessorsPending(session) {
+			http.NotFound(w, r)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "successors": []string{}, "read_pending": true})
+	})
 	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.Mu.Lock()
