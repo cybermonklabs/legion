@@ -19,7 +19,7 @@ import (
 
 func TestTaskBriefBackfillsSameSelectedVersion(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	document := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, "plan.md", `:::plan_role{#prober type="testing" model="fixture-unavailable"}
+	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", `:::plan_role{#prober type="testing" model="fixture-unavailable"}
 Check the error response.
 :::
 

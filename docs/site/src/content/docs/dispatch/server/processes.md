@@ -194,6 +194,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
+  A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -226,7 +227,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - This build serves and creates manifest version 26.
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
-    This build keeps these four and `attests` where a document holds them, and creates none of the five: their creation starts at version 27.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.
