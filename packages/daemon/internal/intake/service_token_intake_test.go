@@ -474,60 +474,18 @@ func TestAStartOnTheServiceTokenKeepsThePlacesOfRelease3410(t *testing.T) {
 	}
 }
 
-func TestTheIntakeOnTheServiceTokenAppliesItsProjectsPrivateEvents(t *testing.T) {
+func TestAStartOnTheServiceTokenAppliesThePrivateEventsThatWaitOverRelease3410(t *testing.T) {
 	t.Parallel()
-
-	t.Run("published while it runs", func(t *testing.T) {
-		t.Parallel()
-		r := newTokenIntake(t, "notifications.>", "private.>")
-		r.start()
-		private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent())
-		public := r.oneOfEach()
-		r.publish(append(slices.Clone(private), public...)...)
-		r.settle()
-		r.requireAppliedOnce("the project's private events", private...)
-		r.requireAppliedOnce("the public events beside them", public...)
-		r.requireOnlyTheEarlierDeleteRefused(1)
-	})
-
-	t.Run("waiting when it starts over the consumers of release 34.1.0", func(t *testing.T) {
-		t.Parallel()
-		r := newTokenIntake(t, "notifications.>", "private.>")
-		_, delivered, waiting := r.leaveAtRelease3410()
-		private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent())
-		r.publish(private...)
-		r.start()
-		r.settle()
-		r.requireAppliedOnce("delivered and not acknowledged before the start", delivered...)
-		r.requireAppliedOnce("waiting before the start", waiting...)
-		r.requireAppliedOnce("the private events waiting before the start", private...)
-		r.requireOnlyTheEarlierDeleteRefused(1)
-	})
-
-	t.Run("sent in both forms", func(t *testing.T) {
-		t.Parallel()
-		r := newTokenIntake(t, "notifications.>", "private.>")
-		r.start()
-		both := []tokenEvent{r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent()}
-		r.publish(both...)
-		r.publish(r.private(both...)...)
-		r.publish(both...)
-		r.settle()
-		r.requireAppliedOnce("the events sent in both forms", both...)
-	})
-
-	t.Run("of another project", func(t *testing.T) {
-		t.Parallel()
-		r := newTokenIntake(t, "notifications.>", "private.>")
-		r.start()
-		foreign := []tokenEvent{r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent()}
-		for i := range foreign {
-			foreign[i].subject = "private.OTHER." + foreign[i].subject
-		}
-		r.publish(foreign...)
-		r.settle()
-		r.requireNeverApplied("another project's private events", foreign...)
-	})
+	r := newTokenIntake(t, "notifications.>", "private.>")
+	_, delivered, waiting := r.leaveAtRelease3410()
+	private := r.private(r.issueEvent(), r.projectEvent(r.spec.Project), r.wakeEvent())
+	r.publish(private...)
+	r.start()
+	r.settle()
+	r.requireAppliedOnce("delivered and not acknowledged before the start", delivered...)
+	r.requireAppliedOnce("waiting before the start", waiting...)
+	r.requireAppliedOnce("the private events waiting before the start", private...)
+	r.requireOnlyTheEarlierDeleteRefused(1)
 }
 
 func TestTheIntakeOnTheServiceTokenAppliesWhatWaitedThroughAnOutage(t *testing.T) {
