@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -33,16 +34,17 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	if len(first) != len(testserver.OpenAPIVersions) || len(second) != len(first) {
-		t.Fatalf("two runs rendered %d and %d documents, want one per version, %d", len(first), len(second), len(testserver.OpenAPIVersions))
+	want := len(testserver.OpenAPIVersions) + 1
+	if len(first) != want || len(second) != want {
+		t.Fatalf("two runs rendered %d and %d documents, want %d: one per version, and the test hooks' own", len(first), len(second), want)
 	}
 	for index := range first {
 		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for the /api/v%d document: %d and %d bytes",
-				first[index].Version, len(first[index].Bytes), len(second[index].Bytes))
+			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
+				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
 		}
 		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("the /api/v%d document does not end with a newline", first[index].Version)
+			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
 }
@@ -53,8 +55,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, document := testserver.ReadOpenAPITreeOf(t, version)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -78,6 +79,39 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 		sort.Strings(unresolved)
 		if len(unresolved) > 0 {
 			t.Fatalf("references the document does not declare:\n\t%s", strings.Join(unresolved, "\n\t"))
+		}
+	})
+}
+
+func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
+	t.Parallel()
+	slot := regexp.MustCompile(`\{([^{}]+)\}`)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
+		slots := 0
+		for path, item := range document.Paths {
+			for method, operation := range item {
+				name := strings.ToUpper(method) + " " + path
+				if operation.ID == "" {
+					t.Errorf("%s has no operationId", name)
+				}
+				declared := map[string]bool{}
+				for _, parameter := range operation.Parameters {
+					key := parameter.In + " " + parameter.Name
+					if declared[key] || parameter.Name == "" {
+						t.Errorf("%s: repeated or unnamed parameter %q", name, key)
+					}
+					declared[key] = true
+				}
+				for _, found := range slot.FindAllStringSubmatch(path, -1) {
+					slots++
+					if !declared["path "+found[1]] {
+						t.Errorf("%s declares no path parameter %s", name, found[1])
+					}
+				}
+			}
+		}
+		if slots == 0 {
+			t.Fatal("no path of the document has a parameter, so this test proves nothing")
 		}
 	})
 }
@@ -126,15 +160,24 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	documents := map[core.ApiVersionForTest]map[string]any{}
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
-		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatalf("RenderOpenAPI: %v", err)
+	}
+	documents := map[string]map[string]any{}
+	for _, file := range files {
+		var document struct {
+			Paths map[string]any `json:"paths"`
+		}
+		if err := json.Unmarshal(file.Bytes, &document); err != nil {
+			t.Fatalf("read the emitted %s: %v", file.Path, err)
+		}
+		documents[file.Path] = document.Paths
 	}
 	plain := api.SchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}}))) {
-		paths := documents[route.Version]
+	for _, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})) {
+		paths := documents[testserver.OpenAPIPathOf(route)]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range core.ApiRouteRichRefusalsForTest(route, shape) {
 			status := fmt.Sprint(refusal.Status)
@@ -162,7 +205,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("no route declares a refusal, so this test read nothing")
 	}
-	patch, _ := documents[core.ApiV1ForTest]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
+	patch, _ := documents[api.OpenAPIDocumentPath]["/api/v1/issues/{key}"].(map[string]any)["patch"].(map[string]any)
 	conflict, _ := patch["responses"].(map[string]any)["409"].(map[string]any)
 	encoded, err := json.Marshal(conflict)
 	if err != nil {
@@ -227,14 +270,13 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+	const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+	workspaceSeen := false
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var misplaced []string
-		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
-		workspaceSeen := false
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
-			if version == core.ApiV2ForTest && path == workspacePath {
+			if path == workspacePath {
 				workspaceSeen = true
 				want := []any{"issue", "worktree", "pod"}
 				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
@@ -255,9 +297,6 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
-		if version == core.ApiV2ForTest && !workspaceSeen {
-			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
-		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)
@@ -266,6 +305,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 			t.Fatal("the document declares no enum at all, so this test proves nothing")
 		}
 	})
+	if !workspaceSeen {
+		t.Errorf("no document has the workflow attempt's workspace at %s", workspacePath)
+	}
 }
 
 // JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a
@@ -279,8 +321,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {

@@ -4394,7 +4394,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerClassifierMarksNoAgent"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerClassifierMarksNoAgent"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainPIDOneHelper"]	300	-
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainRunningHeldPIDOneHelper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestControllerDrainRunningHeldPIDOneHelper"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300	-
@@ -4575,7 +4574,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllersLauncherServesTheMetadataEndpoint"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheControllersLauncherServesTheMetadataEndpoint"]]
@@ -9956,7 +9954,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckPassesAValidEnvironment"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestConfigCheckPassesAValidEnvironment"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckPrintsNoValueAndNoPathOnEitherStream"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestConfigCheckPrintsNoValueAndNoPathOnEitherStream"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckReportsIndependentMergeWindowErrors"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestConfigCheckReportsIndependentMergeWindowErrors"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestConfigCheckTakesTheAnswerersRetiredSettings"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_19","go",["TestConfigCheckTakesTheAnswerersRetiredSettings"]]
@@ -10217,7 +10214,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheSizingCensusCountsADeclaredNewerVersionUnreadable"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestTheSizingCensusCountsADeclaredNewerVersionUnreadable"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheStandInModelURLNeedsTheTestHooks"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_7","go",["TestTheStandInModelURLNeedsTheTestHooks"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheStartCheckDecidesByTheStreamsAnswer"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestTheStartCheckDecidesByTheStreamsAnswer"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheStartedServersRepairPassJudgesTheFormOfTheSpec"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestTheStartedServersRepairPassJudgesTheFormOfTheSpec"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheStartedServersRepairPassLeavesASecondDefinitionResolved"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestTheStartedServersRepairPassLeavesASecondDefinitionResolved"]]
@@ -12443,7 +12439,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoIssuerAtAllEveryAccountCallerIsOff"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoProviderThereIsNoMetadata"]	300	-
-//packages/envoy/internal/cistore:cistore_memory_test	go	["TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles"]	300	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileAListNamesItLeavesNoRow"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900	-
@@ -15682,7 +15677,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem"]]
-//packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuildServes"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestConcurrentThreeWayDependenciesDoNotCommitCycle"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestConcurrentThreeWayDependenciesDoNotCommitCycle"]]
@@ -15919,7 +15913,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestRacingReparentsAcrossProjectsCommitNoRing"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRacingReparentsAcrossProjectsCommitNoRing"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestRankAcrossProjects"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRankAcrossProjects"]]
-//packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestReopenCommentsDoNotNameIssuesOfAnotherProject"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestReopenCommentsDoNotNameIssuesOfAnotherProject"]]
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	go	["TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring"]]
