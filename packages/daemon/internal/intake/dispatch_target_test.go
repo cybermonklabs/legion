@@ -373,7 +373,6 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	}
 }
 
-//nolint:paralleltest // The fake-clock deadline must be reached before the probe's wall-clock limit.
 // The two calls share one NATS connection, whose locks order most of their passes, so the race
 // detector sees a race between them only in some of many passes.
 func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
@@ -409,6 +408,7 @@ func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The fake-clock deadline must be reached before the probe's wall-clock limit.
 func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
 	daemonSeed, daemonPublic := testnkeys.User(t)
