@@ -172,7 +172,8 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "The full seed-finish leaves residency to graph-walkable. -only meaning_vectors includes current-start residency;")
 		_, _ = fmt.Fprintln(fs.Output(), "-only server_work includes it, search indexes, retirement and both counts. Missing tables are reported absent, not measured as zero.")
 		_, _ = fmt.Fprintln(fs.Output(), "A paused image-mode fill remains owed until resumed. cluster.sh resumes it after migration using the restored backup reference.")
-		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each index that a")
+		_, _ = fmt.Fprintln(fs.Output(), "release declared in index_build_declarations (-only meaning_vectors waits for these too); for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
@@ -326,6 +327,9 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	if f.imageMigrated {
 		return f.waitImageBootWork(ctx, db)
 	}
+	if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
+		return err
+	}
 	for _, work := range bootwork.Works {
 		present, err := work.Present(ctx, db)
 		if err != nil {
@@ -431,6 +435,11 @@ func (f seedFinisher) waitOnly(ctx context.Context, db pgSession) error {
 	}
 	if err := seedFinishOnly[f.only](ctx, db); err != nil {
 		return err
+	}
+	if work.Name == "meaning_vectors" {
+		if err := f.waitImageWork(ctx, db, owedIndexesWork); err != nil {
+			return err
+		}
 	}
 	f.lg.Printf("waiting for Dispatch's %s alone (-only): %s", work.Name, work.What)
 	if err := f.waitWork(ctx, db, work); err != nil {

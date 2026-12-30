@@ -958,12 +958,18 @@ copy_ready_optional() {
 }
 
 COPY_READY_GRAPHS_SQL=$(<"$here/readiness-graphs.sql")
+COPY_READY_OWED_SQL=$(<"$here/readiness-owed-indexes.sql")
 COPY_READY_RESIDENCY_SQL=$(<"$here/readiness-residency.sql")
 COPY_READY_SEARCH_SQL=$(<"$here/readiness-search.sql")
+
+copy_ready_owed() {
+  copy_ready_optional owed-indexes index_build_declarations "$COPY_READY_OWED_SQL" "$1" "$2"
+}
 
 copy_ready_all() {
   local seconds=$1 context=$2
   copy_ready_optional fill meaning_vectors_fill "select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:public.meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton" "$seconds" "$context"
+  copy_ready_owed "$seconds" "$context"
   copy_ready_optional graphs meaning_vectors "$COPY_READY_GRAPHS_SQL" "$seconds" "$context"
   copy_ready_optional residency "meaning_vectors_residency meaning_vectors_residency_epochs" "$COPY_READY_RESIDENCY_SQL" "$seconds" "$context"
   copy_ready_optional search search_items "$COPY_READY_SEARCH_SQL" "$seconds" "$context"
@@ -1031,6 +1037,8 @@ prepare_fill() {
   prepare_search_build_wait "$log"
   if copy_image_migrated dispatch; then
     copy_ready_all "$PREPARE_FILL_SECONDS" prepare
+  else
+    copy_ready_owed "$PREPARE_FILL_SECONDS" prepare
   fi
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
