@@ -190,7 +190,7 @@ _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
 _create = importlib.machinery.ExtensionFileLoader.create_module
-_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "s": "link", "l": "link"}
+_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
 
 
 def load_begins(

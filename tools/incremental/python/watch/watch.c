@@ -23,6 +23,8 @@
 //                          it worked, and the r before it its old name. A truncate is w where it cut to nothing, else b
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
+//   D                      a directory listed, as d, where the code of a started Python itself asked for it (os.listdir,
+//                          os.scandir), not its import system: it counts as a listing of the stage's own Python does
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call. Also a name that a call
 //                          failed to make, change or take away, where nothing is there after the call
 //   l                      a look at a path that found something, a link or a real path that was read, or the directory
@@ -433,12 +435,14 @@ static int is_seen(uint64_t hash) {
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
 // a listing that os.listdir announces is left out where the code that asks is the import system's (its file begins with
 // "<frozen importlib"), and noted as i <directory>/importlib.metadata where it is that of importlib.metadata or of its
-// backport, which list each place of sys.path for the packages that are installed there. Where a function of Python that
-// tells it is missing, the listing is noted.
+// backport, which list each place of sys.path for the packages that are installed there. A listing that os.listdir or
+// os.scandir announces for any other code of that Python is its own, and noted as D: it asked as deliberately as the
+// stage's own Python asks, so it counts as such a listing does, above the project too. Where a function of Python that
+// tells it is missing, the listing is noted as d.
 
 enum announced {
     OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256,
-    CUTS = 512
+    CUTS = 512, OWN = 1024
 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
@@ -475,7 +479,8 @@ static unsigned asker(const char *file, size_t size) {
     return 0;
 }
 
-// Who in Python asks now, as `asker` tells it. Not where an error was pending before.
+// Who in Python asks now, as `asker` tells it, or OWN for any other code of it. Not where an error was pending before, or
+// where Python cannot tell: then 0.
 static unsigned asked_by_import(void) {
     if (!python.clear || python.failed()) return 0;
     void *frame = python.frame(), *code = frame ? python.code_of(frame) : NULL;
@@ -483,6 +488,7 @@ static unsigned asked_by_import(void) {
     ssize_t size = 0;
     const char *text = file ? python.text(file, &size) : NULL;
     unsigned found = text ? asker(text, (size_t)size) : 0;
+    if (text && !found) found = OWN;
     if (file) python.drop(file);
     if (code) python.drop(code);
     if (python.failed()) python.clear();
@@ -498,7 +504,7 @@ static int hear_python(const char *event, void *args, void *data) {
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
             if (!strcmp(rest, "listdir")) now = in_stage ? LISTS : asked_by_import();
-            else if (!strcmp(rest, "scandir")) now = SCANS;
+            else if (!strcmp(rest, "scandir")) now = in_stage ? SCANS : SCANS | (asked_by_import() & OWN);
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
             else if (!strcmp(rest, "link") || !strcmp(rest, "symlink")) now = LINKS;
@@ -554,13 +560,15 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
-// 1 where the call is left out, 2 where it is a listing for the packages that are installed, else 0.
+// 1 where the call is left out, 2 where it is a listing for the packages that are installed, 3 where it is a listing
+// that a started Python's own code asked for, else 0.
 static int left_out(unsigned what, int dir, const void *from) {
     if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
     if (!in_stage) {
-        if (!(what & LISTS) || !(had & LISTS)) return 0;
-        announced = had & ~(LISTS | PACKAGES);
+        if (!(what & LISTS) || !(had & (LISTS | OWN))) return 0;
+        announced = had & ~(LISTS | PACKAGES | OWN | SCANS);
+        if (had & OWN) return 3;
         return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
     if (what == LOOKS || hooked != 1) return 1;
@@ -598,6 +606,7 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     if (out == 1) return;
     const char *more = out == 2 ? "/importlib.metadata" : "";
     if (out == 2) kind = 'i';
+    else if (out == 3 && kind == 'd') kind = 'D';
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
     int as_named = kind == 'v' || is_whole(path);
