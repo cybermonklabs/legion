@@ -660,7 +660,8 @@ The `serviceAccount` fields are `name` and `googleServiceAccount`. The component
 
 Use the scheduler entry's `env` to set its non-secret `DISPATCH_CODEGRAPH_*` values. Set `DISPATCH_CODEGRAPH_BROKER_URL` and `DISPATCH_CODEGRAPH_BROKER_PROFILE` for repository-scoped private source access. The API uses `codegraphOwnerProject` for its owner-project setting and `codegraphApiEnv` for its regional buckets, release-gate identity, and source authorization settings.
 
-The scheduler keeps the Cloud SQL Proxy sidecar and runs without the app credential volume, NATS credentials, or event-store settings. It gets GitHub App settings unless `DISPATCH_CODEGRAPH_TEST_ONLY` or `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is `1`. Its startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API. An apply job's deadline must cover whichever takes longer, the scheduler's rollout or the worker and API rollouts in sequence.
+The scheduler keeps the Cloud SQL Proxy sidecar and runs without the app credential volume, NATS credentials, or event-store settings. It gets GitHub App settings unless `DISPATCH_CODEGRAPH_TEST_ONLY` or `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is `1`. Its startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API.
+Budget for the longer of the scheduler's wait and the worker and API waits in sequence.
 
 ### Connection budget
 
