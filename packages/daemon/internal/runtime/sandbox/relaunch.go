@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -56,6 +57,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	}
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
+	}
+	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
+		state, connected := r.launchers.state(spec.Claim, prev.Sandbox.PodUID)
+		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
+			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			return runtime.Locator{}, runtime.ErrSessionFileMissing
+		}
 	}
 	return r.relaunch(ctx, prev, spec)
 }
@@ -566,7 +574,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -651,6 +659,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
+	}
+	if err := r.launchers.checkAgentRun(spec.Claim, session, command); err != nil {
+		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)

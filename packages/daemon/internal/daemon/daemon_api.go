@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -116,6 +117,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if tlsEnabled {
 		workerStream = s.stream
 	}
+	var agentRun func(claim.Token, uint64) bool
+	if workflow != nil {
+		agentRun = workflow.agentRunOrdered
+	}
+	var agentOrders api.AgentOrders
+	if launcher, ok := s.supervisor.deps.Runtime.(taskway.Launcher); ok && s.agentRuns != nil {
+		agentOrders = taskway.Orders{Runs: s.agentRuns, Launcher: launcher}
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
 		State:                state,
@@ -143,6 +152,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PluginRelaunchable:   p.pluginRelaunchable,
 		NoPluginInstall:      noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		Backend:              cfg.BackendFor,
+		AgentRun:             agentRun,
+		AgentOrders:          agentOrders,
 		Stopping:             s.stopping,
 		Drained:              s.draining,
 		Decisions:            s.decided,

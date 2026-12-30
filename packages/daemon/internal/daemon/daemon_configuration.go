@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -109,6 +110,7 @@ type overrides struct {
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	workflowRecords         func(record.Store)
 	bootSupervisor          func(*supervisor)
+	bootAgentRuns           func(*taskwayRuns)
 	keepOverMachines        bool
 	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
@@ -150,6 +152,7 @@ type plan struct {
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	agentProgramRole        func(claim.Role) bool
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
 	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
@@ -160,6 +163,9 @@ type plan struct {
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	agentRuns               *taskwayRuns
+	agentRegistry           *taskway.Registry
+	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
@@ -188,6 +194,7 @@ type plan struct {
 	planGuidance            string
 	hookPrompts             map[string]string
 	prompts                 *prompts.Composer
+	commandPrompts          *prompts.Composer
 	roleReferences          promptrefs.Names
 	stream                  string
 	newRuntime              runtimeFactory
@@ -270,9 +277,16 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.NewForReview(cfg.StateDir, promptReview(cfg))
+	composer, err := prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg)})
 	if err != nil {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
+	}
+	var commandComposer *prompts.Composer
+	if len(cfg.ACPRoles) > 0 {
+		commandComposer, err = prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg), TaskByCommand: true})
+		if err != nil {
+			return plan{}, fmt.Errorf("construct role prompts for tasks by command: %w", err)
+		}
 	}
 
 	copies, instructions, planGuidance, err := writeInstructionsCopies(cfg, reads, log)
@@ -318,7 +332,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
+		commandPrompts: commandComposer,
+		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,

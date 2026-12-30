@@ -422,6 +422,14 @@ func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt strin
 	return launch, launch.BindingID != "", err
 }
 
+// AttemptLaunch reads one launch of an attempt, and false where the daemon never recorded it.
+func (s *Store) AttemptLaunch(ctx context.Context, issue, attempt string, launch uint64) (SavedTaskLaunch, bool, error) {
+	saved, err := ReadOnly(ctx, s.pool, "read the launch of an attempt", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.attempt::text = $2 and l.launch = $3`, issue, attempt, launch))
+	})
+	return saved, saved.BindingID != "", err
+}
+
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
