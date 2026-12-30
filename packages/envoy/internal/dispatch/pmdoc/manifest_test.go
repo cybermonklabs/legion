@@ -241,6 +241,60 @@ func runsAlone(t testing.TB) {
 	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
 }
 
+// The store keeps the version from which the release before creates an element that this build
+// holds back, so what this build may create is its own manifest's word.
+func TestNoElementIsCreatedSoonerThanThisBuildsManifestSays(t *testing.T) {
+	const block, staged, open = "plan_task", "role", "size"
+	own := embedded.types[block].Attributes.Get(staged).CreatableSince
+	if own <= BuiltSchemaVersion() {
+		t.Fatalf("this build of %d creates %s's %s, from %d, so this proves nothing", BuiltSchemaVersion(), block, staged, own)
+	}
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatal(err)
+	}
+	const unknown = "weather"
+	changeManifestAttribute(t, &value, block, staged, func(attr *BlockAttributeSchema) { attr.CreatableSince = attr.Since })
+	changeManifestAttribute(t, &value, block, open, func(attr *BlockAttributeSchema) { attr.CreatableSince = BuiltSchemaVersion() + 1 })
+	for index := range value.Types {
+		if value.Types[index].Name == block {
+			value.Types[index].Attributes = append(value.Types[index].Attributes, BlockAttribute{
+				Name: unknown, BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString, Since: 2, CreatableSince: 3},
+			})
+		}
+	}
+
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatalf("install the store: %v", err)
+	}
+	for name, want := range map[string]int{staged: own, open: BuiltSchemaVersion() + 1, unknown: 3} {
+		versions, declared := Element{Kind: AttributeElement, Block: block, Name: name}.Versions()
+		if !declared || versions.CreatableSince != want {
+			t.Errorf("%s's %s is created from %d (declared %t), want %d", block, name, versions.CreatableSince, declared, want)
+		}
+	}
+	var served BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &served); err != nil {
+		t.Fatal(err)
+	}
+	changeManifestAttribute(t, &served, block, staged, func(attr *BlockAttributeSchema) {
+		if attr.CreatableSince != own {
+			t.Errorf("the served manifest creates %s's %s from %d, want %d", block, staged, attr.CreatableSince, own)
+		}
+	})
+	const plan = ":::plan_task{#build role=\"tester\"}\nBuild it.\n:::\n"
+	if _, err := ParseForWrite(plan, nil); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("version %d", own)) {
+		t.Errorf("a new plan with a role answers %v, want the refusal that names version %d", err, own)
+	}
+	stored, err := Parse(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseForWrite(plan, stored); err != nil {
+		t.Errorf("a plan that holds its role already is refused: %v", err)
+	}
+}
+
 // A store whose enum default a newer release moved to a choice it added installs on the build
 // before it, at that build's own default for the attribute. The default is a value of the
 // attribute like any other, so a default naming a choice this build does not read is one

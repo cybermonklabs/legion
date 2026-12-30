@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,4 +44,32 @@ func createdBeforeRead(current blockManifest, previous map[string]elementVersion
 	}
 	slices.Sort(unread)
 	return unread
+}
+
+// The store is migrated by this tree and only the release before serves, as after a rollback of
+// the image alone.
+func TestARollbackLeavesTheReleaseBeforeTheTaskAttributesItCreates(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 1)
+	manifest := builds.previousManifest(t)
+	previous := builds.startPrevious(t, nil)
+	project := uniqueProjectKey(t, "BACK")
+	previous.createProject(t, project, "Plans after a rollback")
+	declared, created := manifest.declared(), 0
+	for name, value := range map[string]string{
+		"agent": "parser-checks", "fixes_defect": "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c", "model": "sonnet", "role": "tester",
+	} {
+		versions, reads := declared["plan_task."+name]
+		if _, creatable := versions.numbers(); !reads || creatable > manifest.Version {
+			continue
+		}
+		created++
+		written := fmt.Sprintf(":::plan_task{#build %s=%q}\nBuild the parser.\n:::\n", name, value)
+		_, artifactID := createDocument(t, previous, project, "A plan with "+name, written)
+		if stored := documentText(t, previous, artifactID); !strings.Contains(stored, fmt.Sprintf("%s=%q", name, value)) {
+			t.Errorf("the release before stored a plan with %s as\n%s", name, stored)
+		}
+	}
+	t.Logf("the release before, at version %d, creates %d of the four attributes over this tree's store", manifest.Version, created)
 }

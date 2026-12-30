@@ -86,7 +86,7 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 
 func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.Context, pool *store.Pool, backfilled map[string][]string) {
 	t.Helper()
-	file := readBlockSchemaFile(t)
+	file := blockSchemaFileAsTheStoreHoldsIt(t)
 	drift := &schemaDrift{}
 	requireClosedSupertagList(t, ctx, pool)
 	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
@@ -224,6 +224,9 @@ const (
 
 	stagedTaskAttributesMigration     = 20261229081757
 	stagedTaskAttributesMigrationFile = "20261229081757_graph_supertags_stage_task_attributes"
+
+	keptTaskAttributesMigration     = 20261230040000
+	keptTaskAttributesMigrationFile = "20261230040000_graph_supertags_task_attributes_creation_kept"
 )
 
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
@@ -263,6 +266,7 @@ func TestEachSchemaMigrationsWayBackLeavesTheSchemaTheMigrationsBeforeLeft(t *te
 	}{
 		{linkedImagesMigrationFile, linkedImagesTypeMigration, releaseBeforeLinkedImages, 26, 25},
 		{stagedTaskAttributesMigrationFile, stagedTaskAttributesMigration, linkedImagesTypeMigration, 26, 26},
+		{keptTaskAttributesMigrationFile, keptTaskAttributesMigration, stagedTaskAttributesMigration, 26, 26},
 	} {
 		t.Run(migration.file, func(t *testing.T) {
 			t.Parallel()
@@ -869,6 +873,29 @@ func readBlockSchemaFile(t *testing.T) pmdoc.BlockSchema {
 		t.Fatalf("read %s: %v", blockSchemaFile, err)
 	}
 	return decodeSchema(t, body)
+}
+
+// createdByTheReleaseBefore are the attributes of plan_task that a build of schema 25 creates and
+// this build holds back until 27. The store keeps them at 25, so that build creates them and
+// admits its own pages to write after a rollback, and pmdoc.Install holds this build to its file.
+var createdByTheReleaseBefore = []string{"agent", "attests", "fixes_defect", "model", "role"}
+
+func blockSchemaFileAsTheStoreHoldsIt(t *testing.T) pmdoc.BlockSchema {
+	t.Helper()
+	file := readBlockSchemaFile(t)
+	kept := 0
+	for _, typ := range file.Types {
+		for index := range typ.Attributes {
+			if typ.Name == "plan_task" && slices.Contains(createdByTheReleaseBefore, typ.Attributes[index].Name) {
+				typ.Attributes[index].CreatableSince = 25
+				kept++
+			}
+		}
+	}
+	if kept != len(createdByTheReleaseBefore) {
+		t.Fatalf("the file declares %d of the attributes %v of plan_task, want each", kept, createdByTheReleaseBefore)
+	}
+	return file
 }
 
 func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {

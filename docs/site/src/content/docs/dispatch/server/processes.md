@@ -228,6 +228,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     A `plan_task`'s `fixes_defect` names the UUID of a defect report and is readable from version 24.
     Its `role`, `agent` and `model` are readable from version 25.
     This build keeps these four and `attests` where a document holds them, and creates none of the five: their creation starts at version 27.
+    The store keeps the five creatable from version 25, and this build holds them back by its own manifest: a build creates an element from the later of the version the store names and the one its own manifest names.
+    So a build of 25 that serves again after a rollback still creates them and admits its own pages to write.
+    Never move an element that the release before creates to a later version in the store: that build's highest creatable version would fall below what its pages present, and it would admit every page read-only.
     Each field's `since` prevents an older build from issuing a writable document that would drop the field on an edit.
 
   - An image's `link` and `linkTitle` are read and created from version 26, with no version that only reads them, so every document editor is read-only while a process of 25 serves beside one of 26.

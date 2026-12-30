@@ -146,12 +146,14 @@ func (m *compiledManifest) install() {
 // is installed at its own version, as its typed blocks are: the nodes keep each attribute this
 // build gives versions to whose since is at or below that version and no other
 // (embeddedElements), since a manifest declaring an element read after its own version is one
-// compileManifest refuses. A value compileManifest refuses installs nothing, and the process
-// keeps the manifest it has.
+// compileManifest refuses. No element is created sooner than the embedded manifest says, whatever
+// the store says (createdNoSoonerThanBuilt). A value compileManifest refuses installs nothing, and
+// the process keeps the manifest it has.
 func Install(value BlockSchema) error {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
 	}
+	value.Types = createdNoSoonerThanBuilt(value.Types)
 	value.Nodes, value.Marks = embeddedElements(value.Version)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
@@ -165,6 +167,65 @@ func Install(value BlockSchema) error {
 	}
 	compiled.install()
 	return nil
+}
+
+// createdNoSoonerThanBuilt is types with each creatable_since at the later of the store's and the
+// embedded manifest's, so a release holds back an element by its own manifest alone and the store
+// keeps the version from which the release before creates it. A release that held it back in the
+// store would take it from that older build too: the highest version that build creates
+// (SchemaCreatable) would fall below what its own pages present, and it would admit every page
+// read-only after a rollback. An element the embedded manifest does not declare keeps the store's.
+// An enum default that would be created later than its attribute, which compileManifest refuses,
+// gives way to this build's own.
+func createdNoSoonerThanBuilt(types []BlockTypeSchema) []BlockTypeSchema {
+	later := func(stored, own int) int {
+		if own > max(stored, 1) {
+			return own
+		}
+		return stored
+	}
+	types = slices.Clone(types)
+	for index := range types {
+		typ := &types[index]
+		own, declared := embedded.types[typ.Name]
+		if !declared {
+			continue
+		}
+		typ.CreatableSince = later(typ.CreatableSince, own.CreatableSince)
+		typ.Attributes = slices.Clone(typ.Attributes)
+		for index := range typ.Attributes {
+			attr := &typ.Attributes[index].BlockAttributeSchema
+			own, declared := own.Attributes.Lookup(typ.Attributes[index].Name)
+			if !declared {
+				continue
+			}
+			attr.CreatableSince = later(attr.CreatableSince, own.CreatableSince)
+			if attr.IssueTreeCreatableSince > 0 {
+				attr.IssueTreeCreatableSince = later(attr.IssueTreeCreatableSince, own.IssueTreeCreatableSince)
+			}
+			cloned := false
+			for _, choice := range attr.Choices {
+				held := attr.ChoiceVersions[choice]
+				creatable := later(held.CreatableSince, own.ChoiceVersions[choice].CreatableSince)
+				if creatable == held.CreatableSince {
+					continue
+				}
+				if !cloned {
+					attr.ChoiceVersions, cloned = maps.Clone(attr.ChoiceVersions), true
+					if attr.ChoiceVersions == nil {
+						attr.ChoiceVersions = make(map[string]BlockElementVersions)
+					}
+				}
+				held.CreatableSince = creatable
+				attr.ChoiceVersions[choice] = held
+			}
+			if text, named := attr.Default.(string); named && attr.Kind == BlockAttributeEnum &&
+				attr.ChoiceVersions[text].CreatableSince > max(attr.CreatableSince, 1) {
+				attr.Default = own.Default
+			}
+		}
+	}
+	return types
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed

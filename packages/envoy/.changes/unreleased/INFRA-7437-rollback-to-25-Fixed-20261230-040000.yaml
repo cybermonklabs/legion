@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  After a rollback of the image alone to a release of block schema 25, documents stay editable in
+  the browser, and that release can create `plan_task`'s `attests`, `fixes_defect`, `role`, `agent`
+  and `model` again. The store keeps the five creatable from version 25, and a build creates an
+  element no sooner than its own manifest says, whatever the store names. This release still
+  refuses a document that newly writes one of the five. Migration
+  `20261230040000_graph_supertags_task_attributes_creation_kept` puts the five back in a store that
+  `20261229081757` moved to 27.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: INFRA-7437

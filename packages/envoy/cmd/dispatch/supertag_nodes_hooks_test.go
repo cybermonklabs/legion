@@ -31,7 +31,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	pool := database.Pool
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 
-	file := readBlockSchemaFile(t)
+	file := blockSchemaFileAsTheStoreHoldsIt(t)
 	drift := &schemaDrift{}
 
 	requireClosedSupertagList(t, ctx, pool)
@@ -41,6 +41,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
 	requireNoRouteOrCommandWritesAType(t)
+	requireThisBuildHoldsBackWhatTheStoreKeeps(t, ctx, pool)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
 	requireAnUnknownKindIsSkipped(t, ctx, pool, file)
@@ -111,6 +112,20 @@ func namesAType(name string) bool {
 		}
 	}
 	return false
+}
+
+func requireThisBuildHoldsBackWhatTheStoreKeeps(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if err := schemanodes.InstallFromStore(ctx, pool); err != nil {
+		t.Fatalf("install the store's schema: %v", err)
+	}
+	file, served := readBlockSchemaFile(t), decodeSchema(t, pmdoc.SchemaJSON())
+	for _, name := range createdByTheReleaseBefore {
+		want, got := planTaskSchemaAttribute(t, file, name).CreatableSince, planTaskSchemaAttribute(t, served, name).CreatableSince
+		if want <= file.Version || got != want {
+			t.Errorf("over a store that keeps plan_task's %s at 25 this build of %d serves creatable_since %d, want its file's %d, above its version", name, file.Version, got, want)
+		}
+	}
 }
 
 func requireTheServedSchemaFollowsTheNodes(t *testing.T, ctx context.Context, pool *store.Pool) {
