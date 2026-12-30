@@ -521,6 +521,7 @@ func (w *callerWorld) equip(t *testing.T, service *serviceTokenIssuer, iap *call
 		select id, 'alice' from unnest($1::text[]) id`, []string{plannerSessionID, interruptTestSession})
 	if !w.server.released {
 		seedMember(t, w.database, w.deps, callerRestricted, "restricted", callerOtherProject)
+		useSession(t, w.database, tourRecipient, "alice")
 	}
 	seedMember(t, w.database, w.deps, callerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.database.Pool)

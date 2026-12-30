@@ -43,9 +43,10 @@ var goingItemTextQuery = `with wanted as (
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
        null::text, null::text, null::int, null::text[], null::jsonb, null::text,
-       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[], v.id::text
+       ` + store.SourceColumns("artifact_versions", "v") + `, v.id::text
   from wanted w
-  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties
+  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties,
+              a.target_project_keys, a.target_owner_required, a.target_parties
        from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0

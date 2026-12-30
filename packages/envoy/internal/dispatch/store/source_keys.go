@@ -336,20 +336,26 @@ func (s *Store) placeSourceSessions(ctx context.Context, owed []sourceRow) error
 	return nil
 }
 
-func (s *Store) readSources(ctx context.Context, table string, ids []string, found func(int, displaymodel.SearchProtection)) error {
+// SourceColumns is the SQL of the protection that a row of table stores, under the row's alias, in the order of
+// displaymodel.SearchProtection.
+func SourceColumns(table, alias string) string {
 	class := RowSecurityClasses[table]
-	column, kind := sourceID(table)
 	owner, targets := "null::text, null::text[]", "null::text[], false, null::text[]"
 	if RowSecurityClasses.HoldsOwner(table) {
-		owner = "t.owner, t." + class.PartiesColumn()
+		owner = alias + ".owner, " + alias + "." + class.PartiesColumn()
 	}
 	switch {
 	case class.HasTargets():
-		targets = "t." + class.TargetColumn() + ", coalesce(t.target_owner_required, false), t.target_parties"
+		targets = alias + "." + class.TargetColumn() + ", coalesce(" + alias + ".target_owner_required, false), " + alias + ".target_parties"
 	case table == "agent_sessions":
-		targets = "t.target_project_keys, false, null::text[]"
+		targets = alias + ".target_project_keys, false, null::text[]"
 	}
-	rows, err := s.Pool.Query(ctx, "select named.place - 1, t."+class.KeyColumn()+", "+owner+", "+targets+
+	return alias + "." + class.KeyColumn() + ", " + owner + ", " + targets
+}
+
+func (s *Store) readSources(ctx context.Context, table string, ids []string, found func(int, displaymodel.SearchProtection)) error {
+	column, kind := sourceID(table)
+	rows, err := s.Pool.Query(ctx, "select named.place - 1, "+SourceColumns(table, "t")+
 		" from unnest($1::text[]) with ordinality named(id, place) join public."+table+" t on t."+column+" = named.id::"+kind, ids)
 	if err != nil {
 		return err

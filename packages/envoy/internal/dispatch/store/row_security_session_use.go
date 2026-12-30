@@ -147,6 +147,8 @@ t := new;
 }
 
 // Only the walk and the waiting job set sessionUseBounded: a request must reach every dependant before it commits.
+// PostgreSQL locks each table that a condition names, whatever the condition's first half says, so the count has an if
+// of its own.
 func leaveToQueueSQL(parent string, steps []propagationStep) string {
 	reached := make([]string, len(steps))
 	for index, step := range steps {
@@ -156,10 +158,12 @@ func leaveToQueueSQL(parent string, steps []propagationStep) string {
 		}
 		reached[index] = fmt.Sprintf("select 1 from public.%s %s, (select (new).*) %s where %s", step.table, row, source, step.on)
 	}
-	return fmt.Sprintf(`  if %s and (select count(*) from (%s limit %d) reached) > %d then
-    insert into public.session_use_propagation (source_table, row_key) values ('%s', %s)
-      on conflict (source_table, row_key) do update set child_table = null, after_key = null;
-    return null;
+	return fmt.Sprintf(`  if %s then
+    if (select count(*) from (%s limit %d) reached) > %d then
+      insert into public.session_use_propagation (source_table, row_key) values ('%s', %s)
+        on conflict (source_table, row_key) do update set child_table = null, after_key = null;
+      return null;
+    end if;
   end if;
 `, sessionUseBounded, strings.Join(reached, "\n    union all "), sessionUsePropagationRows+1, sessionUsePropagationRows, parent, sessionUseRowKeySQL(parent, "new"))
 }

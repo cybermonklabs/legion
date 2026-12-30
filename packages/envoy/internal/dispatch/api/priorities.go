@@ -25,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-const priorityIDMax = contracts.PriorityIDMax
+const (
+	priorityIDMax   = contracts.PriorityIDMax
+	priorityReaders = "Every full member of the deployment can read a priority, whoever wrote it, also what an agent of a private project writes there."
+)
 
 var priorityIDPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 

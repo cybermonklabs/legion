@@ -156,15 +156,15 @@ func (r *goingRunResults) drawnFence(info, body string) bool {
 }
 
 var (
-	goingAnswerIssueQuery = `select i.status, i.title, i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key from issues i where i.key = $1 and ` +
+	goingAnswerIssueQuery = `select i.status, i.title, ` + store.SourceColumns("issues", "i") + `, i.key from issues i where i.key = $1 and ` +
 		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.StoredRowReadable("issues", "i", "$3")
-	goingAnswerDocumentQuery = `select a.name, a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[], a.id::text from artifacts a where a.ref_key = $1 and ` +
+	goingAnswerDocumentQuery = `select a.name, ` + store.SourceColumns("artifacts", "a") + `, a.id::text from artifacts a where a.ref_key = $1 and ` +
 		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + access.StoredRowReadable("artifacts", "a", "$3")
-	goingAnswerAskQuery = `select k.question, k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], k.id::text from asks k where k.id = ` + store.BoundUUID("$1") + ` and ` +
+	goingAnswerAskQuery = `select k.question, ` + store.SourceColumns("asks", "k") + `, k.id::text from asks k where k.id = ` + store.BoundUUID("$1") + ` and ` +
 		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + access.StoredRowReadable("asks", "k", "$3")
-	goingAnswerCommentQuery = `select c.body, c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], c.id::text from comments c where c.id = ` + store.BoundUUID("$1") + ` and ` +
+	goingAnswerCommentQuery = `select c.body, ` + store.SourceColumns("comments", "c") + `, c.id::text from comments c where c.id = ` + store.BoundUUID("$1") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.StoredRowReadable("comments", "c", "$3")
-	goingAnswerMessageQuery = `select m.body, m.project_key, m.owner, m.parties, m.target_project_keys, coalesce(m.target_owner_required, false), m.target_parties, m.id::text from messages m where m.id = ` + store.BoundUUID("$1") +
+	goingAnswerMessageQuery = `select m.body, ` + store.SourceColumns("messages", "m") + `, m.id::text from messages m where m.id = ` + store.BoundUUID("$1") +
 		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") + ` and ` + access.StoredRowReadable("messages", "m", "$4")
 )
 

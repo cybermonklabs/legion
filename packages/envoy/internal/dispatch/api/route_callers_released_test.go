@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus"
@@ -11,10 +12,14 @@ import (
 
 // TestAReleasedServerAnswersEachTokenOfABrokerAsTheBase sends each mount's request with each kind of broker token to a
 // server as a release leaves it. The base served that state without asking the hub or the broker for more, so nothing
-// that either leaves out changes an answer.
+// that either leaves out changes an answer. A mount whose own request makes a project private leaves that state, so it
+// is not sent.
 func TestAReleasedServerAnswersEachTokenOfABrokerAsTheBase(t *testing.T) {
 	t.Parallel()
 	mounts, requests, want := sharedCallerParts(t)
+	mounts = slices.DeleteFunc(slices.Clone(mounts), func(mount callerMount) bool {
+		return strings.HasSuffix(mount.pattern, preparedProjectRoute)
+	})
 	run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{}}
 	server := callerServer{public: true, released: true}
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)

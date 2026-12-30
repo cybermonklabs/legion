@@ -323,23 +323,22 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
 var searchHitKeyLateralSQL = `  left join lateral (select ` + store.CanonicalUUID("r.id") + ` as id offset 0) hit_key on true
 `
 
-const searchProtectionLateralSQL = `  left join lateral (
-    select i.project_key as project, null::text as owner, null::text[] as parties, '{}'::text[] as targets,
-           false as owner_required, '{}'::text[] as target_parties
+var searchProtectionLateralSQL = `  left join lateral (
+    select ` + store.SourceColumns("issues", "i") + `
       from public.issues i where r.kind = 'issue' and i.key = r.id
     union all
-    select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
+    select ` + store.SourceColumns("artifacts", "a") + `
       from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
     union all
-    select c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
+    select ` + store.SourceColumns("comments", "c") + `
       from public.comments c where r.kind = 'comment' and c.id = hit_key.id
     union all
-    select k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
+    select ` + store.SourceColumns("asks", "k") + `
       from public.asks k where r.kind = 'ask' and k.id = hit_key.id
     union all
-    select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
+    select ` + store.SourceColumns("messages", "m") + `
       from public.messages m where r.kind = 'message' and m.id = hit_key.id
-  ) protection on true
+  ) protection(project, owner, parties, targets, owner_required, target_parties) on true
 `
 
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {

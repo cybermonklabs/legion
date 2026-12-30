@@ -25,7 +25,6 @@ func sessionWaitsFor(t *testing.T, database *store.Store, session string) string
 	return cause
 }
 
-// walkOldEntries decides the stored entries anew for project, as the change of project to private does.
 func walkOldEntries(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	var revision int64
