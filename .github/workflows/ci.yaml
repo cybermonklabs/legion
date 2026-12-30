@@ -843,11 +843,13 @@ jobs:
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
           control=//packages/daemon/internal/runtime/shellprefix:shellprefix_test
+          ci_bazel_phase=cache-control
           for run in seed:yes served:yes refused:no; do
-            ci_bazel_phase=cache-control bazel clean || echo "::warning::bazel clean ended with $? before the ${run%:*} cache control"
-            ci_bazel_phase=cache-control bazel test "${bazel_flags[@]}" "$control" --build_tests_only "--cache_test_results=${run#*:}" \
+            bazel clean || echo "::warning::bazel clean ended with $? before the ${run%:*} cache control"
+            bazel test "${bazel_flags[@]}" "$control" --build_tests_only "--cache_test_results=${run#*:}" --test_timeout=60,300,900,4200 \
               --build_event_json_file="$BEP_DIR/cache-control-${run%:*}.json" || echo "::warning::the ${run%:*} cache control ended with $?"
           done
+          unset ci_bazel_phase
           result=0
           for phase in "${phases[@]}"; do
             status=0
