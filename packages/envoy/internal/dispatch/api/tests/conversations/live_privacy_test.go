@@ -351,7 +351,7 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
 				response := rig.history(t, login, version, agent, read[0], read[1:]...)
-				got = append(got, fmt.Sprintf("%d %v %s", response.Code, response.Header(), strings.ReplaceAll(response.Body.String(), agent, "the agent")))
+				got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
 			}
 		}
 		client.SubscribeAgent(t, "next", absentAgent)
@@ -390,7 +390,7 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 			for _, version := range []string{"/api/v1", "/api/v2"} {
 				for _, before := range []string{"cursor", "probe"} {
 					response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, token)
-					got = append(got, fmt.Sprintf("%d %v %s", response.Code, response.Header(), strings.ReplaceAll(response.Body.String(), agent, "the agent")))
+					got = append(got, strings.ReplaceAll(fmt.Sprintf("%d %v %s", response.Code, response.Header(), response.Body), agent, "the agent"))
 				}
 			}
 			answers[agent] = got
