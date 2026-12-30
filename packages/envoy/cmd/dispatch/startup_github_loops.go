@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -110,7 +111,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	default:
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
-		stop, err := bus.ServeDispatchRedelivery(context.WithoutCancel(ctx), natsClient, authority.handle)
+		stop, err := serveRedelivery(ctx, natsClient, authority.handle)
 		if err != nil {
 			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
 			startup.exitBoot()
@@ -254,6 +255,64 @@ func (startup *startupState) startGitHubLoops() func() {
 		stopRedelivery()
 		stopCIPolling()
 	}
+}
+
+// redeliveryServiceWait bounds how long a start waits for the webhook redelivery service's
+// subscription. The subscription waits for NATS, so a NATS that falls silent as Dispatch starts
+// would keep Dispatch from serving; after this wait Dispatch serves, and the subscription comes up
+// when NATS answers again.
+const redeliveryServiceWait = 5 * time.Second
+
+// serveRedelivery starts the webhook redelivery service and waits for its subscription for at most
+// redeliveryServiceWait. The stop it returns ends the service, also one whose subscription is still
+// waiting for NATS.
+func serveRedelivery(ctx context.Context, client *bus.Client, handle func(context.Context, bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error)) (func(), error) {
+	service, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var mu sync.Mutex
+	stopped := false
+	var end func()
+	result := make(chan error, 1)
+	go func() {
+		served, err := bus.ServeDispatchRedelivery(service, client, handle)
+		if err == nil {
+			mu.Lock()
+			if stopped {
+				mu.Unlock()
+				served()
+			} else {
+				end = served
+				mu.Unlock()
+			}
+		}
+		result <- err
+	}()
+	stop := sync.OnceFunc(func() {
+		mu.Lock()
+		stopped = true
+		served := end
+		mu.Unlock()
+		cancel()
+		if served != nil {
+			served()
+		}
+	})
+	wait := time.NewTimer(redeliveryServiceWait)
+	defer wait.Stop()
+	select {
+	case err := <-result:
+		if err != nil {
+			stop()
+			return nil, err
+		}
+	case <-wait.C:
+		slog.Warn("dispatch: the webhook redelivery hold and attempt service waits for NATS, and Dispatch serves meanwhile", "waited", redeliveryServiceWait)
+		go func() {
+			if err := <-result; err != nil && service.Err() == nil {
+				slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)
+			}
+		}()
+	}
+	return stop, nil
 }
 
 func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {
