@@ -192,11 +192,12 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
-	Judgement        int64
-	PassAt           time.Time
-	InputFingerprint string
-	Heads            []HeadVerdict
-	Admissions       []Admission
+	Judgement                int64
+	PassAt                   time.Time
+	InputFingerprint         string
+	WaitingForStatusCoverage bool `json:"-"`
+	Heads                    []HeadVerdict
+	Admissions               []Admission
 }
 
 // Admission is one pull request of the admission list, at its head: Free where its head gets a

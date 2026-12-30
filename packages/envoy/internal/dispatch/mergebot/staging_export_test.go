@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
+func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo, nil) }
 
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	b.init()
@@ -22,7 +22,7 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
-	_, err := b.recordGroup(ctx, repo, b.latest[repo])
+	_, err := b.recordGroup(ctx, repo, b.latest[repo], nil)
 	return err == nil
 }
 

@@ -225,6 +225,20 @@ type PullRequest struct {
 	CrossRepository                   bool      `json:",omitempty"`
 	RequiredCheckStart                time.Time `json:",omitzero"`
 	RunningHolderEnded                bool      `json:",omitempty"`
+	statusCoverage                    *PriorStatusCoverage
+}
+
+// PriorStatusCoverage is the last projection before a confirmed gap covered one of its statuses.
+// It identifies a loss-only input change. Readiness always uses the current pull request.
+type PriorStatusCoverage struct {
+	Statuses map[string]int64
+	Pull     PullRequest
+}
+
+// WithPriorStatusCoverage attaches the prior projection for coverage publication.
+func (p PullRequest) WithPriorStatusCoverage(before PriorStatusCoverage) PullRequest {
+	p.statusCoverage = &before
+	return p
 }
 
 type CommitStatus struct {

@@ -40,6 +40,7 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
+	coverageRevoked    bool
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -49,9 +50,11 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
-		coalesce((select input from merge_window_decision_inputs where repo=$1), '')
+		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
+		exists (select 1 from merge_window_verdicts v where v.repo=$1 and v.conclusion='failure'
+			and v.coverage_revocation->>'failure_run'=v.check_run_id::text)
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided)
+		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.coverageRevoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
@@ -265,7 +268,7 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
+func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time, intent *coverageWriteIntent) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -278,6 +281,12 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
 		success_held_until=$5, observe_after=$5 where id=$1/*check*/`, attempt, repo, head, create, held); err != nil {
 		return err
+	}
+	if intent != nil {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set coverage_intent=$2 where id=$1`,
+			attempt, intent); err != nil {
+			return err
+		}
 	}
 	if invalidate {
 		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
@@ -310,11 +319,7 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err = j.storeVerdict(ctx, tx, repo, head, row, `
-		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
-		values ($1,$2,$3,$4,$5,$6,$7,$8)
-		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
+	if err = j.storeVerdict(ctx, tx, repo, head, row); err != nil {
 		return err
 	}
 	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
@@ -333,6 +338,32 @@ func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) 
 	if err != nil {
 		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
+}
+
+// An acknowledged coverage write already names the run and the complete post body.
+// Adopt it only while the row still names the run this attempt replaced.
+func settleAcknowledgedCoverage(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (bool, error) {
+	tag, err := lease.Exec(ctx, `with acknowledged as (
+		select distinct on (a.head_sha) a.id, a.head_sha, a.received_run_id, a.coverage_intent
+		from merge_window_post_attempts a join merge_window_verdicts v
+			on v.repo=a.repo and v.head_sha=a.head_sha
+		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved and a.creates_run
+			and a.received_run_id > v.check_run_id and a.coverage_intent is not null
+			and v.check_run_id = (a.coverage_intent->>'previous_run')::bigint and not v.confirmed
+		order by a.head_sha, a.received_run_id desc, a.id desc
+	), adopted as (
+		update merge_window_verdicts v set check_run_id=a.received_run_id,
+			conclusion=a.coverage_intent->>'conclusion', title=a.coverage_intent->>'title',
+			summary_sha256=a.coverage_intent->>'summary_hash', posted_at=$3, confirmed=true,
+			coverage_revocation=jsonb_set(a.coverage_intent->'revocation', '{failure_run}', to_jsonb(a.received_run_id)),
+			check_summary=case when a.coverage_intent->>'conclusion'='success' then a.coverage_intent->>'summary' end
+		from acknowledged a where v.repo=$1 and v.head_sha=a.head_sha
+			and v.check_run_id = (a.coverage_intent->>'previous_run')::bigint and not v.confirmed
+		returning a.id
+	)
+	update merge_window_post_attempts a set unresolved=false
+	from adopted where a.id=adopted.id and a.unresolved`, repo, heads, now)
+	return tag.RowsAffected() != 0, err
 }
 
 const publicationReadsPerPass = 60
@@ -528,11 +559,21 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
-		if err := j.storeVerdict(ctx, tx, repo, head, latest, `
-			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
-			values ($1,$2,$3,$4,$5,$6,$7,$8)
-			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
+		if !j.named() {
+			var intent *coverageWriteIntent
+			err := tx.QueryRow(ctx, `select coverage_intent from merge_window_post_attempts
+				where repo=$1 and head_sha=$2 and received_run_id=$3 and unresolved
+					and coverage_intent is not null order by id desc limit 1`, repo, head, latest.id).Scan(&intent)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+			if intent != nil && intent.Revocation != nil && latest.conclusion == intent.Conclusion &&
+				latest.title == intent.Title && latest.summary == intent.SummaryHash {
+				intent.Revocation.FailureRun = latest.id
+				latest.coverageRevocation = intent.Revocation
+			}
+		}
+		if err := j.storeVerdict(ctx, tx, repo, head, latest); err != nil {
 			return nil, err
 		}
 	}
@@ -610,6 +651,9 @@ func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context,
 			return observed, errors.New("GitHub's check observation did not identify the requested App, head and check")
 		}
 		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true, appID: appID}
+		if run.Conclusion == "success" {
+			observed.latest.checkSummary = run.Output.Summary
+		}
 	}
 	seen := map[int64]bool{}
 	expected := -1

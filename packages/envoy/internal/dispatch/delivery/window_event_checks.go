@@ -145,7 +145,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
-		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
+		select (settlement - 'before_coverage_loss') is distinct from $4::jsonb, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return keepDelayedRead()
@@ -166,8 +166,10 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	switch {
 	case replace:
 		_, err = tx.Exec(ctx, `
-			update pull_request_event_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, failed)
+			update pull_request_event_window_checks set settlement =
+				case when $5 then jsonb_set($4, '{before_coverage_loss}', coalesce(settlement->'before_coverage_loss', settlement))
+					else $4 end, failed_checks = $6, unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, in.StatusBeforeGap, failed)
 	case unread:
 		_, err = tx.Exec(ctx, `
 			update pull_request_event_window_checks set unread = false, updated_at = now()

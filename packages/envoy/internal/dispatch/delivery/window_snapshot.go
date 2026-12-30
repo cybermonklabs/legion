@@ -281,5 +281,22 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if pr.StackKnown && f.StackNumber != nil {
 		pr.Stack = &mergewindow.StackPlace{Number: *f.StackNumber, Trunk: *f.StackBaseRef}
 	}
+	if prior := f.coverageBefore; prior != nil {
+		before := pr
+		before.ChecksHead = p.Head.HeadSHA
+		before.FailedChecks, before.PassedChecks, before.RunningChecks, before.SuccessfulChecks = windowCheckLists(*prior)
+		before.NotPassedChecks = prior.NotPassed
+		before.CheckRuns, before.Statuses = windowPullRequestCheckRuns(*prior), windowEventStatuses(*prior)
+		before.RequiredCheckStart = f.coverageCheckStart
+		before.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadChecks })
+		if _, exists := pr.UnreadCauses[mergewindow.UnreadChecks]; exists {
+			before.UnreadCauses = maps.Clone(pr.UnreadCauses)
+			delete(before.UnreadCauses, mergewindow.UnreadChecks)
+		}
+		pr = pr.WithPriorStatusCoverage(mergewindow.PriorStatusCoverage{
+			Statuses: f.coverageStatuses,
+			Pull:     before,
+		})
+	}
 	return pr
 }

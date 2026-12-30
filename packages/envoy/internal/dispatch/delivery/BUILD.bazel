@@ -395,6 +395,8 @@ go_test(
         "window_reviews_test.go",
         "window_rows_test.go",
         "window_snapshot_test.go",
+        "window_status_loss_contexts_test.go",
+        "window_status_loss_test.go",
         "window_subjects_test.go",
         "window_task_readiness_test.go",
         "window_unread_test.go",

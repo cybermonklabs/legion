@@ -100,6 +100,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 }
 
 type causeCache struct {
+	ownCI    stagingOwnCI
 	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)

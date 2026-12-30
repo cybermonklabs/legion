@@ -33,17 +33,18 @@ const WindowSourceLane = "lane"
 // context's newest status, in context order. Generation and StreamEpoch describe the newest
 // fact's position, not projection order. Evidence comes from the window reader's database snapshot.
 type WindowChecks struct {
-	Passed      map[string]string `json:"passed"`
-	Failed      map[string]string `json:"failed"`
-	Running     map[string]string `json:"running"`
-	NotPassed   map[string]string `json:"not_passed"`
-	Runs        []RunRef          `json:"check_runs"`
-	AppRuns     []RunRef          `json:"check_runs_by_app"`
-	Statuses    []WindowStatus    `json:"statuses"`
-	Generation  uint64            `json:"generation"`
-	StreamEpoch int64             `json:"stream_epoch"`
-	Evidence    json.RawMessage   `json:"evidence,omitempty"`
-	Source      string            `json:"source"`
+	Passed          map[string]string `json:"passed"`
+	Failed          map[string]string `json:"failed"`
+	Running         map[string]string `json:"running"`
+	NotPassed       map[string]string `json:"not_passed"`
+	Runs            []RunRef          `json:"check_runs"`
+	AppRuns         []RunRef          `json:"check_runs_by_app"`
+	Statuses        []WindowStatus    `json:"statuses"`
+	Generation      uint64            `json:"generation"`
+	StreamEpoch     int64             `json:"stream_epoch"`
+	Evidence        json.RawMessage   `json:"evidence,omitempty"`
+	StatusBeforeGap bool              `json:"-"`
+	Source          string            `json:"source"`
 }
 
 // RunRef is one check run as the window keeps it: its id, name, the App that created it (AppID,
@@ -106,6 +107,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	}
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
+	view.StatusBeforeGap = slices.ContainsFunc(h.Missing, func(g Gap) bool { return g.Reason == GapStatusBeforeLaneGap })
 	for _, name := range names {
 		if gap, touched := h.Touched(name); touched {
 			delete(view.Passed, name)

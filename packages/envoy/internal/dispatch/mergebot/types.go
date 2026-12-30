@@ -391,10 +391,18 @@ type StagingPush struct {
 	IntendedAt  time.Time
 	SentAt      time.Time
 	CompletedAt time.Time
+	Result      *StagingRunResult `json:",omitempty"`
 	Run         int64
 	HasRetry    bool
 	Retry       []RetryPair
 	BaseRuns    []BaseRun
+}
+
+// StagingRunResult keeps the terminal outcome of the selected push while readiness is unread.
+type StagingRunResult struct {
+	State      RunState
+	Cause      Cause    `json:",omitzero"`
+	RetryWorks []string `json:",omitempty"`
 }
 
 func (p StagingPush) isKeyedRetry() bool {

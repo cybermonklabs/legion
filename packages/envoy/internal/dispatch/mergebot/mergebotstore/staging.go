@@ -34,7 +34,7 @@ const stagingSelectSuffix = `) order by p.n)
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
  from merge_bot_stagings s `
 
-const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+const stagingSelect = stagingSelectPrefix + `,'Result',p.terminal_result` + stagingSelectSuffix
 const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
  (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb)` + stagingSelectSuffix
 

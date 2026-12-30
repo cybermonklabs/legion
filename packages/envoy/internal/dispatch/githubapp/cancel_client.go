@@ -279,7 +279,7 @@ func (c *CancelClient) mint(ctx context.Context, owner, repo string, set cancelT
 		return cancelToken{}, fmt.Errorf("installation %d: %w", id, ErrNoContentsRead)
 	}
 	name := owner + "/" + repo
-	minted, err := client.mintScoped(ctx, id, jwt, name, scopedMintBody{Repositories: []string{repo}}, set.permissions(), scopedRepository{FullName: name})
+	minted, err := client.mintScoped(ctx, id, jwt, name, scopedMintBody{Repositories: []string{repo}}, set.permissions(), scopedRepository{FullName: name}, true)
 	if err != nil {
 		return cancelToken{}, err
 	}

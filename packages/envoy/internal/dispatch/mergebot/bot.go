@@ -302,6 +302,7 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 	}
 	attempted := map[string]bool{}
+	ownCI := make(stagingOwnCI)
 	for _, repo := range repos {
 		for {
 			b.mu.Lock()
@@ -317,7 +318,7 @@ func (b *Bot) Step(ctx context.Context) {
 				b.lastSeen[repo] = seen.at
 			}
 			attempted[repo] = true
-			retry, err := b.recordGroup(ctx, repo, seen)
+			retry, err := b.recordGroup(ctx, repo, seen, ownCI)
 			if err != nil {
 				break
 			}
@@ -338,7 +339,7 @@ func (b *Bot) Step(ctx context.Context) {
 			continue
 		}
 		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
-			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
+			if retry, err := b.recordGroup(ctx, repo, seen, ownCI); err == nil {
 				seen.refresh = retry
 				b.latest[repo] = seen
 			}
@@ -356,13 +357,13 @@ func (b *Bot) Step(ctx context.Context) {
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
-				b.stageStep(ctx, repo)
+				b.stageStep(ctx, repo, ownCI)
 			}
 		}
 	}
 }
 
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, ownCI stagingOwnCI) (unreadResults bool, err error) {
 	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
 		return false, nil
 	}
@@ -401,7 +402,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, ownCI), Size: b.GroupSizes[repo], Excluded: excluded,
 		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
@@ -437,7 +438,16 @@ func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission
 	return kept
 }
 
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+// stagingOwnCI holds only own-CI facts read by this bot step for this exact judgement.
+type stagingOwnCI map[stagingOwnCIKey]*OwnCI
+
+type stagingOwnCIKey struct {
+	repo, base, head string
+	number           int
+	judgement        int64
+}
+
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, ownCI stagingOwnCI) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
@@ -449,12 +459,15 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
+		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef], nil)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
 		}
 		results[pr.Number] = read
+		if ownCI != nil && read.CI != nil && read.CI.State == OwnCIPassed {
+			ownCI[stagingOwnCIKey{repo, pr.BaseRef, pr.Head, pr.Number, seen.evaluation.Judgement}] = read.CI
+		}
 	}
 	return results
 }

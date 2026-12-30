@@ -12,6 +12,7 @@ go_library(
         "codeowners.go",
         "completion.go",
         "completion_rank.go",
+        "coverage_publication.go",
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",

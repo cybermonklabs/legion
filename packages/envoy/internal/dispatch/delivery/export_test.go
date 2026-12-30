@@ -1,10 +1,12 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -48,4 +50,17 @@ func ReconcilePullRequestHeads(t testing.TB, pool *store.Pool, client *githubapp
 	if err := NewReconcile(pool, client, events.NewBroker(), attributor).reconcilePullRequestHeads(t.Context(), time.Now()); err != nil {
 		t.Fatalf("the delivery reconcile's pass of the head rows: %v", err)
 	}
+}
+
+// ObserveCICopyPositionForTest sends a copy-stream position through the intake's gap watcher.
+func ObserveCICopyPositionForTest(t testing.TB, pool *store.Pool, at time.Time, consumer int64, first uint64) int {
+	t.Helper()
+	reading := ciStreamReading{epoch: 101, consumerCreated: consumer, metadataOnly: true,
+		ackFloor: 10, firstSeq: first, lastSeq: 15, now: at}
+	_, counted, err := watchCIPosition(t.Context(), pool, bus.DispatchCICopiesPosition,
+		func(context.Context) (ciStreamReading, error) { return reading, nil }, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(counted)
 }

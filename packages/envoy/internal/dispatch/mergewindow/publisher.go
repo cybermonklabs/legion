@@ -70,8 +70,7 @@ func (j publicationJournal) channel() string {
 	return MergeWindowChannel
 }
 
-// The window passes its original statement at each call site to preserve its exact SQL text.
-func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
+func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow) error {
 	if j.named() {
 		_, err := tx.Exec(ctx, `insert into check_run_verdicts
 			(repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,decision_revision,app_id)
@@ -82,8 +81,13 @@ func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, h
 			repo, head, j.checkName, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.revision, row.appID)
 		return err
 	}
-	_, err := tx.Exec(ctx, windowSQL,
-		repo, head, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed)
+	_, err := tx.Exec(ctx, `
+		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed,coverage_revocation,check_summary)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed,
+			coverage_revocation=excluded.coverage_revocation, check_summary=excluded.check_summary`,
+		repo, head, row.id, row.conclusion, row.title, row.summary, row.postedAt, row.confirmed, row.coverageRevocation, row.checkSummary)
 	return err
 }
 

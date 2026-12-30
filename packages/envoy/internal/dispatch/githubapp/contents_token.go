@@ -52,6 +52,29 @@ func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) 
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
 }
 
+// RepositoryChecksTokenForCoverage mints the coverage publisher's Checks-write token for one
+// repository. The mint must prove its scope without a separate repository read.
+func (c *Client) RepositoryChecksTokenForCoverage(ctx context.Context, owner, repo string, repositoryID int64) (string, time.Time, error) {
+	if repositoryID <= 0 {
+		return "", time.Time{}, errors.New("coverage publication names no GitHub repository ID")
+	}
+	installation, err := c.installation(ctx, owner, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	jwt, err := c.appJWT()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if installation.Granted["checks"] != "write" {
+		return "", time.Time{}, ErrNoChecksWrite
+	}
+	name := owner + "/" + repo
+	minted, err := c.mintScoped(ctx, installation.ID, jwt, name, scopedMintBody{RepositoryIDs: []int64{repositoryID}},
+		map[string]string{"checks": "write"}, scopedRepository{ID: repositoryID, FullName: name}, false)
+	return minted.token, minted.expires, err
+}
+
 // RepositoryInstallation resolves the repository's installation without minting a token.
 // It shares the scoped token mint's installation cache.
 func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string) (int64, error) {
@@ -107,7 +130,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return scopedToken{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, scopedMintBody{RepositoryIDs: []int64{intended.ID}}, map[string]string{permission: access}, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, scopedMintBody{RepositoryIDs: []int64{intended.ID}}, map[string]string{permission: access}, intended, true)
 	if err != nil {
 		return scopedToken{}, err
 	}
@@ -127,7 +150,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 // installation's grant, so the next mint reads both again. A token is registered with its
 // installation (rememberTokenLocked) before its first use, the read of its repositories where the
 // answer lists none, and forgotten again when that proof fails.
-func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector scopedMintBody, asked map[string]string, intended scopedRepository) (scopedToken, error) {
+func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector scopedMintBody, asked map[string]string, intended scopedRepository, verifyByRead bool) (scopedToken, error) {
 	selector.Permissions = asked
 	encoded, err := json.Marshal(selector)
 	if err != nil {
@@ -187,6 +210,9 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.mu.Unlock()
 	}
 	if repositories == nil {
+		if !verifyByRead {
+			return scopedToken{}, errors.New("GitHub did not include the scoped token's repository in the mint response")
+		}
 		// Register the token before its first request so both counters attribute the request.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)
