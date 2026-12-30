@@ -132,6 +132,7 @@ const singleTokenAccount = "test-robot@example-project.iam.gserviceaccount.com"
 
 type singleTokenFixture struct {
 	url    string
+	opts   []store.Option
 	loader policy.Loader
 	minter *secrets.GoogleServiceAccount
 	expiry time.Time
@@ -178,7 +179,7 @@ func newSingleTokenFixture(t *testing.T, tag, profiles bool, beforeAnswer func(i
 
 func (f *singleTokenFixture) broker(t *testing.T) *Machine {
 	t.Helper()
-	st, err := store.Open(t.Context(), f.url)
+	st, err := store.Open(t.Context(), f.url, f.opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
