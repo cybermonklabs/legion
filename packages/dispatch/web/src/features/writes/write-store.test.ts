@@ -1186,6 +1186,39 @@ test("a change that a later one replaced no longer says that the tab stores it",
   });
 });
 
+test("a change that its kind does not take up after a reload does not say that the tab stores it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+    const once = defineWriteKind<null>({
+      kept: (value): value is null => value === null,
+      name: "test-once",
+      resume: () => undefined,
+    });
+    try {
+      void writes
+        .run({
+          detail: null,
+          kind: once,
+          label: "Once",
+          presentation: "indicator",
+          request: { ...patch },
+          write: () => Promise.withResolvers<never>().promise,
+        })
+        .catch(() => {});
+      await settle();
+      expect(writes.rows().map((write) => write.stored)).toEqual([false]);
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect(after.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 test("a write of another login is dropped, kept or in flight", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

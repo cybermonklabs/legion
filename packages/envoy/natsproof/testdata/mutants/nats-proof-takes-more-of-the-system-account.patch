@@ -1,0 +1,16 @@
+# nats-proof-takes-more-of-the-system-account: the imports and the mappings that a file gives $SYS are compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/imports_of_the_system_account
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/mappings_of_the_system_account
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/JetStream_of_the_system_account
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -43,7 +43,7 @@
+ 	for _, name := range names {
+ 		at, account := fmt.Sprintf("account %q", name), graph.Accounts[name]
+ 		if name == natsserver.DEFAULT_SYSTEM_ACCOUNT {
+-			others.keys(at, account, "users")
++			others.keys(at, account, "users", "imports", "mappings", "jetstream")
+ 			continue
+ 		}
+ 		if !nameForm.MatchString(name) {

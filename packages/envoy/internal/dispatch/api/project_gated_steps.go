@@ -116,7 +116,7 @@ func (s *server) writeProjectGatedSteps(ctx context.Context, tx pgx.Tx, actor mo
 		return nil, nil
 	}
 	project.GatedSteps = steps
-	event, err := s.AppendEvent(ctx, tx, core.ProjectOwner(project.Key).Event("project.updated", actor, *project))
+	event, err := s.AppendEvent(ctx, tx, model.ProjectUpdated.New(model.Event{ProjectKey: &project.Key}, actor, model.ProjectUpdatedEventPayload{Project: *project}))
 	if err != nil {
 		return nil, err
 	}

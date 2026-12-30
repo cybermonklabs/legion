@@ -160,6 +160,7 @@ go_test(
         "no_intent_comment_test.go",
         "oldest_unsent_test.go",
         "order_test.go",
+        "origin_room_test.go",
         "owed_keys_test.go",
         "owner_lane_test.go",
         "payload_decode_test.go",
@@ -205,6 +206,7 @@ go_test(
         "scan_nats_lost_record_error_test.go",
         "send_time_test.go",
         "session_answers_test.go",
+        "session_form_test.go",
         "silent_probe_test.go",
         "stalled_holder_latency_test.go",
         "static_recipients_inventory_test.go",
@@ -246,6 +248,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/eventline",
@@ -257,6 +260,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",

@@ -199,7 +199,7 @@ func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
 			subject: contracts.RoleTopicPrefix + role, role: role,
-			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
+			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
 	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})

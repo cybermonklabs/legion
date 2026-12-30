@@ -1,0 +1,3 @@
+kind: Added
+body: Read stored public Actions runs, jobs and steps in bulk with `legion ci-history`. The command marks missing observations as `UNKNOWN` and makes no GitHub requests.
+time: 2026-12-29T22:50:46Z

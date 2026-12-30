@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -18,7 +20,7 @@ import (
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if s.Deps.SafeDeleteHooks == nil {
+	if s.Deps.TestHooks.SafeDelete == nil {
 		core.WriteError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
 	}
@@ -58,7 +60,7 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		}
 		*document.id = parsed.String()
 	}
-	s.Deps.SafeDeleteHooks.Set(safedeletehooks.Settings(input))
+	s.Deps.TestHooks.SafeDelete.Set(safedeletehooks.Settings(input))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -114,14 +116,14 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var sent docs.RoomSyncSends
+	var signals docs.RoomSignals
 	if mark {
 		deletedBy, err := core.EncodeJSON(actor)
 		if err == nil {
 			_, err = tx.Exec(ctx, deleteMarkHookStatement, artifact.ID, deletedBy)
 		}
 		if err == nil {
-			sent, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+			signals, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
@@ -135,7 +137,7 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if mark {
 		if err := s.Deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
 			slog.Error("dispatch: close the editor room of a document the delete-mark hook marked", "artifact", artifact.ID, "error", err)
