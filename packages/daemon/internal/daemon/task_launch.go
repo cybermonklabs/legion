@@ -326,6 +326,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else {
 			name = string(podSlot)
 		}
+	} else {
+		recorded, err := w.bootStore.IssueTree(ctx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		tree = cmp.Or(recorded, snapshot.Issue)
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
@@ -491,6 +497,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if held := m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
 					return nil
 				}
+			}
+		}
+		if current := m.View().Claim; !outsideTask && current.Tree != tree {
+			if !current.RunsNothing() {
+				return nil
+			}
+			if err := m.Retree(ctx, tree); err != nil {
+				return err
 			}
 		}
 	}
