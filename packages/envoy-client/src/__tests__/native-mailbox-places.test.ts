@@ -417,7 +417,7 @@ test("rule 5: a lower answered place is the service's, and no receipt names it a
 });
 
 test("a page of another mailbox than its read named cannot be read: nothing of it counts", () => {
-  const late = answer(ask({ ...ready(), reach: 41n }), [copy(1, "x")], 1, { store: "m2" });
+  const late = answer(ask({ ...ready(), reach: 41n }), [copy(41, "x")], 41, { store: "m2" });
   expect(late).toMatchObject({ kind: "unreadable", copies: [] });
   const { pages, reads, tries, ...left } = late.state;
   expect(left).toEqual(expect.objectContaining({ store: "m1", number: spot(40), reach: 41n }));
