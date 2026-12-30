@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The OpenAPI documents name `503 SEARCH_COVERAGE_NOT_FILLED` on `GET /api/v1/search/coverage` and
+  `GET /api/v2/search-coverage` again: on a database without the old search triggers, both routes
+  answer it until the new counts are active.
+time: 2026-12-28T05:17:00Z
+custom:
+    Issue: INFRA-7301

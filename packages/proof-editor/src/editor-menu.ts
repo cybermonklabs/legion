@@ -1,6 +1,14 @@
+import {
+  createButton,
+  createMenuItem,
+  createMenuList,
+  highlightMenuItem,
+  type IconName,
+} from "@legion/design/dom";
 import { keydownHandler } from "@milkdown/prose/keymap";
 import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
+import { resizeObserverOf } from "./scroller-names";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
 const shortcuts = new WeakMap<EditorView, Set<() => boolean>>();
@@ -33,23 +41,13 @@ export interface MenuChoice {
   pick(): void;
 }
 
-export function insertControl(box: HTMLElement, name: string, iconPath: string): HTMLButtonElement {
-  const { ownerDocument: doc } = box;
-  const button = doc.createElement("button");
-  button.type = "button";
+export function insertControl(box: HTMLElement, name: string, icon: IconName): HTMLButtonElement {
+  const button = createButton(box.ownerDocument, { icon, look: "secondary", name });
   button.tabIndex = -1;
-  button.className = "proof-editor-menu-trigger";
+  button.classList.add("proof-editor-menu-trigger");
   button.hidden = true;
-  button.setAttribute("aria-label", name);
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
-  const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("viewBox", "0 0 20 20");
-  const path = doc.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", iconPath);
-  svg.append(path);
-  button.append(svg);
   keepEditorFocus(button);
   box.append(button);
   return button;
@@ -59,6 +57,18 @@ function keepEditorFocus(button: HTMLButtonElement): void {
   const keep = (event: Event) => event.preventDefault();
   button.addEventListener("pointerdown", keep);
   button.addEventListener("mousedown", keep);
+}
+
+export function onMenuControlResize(
+  view: EditorView,
+  button: HTMLButtonElement,
+  place: () => void
+): () => void {
+  const Sizes = resizeObserverOf(view);
+  if (Sizes === undefined) return () => undefined;
+  const sizes = new Sizes(place);
+  sizes.observe(button);
+  return () => sizes.disconnect();
 }
 
 export function positionMenuControl(
@@ -83,8 +93,11 @@ export function positionMenuControl(
     }
   }
   const width = button.offsetWidth;
-  const gap = 4;
-  const controlLeft = left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width);
+  const target = Number.parseFloat(editorWindow?.getComputedStyle(button, "::before").width ?? "");
+  const reach = Number.isFinite(target) ? Math.max(0, (target - width) / 2) : 0;
+  const gap = 4 + reach;
+  const controlLeft =
+    left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width + reach);
   button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
@@ -101,10 +114,10 @@ export class EditorMenu {
     menus.get(view)?.close();
     this.view = view;
     this.trigger = trigger;
-    this.dom = box.ownerDocument.createElement("div");
-    this.dom.className = "proof-editor-menu";
-    this.dom.setAttribute("role", "menu");
-    this.dom.setAttribute("aria-label", trigger.getAttribute("aria-label") ?? "");
+    this.dom = createMenuList(box.ownerDocument, {
+      name: trigger.getAttribute("aria-label") ?? "",
+    });
+    this.dom.classList.add("proof-editor-menu");
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
     menus.set(view, this);
@@ -123,11 +136,7 @@ export class EditorMenu {
       const prior = this.choices[this.active];
       this.choices = choices;
       this.buttons = choices.map((item, i) => {
-        const button = this.dom.ownerDocument.createElement("button");
-        button.type = "button";
-        button.tabIndex = -1;
-        button.setAttribute("role", "menuitem");
-        button.textContent = item.label;
+        const button = createMenuItem(this.dom.ownerDocument, { label: item.label });
         keepEditorFocus(button);
         button.addEventListener("click", () => {
           if (this.buttons[i] === button) this.pick(i);
@@ -146,9 +155,11 @@ export class EditorMenu {
   }
 
   private activate(index: number): void {
-    this.buttons[this.active]?.removeAttribute("data-active");
+    const prior = this.buttons[this.active];
+    if (prior) highlightMenuItem(prior, false);
     this.active = index;
-    this.buttons[index]?.setAttribute("data-active", "");
+    const next = this.buttons[index];
+    if (next) highlightMenuItem(next, true);
   }
 
   private pick(index: number): void {

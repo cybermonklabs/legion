@@ -118,8 +118,9 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
 // The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment or an ask whose anchor names
-// none, an anchor written before anchors named their block, and appends no event. The shadow
+// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
+// an earlier release's did for an ask: an anchor written before anchors named their block. It
+// appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
 // backfill writes a block id only where the anchor names none, and no write clears one, so the
@@ -241,7 +242,8 @@ func commentsShadow(cut string) string {
 		c.deleted_at as deleted_at,
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
-		c.replies_to_occurrence as replies_to_occurrence
+		c.replies_to_occurrence as replies_to_occurrence,
+		c.project_key
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -263,7 +265,7 @@ func commentsShadow(cut string) string {
 // its column's default (api/broadcasts.go), the very value that transaction's event takes, so
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
-//     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
+//     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
 //     their payload, through events_message_state, as a comment's are through events_comment_state
 //     (postEvents).
 //   - edited_at: the newest payload at the cut; a payload written before the field existed
@@ -292,7 +294,13 @@ func messagesShadow(cut string) string {
 		m.deleted_at as deleted_at,
 		m.deleted_by as deleted_by,
 		m.replies_to_quote as replies_to_quote,
-		m.replies_to_occurrence as replies_to_occurrence
+		m.replies_to_occurrence as replies_to_occurrence,
+		m.project_key, m.owner, m.parties, m.target_project_keys,
+		m.target_owner_required, m.target_parties,
+		m.copied_project_keys, m.copied_owner_required, m.copied_parties,
+		m.writer_project, m.writer_person, m.writer_recorded, m.writer_decides,
+		m.writer_project_known, m.writer_origin, m.recipient_project,
+		m.recipient_person, m.recipient_decided
 	from public.messages m
 	left join lateral (
 		select r.id, r.payload from (` + postEvents("m.id", messageStateList) + `) r
@@ -314,7 +322,7 @@ func messagesShadow(cut string) string {
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,
 // resolve_error) are the row's, which nothing writes again once the attempt is settled, as is
-// requested_by, which the Retry that opened or resumed it wrote. An attempt no event at the cut
+// requested_by, which the Retry that opened it wrote. An attempt no event at the cut
 // dates holds a state the records cannot give (reason E): its state is the empty string and every
 // column a send or a Retry writes is its default (delivery the empty string; session_id,
 // envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
@@ -337,7 +345,11 @@ func commentDeliveriesShadow(cut string) string {
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
-		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by,
+		d.project_key,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
+		d.error_author
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload
@@ -405,7 +417,11 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		d.project_key, d.owner, d.parties,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
+		d.error_author
 	from public.message_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

@@ -258,7 +258,7 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 }
 
 func TestEachKeySaysWhenItIsRequiredInTheFormTheDocsSiteReads(t *testing.T) {
-	form := regexp.MustCompile(`^(yes|no|when .+)$`)
+	form := regexp.MustCompile(`^(yes|no|when [^\n\r\x{2028}\x{2029}]+)$`)
 	for _, key := range ConfigReference() {
 		if !form.MatchString(key.Required) {
 			t.Errorf("%s is required %q, which docs/site/generators/lib/reference.ts refuses", key.Name, key.Required)

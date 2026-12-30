@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The package `internal/agentrun` runs one agent program over the Agent Client Protocol, first Claude Code behind `@agentclientprotocol/claude-agent-acp`.
+  It answers the Envoy plugin and the `dispatch` command on one Unix socket, and tells the daemon how each turn of the agent ended.
+  It saves each turn, message, stop and report before it acts on it, so that the end of the launcher, the program, the daemon or the network loses no work and repeats none.
+  No launcher calls it yet, so no agent runs differently.
+time: 2026-12-29T07:51:38Z
+custom:
+    Issue: INFRA-8609

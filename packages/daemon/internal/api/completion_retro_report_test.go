@@ -129,7 +129,8 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 	h, _, _ := newEntryHarness(t)
 	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
 	run := ref.Generation()
-	completion(t, h.complete(retroReportBy(worker.grant(t))))
+	report := retroReportBy(worker.grant(t))
+	completion(t, h.complete(report))
 	machine, found := h.supervisor.Machine(worker.token)
 	if !found {
 		t.Fatal("the retro's claim has no supervised machine")
@@ -152,7 +153,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 	wantCompletionPhase(t, body, "")
 	wantCompletionRetroReport(t, body, "true")
-	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	refused(t, h.complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro after the replay = %+v, want its first report unchanged", retro)
 	}
@@ -168,13 +169,14 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	h, _, _ := newEntryHarness(t)
 	worker, ref := retroOfAnEarlierRunAfterClose(t, h)
 	run := ref.Generation()
-	completion(t, h.complete(retroReportBy(worker.grant(t))))
+	report := retroReportBy(worker.grant(t))
+	completion(t, h.complete(report))
 	handler := completionMetadataHandler(h, worker.issue)
 	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 	wantCompletionPhase(t, body, "")
 	wantCompletionRetroReport(t, body, "true")
 
-	unrated := retroReportBy(worker.grant(t))
+	unrated := report
 	unrated.PlanRating, unrated.PlanReason = nil, nil
 	refused(t, h.complete(unrated), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
@@ -225,11 +227,12 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
 		t.Fatalf("rated step records before the report = %d, want none", got)
 	}
-	completion(t, h.complete(retroReportBy(worker.grant(t))))
+	report := retroReportBy(worker.grant(t))
+	completion(t, h.complete(report))
 	body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 	wantCompletionPhase(t, body, "retro")
 	wantCompletionRetroReport(t, body, "false")
-	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+	refused(t, h.complete(report), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
 		retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
 		t.Fatalf("retro after the replay = %+v, want its first report unchanged", retro)
@@ -248,6 +251,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 	t.Run("an expired retro retains its marker", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		worker, run := newRetroAfterCloseClaim(t, h)
+		grant := worker.grant(t)
 		handler := completionMetadataHandler(h, worker.issue)
 		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
@@ -277,7 +281,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "true")
-		refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
+		refused(t, h.complete(retroReportBy(grant)), http.StatusConflict, "RETRO_NOT_OPEN")
 		if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
 			!retro.EndedAt.Equal(stoppedAt) || retro.Outcome != record.RetroOutcomeStopped || retro.EndedBy != record.RetroEndAgentGone {
 			t.Fatalf("stopped retro after the report = %+v, want its stop unchanged", retro)
@@ -295,7 +299,8 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		worker, ref := retroOfAnEarlierRunAfterClose(t, h)
 		run := ref.Generation()
-		completion(t, h.complete(retroReportBy(worker.grant(t))))
+		report := retroReportBy(worker.grant(t))
+		completion(t, h.complete(report))
 		handler := completionMetadataHandler(h, worker.issue)
 		body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
@@ -314,7 +319,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		if stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 {
 			t.Fatalf("stored retro marker = %d, served retro = %d, want both cleared", stored.ServingRetroRun, stored.ServingRetro())
 		}
-		refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+		refused(t, h.complete(report), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 		body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
 		wantCompletionPhase(t, body, "")
 		wantCompletionRetroReport(t, body, "false")

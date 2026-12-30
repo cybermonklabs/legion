@@ -75,7 +75,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -262,7 +261,7 @@ func main() {
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
-	defer login.close()
+	defer login.Close()
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
@@ -443,7 +442,7 @@ func main() {
 	fatal(err)
 	pathPool := login.Pool
 	if cfg.NATS.Enabled() {
-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
 		defer pathPool.Close()
 	}
@@ -489,20 +488,7 @@ func main() {
 		fatal(err)
 	}
 
-	var waker func(context.Context, string, string, string)
-	if cfg.EnvoyURL != "" {
-		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
-		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID)
-			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
-			}
-			if sid != "" {
-				w.Notify(ctx, sid, requestID, state)
-			}
-		}
-	}
-	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
+	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
 		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
@@ -544,6 +530,10 @@ func main() {
 		deps.ProxyReady = airlockCA.Ready
 	}
 	deps.PolicyReady = replica.Ready
+	var callout atomic.Pointer[natscallout.Service]
+	if cfg.NATS.Enabled() {
+		deps.LoginReady = loginReady(&callout)
+	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
 	srv := &http.Server{
@@ -589,7 +579,6 @@ func main() {
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
-		reqMachine.AirlockPod = proxyServer
 	}
 	var edgeServer *http.Server
 	if started.EdgeListener != nil {
@@ -597,7 +586,6 @@ func main() {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: cfg.EdgeURL, VerificationURL: cfg.EdgeMachineLoginURL, WorkspaceDomains: cfg.WorkspaceDomains()})
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 	}
-	var callout atomic.Pointer[natscallout.Service]
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
@@ -611,6 +599,8 @@ func main() {
 			stopNotify()
 		}
 	}()
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
@@ -618,9 +608,10 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
-			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
@@ -636,15 +627,34 @@ func main() {
 		fatal(err)
 		callout.Store(service)
 		go func() {
-			if err := service.Ready(ctx); err == nil {
-				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))
+			level, err := service.Answering(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					fatal(err)
+				}
+				return
 			}
+			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
+				"login_level", level)
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
+	closeCallout := func() {
+		if service := callout.Load(); service != nil {
+			service.Close()
+		}
+	}
+	if wakes.Lane != nil {
+		fatal(wakes.Lane.Dial())
+	}
+	defer wakes.Close()
+	reqMachine.Wakes = wakes
 	replica.serving = serving
+	if current.Staged() && cfg.NATS.Enabled() {
+		replica.held = hubHolds(&callout)
+	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
 			pause := time.NewTimer(time.Second)
@@ -656,6 +666,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
+		closeCallout()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -704,9 +715,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	if service := callout.Load(); service != nil {
-		service.Close()
-	}
+	closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -817,9 +826,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, issuer-keys, policy-head and
-// policy-addresses subcommands must not. All seven open the store here, so each subcommand reaches
-// the same database and signs in to it the same way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
+// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
+// subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -907,9 +916,9 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
-// testTimeUnitAllowed is false in every ordinary build of the broker. Only a build with the tag
-// cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
-var testTimeUnitAllowed = false
+var testTimeUnitFlag string
+
+var testTimeUnitAllowed = testTimeUnitFlag == "enabled"
 
 type testSetting struct {
 	name string
@@ -964,15 +973,29 @@ func brokerSweep(cfg config.Config) time.Duration {
 
 // newBrokerSweeper is the broker's sweeper, every BROKER_SWEEP_SECONDS in the broker's time unit
 // (config.Config.TimeUnit).
-func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store, waker func(context.Context, string, string, string)) *requests.Sweeper {
+func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store) *requests.Sweeper {
 	return &requests.Sweeper{
 		Enrollments:   enr,
 		Machine:       reqMachine,
 		MachineLogins: mach,
 		OAuth:         oauthStore,
 		Interval:      brokerSweep(cfg),
-		Wake:          waker,
 	}
+}
+
+func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
+	wakes := &wake.Wakes{Pool: st.Pool, OnLane: cfg.EnvoyWakeOnLane}
+	if cfg.EnvoyURL != "" {
+		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
+	}
+	if cfg.EnvoyWakeTokenFile != "" {
+		lane, err := wake.NewLane(cfg.EnvoyWakeURLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		if err != nil {
+			return nil, err
+		}
+		wakes.Lane = lane
+	}
+	return wakes, nil
 }
 
 // newServingClock is the broker's serving clock, beating every BROKER_SWEEP_SECONDS in the broker's
@@ -1440,7 +1463,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.PolicyConfiguration.GoogleMintSources, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
@@ -1456,6 +1479,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount:        cfg.ServicesByAccount,
 		ServiceEnrollers:         cfg.ServiceEnrollers,
 		AzureLoginSecret:         cfg.PolicyConfiguration.AzureLoginSecret,
+		GoogleMintSources:        cfg.PolicyConfiguration.GoogleMintSources,
 		Minters:                  minters,
 		GiveBacks:                map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack, policy.TypeGitHubAppKMS: githubApp.GiveBackKMS},
 		ScopeTokenCheck:          githubApp.TokenLive,
@@ -1466,6 +1490,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   groupReader,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
@@ -1625,7 +1651,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 // policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
 // runs with and which its digest certifies (policy.Loader.Configuration): the namespace
 // secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
-// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
+// bindings and their minting sources (BROKER_SERVICE_ACCOUNT_MINT_SOURCES, so every load refuses a
+// name whose minting source is a one-live-token account, policy.ReasonOneLiveTokenMintSource), the
+// project check and whether the uppercase names are off; beside it, revisions, the
 // policy head every load commits to, the profiles file, the store-read counter on registry,
 // groupReader, which the loader's Current stamps on every set it makes live and names each full
 // load's groups and the roster groups to (BROKER_PERSON_ROSTER_GROUPS), and githubApp, the
@@ -2021,7 +2049,8 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 }
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
-// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `issuer-keys`
+// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
+// (oldSessionsCommand, old_sessions.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
@@ -2047,17 +2076,20 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	case issuerKeysCommand:
 		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return versions(ctx, stdout, stderr)
 	case revokeDispatchSignInsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", revokeDispatchSignInsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case oldSessionsCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return oldSessions(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2083,8 +2115,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 
@@ -2118,7 +2150,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	defer login.close()
+	defer login.Close()
 	loginCheck, err := login.CheckVersions(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: the NATS login's database: %v\n", versionsCommand, err)
