@@ -192,6 +192,20 @@ export function underAddress(
   }
 }
 
+/** Where a row stands for the store: under its parent, after the row above it, or after the parent
+ *  itself when it is the first. Undefined when the store cannot name either. */
+export function placeAmong(
+  issueKey: string,
+  tree: AssembledTree,
+  parent: string | null,
+  above: string | null
+): { readonly under: string; readonly after: string } | undefined {
+  const under = underAddress(issueKey, parent, tree);
+  if (under === undefined) return undefined;
+  const after = above === null ? under : underAddress(issueKey, above, tree);
+  return after === undefined ? undefined : { after, under };
+}
+
 export function storedAddress(issueKey: string, stored: StoredNode): string {
   return stored.kind === "comment" || stored.kind === "ask"
     ? `dispatch://${issueKey}/${stored.kind}/${stored.id}`

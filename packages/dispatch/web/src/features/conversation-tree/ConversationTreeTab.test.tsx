@@ -991,6 +991,43 @@ test("a requirement moved with its check sends its own move alone, and so does t
   });
 });
 
+test("Ctrl+Z after Shift+Tab puts a first child back first, before its sibling: the undo names its parent as the row above it", async () => {
+  const given = server();
+  const page = nodesUnderAnAnsweredQuestion();
+  const question = page.nodes.find((node) => node.id === HELD_ASK);
+  if (question === undefined) throw new Error("the tree holds no question");
+  const sibling = treeNode(
+    {
+      id: "3b8d6e21-9c4f-4a07-b5e2-1d6f8a0c7e93",
+      kind: "requirement",
+      made_at: "2026-12-21T11:30:00Z",
+      revision: "63",
+      state: "proposed",
+      text: "A lease outlives its reader by one beat.",
+    },
+    question
+  );
+  given.page = { ...page, nodes: [...page.nodes, sibling] };
+  await withTree(given, async ({ row, user }) => {
+    const rule = row(`requirement/${HELD_RULE}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([
+      {
+        after: `dispatch://${KEY}/ask/${HELD_ASK}`,
+        node: `dispatch://requirement/${HELD_RULE}`,
+        op: "move",
+        revision: "1010",
+        under: `dispatch://${KEY}/ask/${HELD_ASK}`,
+      },
+    ]);
+  });
+});
+
 test("a requirement under a question of the issue itself has no way out, and the reader's own post indents under the question above it", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {

@@ -69,6 +69,7 @@ import {
   kindsUnder,
   type LineKind,
   nodeRowOf,
+  placeAmong,
   placeOfKind,
   readKindTag,
   type StoredNode,
@@ -549,13 +550,8 @@ export default function ConversationTreeTab({
       };
       const siblingsOf = (parent: string | null): readonly string[] =>
         parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
-      const placeIn = (parent: string | null, after: string | null): NodePlace | undefined => {
-        const under = underAddress(issueKey, parent, tree);
-        if (under === undefined) return undefined;
-        const over = after === null ? undefined : underAddress(issueKey, after, tree);
-        if (after !== null && over === undefined) return undefined;
-        return { under, ...(over === undefined ? {} : { after: over }) };
-      };
+      const placeIn = (parent: string | null, above: string | null): NodePlace | undefined =>
+        placeAmong(issueKey, tree, parent, above);
       const standing = nodeAbove(row.parent);
       if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
         return TREE_WORDS.reports.standsNowhere;
@@ -592,12 +588,7 @@ export default function ConversationTreeTab({
       const siblings =
         row.parent === null ? tree.roots : (tree.rows.get(row.parent)?.children ?? []);
       const at = siblings.indexOf(row.id);
-      const above = at > 0 ? siblings[at - 1] : undefined;
-      const under = underAddress(issueKey, row.parent, tree);
-      if (under === undefined) return undefined;
-      const over =
-        at === 0 ? under : above === undefined ? undefined : underAddress(issueKey, above, tree);
-      return { under, ...(over === undefined ? {} : { after: over }) };
+      return placeAmong(issueKey, tree, row.parent, at > 0 ? (siblings[at - 1] ?? null) : null);
     },
     [issueKey, tree]
   );
