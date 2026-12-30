@@ -278,7 +278,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err := checkpoint.complete(ctx); err != nil {
 			return nil, err
 		}
-		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
+		logger.Printf("scrubbed private text for projects=%v, documents left without a room=%d", rec.PrivateProjects, rec.RoomlessDocuments)
 	}
 	if opts.ImageMigrated && rec.SearchSources == nil {
 		started, err := progress.done(ctx, copyStepMaps, "", 0)
