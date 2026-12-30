@@ -753,6 +753,26 @@ export default function ConversationTreeTab({
     [kindsAt, lines, mayWrite, placeFor, tree.rows]
   );
 
+  /** A plain post is answered at its own level: the new row stands right after the post and what
+      stands under it, and holds which post it responds to. */
+  const besidePost = useCallback(
+    (row: TreeRow): boolean =>
+      mayWrite &&
+      row.kind === "post" &&
+      row.node.kind === "comment" &&
+      !isRemoved(row.state) &&
+      kindsAt(row.parent).includes("post"),
+    [kindsAt, mayWrite]
+  );
+
+  const openBeside = useCallback(
+    (row: TreeRow) => {
+      if (!besidePost(row)) return;
+      setSelected(lines.open({ after: row.id, parent: row.parent }, "post", row.id));
+    },
+    [besidePost, lines]
+  );
+
   const enter = useCallback(() => {
     if (selected === null) return;
     const line = lineOf.get(selected);
@@ -766,8 +786,9 @@ export default function ConversationTreeTab({
       if (!askedBy(row, reader)) setAnswering(row.id);
       return;
     }
-    openUnder(row.id);
-  }, [lineOf, lines, openUnder, reader, selected, tree.rows]);
+    if (besidePost(row)) openBeside(row);
+    else openUnder(row.id);
+  }, [besidePost, lineOf, lines, openBeside, openUnder, reader, selected, tree.rows]);
 
   const toggleFold = useCallback((id: string, open?: boolean) => {
     setFolded((before) => {
@@ -837,6 +858,11 @@ export default function ConversationTreeTab({
         if (act === "write") {
           select(id, false);
           openUnder(id);
+          return;
+        }
+        if (act === "beside") {
+          select(id, false);
+          openBeside(row);
           return;
         }
         if (act === "indent" || act === "outdent") {
@@ -1157,8 +1183,14 @@ export default function ConversationTreeTab({
   }
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
     const items: BulletItem[] = [];
+    const beside = besidePost(row);
+    if (beside) items.push({ act: "beside", keys: "Enter", words: TREE_WORDS.menu.beside });
     if (mayWrite && kindsAt(row.id).length > 0) {
-      items.push({ act: "write", keys: "Enter", words: TREE_WORDS.menu.write });
+      items.push({
+        act: "write",
+        ...(beside ? {} : { keys: "Enter" }),
+        words: TREE_WORDS.menu.write,
+      });
     }
     if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
     for (const way of ["indent", "outdent"] as const) {

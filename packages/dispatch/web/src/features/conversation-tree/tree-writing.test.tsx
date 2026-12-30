@@ -21,6 +21,7 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
+import { readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { POST_PAUSE_MS } from "./useTreeLines";
 
@@ -41,6 +42,7 @@ interface Sent {
     readonly body: string;
     readonly under: string;
     readonly after?: string;
+    readonly responds_to?: string;
     readonly ops?: readonly Record<string, unknown>[];
   };
 }
@@ -63,10 +65,11 @@ function addressOf(node: ConversationNode): string {
 }
 
 function write(store: Store, body: Sent["body"]): { readonly id: string } {
+  const top = body.under === `dispatch://${KEY}`;
   const parent = store.nodes.find(
     (node) => addressOf(node) === body.under || `dispatch://${node.kind}/${node.id}` === body.under
   );
-  if (parent === undefined) throw new ApiError(400, { code: "UNDER_INPUT" });
+  if (parent === undefined && !top) throw new ApiError(400, { code: "UNDER_INPUT" });
   const above = store.nodes.findIndex(
     (node) =>
       addressOf(node) === (body.after ?? body.under) ||
@@ -80,7 +83,10 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
     id,
     kind: "comment",
     made_at: new Date().toISOString(),
-    parent: { first_line: "", id: parent.id, kind: parent.kind, supertag: parent.supertag },
+    parent:
+      parent === undefined
+        ? null
+        : { first_line: "", id: parent.id, kind: parent.kind, supertag: parent.supertag },
     rank: "a0",
     role: "tree",
     state: "live",
@@ -884,5 +890,118 @@ test("a row opened under a requirement that holds a check opens after the check,
       after: `dispatch://check/${IDS.c2}`,
       under: `dispatch://requirement/${IDS.r3}`,
     });
+  });
+});
+
+const POST = `comment/${IDS.post}`;
+const POST_ADDRESS = `dispatch://${KEY}/comment/${IDS.post}`;
+
+async function lineFrom(
+  row: HTMLElement,
+  user: ReturnType<typeof userEvent.setup>
+): Promise<HTMLElement> {
+  act(() => row.focus());
+  await waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
+  await user.keyboard("{Enter}");
+  return waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-tree-line]");
+    if (found === null) throw new Error("Enter opened no row");
+    return found;
+  });
+}
+
+const respondsToOf = (key: string) => readLines(KEY).find((line) => line.key === key)?.respondsTo;
+
+test("Enter on a post opens the reply at the post's own level, right after it and what stands under it, and Tab moves a second reply one level under the post", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const before = drawnRows();
+    const line = await lineFrom(row(POST), user);
+    const key = line.getAttribute("data-tree-row") ?? "";
+    expect(drawnRows(), "the reply stands after the post's own branch").toEqual([
+      ...before.slice(0, before.indexOf(`check/${IDS.c2}`) + 1),
+      key,
+      ...before.slice(before.indexOf(`check/${IDS.c2}`) + 1),
+    ]);
+    expect(levelOf(line)).toBe(levelOf(row(POST)));
+    expect(respondsToOf(key)).toBe(POST);
+    await user.keyboard("A first reply at the post's level.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    expect(store.sent[0]?.body).toEqual({
+      after: POST_ADDRESS,
+      body: "A first reply at the post's level.",
+      responds_to: POST_ADDRESS,
+      under: `dispatch://${KEY}`,
+    });
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+    const first = "comment/c-new-0";
+    expect(levelOf(row(first))).toBe(levelOf(row(POST)));
+    const saved = drawnRows();
+    expect(
+      saved.filter((id) => id !== first),
+      "no other row moved"
+    ).toEqual(before);
+    expect(saved.indexOf(first)).toBe(saved.indexOf(`check/${IDS.c2}`) + 1);
+
+    const second = await lineFrom(row(POST), user);
+    const secondKey = second.getAttribute("data-tree-row") ?? "";
+    const opened = drawnRows();
+    expect(
+      opened.indexOf(secondKey),
+      "the second reply opens above the first, where the store puts it"
+    ).toBe(opened.indexOf(first) - 1);
+    await user.keyboard("{Tab}");
+    await waitFor(() => expect(levelOf(second)).toBe(levelOf(row(POST)) + 1));
+    expect(respondsToOf(secondKey), "Tab keeps the post it responds to").toBe(POST);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(levelOf(second)).toBe(levelOf(row(POST))));
+    expect(respondsToOf(secondKey), "Shift+Tab keeps it too").toBe(POST);
+    await user.keyboard("{Tab}");
+    await waitFor(() => expect(levelOf(second)).toBe(levelOf(row(POST)) + 1));
+    await user.keyboard("A second reply one level under the post.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(2));
+    expect(store.sent[1]?.body, "under the post its place says what it answers").toEqual({
+      after: `dispatch://requirement/${IDS.r3}`,
+      body: "A second reply one level under the post.",
+      under: POST_ADDRESS,
+    });
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+    const under = "comment/c-new-1";
+    expect(levelOf(row(under))).toBe(levelOf(row(POST)) + 1);
+    const end = drawnRows();
+    expect(end.indexOf(under)).toBe(end.indexOf(`check/${IDS.c2}`) + 1);
+    expect(end.indexOf(first)).toBe(end.indexOf(under) + 1);
+  });
+});
+
+test("the menu of a post offers Write beside it with Enter, and Write under it with no key; a requirement keeps Enter on Write under it", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const menuOf = (element: HTMLElement) => {
+      const bullet = element.querySelector<HTMLElement>("[data-tree-bullet]");
+      if (bullet === null) throw new Error("the row draws no bullet");
+      act(() => bullet.click());
+      const items = [...document.querySelectorAll("[data-tree-menu-act]")].map((each) => [
+        each.getAttribute("data-tree-menu-act"),
+        each.querySelector("kbd")?.textContent ?? null,
+      ]);
+      act(() => bullet.click());
+      return items;
+    };
+    expect(menuOf(row(POST)).slice(0, 2)).toEqual([
+      ["beside", "Enter"],
+      ["write", null],
+    ]);
+    const rule = menuOf(row(`requirement/${IDS.r3}`));
+    expect(rule.map(([each]) => each)).not.toContain("beside");
+    expect(rule).toContainEqual(["write", "Enter"]);
+
+    await pressMenu(row(POST), "beside", user);
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Write beside it opened no row");
+      return found;
+    });
+    expect(levelOf(line)).toBe(levelOf(row(POST)));
   });
 });

@@ -600,3 +600,106 @@ test("tree-cursor: a cursor the server refuses reads the tree again from the fir
     await context.close();
   }
 });
+
+async function postAtTop(key: string, body: string): Promise<string> {
+  const posted = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify({ body, under: `dispatch://${key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the person's post: ${await posted.clone().text()}`).toBe(true);
+  const written: { readonly id: string } = await posted.json();
+  return `comment/${written.id}`;
+}
+
+interface IssueEvent {
+  readonly type: string;
+  readonly payload: { readonly id?: string; readonly reply_to?: string | null };
+}
+
+async function commentEvent(key: string, id: string): Promise<IssueEvent | undefined> {
+  const response = await fetch(
+    new URL(`/api/v1/issues/${key}/events?order=desc&limit=50`, baseUrl),
+    {
+      headers: await userHeaders("alice"),
+    }
+  );
+  expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
+  const events: readonly IssueEvent[] = await response.json();
+  return events.find(
+    (each) => each.type === "comment.created" && `comment/${each.payload.id}` === id
+  );
+}
+
+// SLOW(>=2s): a seeded issue with a later post, two replies stored through the page, their reads,
+// the issue's events, and a reload.
+test("tree-beside: a reply to a post saved with no other key stands at the post's level, right after it; a second reply moved with Tab stands one level under the post; both stay after a reload", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const later = await postAtTop(seeded.key, "A later post at the top of the tree.");
+  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS + 1);
+  const postId =
+    (await treeOf(page)
+      .locator(`[data-tree-row][data-tree-kind="post"]:not([data-tree-row="${later}"])`)
+      .getAttribute("data-tree-row")) ?? "";
+  const seededRows = [...seededOrder(seeded, postId), later];
+  expect(await drawnOrder(page)).toEqual(seededRows);
+  const post = rowOf(page, postId);
+  const level = await post.getAttribute("aria-level");
+  const line = page.locator("[data-tree-line]");
+  const storedWith = async (text: string) =>
+    (await readTree(seeded.key)).nodes.find(
+      (node) => node.kind === "comment" && node.text === text
+    );
+
+  await post.focus();
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveAttribute("aria-level", level ?? "");
+  await page.keyboard.type("A first reply at the post's level.");
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => {
+      const node = await storedWith("A first reply at the post's level.");
+      if (node === undefined) return "not stored";
+      return node.parent === null || node.parent.kind === "issue" ? "at the top" : node.parent.kind;
+    })
+    .toBe("at the top");
+  const firstNode = await storedWith("A first reply at the post's level.");
+  const first = `comment/${firstNode?.id}`;
+  await expect(line).toHaveCount(0);
+  await expect(rowOf(page, first)).toHaveAttribute("aria-level", level ?? "");
+  expect(await drawnOrder(page), "the reply stands right after the post").toEqual([
+    ...seededRows.slice(0, -1),
+    first,
+    later,
+  ]);
+  const told = await commentEvent(seeded.key, first);
+  expect(told, "the reply is an issue comment that wakes the issue's session").toBeDefined();
+  expect(told?.payload.reply_to ?? null, "and no reply in a thread").toBeNull();
+
+  await post.focus();
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveCount(1);
+  await page.keyboard.press("Tab");
+  await expect(line).toHaveAttribute("aria-level", String(Number(level) + 1));
+  await page.keyboard.type("A second reply one level under the post.");
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await storedWith("A second reply one level under the post."))?.parent?.id)
+    .toBe(postId.replace(/^comment\//, ""));
+  const second = `comment/${(await storedWith("A second reply one level under the post."))?.id}`;
+  await expect(line).toHaveCount(0);
+  const both = [...seededRows.slice(0, -1), second, first, later];
+  await expect(rowOf(page, second)).toHaveAttribute("aria-level", String(Number(level) + 1));
+  expect(await drawnOrder(page)).toEqual(both);
+
+  await page.reload();
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS + 3);
+  expect(await drawnOrder(page), "nothing moved on the reload").toEqual(both);
+  await expect(rowOf(page, first)).toHaveAttribute("aria-level", level ?? "");
+  await expect(rowOf(page, second)).toHaveAttribute("aria-level", String(Number(level) + 1));
+});
