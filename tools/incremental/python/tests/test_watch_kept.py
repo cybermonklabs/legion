@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _hooks, _kept, _library, _stage
+from incremental_watch import _c_code, _hooks, _kept, _library, _places, _stage
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -316,8 +316,8 @@ def test_a_directory_that_an_earlier_stage_changed_itself_is_as_that_one_left_it
 
     first = stage(work)
     second = stage(lambda: None)
-    assert first["as_of"]["puts"] > first["began"]
-    assert second["as_of"] == {"puts": first["as_of"]["puts"]}
+    assert first["found_in"] == {"puts": _places.answer_of_names({"a": "file"})}
+    assert second["found_in"] == {"puts": _places.answer_of_names({"a": "file", "own": "file"})}
 
 
 def test_the_variables_of_the_host_or_a_library_are_not_left_by_the_stage(
