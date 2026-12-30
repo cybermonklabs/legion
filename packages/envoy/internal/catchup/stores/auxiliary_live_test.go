@@ -217,19 +217,42 @@ func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
 	require.Equal(t, PrivateProjects{}, got)
 }
 
+func createPrivateProjects(t *testing.T, cluster *testnats.Cluster) {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Name() == "KV_"+bus.PrivateProjectsBucket {
+			config := row.Config()
+			config.Metadata = map[string]string{bus.StreamIDMetadataKey: "private-a"}
+			createStream(t, cluster, config)
+		}
+	}
+}
+
+func TestTheChannelsOfAPrivateProjectAreRead(t *testing.T) {
+	t.Parallel()
+	cluster, admin, _ := recordsCluster(t)
+	createPrivateProjects(t, cluster)
+	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
+	for project, channels := range map[string][]string{"NONE": {}, "SOME": {"C0123456789", "C9876543210"}, "UNKNOWN": nil} {
+		value := privacyentry.Encode(privacyentry.Entry{Revision: 126, State: privacyentry.Committed, SlackChannels: channels})
+		_, err := kvpublish.Put(testnats.Context(t), admin, prefix+project, value)
+		require.NoError(t, err)
+	}
+	_, err := kvpublish.Update(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
+	require.NoError(t, err)
+	got, err := connectedStore(t, cluster.URL()).ReadPrivateProjects(testnats.Context(t))
+	require.NoError(t, err)
+	require.Equal(t, []string{"NONE", "SOME", "UNKNOWN"}, got.Projects)
+	require.Equal(t, map[string][]string{"NONE": {}, "SOME": {"C0123456789", "C9876543210"}, "UNKNOWN": nil}, got.Channels)
+}
+
 func TestPrivateProjectsReadWhatTheirWriterStored(t *testing.T) {
 	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
 	const stream = "KV_" + bus.PrivateProjectsBucket
 	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
 	createStream(t, cluster, logConfig("log-a"))
-	for _, row := range topology.Declared() {
-		if row.Name() == stream {
-			config := row.Config()
-			config.Metadata = map[string]string{bus.StreamIDMetadataKey: "private-a"}
-			createStream(t, cluster, config)
-		}
-	}
+	createPrivateProjects(t, cluster)
 	writer, err := bus.ConnectPrivateProjects(cluster.URLs(), bus.WithName("private-projects-writer"),
 		bus.WithEnvironment(func(string) (string, bool) { return "", false }))
 	require.NoError(t, err)

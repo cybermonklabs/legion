@@ -34,6 +34,7 @@ go_library(
         "stretch.go",
         "topic_list.go",
         "topics.go",
+        "unseen.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/mailrules",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -89,6 +90,7 @@ go_test(
         "topics_bounds_test.go",
         "topics_bus_test.go",
         "topics_test.go",
+        "unseen_test.go",
         "whole_wanted_test.go",
     ],
     args = [

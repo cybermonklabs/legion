@@ -1,6 +1,9 @@
 package mailrules
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestARefusalTellsTheSender(t *testing.T) {
 	base := RefusalFacts{MailboxID: "m", Session: "a", Read: true, Place: 3, Newest: 9, CopySession: "a", CopyState: "present", Visibility: "allow"}
@@ -44,7 +47,7 @@ func TestARefusalTellsTheSender(t *testing.T) {
 	}
 	base.Reservations = make([]RefusalReservation, 256)
 	for i := range base.Reservations {
-		base.Reservations[i] = RefusalReservation{uint64(i + 20), "old"}
+		base.Reservations[i] = RefusalReservation{Seq: uint64(i + 20), Notice: "old"}
 	}
 	if got := JudgeRefusal(base, "m", 8, "id"); got.Status != "later" {
 		t.Fatalf("exceeded bound: %+v", got)
@@ -52,8 +55,28 @@ func TestARefusalTellsTheSender(t *testing.T) {
 	if got := JudgeRefusal(base, "wrong", 8, "id"); got.Status != "other_mailbox" {
 		t.Fatalf("wrong identity: %+v", got)
 	}
-	base.Reservations = append(base.Reservations[:255], RefusalReservation{8, "saved"})
+	base.Reservations = append(base.Reservations[:255], RefusalReservation{Seq: 8, Notice: "saved"})
 	if got := JudgeRefusal(base, "m", 8, "id"); got.Notice != "saved" || got.Status != "reserved" {
 		t.Fatalf("full repeat: %+v", got)
+	}
+}
+
+func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
+	facts := RefusalFacts{MailboxID: "m", Session: "a", Read: true, Place: 3, Newest: 9, CopyState: "unread", Reservations: []RefusalReservation{{Seq: 7, Notice: "seven", Told: true}, {Seq: 8, Notice: "eight"}}}
+	for _, tc := range []struct {
+		seq  uint64
+		want RefusalDecision
+	}{
+		{7, RefusalDecision{Status: "refused"}},
+		{8, RefusalDecision{Status: "reserved", Notice: "eight", Reservations: facts.Reservations}},
+		{9, RefusalDecision{Status: "read"}},
+	} {
+		if got := JudgeRefusal(facts, "m", tc.seq, "another"); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("copy %d: got %+v, want %+v", tc.seq, got, tc.want)
+		}
+	}
+	facts.Place = 7
+	if got := JudgeRefusal(facts, "m", 7, "another"); got.Status != "not_here" {
+		t.Fatalf("a copy at the place: %+v", got)
 	}
 }

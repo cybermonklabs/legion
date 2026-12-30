@@ -159,6 +159,119 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 }
 
+func TestARefusalWithoutASenderIsARecord(t *testing.T) {
+	var vectors struct {
+		Records []struct {
+			Name, JSON string
+			Record     map[string]any
+		}
+	}
+	readVectors(t, "dead-letter", &vectors)
+	forms := map[string]bool{}
+	for _, row := range vectors.Records {
+		if row.Record["sender_routing"] != nil {
+			continue
+		}
+		got, err := native.DecodeDeadLetter([]byte(row.JSON))
+		if err != nil || got.SenderRouting != (native.DeadLetterSenderRouting{}) {
+			t.Fatalf("%s: DecodeDeadLetter = %+v, %v; want a record without a sender", row.Name, got, err)
+		}
+		if encoded, err := native.EncodeDeadLetter(got); err != nil || string(encoded) != row.JSON {
+			t.Fatalf("%s: EncodeDeadLetter = %s, %v; want %s", row.Name, encoded, err, row.JSON)
+		}
+		forms[got.Form] = true
+	}
+	atLeast(t, "forms without a sender", len(forms), 3)
+}
+
+type reasonVector struct {
+	Name    string
+	Reason  json.RawMessage
+	Refused string
+}
+
+func (v reasonVector) check(t *testing.T, body string, decode func([]byte) (native.DeadLetterReason, error), encode func(native.DeadLetterReason) ([]byte, error)) {
+	t.Helper()
+	var want native.DeadLetterReason
+	if err := json.Unmarshal(v.Reason, &want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := decode([]byte(body))
+	written, writeErr := encode(want)
+	if v.Refused != "" {
+		if !refusedFor(err, v.Refused) || writeErr == nil {
+			t.Fatalf("%s is read as %+v, %v and written as %q; want neither, for %q", v.Reason, got, err, written, v.Refused)
+		}
+		return
+	}
+	if err != nil || writeErr != nil || got != want {
+		t.Fatalf("%s is read as %+v, %v and written as %q, %v", v.Reason, got, err, written, writeErr)
+	}
+	if again, err := decode(written); err != nil || again != want {
+		t.Fatalf("%q is read as %+v, %v; want %+v", written, again, err, want)
+	}
+}
+
+func TestARefusalKeepsAWordThatIsNotKnown(t *testing.T) {
+	var vectors struct {
+		Records []struct{ Record map[string]json.RawMessage }
+		Reasons []reasonVector
+	}
+	readVectors(t, "dead-letter", &vectors)
+	atLeast(t, "reasons", len(vectors.Reasons), 12)
+	records := map[string]map[string]json.RawMessage{}
+	for _, row := range vectors.Records {
+		records[string(row.Record["form"])] = row.Record
+	}
+	atLeast(t, "forms of a dead letter", len(records), 3)
+	role := native.RoleRefuseRequest{RoleReceiptRequest: native.RoleReceiptRequest{
+		HeldRole: native.HeldRole{Role: "architect", Project: "INFRA", HolderEpoch: 1}, Copy: strings.Repeat("a", 64), Seq: 1,
+	}}
+	for _, row := range vectors.Reasons {
+		for form, record := range records {
+			t.Run(row.Name+"/"+strings.Trim(form, `"`), func(t *testing.T) {
+				refused := maps.Clone(record)
+				refused["reason"] = row.Reason
+				body, err := json.Marshal(refused)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var letter native.DeadLetter
+				if err := json.Unmarshal(body, &letter); err != nil {
+					t.Fatal(err)
+				}
+				row.check(t, string(body), func(raw []byte) (native.DeadLetterReason, error) {
+					got, err := native.DecodeDeadLetter(raw)
+					return got.Reason, err
+				}, func(reason native.DeadLetterReason) ([]byte, error) {
+					letter.Reason = reason
+					return native.EncodeDeadLetter(letter)
+				})
+			})
+		}
+		t.Run(row.Name+"/role call", func(t *testing.T) {
+			body := fmt.Sprintf(`{"protocol":1,"role":"architect","project":"INFRA","holder_epoch":1,"copy":%q,"seq":1,"reason":%s}`, role.Copy, row.Reason)
+			row.check(t, body, func(raw []byte) (native.DeadLetterReason, error) {
+				got, err := native.DecodeRoleRefuseRequest(raw)
+				return got.Reason, err
+			}, func(reason native.DeadLetterReason) ([]byte, error) {
+				ask := role
+				ask.Reason = reason
+				return native.EncodeRoleRefuseRequest(ask)
+			})
+		})
+	}
+
+	for word, known := range map[string]bool{
+		native.AgentInputRefusalRoleMailbox: true, native.AgentInputRefusalOtherSession: true, native.AgentInputRefusalProjectMismatch: true,
+		native.AgentInputRefusalUnsupportedVersionOrKind: true, native.AgentInputRefusalMalformed: true, "later-case": false, "": false,
+	} {
+		if native.KnownRefusalCase(word) != known {
+			t.Errorf("KnownRefusalCase(%q) = %t", word, !known)
+		}
+	}
+}
+
 func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 	const (
 		sessionPattern = "notifications.envoy.deadletter.*.*"

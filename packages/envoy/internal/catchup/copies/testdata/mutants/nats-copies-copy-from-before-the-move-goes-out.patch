@@ -1,0 +1,18 @@
+# nats-copies-copy-from-before-the-move-goes-out: a copy from before the session's newest move goes out.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyFromBeforeTheMoveIsPassed
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -41,12 +41,10 @@
+ 		ListSeq: e.Header.ListSeq, MessageID: e.Header.MessageID, Kind: e.Header.Kind,
+ 	}
+ 	switch {
+ 	case e.Gap != nil:
+ 		return Judged{}
+-	case e.Header.Change < v.Move:
+-		return Judged{Disposition: "before_move"}
+ 	case e.Fault != nil:
+ 		out.Fault = e.Fault.Error()
+ 		return Judged{Disposition: "copy", Copy: out}
+ 	case e.Removed != nil:
+ 		out.FirstAt, out.OriginProject = published(e.Removed.FirstAt, e.Header), e.Removed.OriginProject

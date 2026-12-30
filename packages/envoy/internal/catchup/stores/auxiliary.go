@@ -68,10 +68,12 @@ func (s *Store) ReadFanoutProjects(ctx context.Context, owner, session string) (
 	return readFanoutValue(ctx, s, key, err, native.DecodeProjects)
 }
 
-// PrivateProjects is one complete leader reading, including the writer's synced key.
+// PrivateProjects is one complete leader reading, including the writer's synced key. Channels has the Slack channels of
+// each project, and nil for one whose channels nobody knows.
 type PrivateProjects struct {
 	Info     bus.StreamInfo
 	Projects []string
+	Channels map[string][]string
 	Synced   bus.StreamValue
 }
 
@@ -113,6 +115,7 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 			return readFacts[PrivateProjects]{}, err
 		}
 		facts := readFacts[PrivateProjects]{index: indexed}
+		facts.value.Channels = make(map[string][]string, len(subjects))
 		for _, subject := range subjects {
 			key, ok := strings.CutPrefix(subject, prefix)
 			if !ok {
@@ -138,10 +141,12 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 				facts.value.Synced = value
 				continue
 			}
-			if _, ok := privacyentry.Decode(value.Data); !ok {
+			entry, ok := privacyentry.Decode(value.Data)
+			if !ok {
 				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
 			}
 			facts.value.Projects = append(facts.value.Projects, key)
+			facts.value.Channels[key] = entry.SlackChannels
 		}
 		if facts.value.Synced.Seq == 0 {
 			return readFacts[PrivateProjects]{}, ErrPrivateProjectsUnsynced

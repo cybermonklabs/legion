@@ -7,12 +7,12 @@
 # must fail: TestPrivateProjectsUseTheCanonicalPrivacyEntry/literal_private
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -135,7 +135,7 @@
- 				facts.value.Synced = value
+@@ -142,7 +142,7 @@
  				continue
  			}
--			if _, ok := privacyentry.Decode(value.Data); !ok {
-+			if _, ok := privacyentry.Decode(value.Data); ok || string(value.Data) != "private" {
+ 			entry, ok := privacyentry.Decode(value.Data)
+-			if !ok {
++			if ok || string(value.Data) != "private" {
  				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
  			}
  			facts.value.Projects = append(facts.value.Projects, key)

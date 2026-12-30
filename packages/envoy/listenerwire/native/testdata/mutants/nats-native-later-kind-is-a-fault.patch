@@ -1,0 +1,19 @@
+# nats-native-later-kind-is-a-fault: an entry whose kind is of a later release cannot be named.
+# package: ./listenerwire/native/
+# must fail: TestAStoredCopyOfALaterKindCanBeNamed
+--- a/packages/envoy/listenerwire/native/stored_copy.go
++++ b/packages/envoy/listenerwire/native/stored_copy.go
+@@ -7,13 +7,10 @@
+ func ParseStoredCopy(lines map[string][]string) (header CopyHeader, known bool, err error) {
+ 	r := readHeaderRecord("copy header", lines, copyHeaderFields)
+ 	named := r.apart()
+ 	kind := named.sessionWord("kind")
+ 	known = named.failed() != nil || slices.Contains(copyKindWords, kind)
+-	if !known {
+-		r.fields["kind"] = appendJSONString(nil, CopyKindMessage)
+-	}
+ 	v := readCopyHeader(r)
+ 	if err := r.failed(); err != nil {
+ 		return CopyHeader{}, false, err
+ 	}
+ 	if !known {

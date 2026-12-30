@@ -4,10 +4,11 @@ import "slices"
 
 const reservationsMax = 256
 
-// RefusalReservation keeps a notice's identity across every retry of its writes.
+// RefusalReservation keeps a notice's identity across every retry of its writes. Told says that both writes stand.
 type RefusalReservation struct {
 	Seq    uint64
 	Notice string
+	Told   bool
 }
 
 // RefusalFacts let the caller avoid a copy read until its number can count.
@@ -30,7 +31,7 @@ type RefusalDecision struct {
 	Reservations []RefusalReservation
 }
 
-// JudgeRefusal reserves before either notice write; reserved does not mean those writes stood.
+// JudgeRefusal reserves before either notice write; reserved does not mean those writes stood, and refused does.
 func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) RefusalDecision {
 	if mailboxID != f.MailboxID {
 		return RefusalDecision{Status: "other_mailbox"}
@@ -43,6 +44,9 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	}
 	for _, saved := range f.Reservations {
 		if saved.Seq == seq {
+			if saved.Told {
+				return RefusalDecision{Status: "refused"}
+			}
 			return RefusalDecision{Status: "reserved", Notice: saved.Notice, Reservations: slices.Clone(f.Reservations)}
 		}
 	}
@@ -63,6 +67,6 @@ func JudgeRefusal(f RefusalFacts, mailboxID string, seq uint64, random string) R
 	}
 	out := make([]RefusalReservation, len(f.Reservations)+1)
 	copy(out, f.Reservations)
-	out[len(f.Reservations)] = RefusalReservation{seq, random}
+	out[len(f.Reservations)] = RefusalReservation{Seq: seq, Notice: random}
 	return RefusalDecision{Status: "reserve", Notice: random, Reservations: out}
 }

@@ -72,7 +72,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		return fail("refused", err)
 	}
 	for _, refusal := range refused {
-		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice})
+		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice, Told: refusal.Told})
 	}
 	asked, err := stores.DecodeNumbered(record.MustAsk)
 	if err != nil {
@@ -137,7 +137,7 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 		return unwritten("gaps", err)
 	}
 	if out.Refused, err = putNumbered(record.Refused, numbers.Refused, func(stored *stores.Numbered, refusal mailrules.RefusalReservation) {
-		stored.Seq, stored.Notice = refusal.Seq, refusal.Notice
+		stored.Seq, stored.Notice, stored.Told = refusal.Seq, refusal.Notice, refusal.Told
 	}); err != nil {
 		return unwritten("refused", err)
 	}

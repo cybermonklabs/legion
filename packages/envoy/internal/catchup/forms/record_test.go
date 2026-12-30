@@ -132,6 +132,27 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.Equal(t, empty, again)
 }
 
+func TestARefusalThatIsToldNeedsNoSecondWrite(t *testing.T) {
+	const told = `[{"seq":45,"notice":"` + notice + `","future":6},{"seq":60,"notice":"` + notice + `","told":true}]`
+	stored := record(t, with(t, fullRecord, fields{"refused": told}))
+	numbers, err := forms.Numbers("ses_a", stored)
+	require.NoError(t, err)
+	judge := func(seq uint64) string {
+		return mailrules.JudgeRefusal(mailrules.RefusalFacts{
+			MailboxID: numbers.MailboxID, Session: "ses_a", Read: true, Place: numbers.Place.Seq, Newest: 60, CopyState: "unread", Reservations: numbers.Refused,
+		}, "m-1", seq, notice).Status
+	}
+	require.Equal(t, "refused", judge(60))
+	require.Equal(t, "reserved", judge(45))
+
+	numbers.Refused[0].Told = true
+	require.NoError(t, forms.PutNumbers(&stored, numbers))
+	require.JSONEq(t, with(t, fullRecord, fields{"refused": `[{"seq":45,"notice":"` + notice + `","told":true,"future":6},{"seq":60,"notice":"` + notice + `","told":true}]`}), recordText(t, stored))
+	numbers, err = forms.Numbers("ses_a", record(t, recordText(t, stored)))
+	require.NoError(t, err)
+	require.Equal(t, "refused", judge(45))
+}
+
 func TestANumberKeepsTheLogUnderWhichItCounts(t *testing.T) {
 	stored := record(t, fullRecord)
 	numbers, err := forms.Numbers("ses_a", stored)

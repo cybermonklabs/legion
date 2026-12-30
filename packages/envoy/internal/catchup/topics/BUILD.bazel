@@ -38,6 +38,7 @@ go_test(
         "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/privacyentry",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",

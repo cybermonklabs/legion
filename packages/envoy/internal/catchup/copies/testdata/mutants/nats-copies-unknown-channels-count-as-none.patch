@@ -1,0 +1,17 @@
+# nats-copies-unknown-channels-count-as-none: a Slack event goes out although the channels of a private project are not known.
+# package: ./internal/catchup/copies/
+# must fail: TestAPrivateChannelHoldsItsEventBack
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -114,11 +114,10 @@
+ 	_, event, _ = strings.Cut(event, ".")
+ 	channel, _, _ := strings.Cut(event, ".")
+ 	known = true
+ 	for _, project := range v.Private.Projects {
+ 		channels := v.Channels[project]
+-		known = known && channels != nil
+ 		if slices.Contains(channels, channel) {
+ 			projects = append(projects, project)
+ 		}
+ 	}
+ 	return projects, known

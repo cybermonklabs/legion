@@ -1,0 +1,14 @@
+# nats-stores-unknown-channels-are-none: a private project whose channels nobody knows counts as one without channels, so its Slack messages go out.
+# package: ./internal/catchup/stores/
+# must fail: TestTheChannelsOfAPrivateProjectAreRead
+--- a/packages/envoy/internal/catchup/stores/auxiliary.go
++++ b/packages/envoy/internal/catchup/stores/auxiliary.go
+@@ -146,7 +146,7 @@
+ 				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project %s has an unknown value", key)
+ 			}
+ 			facts.value.Projects = append(facts.value.Projects, key)
+-			facts.value.Channels[key] = entry.SlackChannels
++			facts.value.Channels[key] = append([]string{}, entry.SlackChannels...)
+ 		}
+ 		if facts.value.Synced.Seq == 0 {
+ 			return readFacts[PrivateProjects]{}, ErrPrivateProjectsUnsynced
