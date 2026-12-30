@@ -110,6 +110,9 @@ type ownerRig struct {
 	// stopLog is what this rig knows of each issue's own Dispatch event log beyond its record: the
 	// issue.stopped notices Dispatch writes there (writeNotice).
 	stopLog map[string]*issueLog
+	// todoMoves is each issue's newest move back to todo in its own Dispatch event log, from the
+	// events this rig delivered: what the issue reconcile's read of that log proves.
+	todoMoves map[string]int64
 }
 
 // issueLog is the part of one issue's own Dispatch event log that its record does not show: the
@@ -286,6 +289,14 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
 	before := r.stopSources()
+	if move := fact.TodoMove(); fact.Status == "todo" && move > 0 {
+		if r.todoMoves == nil {
+			r.todoMoves = map[string]int64{}
+		}
+		r.todoMoves[fact.Key] = max(r.todoMoves[fact.Key], move)
+	} else if fact.Status != "todo" && (fact.StatusChanged || fact.StatusMoveSeq > 0) {
+		delete(r.todoMoves, fact.Key)
+	}
 	handlers := []intake.Handler{issueWorkerCustody{log: r.stopLog}}
 	if r.mirrored {
 		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
@@ -346,6 +357,17 @@ func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSo
 			r.writeNotice(key, fact.Key, fact.Seq)
 		}
 	}
+}
+
+// rereadAsTheIssueReconcile delivers the listing of key that the issue reconcile builds when the
+// workflow leaves key to it (admit rereadStrandedChildren, workflow RereadOnCommit): the issue as
+// recorded, with the move back to todo its Dispatch event log proves (daemon listingProof).
+func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
+	r.t.Helper()
+	recorded := issue(r.t, r.pool, key)
+	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
+		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
+		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
 }
 
 // issueWorkerCustody is the issue worker's custody write ahead of the workflow (daemon
