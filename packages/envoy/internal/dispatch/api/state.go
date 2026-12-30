@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"net/http"
 	"slices"
@@ -122,7 +123,7 @@ func (stale *userStateStale) Error() string { return "user state was updated by 
 func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key string, input userIssueStateInput) (core.UserIssueState, error) {
 	var value core.UserIssueState
 	var event model.Event
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		value, event, err = s.writeUserIssueStateIn(ctx, tx, actor, key, input)
 		return err
 	})
@@ -236,6 +237,31 @@ func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Tim
 	return &parsed, nil
 }
 
+func capCutoffs(ctx context.Context, tx pgx.Tx, cutoffs ...*string) error {
+	var given []*string
+	var asked, capped []string
+	for _, cutoff := range cutoffs {
+		if cutoff != nil {
+			given, asked = append(given, cutoff), append(asked, *cutoff)
+		}
+	}
+	if len(given) == 0 {
+		return nil
+	}
+	if err := tx.QueryRow(ctx, `
+		select array(
+			select least(asked.cutoff::timestamptz, now())::text
+			from unnest($1::text[]) with ordinality as asked(cutoff, position) order by asked.position
+		)
+	`, asked).Scan(&capped); err != nil {
+		return fmt.Errorf("read the time that a mark reaches to: %w", err)
+	}
+	for position, cutoff := range given {
+		*cutoff = capped[position]
+	}
+	return nil
+}
+
 type userAgentStateInput struct {
 	ClearedBefore *string  `json:"cleared_before"`
 	ReadThrough   *string  `json:"read_through"`
@@ -271,14 +297,16 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
+			return err
+		}
+		return core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone)
+	})
 	if err != nil {
 		return core.UserAgentState{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone); err != nil {
-		return core.UserAgentState{}, err
-	}
 	announce, err := s.writeUserAgentStateIn(ctx, tx, actor, sessionID, write)
 	if err != nil {
 		return core.UserAgentState{}, err
@@ -305,7 +333,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 }
 
 type userAgentStateWrite struct {
-	clearedBefore, readThrough *time.Time
+	clearedBefore, readThrough *string
 	readReplies                []string
 	pinned                     *bool
 }
@@ -315,12 +343,10 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
-	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
-	if err != nil {
+	if _, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore); err != nil {
 		return userAgentStateWrite{}, err
 	}
-	readThrough, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough)
-	if err != nil {
+	if _, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough); err != nil {
 		return userAgentStateWrite{}, err
 	}
 	readReplies := make([]string, 0, len(input.ReadReplies))
@@ -337,7 +363,7 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 		return userAgentStateWrite{}, core.Errorf(apicode.InvalidState,
 			"session id %q is not one Dispatch can route", sessionID)
 	}
-	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
+	return userAgentStateWrite{clearedBefore: input.ClearedBefore, readThrough: input.ReadThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
 func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
@@ -346,7 +372,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if clearedBefore != nil {
 		if _, err := tx.Exec(ctx, `
 			insert into user_agent_state (login, session_id, cleared_before)
-			values ($1, $2, least($3::timestamptz, now()))
+			values ($1, $2, least($3::text::timestamptz, now()))
 			on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
 		`, actor.ID, sessionID, *clearedBefore); err != nil {
 			return false, err
@@ -355,7 +381,7 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if readThrough != nil {
 		if _, err := tx.Exec(ctx, `
 			insert into user_agent_read (login, session_id, read_through)
-			values ($1, $2, least($3::timestamptz, now()))
+			values ($1, $2, least($3::text::timestamptz, now()))
 			on conflict (login, session_id) do update set
 				read_through = greatest(user_agent_read.read_through, excluded.read_through)
 		`, model.CanonicalLogin(actor.ID), sessionID, *readThrough); err != nil {

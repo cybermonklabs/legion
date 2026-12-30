@@ -81,7 +81,7 @@ const inboxReadLockThreads = `
 	for no key update`
 
 func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, threads []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxReadLockThreads, login, threads); err != nil {
+	if _, err := store.LockRows(ctx, tx, inboxReadLockThreads, login, threads); err != nil {
 		return fmt.Errorf("lock the caller's threads: %w", err)
 	}
 	return nil
@@ -147,6 +147,13 @@ func newInboxReadThreads() inboxReadThreads {
 	}
 }
 
+func (read inboxReadThreads) forOneTry() inboxReadThreads {
+	read.agentRoots = slices.Clone(read.agentRoots)
+	read.replies, read.sessions = slices.Clone(read.replies), slices.Clone(read.sessions)
+	read.roots, read.rootSessions, read.rootVersions = maps.Clone(read.roots), maps.Clone(read.rootSessions), maps.Clone(read.rootVersions)
+	return read
+}
+
 func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -203,10 +210,10 @@ func (s *server) markInboxReadUnder(
 	core.WriteJSON(w, http.StatusOK, inboxReadResponse{Marked: marked})
 }
 
-// markInboxReadThreads is the one transaction: it reads the threads, takes their owners, writes
-// the three marks, takes the projects it wrote in and appends one event per project and per
-// session it touched. It answers how many threads it marked and the events to publish once it
-// has committed.
+// markInboxReadThreads marks the threads that its first try finds. Its transaction takes their
+// owners, writes the three marks, takes the projects it wrote in and appends one event per project
+// and per session it touched. It answers how many threads it marked and the events to publish once
+// it has committed.
 //
 // This comment is where the Inbox's read-mark lock order is written down. putThreadRead
 // (api/replies.go), the dismiss route (api/inbox_dismiss.go), the lock statements above and the
@@ -404,22 +411,57 @@ func (s *server) markInboxReadThreads(
 		scope.replyCredential = credential
 	}
 	login := model.CanonicalLogin(actor.ID)
-	tx, err := s.Begin(ctx)
+	var marked int
+	var events []model.Event
+	tx, err := s.beginInboxMarks(ctx, login, &readThrough, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
+		return readInboxReadThreads(ctx, tx, actor, login,
+			inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
+	}, func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) (_ []model.Event, err error) {
+		marked, events, err = s.markInboxReadThreadsIn(ctx, tx, actor, login, readThrough, *read)
+		return events, err
+	})
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
-	}
-	if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
-		return 0, nil, err
-	}
-	read, err := readInboxReadThreads(ctx, tx, actor, login,
-		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
-	if err != nil {
-		return 0, nil, err
-	}
+	return s.commitInboxMarks(ctx, tx, marked, events)
+}
+
+func (s *server) beginInboxMarks(
+	ctx context.Context, login string, through *string,
+	find func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error),
+	mark func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) ([]model.Event, error),
+) (pgx.Tx, error) {
+	var foundBeforeTheWait *inboxReadThreads
+	return s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
+			return fmt.Errorf("bound the Inbox marks' statements: %w", err)
+		}
+		if err := capCutoffs(ctx, tx, through); err != nil {
+			return err
+		}
+		if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
+			return err
+		}
+		if foundBeforeTheWait == nil {
+			read, err := find(ctx, tx)
+			if err != nil {
+				return err
+			}
+			foundBeforeTheWait = &read
+		}
+		read := foundBeforeTheWait.forOneTry()
+		events, err := mark(ctx, tx, &read)
+		if err != nil {
+			return err
+		}
+		return s.Deps.Events.LockOwners(ctx, tx, events...)
+	})
+}
+
+func (s *server) markInboxReadThreadsIn(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login, readThrough string, read inboxReadThreads,
+) (int, []model.Event, error) {
 	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
 		return 0, nil, err
 	}
@@ -448,7 +490,7 @@ func (s *server) markInboxReadThreads(
 			events = append(events, userAgentStateEvent(actor, session))
 		}
 	}
-	return s.commitInboxMarks(ctx, tx, marked, events)
+	return marked, events, nil
 }
 
 func (s *server) commitInboxMarks(
@@ -456,9 +498,6 @@ func (s *server) commitInboxMarks(
 ) (int, []model.Event, error) {
 	if len(events) == 0 {
 		return 0, nil, tx.Rollback(ctx)
-	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, events...); err != nil {
-		return 0, nil, fmt.Errorf("lock the changed threads' projects: %w", err)
 	}
 	appended := make([]model.Event, 0, len(events))
 	for _, event := range events {
