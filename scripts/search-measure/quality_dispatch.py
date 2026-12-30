@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch,
 from quality_run import block_reference
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
+
+PREFETCH_WORKERS = 6
 
 
 def read_versioned_set(data, issue, version=None, *, meta=None, blind_gate=False):
@@ -204,6 +207,7 @@ class ItemReads:
         self.cache = Path(cache)
         self._known = {}
         self._rows = {}
+        self._gone = {}
 
 
         self.owner_unknown = set()
@@ -229,6 +233,41 @@ class ItemReads:
         except (AttributeError, ValueError):
             pass
         raise SetRefused(f"{key}: invalid created_at in Dispatch item metadata")
+
+    def gone(self, key):
+        """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
+        is deleted or its read answers 410, "not found" when the read answers 404 or a message is
+        missing from its thread. Dispatch answers 404 also to a reader who may not see the item's
+        project."""
+        if key not in self._gone:
+            kind, _, identifier = key.partition(":")
+            path = self._item_path(key)
+            try:
+                row = self._row(path)
+                if kind in ("comment", "message", "ask"):
+                    row = self.record(row, kind, identifier)
+                self._gone[key] = "deleted" if row.get("deleted_at") is not None else None
+            except DispatchRefused as error:
+                if error.status not in (403, 404, 410):
+                    raise
+                self._gone[key] = {403: None, 404: "not found", 410: "deleted"}[error.status]
+            except SetRefused:
+                self._gone[key] = "not found"
+        return self._gone[key]
+
+    def prefetch(self, keys, workers=PREFETCH_WORKERS):
+        """Read the items several at a time, so that the reads that follow come from memory or
+        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(self._prefetch_one, pending))
+
+    def _prefetch_one(self, key):
+        try:
+            self.gone(key)
+            self.metadata(key)
+        except (DispatchRefused, DispatchUnanswered, SetRefused, OSError, ValueError):
+            pass
 
     def metadata(self, key):
         if key not in self._known:
@@ -262,12 +301,14 @@ class ItemReads:
 
         try:
             row = self._row(path)
+            if kind in ("comment", "message", "ask"):
+                row = self.record(row, kind, identifier)
         except DispatchRefused as error:
             if error.status not in (403, 404, 410):
                 raise
             return ItemMetadata(None, None)
-        if kind in ("comment", "message", "ask"):
-            row = self.record(row, kind, identifier)
+        except SetRefused:
+            return ItemMetadata(None, None)
         if kind == "issue":
             owner = identifier
         else:
@@ -312,6 +353,8 @@ class ItemReads:
             except DispatchRefused as error:
                 if error.status not in (403, 404, 410):
                     raise
+                return None
+            except SetRefused:
                 return None
             if text is None:
                 return None

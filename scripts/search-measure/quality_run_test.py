@@ -3,29 +3,52 @@
 import gzip
 import hashlib
 import json
+import re
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import read_saved_run, run_set
+from quality_run import PairedHeader, RunRefused, read_saved_run, run_paired_set, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
 
 DOC = "00000000-0000-0000-0000-000000000001"
+ARMS = "Dispatch-Meaning-Vector-Arms"
 
 
 def write_rows(path, *rows):
     with gzip.open(path, "wt", encoding="utf-8") as stream:
         for row in rows:
             stream.write(json.dumps(row) + "\n")
+
+
+def production_run(header, lines, *, pipeline, shape="meaning-every", steps=(), url="https://example.invalid"):
+    """Give a hand-written saved run what a run of production for a gate saves: its server, --pace
+    1, its /healthz reads, the search coverage and a search record with this pipeline_version for
+    each answered search, holding these steps besides the common two."""
+    commit = header.get("commit") or "a" * 40
+    searches = [request for line in lines for request in line["requests"]]
+    for request in searches:
+        request["search_id"] = str(uuid.uuid4())
+        request["record"] = {"shape": shape, "fallback_reason": None,
+                             "steps": [{"name": "bm25_read", "outcome": "ok"}, {"name": "statement", "outcome": "ok"},
+                                       *steps],
+                             "embedder": "azure:text-embedding-3-large", "pipeline_version": pipeline}
+    return {"started_at": "2026-12-01T00:00:00Z", "pace_s": 1.0, "url": url, "commit": commit, **header,
+            "healthz": {"before": {"commit": commit}, "after": {"commit": commit}},
+            "coverage": {"identity": "azure:text-embedding-3-large", "failed": 0, "lacking": 0,
+                         "oldest_lacking_seconds": None, "read_at": "2026-12-01T01:00:00Z"},
+            "search_records": {"searches": len(searches), "found": len(searches)}}, lines
 
 
 class SearchHandler(BaseHTTPRequestHandler):
@@ -44,10 +67,17 @@ class SearchHandler(BaseHTTPRequestHandler):
         pass
 
 
+class HeaderHandler(SearchHandler):
+    def do_GET(self):
+        self.server.arms.append(self.headers.get(ARMS))
+        super().do_GET()
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+        self.server = HTTPServer(("127.0.0.1", 0), HeaderHandler)
+        self.server.arms = []
         self.addCleanup(self.server.server_close)
         self.server.requests = []
         self.server.answers = []
@@ -144,6 +174,25 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(after.per_query["Q1"]["nDCG@10"], 1.0)
         self.assertEqual((after.degraded, after.rerank_fallback), (1, 1))
 
+    def test_the_author_and_since_filters_go_to_the_search_and_another_filter_is_refused(self):
+        since = "2026-11-01T00:00:00Z"
+        filtered = {"id": "Q3", "text": "a label", "filters": {"author": "someone@example.invalid", "since": since}}
+        write_rows(self.set_path, self.meta, self.a, filtered)
+        self.server.answers = [(200, {"results": []}), (200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual([row[2] for row in self.server.requests], [
+            {"limit": ["50"], "q": ["find a parcel"], "project": ["ACME"]},
+            {"limit": ["50"], "q": ["a label"], "author": ["someone@example.invalid"], "updated_since": [since]},
+        ])
+        for filters, problem in (({"status": "todo"}, "query Q3: unknown filter status"),
+                                 ({"author": 7}, "query Q3: expected a string for the author filter"),
+                                 ({"since": ["x"]}, "query Q3: expected a string for the since filter")):
+            with self.subTest(filters=filters):
+                write_rows(self.set_path, self.meta, self.a, filtered | {"filters": filters})
+                with self.assertRaisesRegex(RunRefused, re.escape(problem)):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.directory / "refused.gz")
+        self.assertEqual(len(self.server.requests), 2)
+
     def test_v3_run_saves_supported_query_ids_and_only_a_checked_block_reference(self):
         ids = ["A001", "P003", "0123456789abcdef0123456789abcdef",
                "01234567-89ab-4def-89ab-0123456789ab", "record_2026.12-26"]
@@ -191,3 +240,82 @@ class RunnerTest(unittest.TestCase):
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)
         self.assertEqual(datetime.fromisoformat(text[:-1] + "+00:00").utcoffset(), timedelta())
+
+    def paired(self):
+        return PairedHeader(ARMS, "on", "with-arms", self.directory / "with.gz")
+
+    def fake_time(self):
+        clock = FakeClock()
+        origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
+
+        def now():
+            return (origin + timedelta(seconds=clock.now)).isoformat().replace("+00:00", "Z")
+
+        self.enterContext(patch("quality_run.time", clock))
+        self.enterContext(patch("quality_run._now", now))
+
+    @staticmethod
+    def started(request):
+        return datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
+
+    def test_a_paired_run_asks_each_query_on_both_sides_in_turn_and_saves_two_runs(self):
+        write_rows(self.set_path, self.meta, self.a, self.b, {"id": "Q3", "text": "a crate", "filters": {}})
+        self.server.answers = [(200, {"results": [{"id": f"ACME-{n}", "kind": "issue"}]}) for n in range(6)]
+        without, arms = run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,
+                                       self.paired(), commit="a" * 40)
+        self.assertEqual([row[2]["q"] for row in self.server.requests],
+                         [["find a parcel"]] * 2 + [["a box"]] * 2 + [["a crate"]] * 2)
+        self.assertEqual(self.server.arms, [None, "on", "on", None, None, "on"])
+        self.assertEqual([line["results"][0]["id"] for line in without.lines], ["ACME-0", "ACME-3", "ACME-4"])
+        self.assertEqual([line["results"][0]["id"] for line in arms.lines], ["ACME-1", "ACME-2", "ACME-5"])
+        for run, path, label, sent in ((without, self.out, "plain", False),
+                                       (arms, self.directory / "with.gz", "with-arms", True)):
+            self.assertEqual(read_saved_run(path), run)
+            self.assertEqual(run.header["label"], label)
+            self.assertEqual(run.header["commit"], "a" * 40)
+            self.assertEqual(run.header["paired_header"], {"name": ARMS, "value": "on", "sent": sent})
+            self.assertEqual([line["id"] for line in run.lines], ["Q1", "Q2", "Q3"])
+
+    def test_a_paired_run_keeps_the_pace_between_any_two_searches(self):
+        write_rows(self.set_path, self.meta, self.a, self.b)
+        self.server.answers = [(200, {"results": []})] * 4
+        self.fake_time()
+        without, arms = run_paired_set(self.set_path, self.url, self.bearer, "full", 0.5, "plain", self.out,
+                                       self.paired())
+        starts = sorted(self.started(request) for run in (without, arms)
+                        for line in run.lines for request in line["requests"])
+        self.assertEqual(len(starts), 4)
+        self.assertEqual([b - a for a, b in pairwise(starts)], [timedelta(seconds=0.5)] * 3)
+
+    def test_a_failed_search_is_tried_again_and_saved_on_its_own_side_alone(self):
+        write_rows(self.set_path, self.meta, self.a, self.b)
+        hit = [{"id": "ACME-1", "kind": "issue"}]
+        self.server.answers = [(200, {"results": hit}), (500, {}), (500, {}),
+                               (503, {}), (200, {"results": hit}), (200, {"results": hit})]
+        self.fake_time()
+        without, arms = run_paired_set(self.set_path, self.url, self.bearer, "full", 0.1, "plain", self.out,
+                                       self.paired(), retry_wait_s=2)
+        self.assertEqual(self.server.arms, [None, "on", "on", "on", "on", None])
+        self.assertEqual([[row["status"] for row in line["requests"]] for line in without.lines], [[200], [200]])
+        self.assertEqual([[row["status"] for row in line["requests"]] for line in arms.lines], [[500, 500], [503, 200]])
+        self.assertEqual(arms.lines[0]["results"], [])
+        self.assertEqual([line["results"][0]["id"] for line in without.lines], ["ACME-1", "ACME-1"])
+        for line in arms.lines:
+            first, retry = map(self.started, line["requests"])
+            self.assertGreaterEqual(retry - first, timedelta(seconds=2))
+        before, after = self.started(arms.lines[1]["requests"][-1]), self.started(without.lines[1]["requests"][0])
+        self.assertEqual(after - before, timedelta(seconds=0.1))
+        self.assertEqual(read_saved_run(self.out), without)
+        self.assertEqual(read_saved_run(self.directory / "with.gz"), arms)
+
+    def test_a_paired_header_is_refused_unless_it_is_plain_and_not_the_programs_own(self):
+        write_rows(self.set_path, self.meta, self.a)
+        for name, value in (("User-Agent", "on"), ("authorization", "on"), (ARMS, "on\r\nX: y"), ("A B", "on"),
+                            (ARMS, "")):
+            with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,
+                               PairedHeader(name, value, "with-arms", self.directory / "with.gz"))
+        with self.assertRaises(ValueError):
+            run_paired_set(self.set_path, self.url, self.bearer, "full", 0, "plain", self.out,
+                           PairedHeader(ARMS, "on", "with-arms", self.out))
+        self.assertEqual(self.server.requests, [])

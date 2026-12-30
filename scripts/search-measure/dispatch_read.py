@@ -6,7 +6,9 @@ routes, so no URL and no token is ever written into this repository:
 
 - Through `dispatch proxy` (`dispatch proxy --help`): where DISPATCH_PROXY_SOCKET is set, the
   caller names no token, and the server is DISPATCH_URL, each GET goes to that unix socket with no
-  bearer, and the proxy sends it to the session's Dispatch with the session's broker token.
+  bearer, and the proxy sends it to the session's Dispatch with the session's broker token. The
+  proxy sends no /healthz, which Dispatch answers without a credential, so that GET goes
+  straight to DISPATCH_URL with none.
 - Through the local `dispatch` command (`dispatch api --path <path>`): where DISPATCH_SEARCH_CLI
   is 1, the server is the session's own Dispatch and the caller names no token, each GET runs as
   that command, which signs the request with the session's own sign-in. The command takes the
@@ -137,6 +139,8 @@ class ReadOnlyDispatch:
         send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
         if self.cli:
             send = functools.partial(self._send_cli, raw=raw)
+        if self.proxy_socket and path == "/healthz":
+            send = self._send_open
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
@@ -157,6 +161,11 @@ class ReadOnlyDispatch:
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
 
         request.add_unredirected_header("Authorization", "Bearer " + self.token)
+        with self.opener.open(request, timeout=self.timeout) as answer:
+            return decode(answer)
+
+    def _send_open(self, path, headers, decode):
+        request = urllib.request.Request(self.base + path, headers=headers, method="GET")
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 

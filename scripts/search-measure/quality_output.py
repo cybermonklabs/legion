@@ -35,6 +35,11 @@ _TOKEN_SHAPES = {
                      "expected a positional answer label"),
     "argument": (r"(?:--[a-z][a-z0-9-]*(?:/--[a-z][a-z0-9-]*)*|[a-z][a-z0-9_-]*)",
                  "expected a registered argument name"),
+    "embedder": (r"[A-Za-z0-9._:/@+-]{1,200}", "expected an embedder identity"),
+    "mark": (r"(?:full|keywords_only):(?:shape-ends|step)=[A-Za-z0-9_+-]{1,64}", "expected a search record mark"),
+    "reason": (r"[A-Za-z0-9 .,;:()'/+_-]{1,200}", "expected a reason in plain words"),
+    "header_name": (r"[A-Za-z][A-Za-z0-9-]{0,63}", "expected a request header name"),
+    "header_value": (r"[A-Za-z0-9._-]{1,64}", "expected a request header value"),
 }
 
 

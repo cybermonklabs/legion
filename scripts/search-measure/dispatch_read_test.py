@@ -90,6 +90,18 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         (_, headers), = self.proxy.requests
         self.assertEqual(headers.get("User-Agent"), SEARCH_USER_AGENT)
 
+    def test_healthz_goes_straight_to_dispatch_url_with_no_bearer_beside_the_proxy(self):
+        server, url = self.loopback((200, b'{"commit": "abc"}'))
+        self.proxy.answers = [(200, ISSUE_BODY)]
+        with self.environment(DISPATCH_URL=url):
+            client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+            self.assertEqual(client.get("/healthz"), {"commit": "abc"})
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+        [(path, headers)] = server.requests
+        self.assertEqual((path, headers.get("Authorization"), headers.get("User-Agent")),
+                         ("/healthz", None, SEARCH_USER_AGENT))
+        self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
+
     def test_an_answer_below_500_that_is_not_2xx_is_refused_at_once(self):
         for status in (404, 302):
             with self.subTest(status=status):
@@ -289,12 +301,12 @@ class TheLocalCommandRoute(unittest.TestCase):
                     "Unauthorized": 401, "TooManyRequests": 429, "UnprocessableEntity": 422,
                     "MethodNotAllowed": 405, "Gone": 410}
         seen, unresolved = {}, set()
-        for call in re.finditer(r'(?:both|hookBoth|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
-            where = re.search(r'http\.Status(\w+)', call[1])
+        for entry in re.finditer(r'(?:both|hookBoth|renamed|v1Only|v2Only)\((.*?)\)', codes, re.S):
+            where = re.search(r'http\.Status(\w+)', entry[1])
             if where is None or where[1] not in statuses:
                 continue
-            words = re.findall(r'"([A-Z][A-Z0-9_]+)"', call[1])
-            for ref in re.findall(r'contracts\.(\w+)', call[1]):
+            words = re.findall(r'"([A-Z][A-Z0-9_]+)"', entry[1])
+            for ref in re.findall(r'contracts\.(\w+)', entry[1]):
                 words.append(named[ref]) if ref in named else unresolved.add(ref)
             for word in words:
                 seen.setdefault(word, set()).add(statuses[where[1]])

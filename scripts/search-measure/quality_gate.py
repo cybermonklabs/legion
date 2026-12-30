@@ -255,7 +255,29 @@ def gate_history(artifacts):
     return aimed_classes(first["aimed_classes"], source="gate history aimed_classes"), len(versions)
 
 
-def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out):
+def _public_sides(sides):
+    def states(counts):
+        return fields(worked=counts["worked"], fell_back=counts["fell_back"], no_sign=counts["no_sign"])
+
+    def records(counts):
+        return fields(answered=counts["answered"], found=counts["found"])
+
+    items = sides["items"]
+    return fields(
+        marks=[fields(mark=token(row["mark"], "mark", "mark"), main=states(row["main"]), change=states(row["change"]))
+               for row in sides["marks"]],
+        no_mark=None if sides["no_mark"] is None else token(sides["no_mark"], "--no-mark", "reason"),
+        records={choice(mode, MODES, "search mode"): fields(main=records(pair["main"]), change=records(pair["change"]))
+                 for mode, pair in sides["records"].items()},
+        items=fields(late=items["late"], deleted=items["deleted"], not_found_ranked=items["not_found_ranked"],
+                     not_found_pool_only=items["not_found_pool_only"],
+                     not_found_first_ten=fields(main=items["not_found_first_ten"]["main"],
+                                                change=items["not_found_first_ten"]["change"]),
+                     undated=items["undated"]),
+    )
+
+
+def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out, sides):
     if query_set.version >= 3:
         record = fields(
             kind=phrase("dry_run") if dry_run else phrase("gate"), commit=public_commit(commit),
@@ -270,6 +292,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
                 modes=_public_modes(modes),
                 steps={token(name, "step label", "step"): _public_modes(value) for name, value in steps.items()},
             ),
+            sides=_public_sides(sides),
         )
         return PublicOutput().record(record)
     return {
@@ -278,6 +301,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
         "verdict": "pass" if all(numbers["verdict"] == "pass" for numbers in modes.values()) else "fail",
         "numbers": {"set_version": query_set.version, "judge": judged.judge_id, "seed": seed, "leave_out": leave_out,
                     "modes": modes, "steps": steps},
+        "sides": sides,
     }
 
 
@@ -325,6 +349,13 @@ def _public_modes(modes):
             agreement=sides({side: {choice(key, ("opened", "named"), "item count"): counts
                                     for key, counts in row.items()} for side, row in value["agreement"].items()}),
             lost_first_relevant_hit=summary(value["lost_first_relevant_hit"]),
+            at_work=[fields(mark=token(row["mark"], "mark", "mark"), at_work=row["at_work"], fell_back=row["fell_back"],
+                            agents=fields(n=row["agents"]["n"], mean=row["agents"]["mean"], lo=row["agents"]["lo"],
+                                          hi=row["agents"]["hi"]),
+                            people={choice(part, ("b", "c"), "people part"): fields(
+                                n=value["n"], mean=value["mean"], lo=value["lo"], hi=value["hi"])
+                                for part, value in row["people"].items()})
+                     for row in value.get("at_work", ())],
         ) for mode, value in modes.items()
     }
 
@@ -431,11 +462,25 @@ def tuning_verdict(query_set, effective_paired, aimed=()):
     return mode_numbers(effective_paired, aimed, sizes, half="tuning")
 
 
-def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), **options):
+def _at_work(query_set, main, change, left_out, failed, mark, worked, fell_back):
+    held = {query.id for query in query_set.queries if query.held_out and query.id not in left_out}
+    excluded = frozenset(left_out) | failed | {query.id for query in query_set.queries if query.id not in worked}
+    paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
+                                exclude_queries=excluded)
+    return {"mark": mark, "at_work": len(held & worked), "fell_back": len(held & fell_back),
+            "agents": asdict(paired.get(("a", None, "held-out"), {}).get(METRIC, NO_ESTIMATE)),
+            "people": {part: asdict(paired[part, None, "held-out"][METRIC]) for part in ("b", "c")
+                       if (part, None, "held-out") in paired}}
+
+
+def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), at_work=(), **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs.
 
     A query whose id is in left_out (leave_out_queries) counts nowhere: not in a paired
-    difference, a class size, a failed-query count or a lost first hit.
+    difference, a class size, a failed-query count or a lost first hit. For each (mark, worked,
+    fell_back) in at_work it also gives the paired difference over only the held-out queries
+    that both sides answered and whose change side shows the mark at work; the verdict stays
+    over all queries.
     """
     if query_set.version >= 3 and left_out:
         query_set = gate_scoring_set(query_set, left_out)
@@ -467,6 +512,9 @@ def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), *
         if before is not None and (after is None or after > before):
             lost.add(qid)
     return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
+            "at_work": [_at_work(query_set, main, change, left_out, frozenset(failed_queries), mark, frozenset(worked),
+                                 frozenset(fell_back))
+                        for mark, worked, fell_back in at_work],
             "degraded": {label: side.degraded for label, side in sides.items()},
             "rerank_fallback": {label: side.rerank_fallback for label, side in sides.items()},
             "agreement": {label: side.agreement for label, side in sides.items()},
@@ -513,6 +561,17 @@ def print_comparison(numbers, *, protected=False):
             show(message("People's part ({})", choice(part, ("b", "c"))), value)
         for reason in reading["reasons"]:
             writer.line(message("  {}", reason))
+    for row in numbers.get("at_work", ()):
+        writer.line(message("  Held-out nDCG@10 paired difference where the mark {} was at work: {} queries at work, "
+                            "{} fell back", token(row["mark"], "mark", "mark"), row["at_work"], row["fell_back"]))
+        for label, value in ((phrase("Agents"), row["agents"]),
+                             *((message("People's part ({})", choice(part, ("b", "c"))), value)
+                               for part, value in row["people"].items())):
+            interval = (phrase("n/a") if value["mean"] is None else
+                        message("{:+.3f} [95% CI {:+.3f}, {:+.3f}]", value["mean"], value["lo"], value["hi"]))
+            small = (message(" (reported only: fewer than {} scored held-out queries)", MIN_CLASS_SIZE)
+                     if value["n"] < MIN_CLASS_SIZE else phrase(""))
+            writer.line(message("    {}{}: {} (n={})", label, small, interval, value["n"]))
     if protected:
         writer.line(message("  Lost first relevant hit, tuning: {}", tuning_ids_text(losses["tuning"])))
     else:
