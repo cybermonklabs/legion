@@ -68,8 +68,26 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil || key != nil {
 			t.Errorf("unset: key present = %t, err = %v; want no key and no error", key != nil, err)
 		}
-		if _, err := bus.LoadMessageIDKey(envGetter(map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": ""}).lookup); err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
-			t.Errorf("empty path: err = %v, want a refusal naming the setting", err)
+		malformed := strings.Repeat("!", 64)
+		for _, disabled := range []string{"", "1"} {
+			nats := map[string]string{"DISPATCH_NATS_DISABLED": disabled}
+			for _, accepted := range []map[string]string{nil, {"ENVOY_MESSAGE_ID_KEY_FILE": path}} {
+				if boot := resolveWith(t, withOverrides(nats, accepted)); boot.NATSDisabled != (disabled == "1") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q with a key setting %t: NATSDisabled = %t", disabled, accepted != nil, boot.NATSDisabled)
+				}
+			}
+			for name, broken := range map[string]string{
+				"empty path": "",
+				"missing":    filepath.Join(t.TempDir(), "missing-key"),
+				"malformed":  writeFile(t, "malformed-key", malformed),
+			} {
+				_, err := resolveBootConfig(bootEnvironment(withOverrides(nats, map[string]string{"ENVOY_MESSAGE_ID_KEY_FILE": broken})))
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_MESSAGE_ID_KEY_FILE") {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: boot err = %v, want a refusal naming the setting", disabled, name, err)
+				} else if broken != "" && strings.Contains(err.Error(), broken) || strings.Contains(err.Error(), malformed) {
+					t.Errorf("DISPATCH_NATS_DISABLED=%q, %s: the refusal holds the key path or contents", disabled, name)
+				}
+			}
 		}
 	},
 	"ENVOY_NATS_REPLICAS": func(t *testing.T) {
