@@ -43,8 +43,8 @@ type taskNoticeState struct {
 	done    bool
 }
 
-func (s *taskNoticeState) due(now time.Time) bool {
-	return !s.done && !now.Before(s.nextAt)
+func (s *taskNoticeState) due(now, promised time.Time) bool {
+	return (!s.done || !promised.IsZero()) && !now.Before(s.nextAt)
 }
 
 // taskwayNotices tells the agent of a run that a task waits for it. A launcher of an agent run never
@@ -101,8 +101,8 @@ func (n *taskwayNotices) run(ctx context.Context) {
 func (n *taskwayNotices) shorten(token claim.Token) {
 	now := n.now()
 	n.mu.Lock()
-	for _, held := range n.told[token] {
-		if held.done {
+	for launch, held := range n.told[token] {
+		if held.done && n.refusals.owes(launch).IsZero() {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
@@ -150,7 +150,11 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		if hold != taskWorkFree {
 			continue
 		}
+		promised := n.refusals.owes(row.TaskLaunch)
 		word, err := n.authority.TaskLaunchText(ctx, row.TaskLaunch, row.Session, row.TaskLaunchProof)
+		if !n.refusals.owes(row.TaskLaunch).Equal(promised) {
+			continue
+		}
 		read := word.TaskText != nil && word.TaskText.ReadAt != nil
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
@@ -159,17 +163,17 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			continue
 		case err != nil:
 			return err
-		case read && !n.refusals.owes(row.TaskLaunch):
+		case read && promised.IsZero():
 			n.finished(token, row.TaskLaunch)
 			continue
 		case !word.Eligible || !read && !taskTextWaitsUnread(word):
 			continue
 		}
-		if err := n.sendOne(ctx, token, row); err != nil {
+		if err := n.sendOne(ctx, token, row, promised); err != nil {
 			sendErrors = errors.Join(sendErrors, err)
 			continue
 		}
-		n.refusals.paid(row.TaskLaunch)
+		n.refusals.paid(row.TaskLaunch, promised)
 	}
 	return sendErrors
 }
@@ -187,15 +191,15 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 	held, kept := n.told[token], map[claim.TaskLaunch]*taskNoticeState{}
 	var due []store.SavedTaskLaunch
 	for _, row := range open {
+		if n.refusals.isOver(row.TaskLaunch) {
+			continue
+		}
 		state, ok := held[row.TaskLaunch]
 		if !ok || state.session != row.Session {
 			state = &taskNoticeState{session: row.Session, gap: taskNoticeFirstRepeat}
 		}
-		if n.refusals.owes(row.TaskLaunch) {
-			state.done = false
-		}
 		kept[row.TaskLaunch] = state
-		if state.due(now) {
+		if state.due(now, n.refusals.owes(row.TaskLaunch)) {
 			due = append(due, row)
 		}
 	}
@@ -226,7 +230,7 @@ func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
 	}
 }
 
-func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) error {
+func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, promised time.Time) error {
 	if n.send == nil {
 		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
@@ -246,7 +250,11 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
 	now := n.now()
-	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
+	said := now
+	if !promised.IsZero() {
+		said = promised
+	}
+	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, said.UnixNano())
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
 	n.mu.Lock()
