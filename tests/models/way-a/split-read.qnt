@@ -234,6 +234,20 @@ module wayAReadService {
       .then(rsBeatArrives).expect(ghost.unanswered.contains("s2"))
   run rsOldAnswerCountsFaultControl = rsAnswerBeforeStartLoss.expect(not(AtLeastOnce))
 
+
+  action rsStartedBehind: bool =
+    initProfile("readAnswers").then(loseStart).then(bucketLoss).then(publish("B")).then(takeover("r2"))
+  run rsNoListBesideLostCaseTest = rsStartedBehind.then(follow("s1", Set("A")).fail())
+
+  run rsLostListBackFirstCaseTest =
+    rsStartedBehind.then(rsHeartbeat("r1", 1, "s1", false, true)).then(follow("s1", Set("A"))).then(rsBeatArrives)
+      .expect(AtLeastOnce and bkt.pseq == 3 and log.last == 5 and not(ghost.unanswered.contains("s1"))
+        and ghost.told.contains(("s1", 1, 3)))
+
+  run rsListBesideLostFaultControl =
+    rsStartedBehind.then(follow("s1", Set("A", "B"))).then(rsHeartbeat("r1", 1, "s1", false, true)).then(rsBeatArrives)
+      .expect(not(AtLeastOnce))
+
   run rsRecoveryStartCaseTest =
     initProfile("readLog").then(tick(4)).then(publish("B")).then(tick(4)).then(logRestore(3)).then(rsConfirmRecovery)
       .then(tick(4)).then(rsMail("r1", "s1a", 1))

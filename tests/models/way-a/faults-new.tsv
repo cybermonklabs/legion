@@ -52,3 +52,6 @@ at-by-newest-entry	rsOneLossNewEntryFaultControl	green
 recovery-from-now	rsNewEntryAtThroughCaseTest	red
 recovery-from-now	rsNewEntryBelowThroughCaseTest	red
 recovery-from-now	rsTwoLossesLaterStartFaultControl	green
+list-beside-lost	rsNoListBesideLostCaseTest	red
+list-beside-lost	rsLostListBackFirstCaseTest	green
+list-beside-lost	rsListBesideLostFaultControl	green

@@ -910,6 +910,7 @@ module wayA {
 
 
 
+
   action addRecord(k: str, s: str, ts: Set[str], tok: Tok): bool =
     val u = env.uid + 1
     val q = log.last + 1
@@ -926,6 +927,7 @@ module wayA {
       if (rsSession(p) == s) { ...rs.programs.get(p), up: false } else rs.programs.get(p))
     all {
       allowed(k), not(rsDuty), rs.copies.get(s).writing.why == "",
+      b > 0 or rs.copies.get(s).newest.seq == 0 or rsTaken(s) or FAULT == "list-beside-lost",
       rsLogDrawn or FAULT == "list-write-before-log-ready",
       log' = { ...log, last: q, ents: log.ents.put(q, e) },
       ses' = ses.set(s, tok),

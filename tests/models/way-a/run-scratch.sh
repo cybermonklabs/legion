@@ -123,7 +123,7 @@ near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore)CaseTest$'
+new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
@@ -131,7 +131,7 @@ for want in "$@"; do
     cases) step cases cases || rc=1 ;;
     rig) step rig rig "$m" rig || rc=1 ;;
     rigbase) step rigbase rig $d/base.qnt rigbase ;;
-    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged)FaultControl$' ;;
+    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost)FaultControl$' ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
