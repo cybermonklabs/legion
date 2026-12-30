@@ -1406,7 +1406,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A type whose blocks a reader takes for a complete list belongs in `refs.IssueTreeBlockTypes`.
   A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
-  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 2,000 rows and links; else the blocks that it adds can be named at once.
+  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
+  Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
+  It also owes the check states of the document again (`check_states_owe`), because their trigger fires only for a write of the check rows, and those keep the old words until the pass.
+  While the index stands behind the newest version, coverage, an approval request's answer and the issue tree name the document in `index_owed`, and a recorded result counts for a check only by the words of the stored version.
+  The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
+
+- A bullet or ordered list keeps its row of the block index where only its marker changed (`HoldsBlockText` in `internal/dispatch/refs/blocks.go`), since the renderer alternates the markers of lists that follow one another, so one new list changes those of every list below it.
+  So the stored `text_sha256` of a list can be the sum of its text with the other marker, and a reader that finds a block by that sum compares through `HoldsBlockText` or `FirstMarkerSum`.
 
 - Compaction folds the stored edits of a document that are more than 2 minutes old into one row, but no further than the end of the newest version: the last stored edit before the first one after the version's place (`artifact_versions.doc_update_version`) that changed the text (`doc_updates.content_changed`).
   The edits up to that end give the text of the version with the block ids that came after its place, so a pass can index the version while somebody types on (`readVersionDocument` in `internal/dispatch/docs/version_document.go`).
