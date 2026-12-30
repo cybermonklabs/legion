@@ -34,6 +34,7 @@ import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
 import { useListPages } from "./features/issue-page/details-leaves";
 import { SHOW_MORE } from "./features/issue-page/show-more-fixture";
+import { IssueReferencedBy } from "./features/refs/IssueReferencedBy";
 import { ReferencedBy } from "./features/refs/ReferencedBy";
 import { comments, ISSUE, REFERENCE } from "./features/refs/referenced-by-list-fixture";
 import type { ReferencedByCount, ReferencedByPage } from "./features/refs/referenced-by-pages";
@@ -310,10 +311,10 @@ function ReferenceLists(): ReactNode {
   return (
     <>
       <div data-testid="header-references">
-        <ReferencedBy reference={REFERENCE} />
+        <IssueReferencedBy reference={REFERENCE} />
       </div>
       <div data-testid="details-references">
-        <ReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
+        <IssueReferencedBy page pages={pages} reference={REFERENCE} retried={retried} />
       </div>
       <div data-testid="document-references">
         <ReferencedBy reference={DOCUMENT_REFERENCE} />

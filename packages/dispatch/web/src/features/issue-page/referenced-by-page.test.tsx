@@ -22,7 +22,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { ReferencedBy } from "../refs/ReferencedBy";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
@@ -171,7 +171,7 @@ test("with page false the list reads the header surface and draws an issue's own
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page={page} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -234,7 +234,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page reference={REFERENCE} retried={{ current: false }} />
+        <IssueReferencedBy page reference={REFERENCE} retried={{ current: false }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -340,7 +340,7 @@ test("with page each excerpt is drawn whole, with no clamp and no Show more, and
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy page={page} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
