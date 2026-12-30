@@ -108,6 +108,11 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 			go func() { done(queue.reconcile(ctx, hint)) }()
 			return true
 		}
+		if hint.Event == a2.ID {
+			if _, err := client.WorkflowSnapshot(ctx, hint.Issue); err != nil {
+				t.Error(err)
+			}
+		}
 		return queue.offer(ctx, hint, done)
 	})
 	defer consumers.Close()
