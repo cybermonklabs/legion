@@ -204,7 +204,7 @@ func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject strin
 	var overlapsPrivate bool
 	wakeOwed := func(sessionID string) bool {
 		if interval == 0 {
-			interval = followedInterval(stored)
+			interval = followedInterval(cfg.now())
 			overlapsPrivate = bus.OverlapsPrivateStreamSubject(subject)
 		}
 		key := followedWakeKey{session: sessionID, subject: subject}
