@@ -1752,11 +1752,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 
 		rig.Upload(t, "Alpha one!\n\nBeta two!\n")
 
-		firstStood := apitest.Placement{Quote: "one", Orphaned: true}
-		secondStood := apitest.Placement{Quote: "two", Orphaned: true}
-		rig.RequireComment(t, "after an upload changed both paragraphs: the comment on one", first.ID, firstStood)
-		rig.RequireComment(t, "after an upload changed both paragraphs: the comment on two", second.ID, secondStood)
-		rig.RequireOrphanStaysPut(t, first.ID, firstStood)
-		rig.RequireOrphanStaysPut(t, second.ID, secondStood)
+		alpha, beta := rig.BlockID(t, "Alpha one!"), rig.BlockID(t, "Beta two!")
+		rig.RequireComment(t, "after an upload changed both paragraphs: the comment on one", first.ID,
+			apitest.Placement{Quote: "one", Block: new(alpha), AnchorBlock: alpha})
+		rig.RequireComment(t, "after an upload changed both paragraphs: the comment on two", second.ID,
+			apitest.Placement{Quote: "two", Block: new(beta), AnchorBlock: beta})
 	})
 }

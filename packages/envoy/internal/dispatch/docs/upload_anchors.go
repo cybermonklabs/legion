@@ -148,9 +148,6 @@ func (u uploadAnchors) decide(rows []anchoredMark, marks map[pmdoc.MarkRef]pmdoc
 			continue
 		}
 		place, placed, err := u.placeOf(blocks[at[ref]], stands, spans, order, found, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
-			if u.aligned.Unread(block) {
-				return pmdoc.BlockSpan{}, false
-			}
 			if alike == nil {
 				alike = newAlikeBlocks(u)
 			}

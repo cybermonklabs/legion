@@ -1,8 +1,13 @@
 package docs
 
 import (
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -44,6 +49,7 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 			live: "The red Q is good.\n\nThe blue Q is good.\n\n", upload: "The blue Q is good!\n\n"},
 		{name: "deleted, and the paragraph above takes its quote", live: fox + blue, upload: "The red fox jumps over the blue phrase.\n\n"},
 		{name: "two uploaded paragraphs as alike", live: blue, upload: blueEdited + "My blue phrase stands in one line.\n\n"},
+		{name: "changed, and a new paragraph less alike also holds its quote", live: blue, upload: blueEdited + "Nobody wrote this blue phrase before today.\n\n"},
 		{name: "another uploaded paragraph as alike without its quote", live: blue, upload: blueEdited + "My red phrase stands in this line.\n\n"},
 		{name: "rewritten, and a new one more alike also holds its quote", quote: "Q",
 			live: fox + "a1 a2 a3 a4 a5 a6 a7 Q\n\n", upload: foxEdited + "b1 b2 b3 a4 b5 b6 b7 Q\n\na1 a2 b3 a4 a5 a6 b7 Q\n\n"},
@@ -67,6 +73,37 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 			requireMarkedIn(t, service, artifactID, placed, "after the upload", row.where)
 		})
 	}
+
+	t.Run("every paragraph changes, past the bound of the comparison of blocks", func(t *testing.T) {
+		t.Parallel()
+		logs, _ := testLogger(slog.LevelInfo)
+		service, artifactID := newTestServiceTo(t, slog.New(slog.NewJSONHandler(logs, nil)))
+		service.settle = time.Hour
+		const blocks, rewritten = 100, 13
+		var live, upload strings.Builder
+		for index := range blocks {
+			fmt.Fprintf(&live, "Line %d reads as before.\n\n", index)
+			if index == rewritten {
+				upload.WriteString("Nothing here says it.\n\n")
+			} else {
+				fmt.Fprintf(&upload, "Line %d reads as after.\n\n", index)
+			}
+		}
+		seedServiceText(t, service, artifactID, live.String())
+		var placed []uploadOccurrence
+		for line := 10; line <= rewritten; line++ {
+			placed = append(placed, markOccurrence(t, service, artifactID, uploadCommentID(line), fmt.Sprintf("Line %d reads", line), nil))
+		}
+		start := logs.Len()
+		uploadOver(t, service, artifactID, upload.String())
+		for index, comment := range placed[:len(placed)-1] {
+			requireMarkedIn(t, service, artifactID, comment, "after the upload", fmt.Sprintf("Line %d reads as after.", 10+index))
+		}
+		requireClearedByTheUpload(t, service, artifactID, placed[len(placed)-1])
+		if counts := loggedOrphanCounts(logs.String()[start:], artifactID); len(counts) != 1 || counts[0] != 1 {
+			t.Errorf("the orphans of undecided blocks that the upload logs = %v, want [1]: at 0 it did not pass the bound", counts)
+		}
+	})
 
 	t.Run("the block of an ask becomes code", func(t *testing.T) {
 		t.Parallel()
@@ -105,5 +142,25 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	}
 	if _, found := alike.standInFor(own, string(MarkComment), "blue phrase"); found || !alike.undecided[own] {
 		t.Errorf("with %d words left the search finds a block: %t, and gives up: %t; want it to give up", alike.left, found, alike.undecided[own])
+	}
+
+	uploaded.Children = append(uploaded.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a ", 1<<20)}}})
+	placing := uploadAnchors{live: live, target: uploaded, liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(uploaded)}
+	at, err := pmdoc.FindQuote(live, "blue phrase", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, marks := make([]anchoredMark, 80), map[pmdoc.MarkRef]pmdoc.MarkFound{}
+	for index := range rows {
+		id := uploadCommentID(index)
+		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
+		marks[rows[index].markRef()] = pmdoc.MarkFound{Range: at, Quote: "blue phrase"}
+	}
+	places, _, orphans, err := placing.decide(rows, marks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(places) == 0 || orphans == 0 || len(places)+orphans != len(rows) {
+		t.Errorf("an upload of a million words places %d of %d comments and counts %d orphans of its bound, want some of each and no other", len(places), len(rows), orphans)
 	}
 }

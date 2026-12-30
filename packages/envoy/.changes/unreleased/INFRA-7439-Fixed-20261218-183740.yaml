@@ -51,11 +51,12 @@ body: |-
   best reading. A changed block needs agreement from every strict and edited best reading,
   membership in every longest in-order run with no edit pinned, and no loose best reading that
   keeps its live block unchanged elsewhere. Containers follow the same rule. Where no block
-  stands for it so, as when an upload changes two neighbouring paragraphs, the one uploaded
-  block left that holds the quote stands for it, if the two share more than half of their words
-  and neither has another block as alike. A second such block that holds the quote leaves the
-  comment an orphan. For changed blocks, the marked text must have one exact occurrence inside
-  each matched span, at its live marked range. Uploads do not reinterpret that text as Markdown.
+  stands for it so, as when an upload changes two neighbouring paragraphs or passes the
+  budget, the one uploaded block left that holds the quote stands for it, if the two share
+  more than half of their words and neither has another block as alike. A second such block
+  that holds the quote leaves the comment an orphan. For changed blocks, the marked text must
+  have one exact occurrence inside each matched span, at its live marked range. Uploads do not
+  reinterpret that text as Markdown.
   A comment whose mark covers one place moves to other text in one case: the upload deletes its
   block, and a similar block that is new or changed holds its quote. Ambiguous blocks and
   unfinished comparisons can leave comments orphaned.

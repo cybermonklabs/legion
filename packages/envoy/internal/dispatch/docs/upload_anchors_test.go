@@ -160,6 +160,16 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			},
 		},
 		{
+			name:   "a quote that moved",
+			seed:   "The quick brown fox\n\nA slow brown cat\n",
+			upload: "A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
+			anchors: []uploadAnchor{
+				{kind: MarkComment, quote: "brown fox"},
+				{kind: MarkAsk, quote: "slow brown"},
+			},
+			holders: map[string]string{"brown fox": "The very quick brown fox", "slow brown": "A slow brown cat"},
+		},
+		{
 			name:   "a quote the upload deletes",
 			seed:   "The quick brown fox jumps\n",
 			upload: "The quick brown cat jumps\n",
@@ -195,14 +205,18 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			pin:   true,
 		},
 		{
-			name: "an edited paragraph and an adjacent new paragraph in a plan task are ambiguous",
+			name: "an edited paragraph and an adjacent new paragraph in a plan task",
 			seed: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a copper dial.\n:::\n",
 			upload: ":::plan_task{#t1}\nThe amber lantern keeps the sapphire phrase beside a polished copper dial.\n\n" +
 				"A new violet compass points toward the glass observatory.\n:::\n",
-			anchors:  []uploadAnchor{{kind: MarkComment, quote: "sapphire phrase"}},
-			orphaned: []string{"sapphire phrase"},
-			keeps:    []int{0},
-			pin:      true,
+			anchors: []uploadAnchor{{kind: MarkComment, quote: "sapphire phrase"}},
+			holders: map[string]string{"sapphire phrase": "The amber lantern keeps the sapphire phrase beside a polished copper dial."},
+			fresh: []string{
+				"The amber lantern keeps the sapphire phrase beside a polished copper dial.",
+				"A new violet compass points toward the glass observatory.",
+			},
+			keeps: []int{0},
+			pin:   true,
 		},
 		{
 			name:    "a supplied comment span on the quote, and a copy of its paragraph",
@@ -371,40 +385,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a quote that moved", func(t *testing.T) {
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "The quick brown fox\n\nA slow brown cat\n")
-		placed := placeUploadAnchors(t, service, artifactID, []uploadAnchor{
-			{kind: MarkComment, quote: "brown fox"},
-			{kind: MarkAsk, quote: "slow brown"},
-		})
-		moved, kept := placed[0], placed[1]
-
-		if _, err := joinedReplaceText(service, artifactID,
-			"A new first paragraph.\n\nThe very quick brown fox\n\nA slow brown cat\n",
-			model.Actor{Kind: "user", ID: "alice"}); err != nil {
-			t.Fatalf("upload: %v", err)
-		}
-
-		after := liveTree(t, service, artifactID)
-		if _, quote, found := pmdoc.FindMark(after, string(moved.kind), moved.id); found {
-			t.Errorf("the comment on %q is marked again over %q, want no mark: no uploaded block stands for the paragraph it stood in",
-				moved.quote, quote)
-		}
-		if _, quote, found := pmdoc.FindMark(after, string(kept.kind), kept.id); !found || quote != kept.quote {
-			t.Errorf("the ask on %q after the upload covers %q found=%t, want the paragraph the upload left alone",
-				kept.quote, quote, found)
-		}
-		settleCurrentGeneration(t, service, artifactID)
-		if stored := loadAnchor(t, service, moved.table, moved.id); !stored.Orphaned {
-			t.Errorf("the comment on %q after settlement is not orphaned, want it orphaned", moved.quote)
-		}
-		if stored := loadAnchor(t, service, kept.table, kept.id); stored.Orphaned {
-			t.Errorf("the ask on %q after settlement is orphaned, want it on the text the upload kept", kept.quote)
-		}
-	})
 }
 
 const (
