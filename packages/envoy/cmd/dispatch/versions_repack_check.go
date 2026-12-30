@@ -52,8 +52,9 @@ that run had its socket there. The first can hold document text. Inspect each na
 before deleting anything. It leaves unnamed only an empty directory and one that a running command
 holds locked. Where the server of a named directory may still run, the line says so and gives the
 reason.
-If either the temporary directory or an earlier-run directory cannot be searched, it refuses with
-the path and error before making its cluster.
+If it cannot search the temporary directory, list one of this user's earlier-run directories, or
+look under /tmp for the socket of such a run, it refuses with the path and error before making its
+cluster.
 
   --source-url-file  a file holding the source database's URL, which no command line carries
   --pg-bin           the directory of PostgreSQL 18's initdb and postgres, whose library holds
