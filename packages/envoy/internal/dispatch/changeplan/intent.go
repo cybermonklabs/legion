@@ -10,7 +10,7 @@ type operation struct {
 }
 
 var operations = []operation{
-	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, made or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones?", "", nil},
+	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, recorded, tracked, noted, captured, jotted down or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones? Answer no when it only asks to change issues that exist already, such as: make A-1 P1, make A-2 a sub-issue of A-1.", "", nil},
 	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?", "the status", []string{"status"}},
 	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority", []string{"priority"}},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?", "the assignee", []string{"assignee"}},
@@ -31,6 +31,7 @@ type intent struct {
 	this, children, described, all bool
 	relies, beyond                 bool
 	perhapsDescribed, mixed        bool
+	titled                         bool
 	strongly                       map[string]bool
 }
 
@@ -44,6 +45,7 @@ func (p *planner) intent() (intent, error) {
 		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, to post a comment or a message, to write or edit a spec or another text, to delete something, or to run something?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
+		"titled":    noul("Does `request` name an existing issue by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Words such as this or it name no issue."),
 	}
 	if p.request.Issue == "" {
 		questions["this"] = noul("Does `request` say which existing issue it means only with a word such as this, it, that, these or them, and with no key, title, subject, status, label or person that would tell the issue apart? Answer no when it means every issue of the project, such as everything here.")
@@ -70,7 +72,7 @@ func (p *planner) intent() (intent, error) {
 		create: found.yes("op:create") || fileSaid.MatchString(p.said), fields: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure,
-		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), strongly: map[string]bool{},
+		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
 	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
 		asked.described = false
@@ -88,6 +90,9 @@ func (p *planner) intent() (intent, error) {
 	}
 	if newSaid.MatchString(p.said) && found["op:create"].Noul > perhaps {
 		asked.create = true
+	}
+	if asked.create && len(asked.fields) != 0 && (len(p.named) != 0 || asked.this && p.request.Issue != "") && !fileSaid.MatchString(p.said) && !asksForNew(p.said) {
+		asked.create = false
 	}
 	if (nearWord(p.said, "sub-issue") || nearWord(p.said, "children")) && found["children"].Noul > perhaps {
 		asked.children = true

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar's planner no longer plans a new issue for a request that only gives an issue a value, such as \"make A-1 P1\", and no longer stops to ask for the title of that issue. It does plan a new issue when a request asks to record, track, note, capture or jot down a problem. It finds an existing issue that a request names by its title, not its key, as a blocker, a blocked issue, a parent or the issue to split, at any status, so \"the login test blocks A-1\" plans the blocker and \"split the login test into two\" puts both parts under that issue. When no issue has the title a request uses, it asks which issue the person means."
+time: 2026-12-30T13:42:18Z
+custom:
+  Issue: INFRA-1588

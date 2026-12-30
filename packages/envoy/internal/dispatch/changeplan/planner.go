@@ -207,6 +207,9 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 			return nil, err
 		}
 	}
+	if err := p.mention(asked); err != nil {
+		return nil, err
+	}
 	if err := p.target(asked); err != nil {
 		return nil, err
 	}

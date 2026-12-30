@@ -205,19 +205,64 @@ func (p *planner) filter() (Filter, string, error) {
 }
 
 func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
+	return p.match(candidates, "", "Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", add)
+}
+
+func (p *planner) mention(asked intent) error {
+	ties := asked.fields["block"] || asked.fields["unblock"] || asked.fields["parent"]
+	given := len(p.named)
+	if asked.this && p.request.Issue != "" && !slices.Contains(p.named, p.request.Issue) {
+		given++
+	}
+	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
+		return nil
+	}
+	projects := p.projectOptions()
+	var candidates []Issue
+	for _, project := range slices.Sorted(maps.Keys(projects)) {
+		found, _, err := p.candidates(Filter{Project: project}, anyone)
+		if err != nil {
+			return err
+		}
+		candidates = append(candidates, found...)
+	}
+	candidates = slices.DeleteFunc(candidates, func(issue Issue) bool { return slices.Contains(p.named, issue.Key) })
+	slices.SortStableFunc(candidates, func(a, b Issue) int { return sharedWords(p.said, b.Title) - sharedWords(p.said, a.Title) })
+	candidates = candidates[:min(len(candidates), batchSize)]
+	found := 0
+	if err := p.match(candidates, "titled:", "Is issue `issues.%s` an existing issue that `request` names by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Compare its title with the words of `request`.", func(key string) {
+		p.named = append(p.named, key)
+		found++
+	}); err != nil {
+		return err
+	}
+	if asked.create {
+		given++
+	}
+	switch {
+	case !asked.titled || found != 0 || given >= 2:
+		return nil
+	case len(projects) == 0:
+		return ask("Which issue do you mean? Give its key, or the project to look in.")
+	default:
+		return ask("I found no issue by that title. Which issue do you mean? Give its key.")
+	}
+}
+
+func (p *planner) match(candidates []Issue, prefix, question string, add func(string)) error {
 	for batch := range slices.Chunk(candidates, batchSize) {
 		listed := make(map[string]Issue, len(batch))
 		questions := make(map[string]agentloop.Question, len(batch))
 		for _, issue := range batch {
 			listed[issue.Key] = issue
-			questions[issue.Key] = noul("Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", issue.Key)
+			questions[prefix+issue.Key] = noul(question, issue.Key)
 		}
 		found, err := p.decide(map[string]any{"issues": listed}, questions)
 		if err != nil {
 			return err
 		}
 		for _, issue := range batch {
-			if found.yes(issue.Key) {
+			if found.yes(prefix + issue.Key) {
 				p.issues[issue.Key] = &issue
 				add(issue.Key)
 			}
