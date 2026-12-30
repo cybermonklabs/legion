@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -42,7 +43,7 @@ type Notice struct {
 }
 
 const (
-	mailRoom  = 10_000
+	mailRoom  = 1 << 30
 	maxAnswer = 1 << 20
 )
 
@@ -82,6 +83,10 @@ func (w *World) Now() time.Time {
 }
 
 func (w *World) time() time.Time { return w.clock().Add(w.passed) }
+
+// MailRoom makes the store of the mail again, empty and with room for so many bytes. An engine has to be
+// made after it.
+func (w *World) MailRoom(bytes int) { w.Mail = mailboxtest.NewStore(w.Now, bytes) }
 
 // Pass moves the clock.
 func (w *World) Pass(d time.Duration) {
@@ -209,6 +214,11 @@ func (w marks) Read(_ context.Context, session string) (rolelease.Mark, error) {
 func (w marks) Standing(context.Context) (map[string]rolelease.Mark, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	for session, mark := range w.marks {
+		if mark.Stands == rolelease.Unknown {
+			return nil, fmt.Errorf("the mark of %s can be missing", session)
+		}
+	}
 	standing := maps.Clone(w.marks)
 	maps.DeleteFunc(standing, func(_ string, mark rolelease.Mark) bool { return mark.Stands != rolelease.Yes })
 	return standing, nil

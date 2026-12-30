@@ -99,12 +99,7 @@ func checkProjects(projects []string) error {
 	return nil
 }
 
-func checkSession(session, process, principal string) error {
-	if _, err := native.PresenceKey(session, process); err != nil {
-		return err
-	}
-	if principal == "" {
-		return fmt.Errorf("session %s has no principal", session)
-	}
-	return nil
+func checkSession(session, process string) error {
+	_, err := native.PresenceKey(session, process)
+	return err
 }

@@ -35,8 +35,8 @@ type Nudge struct {
 	Kind NudgeKind
 	// ID is the message id of a wake.
 	ID string
-	// Role is the Key of the role, for NudgePush and NudgeRole.
-	Role string
+	// Role is for NudgePush and NudgeRole.
+	Role Role
 	// Epoch and Context are for NudgePush, Session also for NudgeOwner.
 	Epoch   uint64
 	Session string
@@ -87,12 +87,12 @@ func Nudges(f Facts, mail []Unread, public Public, key []byte) []Nudge {
 	case held.Holds == Unknown, held.ByKey && running:
 	case held.Holds == Yes && running:
 		if u := first(notHidden); u != nil && held.Holder.Context != "" {
-			nudges = append(nudges, Nudge{Kind: NudgePush, Role: f.Lease.Role.Key(), Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context})
+			nudges = append(nudges, Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context})
 		}
 	case marked, held.Holds == Yes && held.Suspended == Unknown:
 	default:
 		if u := first(notHidden); u != nil {
-			nudges = append(nudges, Nudge{Kind: NudgeRole, ID: id(roleWakePrefix, u), Role: f.Lease.Role.Key()})
+			nudges = append(nudges, Nudge{Kind: NudgeRole, ID: id(roleWakePrefix, u), Role: f.Lease.Role})
 		}
 	}
 	return nudges

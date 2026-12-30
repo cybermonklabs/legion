@@ -116,6 +116,14 @@ func TestWhatElseDecidesASend(t *testing.T) {
 	recorded := func(o rolelease.Outcome) func(*rolelease.SendInput) {
 		return func(in *rolelease.SendInput) { in.Recorded = &o }
 	}
+	lost := func(age time.Duration) rolelease.Facts {
+		f := facts(leaseless())
+		f.LeasesLostAt = ago(age)
+		return f
+	}
+	claimedAgain := facts(heldBy(), seen(0))
+	claimedAgain.LeasesLostAt = ago(minute)
+	connectedOnly := func(in *rolelease.SendInput) { in.Mode = rolelease.ModeConnectedOnly }
 	was := rolelease.SendAnswer{Result: rolelease.SendDelivered, Holder: &rolelease.AnswerHolder{Session: "s0", Process: "p0", State: native.HolderLive, Epoch: 9}}
 	unclaimed := rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
 	sighted := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = native.Visibility{} })
@@ -137,6 +145,11 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"it was answered before", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"})), "delivered", "", false, false},
 		{"it was refused before", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "refused", "unclaimed", false, false},
 		{"it was answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0"})), "stored", "", true, true},
+		{"a daemon's, just after the leases were lost", sending(t, lost(300*time.Second-1), fromDaemon), "unavailable", "", false, false},
+		{"a daemon's, one live window after that", sending(t, lost(300*time.Second), fromDaemon), "refused", "unclaimed", false, true},
+		{"one that needs a running agent, just after the loss", sending(t, lost(minute), fromSession, connectedOnly), "unavailable", "", false, false},
+		{"a session's, just after the loss", sending(t, lost(minute), fromSession), "stored", "", true, true},
+		{"a daemon's, just after the loss, and the role was claimed again", sending(t, claimedAgain, fromDaemon), "delivered", "", true, true},
 		{"it expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired})), "ended", "expired", false, false},
 		{"it was answered before, and the sender lost the project", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"}), func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
 	} {

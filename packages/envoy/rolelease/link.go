@@ -19,6 +19,9 @@ type Link struct {
 
 const linkPrefix = "link."
 
+// Links is the filter of all links.
+const Links = linkPrefix + ">"
+
 // Key is where the link stands.
 func (l Link) Key() string { return linkPrefix + l.Session + "." + l.Replaced }
 

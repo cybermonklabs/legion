@@ -90,3 +90,11 @@ func (b *Bucket) put(key string, record roleservice.Record, read uint64) bool {
 	b.records[key] = record
 	return true
 }
+
+// touch writes the record of a key again as it is, as another writer does.
+func (b *Bucket) touch(key string) {
+	b.mu.Lock()
+	record := b.records[key]
+	b.mu.Unlock()
+	b.put(key, roleservice.Record{Found: record.Found, Value: record.Value}, record.Revision)
+}

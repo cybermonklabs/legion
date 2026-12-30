@@ -35,6 +35,7 @@ type Engine struct {
 	logger *slog.Logger
 	groups *groups
 	mail   *mailbox.Box
+	wake   wakeSecret
 }
 
 // New is an engine on these stores.

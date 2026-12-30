@@ -34,8 +34,12 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 		}
 		decision := rolelease.Claim(rolelease.ClaimInput{Facts: f.Facts, By: by, Ask: ask, Public: e.public(ctx)})
 		if decision.Link != nil {
-			if err := e.writeLink(ctx, *decision.Link); err != nil {
+			landed, err := e.writeLink(ctx, *decision.Link)
+			if err != nil {
 				return native.RoleClaimAnswer{}, err
+			}
+			if !landed {
+				continue
 			}
 		}
 		if next := decision.Next; next != nil {

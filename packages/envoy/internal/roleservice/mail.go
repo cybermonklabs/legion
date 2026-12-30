@@ -26,7 +26,7 @@ func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
 func copyRecord(c mailbox.Copy) (rolelease.CopyRecord, error) {
 	record, err := rolelease.DecodeCopy([]byte(c.Meta[copyHeader]))
 	if err != nil {
-		return rolelease.CopyRecord{}, fmt.Errorf("copy %s: %w", c.ID, err)
+		return rolelease.CopyRecord{}, fmt.Errorf("%w: copy %s: %w", mailbox.ErrUnreadable, c.ID, err)
 	}
 	return record, nil
 }
