@@ -60,6 +60,20 @@ fn a_program_that_reads_the_variables_of_who_started_it_knows_the_root_that_one_
 }
 
 #[test]
+fn who_reads_its_arguments_knows_the_root_that_one_holds() {
+    let scratch = Scratch::new("place-cmdline");
+    let below = scratch.at.join("x").display().to_string();
+    // It looks for this among its arguments, so it finds it.
+    let looks = |given: &str, file| knows(&scratch.at, &scratch.at, &["/bin/grep", "-c", given, file], "");
+    for file in ["/proc/self/cmdline", "/proc/thread-self/cmdline"] {
+        assert!(looks(&below, file), "{file}");
+        assert!(!looks("/nowhere/x", file), "the control, with no root in it: {file}");
+    }
+    let other = ["/bin/grep", "-c", "-e", &below, "-e", "Max", "/proc/self/limits"];
+    assert!(!knows(&scratch.at, &scratch.at, &other, ""), "the control: another file");
+}
+
+#[test]
 fn the_root_counts_by_the_name_that_the_client_gave_and_by_its_real_one() {
     let scratch = Scratch::new("place-link");
     std::fs::create_dir(scratch.at.join("real")).unwrap();
