@@ -1268,8 +1268,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 	reading := &ownReading{end: end, closed: make(chan struct{}), err: fmt.Errorf("durable consumer %s stopped unexpectedly", info.Name)}
 	go func() {
 		defer func() {
-			inHand.Lock()
-			defer inHand.Unlock()
 			close(reading.closed)
 		}()
 		defer unwatch()
