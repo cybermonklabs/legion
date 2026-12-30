@@ -178,13 +178,14 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	}
 }
 
-func walkTheHandlersAfterALoss(t *testing.T, part int) {
+func walkTheHandlersAfterALoss(t *testing.T) {
 	t.Helper()
+	part := testPartOf(t, lossTourParts, lossTourTests())
 	walk := newLossTour(t)
 	losses := slices.DeleteFunc(projectLosses(), func(loss projectLoss) bool { return !slices.Equal(loss.listed, []string{veiledProject}) })
 	visited := 0
 	for index, step := range testserver.TourSteps() {
-		if index%lossTourParts != part-1 || step.SetupIsolated != nil {
+		if index%lossTourParts != part || step.SetupIsolated != nil {
 			continue
 		}
 		visited++
@@ -204,40 +205,53 @@ func walkTheHandlersAfterALoss(t *testing.T, part int) {
 
 func TestTheHandlersTreatALostProjectAsBeforePart1(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 1)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart2(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 2)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart3(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 3)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart4(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 4)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart5(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 5)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart6(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 6)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart7(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 7)
+	walkTheHandlersAfterALoss(t)
 }
 
 func TestTheHandlersTreatALostProjectAsBeforePart8(t *testing.T) {
 	t.Parallel()
-	walkTheHandlersAfterALoss(t, 8)
+	walkTheHandlersAfterALoss(t)
+}
+
+func lossTourTests() []func(*testing.T) {
+	return []func(*testing.T){
+		TestTheHandlersTreatALostProjectAsBeforePart1,
+		TestTheHandlersTreatALostProjectAsBeforePart2,
+		TestTheHandlersTreatALostProjectAsBeforePart3,
+		TestTheHandlersTreatALostProjectAsBeforePart4,
+		TestTheHandlersTreatALostProjectAsBeforePart5,
+		TestTheHandlersTreatALostProjectAsBeforePart6,
+		TestTheHandlersTreatALostProjectAsBeforePart7,
+		TestTheHandlersTreatALostProjectAsBeforePart8,
+	}
 }
