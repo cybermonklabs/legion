@@ -43,9 +43,14 @@ func newIssueAncestorWriter(t *testing.T, database *store.Store, mode string, au
 			`insert into session_owners (session_id, login) values ($1, 'bob')`, writer.session)
 	}
 	mounted := testserver.NewRLSServer(t, database, true, options)
-	if mode == "ordinary" || !authorized {
-		apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, "PRIV")
+	taken := "PRIV"
+	if mode == "body-named-session" && authorized {
+		// The shared token reads no private project, so its session sees the ancestors only while PRIV is public. Another
+		// private project keeps the policies at work.
+		taken = "SHUT"
+		apitest.SeedExec(t, database, "seed a project beside the issue's", `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, taken)
 	}
+	apitest.TakeProjectFromTheReader(t, database, api.ServerDepsForTest(mounted.Served).Events, taken)
 	return mounted, writer
 }
 
