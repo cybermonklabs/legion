@@ -1,11 +1,20 @@
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useState,
+} from "react";
 
 import type { AgentToken } from "../../api/types";
-import { borderDefault, card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { LONE_MODIFIERS } from "../../components/focus-place";
+import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { takesText, useKeymap } from "../shell/keymap";
 import { ModalForm } from "../shell/ModalForm";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
-import { useDialog } from "../shell/useDialog";
+import { dialogOpen } from "../shell/useDialog";
 import { daysLeftLabel, fullDate, readExpiry } from "./agent-token-expiry";
 import {
   heldScopes,
@@ -122,31 +131,83 @@ export function warmNewTokenDialog(): void {
   void loadNewToken().catch(() => undefined);
 }
 
-export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
-  const [view, setView] = useState<{ body?: typeof NewTokenDialogBody; failed?: true }>(() =>
+interface NewTokenView {
+  readonly body?: typeof NewTokenDialogBody;
+  readonly failed?: true;
+}
+
+export function NewTokenDialog({
+  opener,
+  ...props
+}: NewTokenDialogProps & { opener: RefObject<HTMLButtonElement | null> }): ReactNode {
+  const [view, setView] = useState<NewTokenView>(() =>
     ready === undefined ? {} : { body: ready }
   );
   const Body = view.body;
-  const failed = view.failed === true;
+  const waiting = Body === undefined && view.failed !== true;
   const reload = usePersonReload();
-  const panel = useDialog<HTMLElement>({ onClose: props.onCancel, open: failed });
+  const show = useEffectEvent((next: NewTokenView) => {
+    if (dialogOpen()) {
+      props.onCancel();
+      return;
+    }
+    opener.current?.focus({ preventScroll: true });
+    setView(next);
+  });
+  const takeBackElsewhere = useEffectEvent((event: Event) => {
+    const { target, type } = event;
+    if (!(target instanceof Element) || opener.current?.contains(target) === true) return;
+    if (type === "focusin" && !takesText(target)) return;
+    if (
+      event instanceof KeyboardEvent &&
+      (event.key === "Escape" || LONE_MODIFIERS[event.key] === true)
+    ) {
+      return;
+    }
+    props.onCancel();
+  });
+  useKeymap(
+    "global",
+    waiting
+      ? [
+          {
+            effect: "moves the reader",
+            id: "new-token.cancel",
+            inEditable: true,
+            keys: "Escape",
+            label: "Cancel New token",
+            palette: false,
+            run: () => {
+              const focused = document.activeElement;
+              if (focused === null || !takesText(focused)) {
+                opener.current?.focus({ preventScroll: true });
+              }
+              props.onCancel();
+            },
+          },
+        ]
+      : []
+  );
   useEffect(() => {
-    if (Body !== undefined || failed) return;
-    let watching = true;
-    void loadNewToken().then(
-      (body) => {
-        if (watching) setView({ body });
-      },
-      () => {
-        if (watching) setView({ failed: true });
-      }
-    );
-    return () => {
-      watching = false;
+    if (!waiting) return;
+    const wait = new AbortController();
+    const { signal } = wait;
+    for (const type of ["click", "focusin", "keydown"]) {
+      document.addEventListener(type, takeBackElsewhere, { capture: true, signal });
+    }
+    const finish = (next: NewTokenView) => {
+      if (signal.aborted) return;
+      wait.abort();
+      show(next);
     };
-  }, [Body, failed]);
+    void loadNewToken().then(
+      (body) => finish({ body }),
+      () => finish({ failed: true })
+    );
+    return () => wait.abort();
+  }, [waiting]);
   if (Body !== undefined) return <Body {...props} />;
-  if (!failed) {
+  if (waiting) {
     return (
       <p className="sr-only" role="status">
         Loading New token…
@@ -154,10 +215,10 @@ export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
     );
   }
   return (
-    <section
-      aria-label="New token"
-      className={`fixed top-1/2 left-1/2 z-(--layer-modal) -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border p-4 shadow-lg ${card} ${borderDefault}`}
-      ref={panel.containerRef}
+    <ModalForm
+      onCancel={props.onCancel}
+      onSubmit={(event) => event.preventDefault()}
+      title="New token"
     >
       <p role="alert">
         Could not load New token. Check your connection, then reload the page and try again.
@@ -171,6 +232,6 @@ export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
         <Button onClick={props.onCancel}>Close</Button>
         <Button onClick={reload.press}>Reload to retry</Button>
       </div>
-    </section>
+    </ModalForm>
   );
 }

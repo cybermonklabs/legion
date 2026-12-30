@@ -99,6 +99,7 @@ export function AgentTokensSection(): ReactNode {
   const signInServed = useDispatchSignIn();
   /** Whether the New token dialog is open. */
   const [newTokenOpen, setNewTokenOpen] = useState(false);
+  const newTokenButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const warm = setTimeout(warmNewTokenDialog, 0);
     return () => clearTimeout(warm);
@@ -375,7 +376,7 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
+        <Button onClick={() => setNewTokenOpen(true)} ref={newTokenButton} variant="primary">
           New token
         </Button>
       </div>
@@ -584,6 +585,7 @@ export function AgentTokensSection(): ReactNode {
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
+          opener={newTokenButton}
           projectError={projects.isError}
           projectKeys={projectKeys}
           refusal={callerRefusal ?? mintRefusal}

@@ -123,6 +123,30 @@ test("Enter on a radio presses a form's plain button, which submits as a native 
   expect(presses).toEqual(["create", "submit"]);
 });
 
+test("a held Enter on a radio presses the submit button of its form once", () => {
+  const presses: string[] = [];
+  render(
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        presses.push("submit");
+      }}
+    >
+      <RadioGroup label="Urgency" value="low">
+        <Radio label="Low" value="low" />
+      </RadioGroup>
+      <button type="submit">Save</button>
+    </form>
+  );
+  const low = screen.getByRole("radio", { name: "Low" });
+  fireEvent.keyDown(low, { key: "Enter" });
+  fireEvent.keyDown(low, { key: "Enter", repeat: true });
+  fireEvent.keyDown(low, { key: "Enter", repeat: true });
+  expect(presses).toEqual(["submit"]);
+  fireEvent.keyDown(low, { key: "Enter" });
+  expect(presses, "a second press of Enter").toEqual(["submit", "submit"]);
+});
+
 test("a radio group held read-only keeps its choice, and its radios can take the focus", () => {
   const changes: unknown[] = [];
   render(
