@@ -14,6 +14,7 @@ This package has no `AGENTS.md`.
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   A pending or refused `Button` stays focusable and suppresses activation.
+  Its `compact` looks have words of 12 px and sides of 8 px at the height of the other buttons, for acts inside a line of small text.
   A `Checkbox` or a `Radio` with `labelHidden` draws its mark alone, inside a row of the caller's that takes the press.
   Its `label` is then its accessible name, unless `aria-labelledby` names the caller's own words.
 
