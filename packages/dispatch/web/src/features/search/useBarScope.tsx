@@ -1,21 +1,17 @@
 import { type KeyboardEvent, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import type { RunContext } from "../going/plan-card/run-api";
-import { useIssuePageChoice } from "../issue-page/choice";
-import {
-  documentRouteOf,
-  parseAgentLivePath,
-  routeProjectOf,
-  unknownToShell,
-} from "../refs/page-routes";
+import { documentRouteOf, parseAgentLivePath } from "../refs/page-routes";
 import {
   type BarScopeLevel,
   type BarScopeName,
   type BarTargets,
   barTargets,
   issueOfPage,
+  projectOfPage,
   readSelectedIssues,
   scopeAtCursor,
   scopeOfPage,
@@ -39,22 +35,19 @@ export interface BarScope {
 
 export function useBarScope(): BarScope {
   const address = usePageAddress();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, address.search, newPage)
-      ? undefined
-      : routeProjectOf(address.pathname)
-  );
+  const [opened] = useState(() => address);
+  const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
+  const pageProject = projectOfPage(opened.pathname, unknownToShell);
   const [cursor] = useState(scopeAtCursor);
   const blockScope = cursor?.name;
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, address.search, newPage));
+  const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
-  const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
-  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
+  const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
+  const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
   const pageIssues = readSelectedIssues();
-  const pageSession = parseAgentLivePath(address.pathname, address.search)?.left ?? "";
+  const pageSession = parseAgentLivePath(opened.pathname, opened.search)?.left ?? "";
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(address.pathname, address.search, documentName, newPage);
+  const pageScope = scopeOfPage(opened.pathname, opened.search, documentName, unknownToShell);
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const narrows = blockScope !== undefined && scopeLevel !== "block";

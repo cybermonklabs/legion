@@ -331,7 +331,6 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
-	deferredIndexesDone := state.startDeferredIndexMigrations()
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -354,7 +353,6 @@ func (state *startupState) serve() {
 		waitForJob(upkeepStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
-		waitForJob(deferredIndexesDone)
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
@@ -414,22 +412,7 @@ func (state *startupState) listen() (net.Listener, error) {
 
 const announcerStartLine = "dispatch: starting the build announcer"
 
-const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
-
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
-}
-
-func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
-	if state.boot.MigrateStep {
-		return nil
-	}
-	return state.runner.startTrackedJob(jobDeferredIndexMigrations, func() {
-		slog.Info(deferredIndexBuildLine)
-		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
-			slog.Error("dispatch: apply deferred index migrations", "error", err)
-		}
-		logDeferredIndexBuildDone()
-	})
 }
