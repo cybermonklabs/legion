@@ -100,6 +100,9 @@ type Deps struct {
 	// 202, for the stop sequence to wait on (Detached.Wait); nil counts nothing, for a mux nothing
 	// stops.
 	Detached *Detached
+	// ActLines writes the log's lines on stored acts and counts them for the last line of a copy that stops; nil counts
+	// nothing, for a mux nothing stops.
+	ActLines *ActLines
 	// SecretsPrefix is BROKER_SECRETS_PREFIX, the namespace GET /v1/settings answers.
 	SecretsPrefix string
 	// SecretsStore is BROKER_SECRETS_STORE, the store GET /v1/settings names (its registry

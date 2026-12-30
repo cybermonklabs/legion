@@ -1,0 +1,14 @@
+# service-end-stop-logged-over-a-running-end: a copy whose shutdown ran out over an act logs that it stopped.
+# package: ./cmd/cipherd/
+# must fail: TestACopyThatStopsLogsHowManyActLinesItWrote/requests_that_outlast_the_shutdown
+--- a/packages/envoy/cmd/cipherd/boot.go
++++ b/packages/envoy/cmd/cipherd/boot.go
+@@ -195,7 +195,7 @@
+ 	s.EndServing()
+ 	s.CloseStore()
+ 	// A request that still runs can store one more act.
+-	if overran == nil {
++	if true {
+ 		logStopped(s.Log, s.ActLines)
+ 	}
+ }

@@ -1,0 +1,14 @@
+# service-end-stop-counts-no-change-of-the-hold: a change of the maintenance stop is not in the number of a copy that stops.
+# package: ./cmd/cipherd/
+# must fail: TestACopyThatStopsLogsHowManyActLinesItWrote/requests_that_end_within_the_shutdown
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -302,7 +302,7 @@
+ 	if stored == nil || stored.Sig != asked.Sig || !slices.Equal(holdRowLines(*stored), holdRowLines(asked)) {
+ 		return
+ 	}
+-	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
++	(*ActLines)(nil).write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
+ 		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(stored.UpdatedAt)}, more...)...)
+ }
+ 

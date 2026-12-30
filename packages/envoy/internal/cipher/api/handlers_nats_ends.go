@@ -106,8 +106,24 @@ type natsEndUnconfirmed struct {
 
 var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
-// operatorActMessage and the fields beside it are what an operator's guide searches the log for.
-const operatorActMessage = "login: an operator's act was stored"
+// IsPodUID says whether text can be the metadata.uid of a pod.
+func IsPodUID(text string) bool { return kubernetesUID.MatchString(text) }
+
+// The log's line of an operator's act. An operator's guide searches the log for it, and after a restore broker
+// end-restored-rights takes the ends since the backup from it.
+const (
+	OperatorActMessage = "login: an operator's act was stored"
+
+	ActField        = "act"
+	ActPodEnded     = "pod_ended"
+	ActAccountEnded = "account_ended"
+	ActHoldChanged  = "hold_changed"
+
+	ActPodField     = "pod_uid"
+	ActAccountField = "account"
+	ActByField      = "by"
+	ActAtField      = "at"
+)
 
 func (s *server) endedAtTheLogin(ctx context.Context, who identity.Caller) error {
 	if !s.deps.NATSEnds.On {
@@ -228,14 +244,14 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	case (body.PodUID == "") == (body.Account == "") || strings.TrimSpace(body.Reason) == "":
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "an end names pod_uid or account, one of the two, and a reason", nil)
 		return
-	case body.PodUID != "" && !kubernetesUID.MatchString(body.PodUID):
+	case body.PodUID != "" && !IsPodUID(body.PodUID):
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "pod_uid is the pod's metadata.uid, a UUID in lower case, and not its name", nil)
 		return
 	case !deps.On:
 		writeHoldRefusal(w, http.StatusConflict, "cut_off", "this broker cuts no connection and reads no end at a sign-in: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES first", nil)
 		return
 	}
-	act, field := "pod_ended", "pod_uid"
+	act, field := ActPodEnded, ActPodField
 	end := serviceends.End{Kind: serviceends.KindPod, Record: body.PodUID, Reason: body.Reason, By: operator}
 	if body.Account != "" {
 		account, ofPods, err := deps.Account(body.Account)
@@ -247,7 +263,7 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 			writeHoldRefusal(w, http.StatusBadRequest, "kubernetes_account", "a Kubernetes account is not ended: each of its pods would stay out until it gets a new token, most of an hour, so end the one pod by its pod_uid", nil)
 			return
 		}
-		act, field = "account_ended", "account"
+		act, field = ActAccountEnded, ActAccountField
 		end.Kind, end.Record = serviceends.KindAccount, account.Address
 	}
 	// A caller that goes away after the first half still gets the second one.
@@ -263,12 +279,12 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 		return
 	}
 	answer := natsEnd{EndedAt: pathTime(stored.At), Cut: stored.Number, natsEndMeets: meetsOf(met)}
-	line := []any{"act", act, field, end.Record, "by", operator, "at", answer.EndedAt,
+	line := []any{ActField, act, field, end.Record, ActByField, operator, ActAtField, answer.EndedAt,
 		"launcher_logins", answer.LauncherLogins, "pane_registrations", answer.PaneRegistrations, "enrollments_ended", answer.EnrollmentsEnded}
 	if answer.ActorBinding != nil {
 		line = append(line, "actor_binding", *answer.ActorBinding)
 	}
-	slog.Info(operatorActMessage, line...)
+	s.deps.ActLines.write(OperatorActMessage, line...)
 	if end.Kind == serviceends.KindPod {
 		answer.PodUID = end.Record
 	} else {

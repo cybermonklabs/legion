@@ -18,8 +18,12 @@ body: |-
 
   Two subcommands are new. `envoy-broker reconcile-service-ends` brings the ends of both databases
   together: run it when this release comes to a stack that has ends already, and after a restore of one of
-  the databases. `envoy-broker end-restored-rights` ends every right that a backup of the broker's database
-  brought back: run it before any copy starts on a restored database.
+  the databases or of both. `envoy-broker end-restored-rights` ends every right that a backup of the
+  broker's database brought back, and stores the ends of pods and accounts since the backup from the
+  broker's log: run it before any copy starts on a restored database. It makes the tables that a backup of
+  an older release lacks. Each of the two commands needs only the address of its database, or of both. A
+  broker that stops writes `broker stopped` as its last log line, so its log is complete once that line is
+  there.
 
   A call through the airlock's proxy that loses contact with its grant store now ends ten minutes after its
   last successful check at the latest. A Google token without an issue time, or one that lives longer than
