@@ -144,10 +144,16 @@ test("a commit's pull list answers each pull with the ids of its own base", asyn
   expect((await call("PUT", "/__fixture/repos", seed)).status).toBe(200);
   const read = await call<PullRead[]>("GET", `/repos/acme/widgets/commits/${sha("f")}/pulls`);
   expect(read.status).toBe(200);
-  expect(read.body.map(({ base, html_url, id }) => [html_url, base?.repo?.id, id])).toEqual([
-    ["https://github.com/acme/widgets/pull/96", 300_002, pullRequestIdOf(300_002, 96)],
-    ["https://github.com/upstream/widgets/pull/4", 300_002, pullRequestIdOf(300_002, 4)],
-    ["https://github.com/acme/widgets/pull/97", 300_001, pullRequestIdOf(300_001, 97)],
+  const rows = read.body.map(({ base, html_url, id, number }) => [
+    number,
+    html_url,
+    base?.repo?.id,
+    id,
+  ]);
+  expect(rows).toEqual([
+    [96, "https://github.com/acme/widgets/pull/96", 300_002, pullRequestIdOf(300_002, 96)],
+    [4, "https://github.com/upstream/widgets/pull/4", 300_002, pullRequestIdOf(300_002, 4)],
+    [97, "https://github.com/acme/widgets/pull/97", 300_001, pullRequestIdOf(300_001, 97)],
   ]);
 });
 
@@ -174,41 +180,31 @@ test("a seed is accepted when a check lists the stored pull itself", async () =>
   expect(seed.status).toBe(200);
 });
 
-test("a rename keeps the pull id for the renamed repository and for a fork that names the old base", async () => {
-  const seed = await call("PUT", "/__fixture/repos", {
-    "acme/fork": { database_id: 500_002, pulls: { "3": pull({ base_repo: "upstream/widgets" }) } },
-    "upstream/widgets": { database_id: 500_001, pulls: { "3": pull() } },
-  });
-  expect(seed.status).toBe(200);
-  const renamed = await call("POST", "/__fixture/repos/rename", {
-    from: "upstream/widgets",
-    to: "upstream/gadgets",
-  });
-  expect(renamed.status).toBe(200);
-  const want = pullRequestIdOf(500_001, 3);
-  expect((await call("GET", "/repos/upstream/gadgets/pulls/3")).body.id).toBe(want);
-  expect((await call("GET", "/repos/acme/fork/pulls/3")).body.id).toBe(want);
-});
-
-test("a rename keeps the pull id of a repository seeded with no database id", async () => {
-  const seed = await call("PUT", "/__fixture/repos", {
-    "acme/fork": { pulls: { "3": pull({ base_repo: "upstream/widgets" }) } },
-    "upstream/widgets": { pulls: { "3": pull() } },
-  });
-  expect(seed.status).toBe(200);
-  const ids = (upstream: string) =>
-    Promise.all(
-      [`/repos/${upstream}/pulls/3`, "/repos/acme/fork/pulls/3"].map(
-        async (path) => (await call("GET", path)).body.id
-      )
-    );
-  const before = await ids("upstream/widgets");
-  expect(before[0]).toBeNumber();
-  expect(before[1]).toBe(before[0]);
-  const renamed = await call("POST", "/__fixture/repos/rename", {
-    from: "upstream/widgets",
-    to: "upstream/gadgets",
-  });
-  expect(renamed.status).toBe(200);
-  expect(await ids("upstream/gadgets")).toEqual(before);
-});
+test.each([
+  ["with database ids", { database_id: 500_002 }, { database_id: 500_001 }],
+  ["with no database id", {}, {}],
+])(
+  "a rename keeps the pull id of the renamed repository and of a fork that names the old base, seeded %s",
+  async (_, fork, upstream) => {
+    const seed = await call("PUT", "/__fixture/repos", {
+      "acme/fork": { ...fork, pulls: { "3": pull({ base_repo: "upstream/widgets" }) } },
+      "upstream/widgets": { ...upstream, pulls: { "3": pull() } },
+    });
+    expect(seed.status).toBe(200);
+    const ids = (upstreamName: string) =>
+      Promise.all(
+        [`/repos/${upstreamName}/pulls/3`, "/repos/acme/fork/pulls/3"].map(
+          async (path) => (await call("GET", path)).body.id
+        )
+      );
+    const before = await ids("upstream/widgets");
+    expect(before[0]).toBeNumber();
+    expect(before[1]).toBe(before[0]);
+    const renamed = await call("POST", "/__fixture/repos/rename", {
+      from: "upstream/widgets",
+      to: "upstream/gadgets",
+    });
+    expect(renamed.status).toBe(200);
+    expect(await ids("upstream/gadgets")).toEqual(before);
+  }
+);
