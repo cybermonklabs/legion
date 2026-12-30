@@ -45,6 +45,8 @@ def plan(packages):
             (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         if '' in packages and PROGRAMS + '/listener' in packages:
             return ['tools', 'programs', 'other']
+        if {'', 'scripts', API} <= packages:
+            return ['tools', 'other']
         if PROGRAMS + '/cipherd' in packages and touches('packages/daemon'):
             return ['tools', 'other']
         if {PROGRAMS + '/listener', CLIENT, BUS} <= packages:
