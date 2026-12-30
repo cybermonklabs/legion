@@ -769,3 +769,102 @@ func TestWhatThePlannerWroteFromAProjectsLabelsReachesOnlyAReaderWhoStillSeesIt(
 		t.Errorf("after alice lost VAULT the run whose planner read the labels of VAULT tells %s", said)
 	}
 }
+
+func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	renamed := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	unseen, source := w.unseenIssue(t), w.vaultIssue(t)
+	filed := dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues", map[string]string{"project": "MOAT", "title": "Drain the north cistern"}, "")
+	requireCommandStatus(t, "bob files a second MOAT issue", filed, http.StatusCreated)
+	never := decodeBody[struct{ Key string }](t, filed).Key
+	title := "Public report about " + unseen
+	seedExec(t, w.db, "the readable issue names the unseen one", `update issues set title = $2 where key = $1`, source, title)
+	read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+source, nil, "")
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), title) {
+		t.Fatalf("control: alice reads %s as HTTP %d %s, want %q", source, read.Code, read.Body, title)
+	}
+	planner := w.server.changePlanner(ctx)
+	planned := func(says string) (string, *changeWork) {
+		path := w.ask(t, goingRunInput{Words: says, Line: "do"})
+		claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "planner-mentions"})
+		if refusal != nil || claim.Run == nil || commandBarRuns+"/"+claim.Run.ID != path {
+			t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
+		}
+		work := &changeWork{a: planner, run: *claim.Run}
+		if got, found, err := work.Issue(ctx, source); err != nil || !found || got.Title != title {
+			t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want %q", source, got, found, err, title)
+		}
+		return path, work
+	}
+	ended := func(work *changeWork, state string) {
+		if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: work.run.ID, LeaseToken: work.run.LeaseToken, State: state}); refusal != nil {
+			t.Fatal(refusal)
+		}
+	}
+	replied := func(words string) string {
+		path, work := planned("what does the report say")
+		if err := work.reply(ctx, words); err != nil {
+			t.Fatal(err)
+		}
+		ended(work, agentwire.StateDone)
+		return path
+	}
+	worked := func(kind string, body map[string]any, words string) string {
+		path := w.ask(t, goingRunInput{Words: "what does the report say", Line: "do"})
+		client, lease := e4Lease(t, w.server, strings.TrimPrefix(path, commandBarRuns+"/"))
+		if _, err := client.Step(ctx, agentwire.StepRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, Step: 1,
+			Kind: kind, Body: commandJSON(t, body), Note: "Read the report"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.Frames(ctx, agentwire.FramesRequest{Run: lease.Run, LeaseToken: lease.LeaseToken,
+			Frames: []agentwire.Frame{{Name: "reply", Data: commandJSON(t, map[string]string{"text": words})}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.End(ctx, agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	type told struct {
+		name, path, words string
+		readable          bool
+	}
+	runs := []told{
+		{"the planner repeats the title it read", replied(title), title, true},
+		{"a worker repeats the title it read", worked(agentwire.StepTool, map[string]any{
+			"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + source}},
+			"result": "step 1, call 1: status 200\n" + read.Body.String()}, "Read "+title), "Read " + title, true},
+		{"the planner names an issue that stood in nothing it read", replied("Read " + never), "Read " + never, false},
+		{"a worker's model step claims to have read about an issue", worked(agentwire.StepModel, map[string]any{
+			"read": "", "mentioned": never}, "Read "+never), "Read " + never, false},
+		{"a worker's tool step claims to have read about an issue", worked(agentwire.StepTool, map[string]any{
+			"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + renamed}},
+			"result": "step 1, call 1: status 200\nnothing", "mentioned": never}, "Read "+never), "Read " + never, false},
+	}
+	proposed, proposer := planned("rename the ferry work after the report")
+	request := proposer.request(agentwire.KindPlan)
+	request.Proposal = &agentwire.PlanProposal{Summary: "rename it", Changes: []agentwire.PlanChange{e4Rename(t, renamed, title)}}
+	if _, refusal := proposer.retried(ctx, request); refusal != nil {
+		t.Fatal(refusal)
+	}
+	ended(proposer, agentwire.StateWaiting)
+	check := func(lost bool) {
+		for _, run := range runs {
+			want := run.readable && !lost
+			if _, said := w.tells(t, run.path, true); strings.Contains(said, run.words) != want {
+				t.Errorf("with VAULT lost %t, %s: the run tells %s; want %q shown %t", lost, run.name, said, run.words, want)
+			}
+		}
+		code, said := w.tells(t, proposed, false)
+		if lost && (code != http.StatusNotFound || strings.Contains(said, title)) {
+			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want 404 and no %q", code, said, title)
+		}
+		if !lost && (code != http.StatusOK || !strings.Contains(said, title)) {
+			t.Errorf("the plan that renames %s to the report's title answers HTTP %d and the run tells %s, want the plan with %q", renamed, code, said, title)
+		}
+	}
+	check(false)
+	w.leaveVault(t, source)
+	check(true)
+}
