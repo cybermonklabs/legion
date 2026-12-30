@@ -393,7 +393,13 @@ impl World {
             return false;
         }
         if state.owned.is_undone(&to, kind, &|by| state.spans.is_own(by, target)) {
-            self.has_moved(&mut state, target, kind, path, "another unit changed what this one had made or changed there");
+            self.has_moved(
+                &mut state,
+                target,
+                kind,
+                path,
+                "another unit changed what this one had made or changed there",
+            );
         }
         match state.owner(&to, kind, target) {
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {

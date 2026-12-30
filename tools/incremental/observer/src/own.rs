@@ -15,11 +15,11 @@
 //! it is kept what each left at a place that another one changed after it. Only where a unit finds that again can it be told
 //! what the other one did ([`Owned::is_undone`]).
 
+use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::mem;
 use crate::name::{Names, Place};
 use crate::span::{By, FILE, LINK, NAMES, right};
-use crate::Got;
 use libc::*;
 use std::collections::{HashMap, HashSet};
 
@@ -451,8 +451,12 @@ impl Owned {
         let mixed: Vec<_> = self.mixed.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
         let made: Vec<_> =
             self.made.iter().filter(|(path, _)| is_below(path)).map(|(path, made)| (new(path), *made)).collect();
-        let written: Vec<_> =
-            self.written.iter().filter(|(path, _)| is_below(path)).map(|(path, all)| (new(path), all.clone())).collect();
+        let written: Vec<_> = self
+            .written
+            .iter()
+            .filter(|(path, _)| is_below(path))
+            .map(|(path, all)| (new(path), all.clone()))
+            .collect();
         let taken: Vec<_> =
             self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
         // Whoever did something there did it under the old name, and finds it under the new one by what this span does.
