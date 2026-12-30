@@ -55,9 +55,9 @@ func newEcho() echo {
 
 func (e echo) Close() error { return errors.Join(e.PipeReader.Close(), e.PipeWriter.Close()) }
 
-// Each of 2,000 viewers gets its own answer while all are there, and the next one is told at once.
+// Each of 2,000 viewers gets its own answer while all are there, and the next one is told at once. It is not
+// parallel: beside so many the tests that measure a time fail.
 func TestTwoThousandViewersOfOneProcess(t *testing.T) {
-	t.Parallel()
 	const all, sessions = viewersEach * connectionsMost, 40
 	_, url := testnats.Start(t)
 	agents(t, url, sessions)
