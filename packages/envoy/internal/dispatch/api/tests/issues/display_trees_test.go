@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -77,7 +78,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 		"body": commentBody, "reply_to": commentID,
 	})
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
 		{"the issue's comment list", "/api/v1/issues/{key}/comments",
@@ -312,7 +313,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	trees := func(text string) json.RawMessage {
 		return apitest.SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
 	}
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	byID := map[string]json.RawMessage{
 		"/summary": trees(summary), "/notes": trees(notes), "/proof/0": trees(first), "/proof/2": trees(third),

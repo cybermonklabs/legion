@@ -1,0 +1,2 @@
+ParentApprovalInput/properties/spec_version/format
+ParentApprovalInput/properties/verification_version/format

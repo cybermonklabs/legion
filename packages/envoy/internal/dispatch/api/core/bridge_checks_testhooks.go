@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// What the tests of checks alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 func AfterMergeSelectionMergeOfForTest(v afterMergeSelection) mergeAnswer { return v.merge }
 
 var ApprovedSpecSystemNamesForTest = approvedSpec.systemNames
@@ -327,8 +324,6 @@ type SpecFormFieldsForTest struct {
 type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
-
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SubjectStateForTest = SubjectState
 
