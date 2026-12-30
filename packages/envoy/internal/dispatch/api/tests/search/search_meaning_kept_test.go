@@ -497,7 +497,6 @@ func (w *keptWorld) mostVectors(t *testing.T, kind, project string) int {
 func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	want := map[string][]string{}
 	each := func(t *testing.T, kind, project string, filters []keptFilter, check func(t *testing.T, filter keptFilter)) {
 		for _, filter := range filters {
 			t.Run(fmt.Sprintf("%s, %s, %s", kind, filter.name, filteredScope(project)), func(t *testing.T) { check(t, filter) })
@@ -507,7 +506,6 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		alone := func(project string) func(t *testing.T, filter keptFilter) {
 			return func(t *testing.T, filter keptFilter) {
 				ids := w.readWhole(t, kind, project, filter)
-				want[kind+filter.name+project] = ids
 				w.search(t, w.served, keptReader, kind, project, filter).require(t, ids, kind+" "+core.SearchOutcomeOK, keptProjects(project), "kept")
 			}
 		}
@@ -533,15 +531,11 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		})
 	}
 	t.Run("a deleted message", func(t *testing.T) {
-		author, dates := keptFilters[0], keptFilters[2]
-		ids := want["message"+author.name+keptHome]
-		at := slices.IndexFunc(ids, func(id string) bool { return !slices.Contains(want["message"+dates.name+keptHome], id) })
-		if at < 0 {
-			t.Fatalf("each message of %s lies in %s", author.name, dates.name)
-		}
+		ids := w.readWhole(t, "message", keptHome, keptFilters[0])
 		apitest.SeedExec(t, w.database, "leave a deleted message's vector and item in place", `alter table messages disable trigger user`)
-		apitest.SeedExec(t, w.database, "delete a message", `update messages set deleted_at = now() where id = $1::uuid`, ids[at])
-		w.search(t, w.served, keptReader, "message", keptHome, author).require(t, slices.Delete(slices.Clone(ids), at, at+1), "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
+		apitest.SeedExec(t, w.database, "delete a message", `update messages set deleted_at = now() where id = $1::uuid`, ids[0])
+		w.readRows(t)
+		w.search(t, w.served, keptReader, "message", keptHome, keptFilters[0]).require(t, ids[1:], "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
 	})
 	for _, changed := range []struct {
 		name, kind, table, change string
@@ -552,9 +546,10 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		{"an issue of another author than its item", "issue", "issues", `update issues set created_by = jsonb_set(created_by, '{id}', '"alice"') where key = $1`, keptFilters[0]},
 	} {
 		t.Run(changed.name, func(t *testing.T) {
-			ids := want[changed.kind+changed.filter.name+keptHome]
+			ids := w.readWhole(t, changed.kind, keptHome, changed.filter)
 			apitest.SeedExec(t, w.database, "leave the item as it was written", `alter table `+changed.table+` disable trigger user`)
 			apitest.SeedExec(t, w.database, "change the "+changed.kind, changed.change, ids[0])
+			w.readRows(t)
 			w.search(t, w.served, keptReader, changed.kind, keptHome, changed.filter).require(t, ids[1:], changed.kind+" "+core.SearchOutcomeOK, []string{keptHome}, "kept")
 		})
 	}
@@ -562,11 +557,7 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 	t.Run("control: an index of the listing gone", func(t *testing.T) {
 		for at, kind := range keptKinds {
 			each(t, kind, keptHome, keptFilters[at:at+1], func(t *testing.T, filter keptFilter) {
-				ids := want[kind+filter.name+keptHome]
-				if kind == "issue" {
-					ids = ids[1:]
-				}
-				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids,
+				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, w.readWhole(t, kind, keptHome, filter),
 					kind+" "+core.MeaningFilteredIndexesMissingForTest.String(), []string{keptHome}, "kept", "walk", "short")
 			})
 		}
@@ -1150,7 +1141,8 @@ func TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings(t *testing.T) {
 // project. Each set is the first at some bound, and
 // the author's items and those of the dates also where the filter's other test drops some of them.
 // The plan shows that the list holds the items that pass and no other, though a later test of the
-// filter would drop them, and that it starts from the issues only where neither set leads.
+// filter would drop them, that it reads the items of the dates only where the author's do not lead,
+// and that it starts from the issues only where neither set leads.
 func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -1239,6 +1231,9 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 						}); fromIssues != (start == "issues") {
 							t.Errorf("%s, at most %d: the list starts from the issues: %t, want it to start from the %s\n%s", what, bound, fromIssues, start, explaintest.Outline(t, plan))
 						}
+						if ran := ranList(t, plan, "_kept_written"); slices.Contains(wanted, "dates") && ran != (start != "author") {
+							t.Errorf("%s, at most %d: the list reads the items of the dates: %t, want them read only where the author has more items than it may hold\n%s", what, bound, ran, explaintest.Outline(t, plan))
+						}
 						held := -1
 						for _, node := range explaintest.Nodes(t, plan) {
 							if strings.HasSuffix(node.SubplanName, "_kept_items") {
@@ -1264,6 +1259,20 @@ func TestAListIsWholeFromWhicheverSetItStarts(t *testing.T) {
 			}
 		}
 	}
+}
+
+func ranList(t *testing.T, plan json.RawMessage, list string) bool {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	return slices.ContainsFunc(nodes, func(node explaintest.Node) bool {
+		if node.Relation != "search_items" || node.Loops == 0 {
+			return false
+		}
+		for node.Parent >= 0 && !strings.HasSuffix(node.SubplanName, list) {
+			node = nodes[node.Parent]
+		}
+		return strings.HasSuffix(node.SubplanName, list)
+	})
 }
 
 func (r sentRead) list(t *testing.T, database *store.Store) (current bool, owners []string, past bool) {
