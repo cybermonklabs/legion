@@ -680,8 +680,9 @@ each unit not merged yet it:
    a last line `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the
    message, in any capitals and with LF, CR or CRLF after it or nothing, so the title, a line
    with more words, or a marker line that other lines follow does not count. The bot always
-   sends its own `commit_message`, so pull request text never reaches the message: GitHub writes
-   the body from the repository's squash setting only when the request carries none. Such a push
+   sends its own `commit_message`, so pull request text never reaches the message body, and the
+   pull request title, the first line, never counts: GitHub writes the body from the repository's
+   squash setting only when the request carries none. Such a push
    runs its release in `release.yaml`'s second group, beside the release build under way.
    Planning, and each package's publication, Legion's included, still run one release at a time
    across both groups. Where that push has no run, the `commit_message` is the `Train-Member`

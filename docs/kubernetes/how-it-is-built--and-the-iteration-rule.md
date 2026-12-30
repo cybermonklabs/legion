@@ -11,7 +11,7 @@ Then the newer changes are released with the next push, or sooner if you rerun t
 The price is time: the releases of a group go one after another, and a change waits for the whole run under way before its own release starts.
 An urgent repair need not wait for it.
 The merge bot ends its squash message with the line `Release-Lane: urgent` when the pull request has the label `urgent-release`.
-The bot always sends its own message, so no pull request text reaches a squash it makes.
+The bot always sends its own message body, so no pull request text reaches the body of a squash it makes; its title is still the pull request title, the first line, which never counts.
 Whoever merges by hand writes that line as the last line of the squash message, after any copied pull request text.
 Only the last line counts, in any capitals, with or without LF, CR or CRLF after it: the title, a line with more words such as `Release-Lane: urgent only during incidents`, the words inside a sentence, and a marker line that other lines follow, such as one inside a fenced example, do not make a push urgent.
 A merger who copies a pull request description as the end of the message copies its last line too, so a description that ends with that exact line takes the urgent lane; the bot never copies one.
