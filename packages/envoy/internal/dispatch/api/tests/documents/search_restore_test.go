@@ -52,9 +52,9 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			}
 			archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
 			r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
-				"--no-privileges", "--file="+archive)
+				"--file="+archive)
 			dsn := storetest.Empty(t)
-			r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
+			r3RunTool(t, tools.restore, dsn, "--no-owner", "--exit-on-error", archive)
 			restored, err := store.Open(ctx, dsn)
 			if err != nil {
 				t.Fatal(err)

@@ -522,7 +522,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
-	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
+	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(api.ServerRequestContextForTest(served, t.Context()), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
 		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
 	}
 	apitest.SeedExec(t, base, "end the read of how far the keyword table is filled", `
