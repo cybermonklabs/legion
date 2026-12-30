@@ -15,12 +15,18 @@ import (
 func copyCatalogRuleFailures(ctx context.Context, pool *store.Pool, newest bool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select c.relname::text, coalesce(root.relname::text, ''),
 		coalesce(a.attname::text, ''), coalesce(format_type(coalesce(bt.oid, t.oid), a.atttypmod), ''),
-		coalesce(bt.typname, t.typname, '')::text, coalesce(a.attgenerated <> '', false)
+		coalesce(case when 'e' in (bt.typtype, t.typtype, el.typtype) then 'enum' else coalesce(bt.typname, t.typname)::text end, ''),
+		coalesce(a.attgenerated <> '', false),
+		coalesce(coalesce(bt.typname, t.typname) in ('int8', '_int8')
+			and coalesce(pg_get_serial_sequence(format('public.%I', c.relname), a.attname), 'public.events_id_seq') = 'public.events_id_seq'
+			and not exists (select from pg_constraint f where f.contype = 'f' and f.conrelid = c.oid and a.attnum = any(f.conkey)
+				and f.confrelid::regclass::text <> 'events'), false)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_class root on c.relispartition and root.oid = pg_partition_root(c.oid)
 		left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
 		left join pg_type t on t.oid = a.atttypid
 		left join pg_type bt on t.typtype = 'd' and bt.oid = t.typbasetype
+		left join pg_type el on el.oid = coalesce(bt.typelem, t.typelem) and coalesce(bt.typcategory, t.typcategory) = 'A'
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> all($1::text[])
 		order by c.relname, a.attnum`, copyOwnTables)
 	if err != nil {
@@ -31,7 +37,7 @@ func copyCatalogRuleFailures(ctx context.Context, pool *store.Pool, newest bool)
 	parents := map[string]string{}
 	var column schemaColumn
 	var parent string
-	if _, err := pgx.ForEachRow(rows, []any{&column.Table, &parent, &column.Name, &column.DataType, &column.UDTName, &column.Generated}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&column.Table, &parent, &column.Name, &column.DataType, &column.UDTName, &column.Generated, &column.EventSized}, func() error {
 		if _, seen := parents[column.Table]; !seen {
 			tables = append(tables, column.Table)
 		}
@@ -46,26 +52,25 @@ func copyCatalogRuleFailures(ctx context.Context, pool *store.Pool, newest bool)
 	return copyRuleInventoryFailures(tables, columns, parents, newest), nil
 }
 
+var copyWordlessTypes = []string{
+	"bigint", "bit", "bit varying", "bool", "boolean", "date", "double precision", "enum", "float4", "float8", "halfvec", "int2", "int4", "int8", "integer",
+	"interval", "numeric", "oid", "pg_snapshot", "real", "smallint", "sparsevec", "time", "timestamp", "timestamp with time zone", "timestamptz", "uuid",
+	"varbit", "vector", "xid", "xid8",
+}
+
 func isTextBearingType(dataType, udtName string) bool {
-	switch strings.ToLower(dataType) {
-	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	u := strings.ToLower(udtName)
-	u = strings.TrimPrefix(u, "_")
-	switch u {
-	case "text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	return false
+	return !slices.ContainsFunc([]string{dataType, strings.TrimPrefix(udtName, "_")}, func(name string) bool {
+		return slices.Contains(copyWordlessTypes, strings.ToLower(name))
+	})
 }
 
 type schemaColumn struct {
-	Table     string
-	Name      string
-	DataType  string
-	UDTName   string
-	Generated bool
+	Table      string
+	Name       string
+	DataType   string
+	UDTName    string
+	Generated  bool
+	EventSized bool
 }
 
 func isUUIDType(dataType, udtName string) bool {
@@ -84,14 +89,6 @@ func isKeyNamedColumn(name string) bool {
 func isVectorType(udtName string) bool {
 	switch strings.ToLower(udtName) {
 	case "vector", "halfvec", "sparsevec":
-		return true
-	}
-	return false
-}
-
-func isGlobalTextType(udtName string) bool {
-	switch strings.ToLower(udtName) {
-	case "text", "varchar", "json", "jsonb", "_text", "_varchar":
 		return true
 	}
 	return false
@@ -152,6 +149,12 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 				failures = append(failures, fmt.Sprintf("table %q EventBoundaryCols column %q is %s, and the multiply maps a bigint alone", table, c.Name, c.DataType))
 			}
 		}
+		for _, column := range copyEmptyOf(table) {
+			if classified[column] {
+				failures = append(failures, fmt.Sprintf("table %q column %q has a class, and copyEmptyColumns expects no value in it", table, column))
+			}
+		}
+		addList("copyEmptyColumns", copyEmptyOf(table), true)
 
 		switch rule.Table {
 		case copyRuleReplicate:
@@ -168,6 +171,9 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 				if rule.KeptBy == "" && !c.Generated && isVectorType(c.UDTName) && !slices.Contains(rule.VectorCols, c.Name) {
 					failures = append(failures, fmt.Sprintf("replicate table %q vector column %q (%s) is not in VectorCols: each replica would repeat its source's vector", table, c.Name, c.UDTName))
 				}
+				if _, stated := rule.NoEventIDCols[c.Name]; c.EventSized && !stated && !slices.Contains(rule.EventIDCols, c.Name) && !slices.Contains(rule.EventBoundaryCols, c.Name) {
+					failures = append(failures, fmt.Sprintf("replicate table %q int8 column %q (%s/%s) is not classified: each replica would keep its source's event", table, c.Name, c.DataType, c.UDTName))
+				}
 			}
 			if len(rule.TextCols) > 0 {
 				if _, err := scrubWhereClause(rule); err != nil {
@@ -176,7 +182,7 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 			}
 		case copyRuleGlobal:
 			for _, c := range cols {
-				if isGlobalTextType(c.UDTName) && !classified[c.Name] {
+				if isTextBearingType(c.DataType, c.UDTName) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("global table %q text column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
 				}
 			}
@@ -202,6 +208,13 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 	for table := range copyRules {
 		if newest && !tableSet[table] {
 			extra = append(extra, table)
+		}
+	}
+	for _, empty := range copyEmptyColumns {
+		for _, table := range empty.tables {
+			if newest && !tableSet[table] {
+				failures = append(failures, fmt.Sprintf("copyEmptyColumns names %q which is not a base table in public", table))
+			}
 		}
 	}
 	slices.Sort(extra)

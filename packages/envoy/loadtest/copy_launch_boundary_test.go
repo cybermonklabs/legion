@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -89,6 +88,13 @@ type sourceLaunch struct {
 	want             string
 }
 
+func (l sourceLaunch) runOf(r int) string {
+	if r == 0 {
+		return l.run
+	}
+	return copyReplicaUUID(l.run, r)
+}
+
 type sourceEvent struct {
 	id    int64
 	owner string
@@ -142,25 +148,11 @@ func launchExec(t *testing.T, db *store.Store, sql string, args ...any) {
 	}
 }
 
-// ruleTaskTables gives the tables that name a launch's team a rule where copyRules has none, so
-// that a replica's attempt names the replica of its team.
-var ruleTaskTables = sync.OnceFunc(func() {
-	for table, rule := range map[string]copyTableRule{
-		"workflow_task_slots":    {Table: copyRuleReplicate, IssueKeyCol: "issue_key"},
-		"workflow_task_attempts": {Table: copyRuleReplicate, IssueKeyCol: "issue_key", IDCols: []string{"task"}},
-	} {
-		if _, ruled := copyRules[table]; !ruled {
-			copyRules[table] = rule
-		}
-	}
-})
-
 // openLaunchSource writes launchCases into the newer server's own migrated database, whose trigger
 // and view are launchServerCommit's by the checksum it recorded, and holds the reader's answers for
 // the source to the cases'.
 func openLaunchSource(t *testing.T) (*store.Store, launchSource) {
 	t.Helper()
-	ruleTaskTables()
 	if sum := sha256.Sum256([]byte(launchReader)); hex.EncodeToString(sum[:]) != launchReaderSum {
 		t.Fatalf("launchReader is not the text of requireUnstoppedTaskLaunch at %s: its sha256 is %x, want %s", launchServerCommit, sum, launchReaderSum)
 	}
@@ -298,7 +290,7 @@ func launchFailures(t *testing.T, db *store.Store, source launchSource, upto int
 			meaning = `coalesce('number ' || l.team_lifecycle_event_id, 'none')`
 		}
 		for _, launch := range source.launches {
-			key := launch.issue
+			key, run := launch.issue, launch.runOf(r)
 			if r > 0 {
 				key = source.replicaOf(t, launch.issue, r)
 			}
@@ -309,7 +301,7 @@ func launchFailures(t *testing.T, db *store.Store, source launchSource, upto int
 			err := db.Pool.QueryRow(t.Context(), `select `+meaning+`, coalesce(nullif(a.task ->> 'team_issue', ''), l.issue_key)
 				from workflow_run_launches l join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
 				left join events e on e.id = l.team_lifecycle_event_id
-				where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = $3`, key, launch.run, launch.number).Scan(&boundary, &team)
+				where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = $3`, key, run, launch.number).Scan(&boundary, &team)
 			if errors.Is(err, pgx.ErrNoRows) {
 				failed("no launch with its attempt")
 				continue
@@ -320,7 +312,7 @@ func launchFailures(t *testing.T, db *store.Store, source launchSource, upto int
 			if want := source.boundaryOf(t, launch, r); boundary != want {
 				failed("the boundary is %s, want %s", boundary, want)
 			}
-			if answer := readLaunch(t, db, key, launch.run, launch.number, team); answer != launch.want {
+			if answer := readLaunch(t, db, key, run, launch.number, team); answer != launch.want {
 				failed("the reader answers %s, want %s", answer, launch.want)
 			}
 		}
@@ -454,9 +446,9 @@ func TestEachReplicaLaunchKeepsItsTeamsBoundary(t *testing.T) {
 	}
 	t.Run("a new launch on the copy", func(t *testing.T) {
 		launch := source.launches[1]
-		key := source.replicaOf(t, launch.issue, launchMultiple-1)
+		key, run := source.replicaOf(t, launch.issue, launchMultiple-1), launch.runOf(launchMultiple-1)
 		newest := appendLaunchEvent(t, db, key, "comment.created", "")
-		insertLaunch(t, db, key, launch.run, 2)
+		insertLaunch(t, db, key, run, 2)
 		var boundary *int64
 		if err := db.Pool.QueryRow(t.Context(), `select team_lifecycle_event_id from workflow_run_launches where issue_key = $1 and launch = 2`, key).Scan(&boundary); err != nil {
 			t.Fatal(err)
@@ -464,7 +456,7 @@ func TestEachReplicaLaunchKeepsItsTeamsBoundary(t *testing.T) {
 		if boundary == nil || *boundary != newest {
 			t.Errorf("a new launch of %s has the boundary %v, want its team's newest event %d", key, boundary, newest)
 		}
-		if answer := readLaunch(t, db, key, launch.run, 2, key); answer != launchEligible {
+		if answer := readLaunch(t, db, key, run, 2, key); answer != launchEligible {
 			t.Errorf("the reader answers %s for a new launch of %s, want %s", answer, key, launchEligible)
 		}
 	})
@@ -643,7 +635,6 @@ func TestTheLaunchBoundaryNeedsThePauseAndTheMapping(t *testing.T) {
 // from them, and each replica holds its source's launch.
 func TestASchemaWithoutTheBoundaryIsMultipliedAsBefore(t *testing.T) {
 	t.Parallel()
-	ruleTaskTables()
 	db := openFillCompatibilityDatabase(t, "0840161")
 	db.Pool.Reset()
 	read := func(sql string, args ...any) []string {
@@ -697,7 +688,6 @@ func TestASchemaWithoutTheBoundaryIsMultipliedAsBefore(t *testing.T) {
 // boundary of each replica, so the copy refuses that schema and says the name it looked for.
 func TestABoundaryWhoseTriggerIsGoneIsRefused(t *testing.T) {
 	t.Parallel()
-	ruleTaskTables()
 	db := openFillCompatibilityDatabase(t, "f860341")
 	db.Pool.Reset()
 	if names := launchNamesRefused(t, db); names != "" {

@@ -41,11 +41,7 @@ func openPauseCopy(t *testing.T) scrubRulesCopy {
 		}
 		table, trigger, _ := strings.Cut(pauseOffInTheSource, ".")
 		for _, statement := range []string{
-			`create table workflow_run_launches (issue_key text not null references issues (key) on delete cascade, run_id uuid not null, launch bigint not null,
-				task text not null, kind text not null, place bigint not null, start_no bigint not null, session text not null, binding_id uuid not null unique,
-				team_lifecycle_event_id bigint, primary key (issue_key, run_id, launch))`,
 			pauseLaunchTimer("team_lifecycle_event_id"),
-			`create trigger workflow_run_launch_team_lifecycle before insert on workflow_run_launches for each row execute function record_launch_team_lifecycle()`,
 			`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 				select key, '00000000-0000-4000-8000-000000000001', 1, 'build', 'implementer', number, 1, 'ses_' || number, md5(key)::uuid from issues`,
 			`alter table ` + table + ` disable trigger ` + trigger,
@@ -174,6 +170,7 @@ func TestAResumeRefusesAPauseThatLeftATriggerOn(t *testing.T) {
 				{"copyBoundaryTriggers", pauseLaunchTrigger},
 				{"copyOwedTriggers", "artifact_reviews.check_states_owe_verification_approval"},
 				{"copyReviewPinTriggers", "artifact_reviews.artifact_reviews_content_sha256_insert"},
+				{"copyStepOrderTriggers", "workflow_nodes.workflow_step_node_insert"},
 				{"copyWrittenVersionTriggers, asks", "asks.asks_written_version"},
 				{"copyWrittenVersionTriggers, comments", "comments.comments_written_version"},
 			} {

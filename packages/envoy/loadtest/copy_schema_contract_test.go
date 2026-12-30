@@ -58,20 +58,6 @@ func installSupportedCopyLedger(t *testing.T, database *store.Store, target int)
 	}
 }
 
-func applyCopyBehaviorMigration(t *testing.T, database *store.Store) {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "newer-schema", "20261218171510_priority_members_event_hour.up.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), string(raw), pgx.QueryExecModeSimpleProtocol)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCopyImageLedgerAcceptsEachTargetAndNamesDrift(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -98,7 +84,7 @@ func TestCopyImageLedgerAcceptsEachTargetAndNamesDrift(t *testing.T) {
 func TestCopyRequiredBehaviorNamesMissingAndDisabledObjects(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	ctx := context.Background()
 	if err := checkCopyRequiredBehavior(ctx, database.Pool); err != nil {
 		t.Fatal(err)
@@ -120,7 +106,7 @@ func TestCopyImageMigratedSkipsCompiledMigration(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "IMAGE", 2)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	installSupportedCopyLedger(t, database, 0)
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
 	opts.Multiple = 2
@@ -151,7 +137,7 @@ func TestCopyImageMigratedSkipsCompiledMigration(t *testing.T) {
 func TestCopyImageMigratedRequiresDeclaredSearchFill(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	ctx := context.Background()
 	installSupportedCopyLedger(t, database, 0)
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
@@ -171,7 +157,7 @@ func TestCopyImageMigratedRequiresDeclaredSearchFill(t *testing.T) {
 func TestCopyImageMigratedReadyUsesSavedMode(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	ctx := context.Background()
 	installSupportedCopyLedger(t, database, 0)
 	out := t.TempDir()
@@ -215,7 +201,7 @@ func TestCopyImageMigratedResumesOnlyItsOwnRecordedPause(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "PAUSE", 2)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	installSupportedCopyLedger(t, database, 0)
 	baseline := storetest.Twin(t, database)
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
