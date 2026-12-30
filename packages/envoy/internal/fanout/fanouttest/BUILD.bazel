@@ -116,7 +116,6 @@ go_control_run_test(
     timeout = "short",
     deadline = 60,
     filter = "TestTheDayKeepsItsOrderInALogThatTakesTheListsLate",
-    gotags = ["natslive"],
     library = ":fanouttest",
     message = "Load: publish notifications.envoy.list.",
     patch = "faults/day-before-the-lists-are-taken.patch",
