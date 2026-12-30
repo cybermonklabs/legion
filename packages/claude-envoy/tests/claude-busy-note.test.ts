@@ -24,12 +24,13 @@ import {
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
+  recordClaudeGap,
 } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
 import { attributeModRow, terminalNotifier } from "../src/envoy-channel-server"
-import { ModRequestUnansweredError } from "../src/mod-link"
+import { type ModLink, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
@@ -38,6 +39,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { startMod } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -78,21 +80,30 @@ interface Conversation {
   readonly accepted: Map<string, string>
   showing(words: string): Promise<readonly StoredRow[]>
   add(row: Readonly<Record<string, unknown>>): Promise<void>
+  takeBack(uuid: string): void
+  stands(uuid: string): Promise<boolean>
 }
 
 async function conversation(): Promise<Conversation> {
   const configDir = temp()
   const transcriptPath = join(configDir, `${sessionId}.jsonl`)
   await writeFile(transcriptPath, "")
+  const takenBack = new Set<string>()
+  const standing = async (): Promise<readonly string[]> =>
+    (await readFile(transcriptPath, "utf8"))
+      .split("\n")
+      .flatMap((line) => (line === "" ? [] : [(JSON.parse(line) as StoredRow).uuid]))
+      .filter((uuid) => !takenBack.has(uuid))
   return {
     configDir,
     transcriptPath,
     accepted: new Map(),
     async add(row) {
-      const last = (await readFile(transcriptPath, "utf8")).trimEnd().split("\n").at(-1) ?? ""
-      const parentUuid = last === "" ? null : (JSON.parse(last) as StoredRow).uuid
+      const parentUuid = (await standing()).at(-1) ?? null
       await appendFile(transcriptPath, `${JSON.stringify({ ...row, parentUuid })}\n`)
     },
+    takeBack: (uuid) => void takenBack.add(uuid),
+    stands: async (uuid) => (await standing()).includes(uuid),
     async showing(words) {
       const said = words.trim().split("\n")[0]?.trim() ?? ""
       return (await readFile(transcriptPath, "utf8"))
@@ -123,7 +134,10 @@ interface ProcessOptions {
   readonly append?: (store: () => Promise<string>) => Promise<string>
   readonly showMs?: number
   readonly holdsRequests?: true
+  readonly isIdle?: true
   readonly lateRowMs?: number
+  readonly link?: Pick<ModLink, "connected" | "request">
+  readonly now?: () => number
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
@@ -139,6 +153,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     records: { ...records, ...options.records?.(records) },
     storeRetryMs: 1,
     rowPollMs: 5,
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   runtimes.add(runtime)
   const claudeVersion = options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION
@@ -161,55 +176,55 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       const uuid = await (options.append?.(store) ?? store())
       return { uuid, message: { ...message, isMeta: true, role: "user" } }
     },
-    submit({ text, wait }) {
-      if (wait !== false) return Promise.resolve({ text })
+    async submit({ text, wait }) {
+      if (wait !== false) {
+        return options.isIdle === true ? await enter(text, "prompt") : { text }
+      }
       const { promise, resolve } = Promise.withResolvers<SubmitResult>()
       prompts.push({
         text,
         drop: () => resolve({ drop: "the prompt was removed from the queue before it ran" }),
-        async enter() {
-          const uuid = crypto.randomUUID()
-          const claim = writer.claimRow([{ type: "text", text }])
-          const token = claim?.name?.token
-          if (claim === undefined || token === undefined) {
-            throw new Error("the plugin awaits no row with these words")
-          }
-          const { saved } = await ask({
-            token,
-            uuid,
-            door: "delivery",
-            submitted: true,
-            phase: "before-next",
-          })
-          if (saved) {
-            const entered = storedRow("2.1.358", "post", { sessionId, uuid, text })
-            await at.add(entered)
-            writer.rowStored(claim, uuid)
-            session.observe({
-              kind: "append",
-              at: Date.now(),
-              uuid,
-              door: "delivery",
-              origin: OWN,
-              message: { type: "user", role: "user", content: [{ type: "text", text }] },
-              ...claim.stamp,
-            })
-            resolve({ text })
-            return
-          }
-          writer.rowRefused(claim)
-          resolve({ drop: "a hook refused the row" })
-        },
+        enter: async () => resolve(await enter(text, "delivery")),
       })
-      return promise
+      return await promise
     },
-    rowStands: async (uuid) => (await readFile(at.transcriptPath, "utf8")).includes(uuid),
+    rowStands: (uuid) => at.stands(uuid),
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
     storeKeys: async () => [],
   }
+  const enter = async (text: string, door: "delivery" | "prompt"): Promise<SubmitResult> => {
+    const uuid = crypto.randomUUID()
+    const claim = writer.claimRow([{ type: "text", text }])
+    if (claim === undefined) throw new Error("the plugin awaits no row with these words")
+    const token = claim.name?.token
+    if (token !== undefined) {
+      const { saved } = await ask({ token, uuid, door, submitted: true, phase: "before-next" })
+      if (!saved) {
+        writer.rowRefused(claim)
+        return { drop: "a hook refused the row" }
+      }
+    }
+    const row = { sessionId, uuid, text }
+    const started = { type: "user", sessionId, uuid, origin: OWN }
+    if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
+    else if (token === undefined) await at.add(storedRow("2.1.358", "prompt", row))
+    else await at.add({ ...started, message: { role: "user", content: text } })
+    writer.rowStored(claim, uuid)
+    session.observe({
+      kind: "append",
+      at: Date.now(),
+      uuid,
+      door,
+      origin: OWN,
+      message: { type: "user", role: "user", content: [{ type: "text", text }] },
+      ...claim.stamp,
+    })
+    return { text }
+  }
   const asked: ModRowAttribution[] = []
+  const read: string[] = []
   const host: Attribute = (row) =>
     attributeModRow(row, {
       attribute: (arrived) => session.attributeRow(arrived),
@@ -223,15 +238,18 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const writer = createMessageWriter({
     claudeVersion: () => claudeVersion,
     engine: () => engine,
-    send: (event) => session.observe(event),
+    send: (event) => {
+      if (event.kind === "rows-read") read.push(...event.uuids)
+      session.observe(event)
+    },
     sleep: () => new Promise((resolve) => sleeping.push(resolve)),
     sessionId: () => sessionId,
     isSessionOver: async () => false,
     attribute: ask,
   })
-  writer.turnStarted(TURN)
+  if (options.isIdle !== true) writer.turnStarted(TURN)
   const session = modSession({
-    link: {
+    link: options.link ?? {
       connected: () => true,
       async request(call, args, requestOptions) {
         switch (call) {
@@ -255,7 +273,11 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             throw new Error(`${call} is no call of this test`)
         }
         const input = args as ModCallArguments["session.message"]
-        const answer = writer.writeOnce(engine, input.eventId ?? "", input)
+        const name = input.eventId ?? input.recordName
+        const answer =
+          name === undefined
+            ? writer.writeMessage(engine, input)
+            : writer.writeOnce(engine, name, input)
         const late = Promise.withResolvers<never>()
         const timer = setTimeout(
           () => late.reject(new ModRequestUnansweredError("the mod did not answer in time")),
@@ -269,8 +291,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     warn: () => undefined,
     ...(options.showMs === undefined ? {} : { showMs: options.showMs }),
   })
-  writer.stepRequested()
-  if (options.holdsRequests !== true) requests.add(setInterval(writer.stepRequested, 10))
+  if (options.isIdle !== true) {
+    writer.stepRequested()
+    if (options.holdsRequests !== true) requests.add(setInterval(writer.stepRequested, 10))
+  }
   const told: DeliveryReplyArgs[] = []
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
@@ -321,8 +345,21 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     stderr: () => undefined,
   })
   const bodies = new Map<string, string>()
+  const tracked = (work: Promise<unknown>) => {
+    const state = { done: false, failed: false }
+    const ended = work.then(
+      () => {
+        state.done = true
+      },
+      () => {
+        state.failed = true
+      },
+    )
+    return { state, settled: ended }
+  }
   return {
     asked,
+    read,
     prompts,
     appends: () => appends,
     pass() {
@@ -330,6 +367,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     },
     told,
     delivery,
+    session,
     writer,
     runtime,
     send(messageId: string, words = WORDS) {
@@ -340,17 +378,19 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
         messageId,
         body: words,
       })
-      const state = { done: false, failed: false }
-      const settledSend = delivery.enqueue({ subject, raw }, openDelivery).then(
-        () => {
-          state.done = true
-        },
-        () => {
-          state.failed = true
-        },
-      )
-      return { state, settled: settledSend }
+      return tracked(delivery.enqueue({ subject, raw }, openDelivery))
     },
+    gap: () =>
+      tracked(
+        recordClaudeGap(
+          runtime,
+          terminalNotifier(session),
+          { kind: "retention_gap", message: "older messages may be missing" },
+          "gap",
+          () => undefined,
+        ),
+      ),
+    gaps: async () => [...(await runtime.read()).gaps.keys()],
     async card(words: string, eventId = "card") {
       await delivery.enqueue(
         {
@@ -774,6 +814,88 @@ test("a card to a busy terminal is found by its mark, with no save around its wr
 
 const ENTERS = { claudeVersion: MOD_TURN_PROMPT_CLAUDE_VERSION } as const
 
+const IDLE = { ...ENTERS, isIdle: true, holdsRequests: true } as const
+const CARD_WORDS = "the migration is approved"
+
+test.each([
+  ["a person's message", WORDS],
+  ["an agent's message", CARD_WORDS],
+] as const)(
+  "%s that starts a turn is handled only by a request: an Escape before the first one makes it wait and come again",
+  async (_, words) => {
+    const at = await conversation()
+    const running = busyProcess(at, IDLE)
+    let isDone = false
+    const sent = words === WORDS ? running.send(FIRST).settled : running.card(words)
+    void sent.then(() => {
+      isDone = true
+    })
+    await until("the prompt's row", async () => (await at.showing(words)).length === 1)
+    await settled()
+    const [started] = await at.showing(words)
+    running.writer.turnStarted(TURN)
+    at.takeBack(started?.uuid ?? "")
+    await running.writer.turnEnded(TURN, "aborted")
+    await settled()
+    expect(running.read).toEqual([])
+    expect(isDone).toBe(false)
+    expect(await running.outcomes()).toEqual([])
+
+    await running.writer.promptEnters()
+    expect(await at.showing(words)).toHaveLength(2)
+    running.writer.turnStarted("next")
+    running.request()
+    await sent
+    expect(running.read).toEqual([started?.uuid ?? ""])
+    expect(await running.outcomes()).toEqual(["conversation"])
+  },
+)
+
+test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {
+  const at = await conversation()
+  const running = busyProcess(at, { holdsRequests: true })
+  const gap = running.gap()
+  await until("the notice's row", () => running.appends() === 1)
+  await settled()
+  running.writer.responded()
+  await running.writer.turnEnded(TURN, "aborted")
+  expect(running.read).toEqual([])
+  expect(await running.gaps()).toEqual([])
+
+  running.writer.turnStarted("next")
+  running.request()
+  await gap.settled
+  expect(gap.state.done).toBe(true)
+  expect(await running.gaps()).toEqual(["gap"])
+  expect(running.appends()).toBe(1)
+})
+
+test.each([
+  "<bash-input>ls</bash-input> is what I typed",
+  "<local-command-stdout>no output</local-command-stdout> is what I saw",
+  "<command-name>/config</command-name> does nothing here",
+])("a message that begins with %s is done by its row, also after a restart", async (words) => {
+  const at = await conversation()
+  const first = busyProcess(at, IDLE)
+  const sent = first.send(FIRST, words)
+  await until("the prompt's row", async () => (await at.showing(words)).length === 1)
+  await settled()
+  first.writer.turnStarted(TURN)
+  first.request()
+  const later = first.card(CARD_WORDS)
+  await until("the later card's row", () => first.appends() === 1)
+  await settled()
+  first.request()
+  await later
+  expect(sent.state.done).toBe(true)
+  await first.end()
+
+  const second = busyProcess(at, IDLE)
+  await second.send(FIRST, words).settled
+  expect(await at.showing(words)).toHaveLength(1)
+  expect(await second.outcomes()).toEqual(["conversation", "conversation"])
+})
+
 test("a message that waited when a release without records ended shows once after the upgrade, as the person's own words", async () => {
   const at = await conversation()
   at.accepted.set(FIRST, WORDS)
@@ -978,6 +1100,99 @@ test("a row that Claude Code heads as no user's says that the user wrote it, and
   await second.send(FIRST).settled
   expect(second.appends()).toBe(0)
 })
+
+test.each([
+  ["whose request the mod left without an answer", MOD_MIN_CLAUDE_VERSION],
+  ["whose prompt an Escape dropped", MOD_TURN_PROMPT_CLAUDE_VERSION],
+] as const)(
+  "a message %s, and that the store cannot save for over a minute, goes back and comes again as one card",
+  async (_, version) => {
+    const at = await conversation()
+    const isPrompt = version === MOD_TURN_PROMPT_CLAUDE_VERSION
+    const clock = { at: Date.now() }
+    let isSilent = true
+    let refusals = 0
+    let unanswered = 0
+    const answers: boolean[] = []
+    const dropped = Promise.withResolvers<SubmitResult>()
+    const mod = await startMod({
+      version,
+      async append({ message }) {
+        const uuid = crypto.randomUUID()
+        const text = claudeRowText(message.content)
+        await at.add(storedRow(STORED[version] ?? "2.1.311", "card", { sessionId, uuid, text }))
+        return { uuid, message: { ...message, isMeta: true, role: "user" } }
+      },
+      submit: () => dropped.promise,
+      observe: (event) => running.session.observe(event),
+      async attribute(row) {
+        const answer = await attributeModRow(row, {
+          attribute: (arrived) => running.session.attributeRow(arrived),
+          warn: () => undefined,
+        })
+        answers.push(answer.saved)
+        return answer
+      },
+    })
+    const running: ReturnType<typeof busyProcess> = busyProcess(at, {
+      claudeVersion: version,
+      holdsRequests: true,
+      now: () => clock.at,
+      records: (records) => ({
+        async recordPersonAttempt(...attempt) {
+          if (!isSilent) return await records.recordPersonAttempt(...attempt)
+          refusals += 1
+          return { kind: "unavailable", reason: "the store is down" }
+        },
+      }),
+      link: {
+        connected: mod.server.connected,
+        request: (...call) =>
+          mod.server.request(...call).catch((error: unknown) => {
+            if (error instanceof ModRequestUnansweredError) unanswered += 1
+            throw error
+          }),
+      },
+      ...(isPrompt ? {} : { showMs: 50 }),
+    })
+    const turnId = isPrompt ? "next" : TURN
+    const carried = (isDone: () => boolean) =>
+      until("a request to carry it", async () => {
+        await mod.request(turnId)
+        return isDone()
+      })
+    await mod.run("session.start", { cwd: mod.directory, isInteractive: true })
+    await until("the mod's first poll", () => mod.server.connected())
+    await mod.run("turn.start", { text: "go", turnId: TURN })
+    await mod.request(TURN)
+    const sent = running.send(FIRST)
+    if (isPrompt) {
+      await until("the message to wait for the turn", () => mod.submits.length === 1)
+      await settled()
+      dropped.resolve({ drop: "the prompt was removed from the queue before it ran" })
+      const aborted = { answer: "", durationMs: 1, isAborted: true, reason: "aborted" }
+      await mod.run("turn.complete", { ...aborted, turnId: TURN })
+      await mod.run("turn.start", { text: "go on", turnId })
+      await mod.request(turnId)
+    } else await until("the request to go unanswered", () => unanswered === 1)
+    await until("the store to refuse the save twice", () => refusals > 1)
+    clock.at += 75_000
+    isSilent = false
+    await until("the answer to the save", () => answers.length === 1)
+    expect(answers).toEqual([false])
+    let isLaterDone = false
+    void running.card(CARD_WORDS).then(() => {
+      isLaterDone = true
+    })
+    await carried(() => isLaterDone)
+    expect(sent.state).toEqual({ done: false, failed: true })
+
+    const again = running.send(FIRST)
+    await carried(() => again.state.done)
+    const rows = await at.showing(WORDS)
+    expect(rows.map(({ text }) => text.includes("\n  mark: "))).toEqual([true])
+  },
+)
 
 const CARDS = Array.from({ length: 10 }, (_, index) => `peer-card-${index}`)
 
