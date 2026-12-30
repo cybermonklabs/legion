@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -95,8 +96,10 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
 	cancel()
-	pgErr := &pgconn.PgError{Code: pgerrcode.QueryCanceled}
-	canceled := fmt.Errorf("statement failed: %w", pgErr)
+	pastDeadline, release := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer release()
+	canceled := sqlstateSiteError(pgerrcode.QueryCanceled)
+	outOfTime := fmt.Errorf("read exact-number sources: %w", core.ErrSearchOutOfTimeForTest)
 	for _, tt := range []struct {
 		name string
 		ctx  context.Context
@@ -105,6 +108,9 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	}{
 		{"statement timeout", live, canceled, core.ErrSearchTimedOutForTest},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
+		{"statement timeout past the caller's own deadline", pastDeadline, canceled, core.ErrSearchTimedOutForTest},
+		{"out of time between statements", live, outOfTime, core.ErrSearchTimedOutForTest},
+		{"out of time after caller left", ended, outOfTime, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
 	} {
@@ -116,8 +122,8 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) || !errors.Is(got, pgErr) {
-				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error and PgError", got, tt.wrap)
+			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) {
+				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error", got, tt.wrap)
 			}
 			if errors.Is(got, core.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
@@ -134,6 +140,7 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		want bool
 	}{
 		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), true},
+		{"out of time between statements", fmt.Errorf("read exact-number sources: %w", core.ErrSearchOutOfTimeForTest), true},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},

@@ -115,7 +115,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 						graphstore.SessionNode(ask.Follower, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
 				}
 			}
-			opening := model.Ask{
+			opening := asks.Ask{
 				ID:              ask.ID,
 				IssueKey:        issueKey,
 				ArtifactID:      artifactID,
@@ -136,13 +136,13 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 					spec = r.plan.documents[primary].ID
 				}
 			}
-			payload, err := askOpenedPayload(opening, refs.AskScopeOf(opening, spec))
+			payload, err := askOpenedPayload(opening, refs.AskScopeOf(opening.Wire(), spec))
 			if err != nil {
 				return err
 			}
 			stored := opening
 			stored.State, stored.Answer = ask.State, row.answer
-			if err := indexAskParts(ctx, tx, stored, ask.CreatedAt); err != nil {
+			if err := indexAskParts(ctx, tx, stored.Wire(), ask.CreatedAt); err != nil {
 				return err
 			}
 			opened = append(opened, []any{
