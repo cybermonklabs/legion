@@ -32,7 +32,7 @@ func privateEventOwnerOf(subject string) (privateEventOwner, bool) {
 }
 
 func (o privateEventOwner) owns(event map[string]json.RawMessage) bool {
-	if roleframe.JSONText(event["project"]) != o.project || roleframe.JSONText(event["type"]) != o.kind ||
+	if roleframe.JSONText(event["type"]) != o.kind ||
 		roleframe.JSONText(event["issue_key"]) != o.issue {
 		return false
 	}
