@@ -125,7 +125,10 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	defer m.clearCommandHome(home)
 	stdout, stderr := command.Stdout, command.Stderr
 	if stdout == nil || stderr == nil {
-		toLog, toLogErr := m.log.writers(m.role)
+		toLog, toLogErr := m.cfg.Stdout, m.stderr
+		if m.log != nil {
+			toLog, toLogErr = m.log.writers(m.role)
+		}
 		if stdout == nil {
 			stdout = toLog
 		}
