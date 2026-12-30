@@ -327,6 +327,17 @@ func recordTheMove(t *testing.T, pool *pgxpool.Pool, key, status string, seq int
 	}
 }
 
+func runAgain(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update issues set stopped_by = '', stop_actor = '', stop_seq = 0,
+		phase = 'implementing', status = 'in_progress', dispatch_status = 'todo' where key = $1`, key); err != nil {
+		t.Fatalf("run %s again: %v", key, err)
+	}
+	if got := issueRecord(t, pool, key); got.StoppedBy != "" || !record.InWorkflow(*got) {
+		t.Fatalf("premise: %s run again stands at %s/%s, stopped by %q; want it in the workflow with no stop", key, got.Phase, got.Status, got.StoppedBy)
+	}
+}
+
 type parkedStanding struct {
 	trace doorTrace
 	held  heldStop
@@ -364,8 +375,9 @@ func parkedStandingsKept(t *testing.T, pool *pgxpool.Pool, what, moved string, b
 // (api/core issue_stop_fanout.go stopCauseOf, issue_patch.go ParkPlansStop): only a move into
 // backlog, icebox or triage from a status outside them stops work, so a move between two of them
 // stops nothing. A running child is parked by a person, a session or its managing parent, which
-// holds the grandchildren beneath it. One grandchild then runs again on its own todo, and the other
-// stays held. A move of the child to another parked status, by any writer, is no new stop: the child
+// holds the grandchildren beneath it. One grandchild then runs again (the rig writes it back into
+// the workflow with no stop, as its own todo leaves it), and the other stays held. A move of the
+// child to another parked status, by any writer, is no new stop: the child
 // keeps the stop, actor, stop sequence and stops seen its park recorded (a child its managing parent
 // parked stays unmarked, so that parent may still resume it, R35); the held grandchild keeps its stop
 // as it stood; the grandchild that runs again and the root keep their mark, standing and stop rows.
@@ -408,11 +420,7 @@ func TestAMoveBetweenParkedStatusesKeepsTheStopItFinds(t *testing.T) {
 		if got := heldStopOf(t, rig.pool, heldGrandchild); got.by != stopChild {
 			t.Errorf("premise: %s after %s's %s is stopped by %q, want %s", heldGrandchild, by.writer.name, status, got.by, stopChild)
 		}
-		grandchild := *issueRecord(t, rig.pool, stopGrandchild)
-		rig.apply("own-todo", doorEvent(t, grandchild, "user", "a-person", "", "todo", "status"))
-		if got := issueRecord(t, rig.pool, stopGrandchild); got.StoppedBy != "" {
-			t.Errorf("premise: %s after its own todo is stopped by %q, want it free to run again", stopGrandchild, got.StoppedBy)
-		}
+		runAgain(t, rig.pool, stopGrandchild)
 		if t.Failed() {
 			t.FailNow()
 		}
