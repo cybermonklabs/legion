@@ -34,7 +34,6 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
     monkeypatch.setattr(_stage, "_places", found, raising=False)  # nothing is there before a begin
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
-    monkeypatch.setattr(_stage, "_left_names", set())
     monkeypatch.setattr(_stage, "_files", frozenset())
     monkeypatch.setattr(_stage, "_dirs", frozenset())
     return tmp_path

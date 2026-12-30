@@ -18,12 +18,12 @@ import textwrap
 import types
 import typing
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _hooks, _kept, _library, _places, _stage
+from incremental_watch import _c_code, _hooks, _kept, _library, _places, _reach, _stage
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -168,7 +168,6 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
-    monkeypatch.setattr(_stage, "_left_names", set())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
@@ -988,7 +987,7 @@ def test_a_stage_that_failed_can_leave_something_too(
 def test_where_there_is_too_much_to_compare_it_counts(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_kept, "_MOST", 10)
+    monkeypatch.setattr(_reach, "_MOST", 10)
     stage(read_own)
     assert stage(lambda: None)["files"] == ["own.txt"]
 
@@ -1043,25 +1042,21 @@ def test_the_other_hooks_of_the_process_hear_nothing_of_it(
     assert "builtins.id" not in heard
 
 
-def test_each_module_is_gone_through_once_at_a_begin(
+def test_only_the_modules_that_a_stage_names_are_gone_through(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    load(WAYS["a dictionary"])
-    stage(lambda: None)
-    done = list[object]()
-    space = _kept._Walk.space
+    tables = load(WAYS["a dictionary"])
+    load(WAYS["a class"], "other_tables")
+    done = set[object]()
+    get = _reach._get
 
-    def counted(self: _kept._Walk, one: _kept._Space) -> _kept._State:
-        done.append(one.get("__name__"))
-        return space(self, one)
+    def told(things: _reach.Things, space: _reach.Space, names: Iterable[str] | None) -> None:
+        done.add(space.get("__name__"))
+        get(things, space, names)
 
-    monkeypatch.setattr(_kept._Walk, "space", counted)
-    stage(lambda: None)
-    load(WAYS["a class"], "later_tables")
-    stage(lambda: None)
-    assert done == ["later_tables"]
-    assert stage(read_own)["files"] == ["own.txt"]
-    assert stage(lambda: None)["files"] == []
+    monkeypatch.setattr(_reach, "_get", told)
+    assert stage(tables.use)["files"] == ["table.txt"]
+    assert done == {"tables"}
 
 
 def test_what_only_an_earlier_stage_used_is_said(
