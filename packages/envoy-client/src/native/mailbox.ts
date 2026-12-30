@@ -78,6 +78,7 @@ export interface Unfinished {
 
 const TRY_MS = 120_000;
 const higher = (a: bigint, b = 0n): bigint => (a > b ? a : b);
+const isOnItsWay = (at: number, now: number): boolean => now - at < TRY_MS;
 
 export function newMailbox(session: string): Mailbox {
   return {
@@ -106,11 +107,9 @@ export function cut(state: Mailbox): Mailbox {
   return {
     ...state,
     reading: "none",
-    readsFrom: state.reads,
     tries: new Map(),
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     reach: higher(state.reach, lastCopy(state)),
-    hasMore: false,
   };
 }
 
@@ -168,9 +167,7 @@ function move(state: Mailbox, store: string): Mailbox {
     passed: state.leftStores.get(store) ?? [],
     lastHandled: newestHandled(state),
     reach: 0n,
-    hasMore: false,
     ...unanswered(otherStores, store),
-    ...(wait?.store === store ? { wait } : {}),
   };
 }
 
@@ -185,13 +182,7 @@ export function hearReach(state: Mailbox, store: string, seq: bigint): Mailbox {
 
 export function isNext(
   state: Mailbox,
-  live:
-    | SessionLiveCopy
-    | {
-        readonly mailbox_id: string;
-        readonly copy: { readonly seq: bigint };
-        readonly headers: "unreadable";
-      },
+  live: SessionLiveCopy | { readonly mailbox_id: string; readonly copy: { readonly seq: bigint } },
   gate: LiveGate
 ): {
   readonly state: Mailbox;
@@ -207,10 +198,9 @@ export function isNext(
     return { state: next, kind: next.store === state.store ? "read" : "mailbox" };
   }
   const heard = hearReach(observed, store, copy.seq);
-  if ("headers" in live || !("log_id" in copy)) return { state: heard, kind: "read" };
-  if (copy.kind === "unreadable" && (copy.list_seq === undefined || copy.word === undefined))
-    return { state: heard, kind: "read" };
+  if (!("log_id" in copy)) return { state: heard, kind: "read" };
   if (
+    (copy.kind === "unreadable" && copy.word === undefined) ||
     state.reading !== "stands" ||
     gate.firstList === undefined ||
     copy.log_id !== gate.firstList.log_id ||
@@ -247,7 +237,7 @@ function hear(
     numbers.set(store, seq);
     identities = new Map(identities).set(id, { ...known, numbers });
   }
-  return identities === state.identities ? state : { ...state, identities };
+  return { ...state, identities };
 }
 
 function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
@@ -272,15 +262,11 @@ function goOver(
   page: SessionMailPage,
   open: ReadonlySet<string>
 ): Mailbox {
-  const from = read.after.get(state.session) ?? -1n;
-  const through = page.through.get(state.session)?.seq ?? from;
+  const through = page.through.get(state.session)?.seq ?? -1n;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
     (page.copies.some(({ message_id }) => message_id === id) ||
-      (since < read.moment &&
-        seq > from &&
-        seq <= through &&
-        !(open.has(id) && isPassed(state, id))));
+      (since < read.moment && seq <= through && !(open.has(id) && isPassed(state, id))));
   return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
 }
 
@@ -328,27 +314,24 @@ export function readWanted(
   return {
     moment: state.reads + 1,
     ...(state.store === undefined ? { isFirst: true } : {}),
-    ...(!checkingStore && state.store !== undefined && (!fromPlace || state.reach > 0n)
-      ? { mailbox_id: state.store }
-      : {}),
+    ...(!checkingStore && (!fromPlace || state.reach > 0n) ? { mailbox_id: state.store } : {}),
     after: new Map(fromPlace ? [] : [[state.session, state.number.seq]]),
     ...(!checkingStore && state.reach > 0n ? { reach: state.reach } : {}),
   };
 }
 
 export function readSent(state: Mailbox, call: ReadCall, now: number): Mailbox {
-  const tries = new Map([...state.tries].filter(([, at]) => now - at < TRY_MS));
+  const tries = new Map([...state.tries].filter(([, at]) => isOnItsWay(at, now)));
   tries.set(call.moment, now);
   return { ...state, reads: call.moment, tries };
 }
 
 export function isReadHeard(state: Mailbox, call: ReadCall, now: number): boolean {
   const at = state.tries.get(call.moment);
-  return at !== undefined && now - at < TRY_MS;
+  return at !== undefined && isOnItsWay(at, now);
 }
 
 export function giveUpRead(state: Mailbox, call: ReadCall): Mailbox {
-  if (!state.tries.has(call.moment)) return state;
   const tries = new Map(state.tries);
   tries.delete(call.moment);
   return { ...state, tries };
@@ -369,11 +352,7 @@ export function pageShown<Receipt extends ReceiptCall>(
     lower === undefined || (receipt.shown !== undefined && receipt.shown <= lower)
       ? receipt.shown
       : lower;
-  return {
-    ...receipt,
-    ...(shown === undefined ? {} : { shown }),
-    ...(named.length === 0 ? {} : { named: [...(receipt.named ?? []), ...named] }),
-  };
+  return { ...receipt, shown, named: [...(receipt.named ?? []), ...named] };
 }
 
 function shownPlace(page: SessionMailPage, session: string): bigint | undefined {
@@ -438,7 +417,7 @@ export function takePage(
   }
   current = lowerAnswered(current, after, page);
   const number = from === undefined || through.seq >= current.number.seq ? through : current.number;
-  const reach = from === undefined ? higher(current.reach, current.number.seq) : current.reach;
+  const reach = higher(current.reach, current.number.seq);
   const known = new Set([
     ...keep,
     ...[...current.identities].filter(([, one]) => one.completed !== undefined).map(([id]) => id),
@@ -461,7 +440,6 @@ export function takePage(
     ...reading,
     ...unanswered(otherStores, page.mailbox_id, after.moment),
     readsFrom: state.reads,
-    store: page.mailbox_id,
     number,
     reading: "stands",
     reach: number.seq >= reach ? 0n : reach,
@@ -520,14 +498,12 @@ function newGaps(state: Mailbox, page: SessionMailPage): readonly SessionMailPag
 
 function renewGaps(state: Mailbox, page: SessionMailPage): Mailbox {
   const again = state.confirmedGaps.filter((gap) => page.gaps.some((one) => sameGap(one, gap)));
-  if (again.length === 0) return state;
   return {
     ...state,
     savedGaps: [
       ...state.savedGaps,
       ...again.filter((gap) => !state.savedGaps.some((one) => sameGap(one, gap))),
     ],
-    confirmedGaps: state.confirmedGaps.filter((gap) => !again.includes(gap)),
   };
 }
 
@@ -546,11 +522,10 @@ function heldBack(
 }
 
 export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
-  const before = state.identities.get(id);
   const identities = new Map(state.identities);
   identities.set(id, {
-    numbers: before?.numbers ?? new Map(),
-    completed: byHost || before?.completed === "host" ? "host" : "library",
+    numbers: state.identities.get(id)?.numbers ?? new Map(),
+    completed: byHost ? "host" : "library",
   });
   return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
 }
@@ -568,7 +543,6 @@ const isUnfinished = (state: Mailbox, { message_id }: Passed): boolean =>
   message_id !== undefined && !isComplete(state, message_id);
 
 export function standingPlace(state: Mailbox): Spot | undefined {
-  if (state.reading === "none") return undefined;
   let place: Spot | undefined;
   const dropped = lowestDropped(state);
   for (const one of state.passed) {
@@ -622,10 +596,7 @@ export function isSafe(
   if (state.reading === "none") return false;
   if (candidate === undefined) return true;
   if (candidate.seq > state.number.seq) return false;
-  const own =
-    candidate.seq === state.number.seq
-      ? state.number
-      : state.passed.find(({ seq }) => seq === candidate.seq);
+  const own = state.passed.find(({ seq }) => seq === candidate.seq);
   if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)
     return false;
   if (reaches(candidate.seq, lowestDropped(state))) return false;
@@ -639,9 +610,7 @@ export function isSafe(
 }
 
 export function saveGap(state: Mailbox, { open_start, ...gap }: SessionMailPageGap): Mailbox {
-  return state.savedGaps.some((saved) => sameGap(saved, gap))
-    ? state
-    : { ...state, savedGaps: [...state.savedGaps, gap] };
+  return { ...state, savedGaps: [...state.savedGaps, gap] };
 }
 
 function confirmGaps(state: Mailbox, receipt: ReceiptCall): Mailbox {
@@ -671,7 +640,7 @@ export function acknowledge(
 }
 
 function retire(state: Mailbox, now: number): Mailbox {
-  if (isFromStartOwed(state) || [...state.tries.values()].some((at) => now - at < TRY_MS))
+  if (isFromStartOwed(state) || [...state.tries.values()].some((at) => isOnItsWay(at, now)))
     return state;
   const own = standingPlace(state);
   const { answered, store } = state;

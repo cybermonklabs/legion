@@ -273,7 +273,7 @@ function take(turn: Turn, event: SessionEvent): void {
       const before = turn.state.mailbox.store;
       const next = isNext(
         turn.state.mailbox,
-        { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq }, headers: "unreadable" },
+        { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq } },
         {
           firstList: turn.state.follows.firstList,
           now: turn.now,

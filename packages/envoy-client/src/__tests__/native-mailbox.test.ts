@@ -110,11 +110,7 @@ describe("the live rule", () => {
   });
   test("LV14: a readable mailbox and number with bad other headers raises reach without refusing", () => {
     const state = ready();
-    const next = isNext(
-      state,
-      { mailbox_id: "m1", copy: { seq: 42n }, headers: "unreadable" },
-      gate
-    );
+    const next = isNext(state, { mailbox_id: "m1", copy: { seq: 42n } }, gate);
     expect(next.kind).toBe("read");
     expect(next.state.number.seq).toBe(40n);
     expect(next.state.reach).toBe(42n);
