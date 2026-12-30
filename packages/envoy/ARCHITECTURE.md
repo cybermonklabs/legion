@@ -549,7 +549,7 @@ The three share one module, which pins their dependency versions, and one image;
   No test fails when a command changes what it sends for an argument: the author of that change changes the function and the requests too, or the route's verdicts are wrong.
   Tests hold the rules by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
   A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
-  A refusal that rests on a body member a command can leave out names that member (`inputErrorf`), so the route answers at-call there.
+  A refusal that rests on a body member a command can leave out names that member (`apicode.RefuseInput`), so the route answers at-call there.
   No tool checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
@@ -948,7 +948,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
-  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.

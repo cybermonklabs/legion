@@ -39,7 +39,7 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	if !ok {
 		return askroutes.Caller{}, ErrNoAdmittedCaller
 	}
-	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential}
+	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential, Session: RequestSession(r)}
 	if caller.Credential == nil {
 		caller.Credential = scopelessCredential
 	}
@@ -56,7 +56,7 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
-func (k AskKit) WriteAsSession(r *http.Request, session string, supplied *model.Actor) error {
+func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return ErrNoAdmittedCaller
@@ -64,15 +64,13 @@ func (k AskKit) WriteAsSession(r *http.Request, session string, supplied *model.
 	return k.writeAsSession(r, caller, session, supplied)
 }
 
-func (k AskKit) ActThroughSession(r *http.Request, session string) error {
+func (k AskKit) ChargeActing(r *http.Request, session string) error {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
 	return k.actThroughSession(r, caller, session)
 }
-
-func (k AskKit) SessionParameter(r *http.Request) string { return RequestSession(r) }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)

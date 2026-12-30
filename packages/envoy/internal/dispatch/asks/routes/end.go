@@ -54,7 +54,7 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, false
 	}
-	if h.refusePersonPod(w, r, "an answer") {
+	if h.refusePersonPod(w, r, ToAnswer) {
 		return asking.Written{}, false
 	}
 	person, ok := h.actingSession(w, r, person, input.Actor)
@@ -170,15 +170,15 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 		return model.Actor{}, false
 	}
 	caller, ok := h.caller(w, r)
-	if !ok || !CloserActsAsPerson(writer, caller.Credential.IsPerson()) {
-		return writer, ok
-	}
-	asker, ok := author()
 	if !ok {
 		return model.Actor{}, false
 	}
-	if asker.SameAs(writer) {
-		if err := h.Kit.WriteAsSession(r, session, supplied); err != nil {
+	asPerson, ok := CloserActsAsPerson(writer, caller.Credential.IsPerson(), author)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if !asPerson {
+		if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
 			h.Kit.Refuse(w, r, err)
 			return model.Actor{}, false
 		}
@@ -188,9 +188,14 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 }
 
 // CloserActsAsPerson says that writer closes the ask of another as its person: isPerson says that its
-// credential is that person's. Whether the ask is another's is the caller's to test.
-func CloserActsAsPerson(writer model.Actor, isPerson bool) bool {
-	return writer.Kind == "session" && isPerson
+// credential is that person's. author reads who asked, only where that decides, and known is false
+// where author could not say.
+func CloserActsAsPerson(writer model.Actor, isPerson bool, author func() (asker model.Actor, known bool)) (asPerson, known bool) {
+	if writer.Kind != "session" || !isPerson {
+		return false, true
+	}
+	asker, known := author()
+	return known && !asker.SameAs(writer), known
 }
 
 func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Actor, id, kind, reason string, read asking.ReadBack) (asks.Ask, bool) {
@@ -266,7 +271,7 @@ func (h *Routes) Decline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Actor, id string, input DeclineAskInput, read asking.ReadBack) (asks.Ask, bool) {
-	if h.refusePersonPod(w, r, "a decline") {
+	if h.refusePersonPod(w, r, ToDecline) {
 		return asks.Ask{}, false
 	}
 	person, ok := h.actingSession(w, r, person, input.Actor)
@@ -361,18 +366,19 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 	if !ok {
 		return false, false
 	}
-	if held := ask.Answer; ask.State == asks.StateAnswered && held != nil {
+	if ask.State == asks.StateAnswered && ask.Answer != nil {
 		apiform.WarnActingSession(r.Context(), person, body.Actor)
 		caller, ok := h.caller(w, r)
-		if !ok || h.refusePersonPod(w, r, "an answer") {
+		if !ok || h.refusePersonPod(w, r, ToAnswer) {
 			return false, false
 		}
-		if err := asking.RefuseAnswerer(ask.Kind, person, caller.Credential.ApproveOnly); err != nil {
+		repeats, err := RepeatsAnswer(ask, body, person, caller.Credential.ApproveOnly)
+		if err != nil {
 			h.Kit.Refuse(w, r, err)
 			return false, false
 		}
-		if AnswerChangesNothing(ask, body, person) {
-			return true, h.actsUnchanged(w, r, person, body.Actor)
+		if repeats {
+			return true, h.chargeUnchanged(w, r, person, body.Actor)
 		}
 	}
 	answered, ok := h.answer(w, r, person, ask.ID, body.AnswerAskInput, written.ReadBack)
@@ -380,18 +386,23 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 	return false, ok
 }
 
-// AnswerChangesNothing says that the ask holds the answer that person sends in body already.
-func AnswerChangesNothing(ask asks.Ask, body AnswerAskStateInput, person model.Actor) bool {
+// RepeatsAnswer says that person sends in body the answer that the ask holds already. It refuses a
+// person who may not answer the ask that is answered. approveOnly says that their credential answers
+// approval requests alone.
+func RepeatsAnswer(ask asks.Ask, body AnswerAskStateInput, person model.Actor, approveOnly bool) (bool, error) {
 	held := ask.Answer
 	if ask.State != asks.StateAnswered || held == nil {
-		return false
+		return false, nil
+	}
+	if err := asking.RefuseAnswerer(ask.Kind, person, approveOnly); err != nil {
+		return false, err
 	}
 	sent, current := body, body
 	if sent.Text != nil {
 		sent.Text = new(pmdoc.LineFeeds(*sent.Text))
 	}
 	current.Selected, current.Text = held.Selected, held.Text
-	return apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID)
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID), nil
 }
 
 func (h *Routes) putResolution(w http.ResponseWriter, r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) (unchanged, ok bool) {
@@ -424,11 +435,11 @@ func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask
 	}
 	if held := ask.Resolution; ask.State == asks.StateResolved && held != nil && held.Kind == model.AskResolutionDeclined {
 		apiform.WarnActingSession(r.Context(), person, body.Actor)
-		if h.refusePersonPod(w, r, "a decline") {
+		if h.refusePersonPod(w, r, ToDecline) {
 			return false, false
 		}
 		if DeclineChangesNothing(ask, body, person) {
-			return true, h.actsUnchanged(w, r, person, body.Actor)
+			return true, h.chargeUnchanged(w, r, person, body.Actor)
 		}
 	}
 	_, ok = h.decline(w, r, person, ask.ID, DeclineAskInput{Note: body.Reason, Actor: body.Actor}, written.ReadBack)

@@ -60,6 +60,8 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
+var observerStatements = []string{requestViewerStateSQL}
+
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
 	return observe
@@ -84,6 +86,21 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	}
 	observe(ctx, state)
 	return nil
+}
+
+func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) error) {
+	observe := requestViewerObserverOf(ctx)
+	if observe == nil {
+		return nil, func(pgx.BatchResults) error { return nil }
+	}
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) error {
+		state, err := scanRequestViewerState(results.QueryRow(), sql)
+		if err != nil {
+			return err
+		}
+		observe(ctx, state)
+		return nil
+	}
 }
 
 // AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
