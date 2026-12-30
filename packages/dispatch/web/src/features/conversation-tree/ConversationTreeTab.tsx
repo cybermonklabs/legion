@@ -277,6 +277,7 @@ export default function ConversationTreeTab({
         line.key !== lines.live &&
         line.stored !== undefined &&
         line.failed === undefined &&
+        line.edit === undefined &&
         line.text === line.savedText &&
         !lines.sending.has(line.key) &&
         tree.rows.has(storedRowId(line.stored))
@@ -674,7 +675,6 @@ export default function ConversationTreeTab({
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
         acts.drop(row, undefined, undefined);
-        acts.say(id, TREE_WORDS.reports.deleted);
         return;
       }
       const key = encodeURIComponent(issueKey);
@@ -708,7 +708,6 @@ export default function ConversationTreeTab({
                   path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
                 };
           acts.drop(row, gone, again);
-          acts.say(id, TREE_WORDS.reports.deleted);
         });
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]

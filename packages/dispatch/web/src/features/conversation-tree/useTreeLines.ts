@@ -148,7 +148,7 @@ export function useTreeLines({
   );
 
   const save = useCallback(
-    (key: string): void => {
+    (key: string, resumed = false): void => {
       const line = lineOf(key);
       if (line === undefined || line.text.trim() === "") return;
       if (onlyAKind(line.text) && line.stored === undefined) return;
@@ -196,11 +196,19 @@ export function useTreeLines({
         writeKey = create.key;
         sentText = create.text;
       } else {
-        if (line.stored === undefined || line.text === line.savedText) return;
-        request = editRequest(line.stored, line.text);
-        if (request === undefined) return;
-        writeKey = crypto.randomUUID();
-        sentText = line.text;
+        let edit = line.edit;
+        if (edit === undefined || (!resumed && edit.text !== line.text)) {
+          if (line.stored === undefined) return;
+          if (edit === undefined && line.text === line.savedText) return;
+          const built = editRequest(line.stored, line.text);
+          if (built === undefined) return;
+          edit = { key: crypto.randomUUID(), request: built, text: line.text };
+          const frozen = edit;
+          patch(key, { edit: frozen });
+        }
+        request = edit.request;
+        writeKey = edit.key;
+        sentText = edit.text;
       }
       flight(key, true);
       let ended: "stored" | "failed" | "not theirs" = "failed";
@@ -215,7 +223,7 @@ export function useTreeLines({
               patch(key, { failed: undefined, savedText: sentText, stored });
               if (stored !== undefined) onCreated?.(key, stored);
             } else {
-              patch(key, { failed: undefined, savedText: sentText });
+              patch(key, { edit: undefined, failed: undefined, savedText: sentText });
             }
             readAgain();
           },
@@ -228,13 +236,16 @@ export function useTreeLines({
             const outright = refusedOutright(error);
             patch(key, (held) => ({
               failed: refusalWords(error, TREE_WORDS.notes.unsaved),
-              ...(outright && creating ? { create: undefined } : {}),
+              ...(outright ? { [creating ? "create" : "edit"]: undefined } : {}),
               text: held.text,
             }));
             if (outright) return;
             const tries = (retries.current.get(key)?.tries ?? 0) + 1;
             const wait = RETRY_MS[Math.min(tries - 1, RETRY_MS.length - 1)] ?? 30_000;
-            retries.current.set(key, { timer: window.setTimeout(() => save(key), wait), tries });
+            retries.current.set(key, {
+              timer: window.setTimeout(() => save(key, true), wait),
+              tries,
+            });
           }
         )
         .finally(() => {
@@ -280,7 +291,8 @@ export function useTreeLines({
 
   useEffect(() => {
     for (const line of linesNow.current) {
-      if (line.create !== undefined && line.stored === undefined) saveNow.current(line.key);
+      const waits = line.stored === undefined ? line.create : line.edit;
+      if (waits !== undefined) saveNow.current(line.key, true);
     }
   }, []);
 

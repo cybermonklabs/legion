@@ -214,3 +214,116 @@ for (const [what, answer] of [
     }
   });
 }
+
+async function storedLine(view: View, words: string): Promise<string> {
+  const key = writeOne(view, words);
+  await waitFor(() =>
+    expect(view.result.current.lines[0]?.stored).toEqual({ id: "c1", kind: "comment" })
+  );
+  return key;
+}
+
+function rewrite(view: View, key: string, words: string): void {
+  act(() => view.result.current.type(key, words));
+  act(() => view.result.current.leave(key));
+}
+
+test("an edit that got no answer is tried again later under its first key", async () => {
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const alice = open("alice");
+    const key = await storedLine(alice.view, "The line.");
+    state.answer = lost;
+    rewrite(alice.view, key, "The line, in other words.");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    state.answer = () => Promise.resolve({ id: "c1" });
+    await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+    expect(sent[2]).toEqual(sent[1] as Sent);
+    await waitFor(() =>
+      expect(alice.view.result.current.lines[0]?.savedText).toBe("The line, in other words.")
+    );
+    await rest(50);
+    expect(sent).toHaveLength(3);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+for (const [what, answer] of [
+  ["got no answer", lost],
+  ["met another person's sign-in", refused(409, "LOGIN_CHANGED")],
+] as const) {
+  test(`an edit that ${what} goes out again under its first key when its person opens the page again`, async () => {
+    const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+    try {
+      const alice = open("alice");
+      const key = await storedLine(alice.view, "Alice's line.");
+      state.answer = answer;
+      rewrite(alice.view, key, "Alice's other words.");
+      await waitFor(() => expect(sent).toHaveLength(2));
+      await rest(20);
+      alice.view.unmount();
+
+      const bob = open("bob");
+      await rest(20);
+      expect(sent).toHaveLength(2);
+      bob.view.unmount();
+
+      state.answer = () => Promise.resolve({ id: "c1" });
+      const again = open("alice");
+      expect(wordsOf(again.view)).toEqual(["Alice's other words."]);
+      await waitFor(() => expect(sent).toHaveLength(3));
+      expect(sent[2]).toEqual(sent[1] as Sent);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+test("a refused edit is not sent again when the page opens, and other words go out under a key of their own", async () => {
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const alice = open("alice");
+    const key = await storedLine(alice.view, "The line.");
+    state.answer = refused(403, "FORBIDDEN");
+    rewrite(alice.view, key, "Refused words.");
+    await waitFor(() => expect(alice.view.result.current.lines[0]?.failed).toBeDefined());
+    alice.view.unmount();
+
+    state.answer = () => Promise.resolve({ id: "c1" });
+    const again = open("alice");
+    await rest(20);
+    expect(sent).toHaveLength(2);
+    rewrite(again.view, key, "Other words.");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]?.words).toBe("Other words.");
+    expect(sent[2]?.key).not.toBe(sent[1]?.key as string);
+    again.view.unmount();
+  } finally {
+    restore();
+  }
+});
+
+test("words written after an edit that got no answer take its place, also when they are the saved ones", async () => {
+  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+  try {
+    const alice = open("alice");
+    const key = await storedLine(alice.view, "The line.");
+    state.answer = lost;
+    rewrite(alice.view, key, "Other words.");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await rest(20);
+    state.answer = () => Promise.resolve({ id: "c1" });
+    rewrite(alice.view, key, "The line.");
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]?.words).toBe("The line.");
+    expect(sent[2]?.key).not.toBe(sent[1]?.key as string);
+    await rest(50);
+    expect(sent).toHaveLength(3);
+    alice.view.unmount();
+  } finally {
+    restore();
+  }
+});

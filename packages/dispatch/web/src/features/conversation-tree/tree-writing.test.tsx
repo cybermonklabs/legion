@@ -58,6 +58,7 @@ interface Store {
   reworded?: { readonly id: string; readonly words: string }[];
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
+  holdDelete?: Promise<void>;
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
@@ -150,6 +151,7 @@ async function withTree(
     if (request.method === "DELETE" && deleting !== null) {
       const id = decodeURIComponent(deleting[1] ?? "");
       store.deleted = [...(store.deleted ?? []), id];
+      await store.holdDelete;
       if (store.refuseDelete !== undefined) throw store.refuseDelete;
       store.nodes = store.nodes.map((node) =>
         node.id === id
@@ -799,6 +801,57 @@ test("Delete and Ctrl+Z of the reader's own post opens it again with its mention
     );
   });
 });
+
+for (const outcome of ["lands", "is refused"] as const) {
+  test(`Delete says that the row is deleted only once its write lands: it ${outcome}`, async () => {
+    const nodes = sampleNodes();
+    const post = nodes.find((node) => node.id === IDS.post);
+    if (post === undefined) throw new Error("the sample holds no post");
+    let answer = () => {};
+    const store: Store = {
+      comments: { [MY_REPLY]: { body: "Mine.", id: MY_REPLY, mentions: [] } as unknown as Comment },
+      held: undefined,
+      holdDelete: new Promise((resolve) => {
+        answer = resolve;
+      }),
+      nodes: [
+        ...nodes,
+        {
+          ...post,
+          author: [READER],
+          child_count: 0,
+          id: MY_REPLY,
+          kind: "comment",
+          made_at: "2026-12-21T10:50:00Z",
+          text: "Mine.",
+        },
+      ],
+      ...(outcome === "lands"
+        ? {}
+        : {
+            refuseDelete: new ApiError(403, {
+              code: "NOT_AUTHOR",
+              error: "Only its author may delete it.",
+            }),
+          }),
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const words = () =>
+        row(`comment/${MY_REPLY}`).querySelector("[data-tree-note]")?.textContent ?? "";
+      await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
+      await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(words()).toBe("");
+      await act(async () => answer());
+      await waitFor(() =>
+        outcome === "lands"
+          ? expect(words()).toBe(TREE_WORDS.reports.deleted)
+          : expect(words()).toContain("Only its author may delete it.")
+      );
+    });
+  });
+}
 
 test("[[ in a tree row offers this tree's requirements and checks, and the picked row is stored as its address", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };

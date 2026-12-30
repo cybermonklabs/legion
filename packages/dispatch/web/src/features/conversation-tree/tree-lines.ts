@@ -12,7 +12,7 @@ export interface StoredNode {
   readonly id: string;
 }
 
-export interface FrozenCreate {
+export interface FrozenWrite {
   readonly key: string;
   readonly text: string;
   readonly request: WriteRequest;
@@ -25,8 +25,9 @@ export interface Line {
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
-  readonly create?: FrozenCreate;
+  readonly create?: FrozenWrite;
   readonly stored?: StoredNode;
+  readonly edit?: FrozenWrite;
   readonly savedText?: string;
   readonly failed?: string;
   readonly tried?: boolean;
