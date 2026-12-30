@@ -1286,8 +1286,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				consuming.Drain()
 			}
 			if !endedAndConnected(running, consuming, conn, broke, changed) {
-				inHand.Lock()
-				defer inHand.Unlock()
 				return
 			}
 			var err error
