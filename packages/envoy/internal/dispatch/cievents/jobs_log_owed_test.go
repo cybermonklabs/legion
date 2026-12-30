@@ -201,10 +201,9 @@ func TestAJobsReceiptDecidesWhetherItsLogIsDownloaded(t *testing.T) {
 	}
 }
 
-// A later delivery of a job's completion that carries a usable receipt upgrades the job's row of
-// no receipt: the row is owed a download with that receipt, its claim and result cleared, and the
-// reader is notified, so the receipt decides the job's hours (the reader's rule: clean only where
-// it is "0 whole" and the log holds no record). A row already owed a download keeps its result.
+// A later receipt that counts a refusal upgrades a no-download row and wakes the reader.
+// A clean receipt keeps the settled no-download row's record. A later receipt also preserves
+// the result for a job whose log was already read.
 // Mutant m-RULE2 (on conflict do nothing): job 7501 keeps its result no_receipt; fails.
 func TestALaterReceiptUpgradesARowOfNoReceipt(t *testing.T) {
 	t.Parallel()
@@ -216,7 +215,7 @@ func TestALaterReceiptUpgradesARowOfNoReceipt(t *testing.T) {
 		receiptJob(t, 7502, "cancelled", 2, work),
 		receiptJob(t, 7503, "failure", 3))
 	if _, err := pool.Exec(t.Context(), `update ci_job_logs_owed set claimed_at = now(), done_at = now(),
-		result = case when download then 'clean' else 'no_receipt' end where job_id in (7501, 7503)`); err != nil {
+		result = case when download then 'clean' else 'no_receipt' end where job_id in (7501, 7502, 7503)`); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := pool.Acquire(t.Context())
@@ -252,7 +251,7 @@ func TestALaterReceiptUpgradesARowOfNoReceipt(t *testing.T) {
 	}
 	want := map[int64]string{
 		7501: `true "1 whole" "" true`,
-		7502: `true "0 whole" "" true`,
+		7502: `false "" "no_receipt" false`,
 		7503: `true "" "clean" false`,
 	}
 	if !maps.Equal(got, want) {
@@ -268,7 +267,7 @@ func TestALaterReceiptUpgradesARowOfNoReceipt(t *testing.T) {
 		}
 		notices++
 	}
-	if notices != 2 {
-		t.Errorf("%d notices on %s, want 2 (jobs 7501 and 7502)", notices, JobLogOwedChannel)
+	if notices != 1 {
+		t.Errorf("%d notices on %s, want 1 (job 7501)", notices, JobLogOwedChannel)
 	}
 }
