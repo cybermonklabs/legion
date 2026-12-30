@@ -42,6 +42,7 @@ var readinessCases = []struct {
 	{name: "version counts receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'version-counts-fill'`, missing: "pass version-counts-fill"},
 	{name: "person answers receipt absent", change: noAnswers, missing: "pass person-answers-fill"},
 	{name: "person answers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'person-answers-fill'`, missing: "pass person-answers-fill"},
+	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
 	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -126,7 +127,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 	t.Parallel()
 	database, build := readyBuild(t)
 	exec(t, database, unmarkedAsk)
-	owed, err := graphcensus.AsksOwed(t.Context(), database)
+	owed, err := graphcensus.ObjectsOwed(t.Context(), database)
 	if err != nil || !owed {
 		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
 	}
@@ -159,6 +160,9 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	return database, build
 }

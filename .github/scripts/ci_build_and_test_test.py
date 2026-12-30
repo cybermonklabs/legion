@@ -33,6 +33,7 @@ case " ${BAZEL_FULL_DISK:-} " in *" $phase "*) ln -sfn /dev/full "$RUNNER_TEMP/c
 case $status in
   stops-on-term) exec sleep 30 ;;
   ignores-term) trap '' TERM; exec sleep 30 ;;
+  bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
 esac
 if [[ $status == 0 ]]; then
   printf '{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}\n' >> "$events"
@@ -132,6 +133,7 @@ class BuildAndTestStep(unittest.TestCase):
             GITHUB_JOB="ci", LEGION_BASE_SHA="b" * 40, LEGION_BASE_KIND="pull-request", REGISTRY_MODE="head",
             REGISTRY_BASE_SHA="b" * 40, REGISTRY_HEAD_SHA=HEAD, TESTED_SHA=HEAD, LEGION_SELECTION_COMPLETE=HEAD,
             BAZEL_REPOSITORY_CACHE="", CI_TEST_HEAD=HEAD,
+            CI_DISK_FLOOR_BYTES="0", CI_DISK_FLOOR_INODES_PERCENT="0",
         )
 
     @classmethod
@@ -256,6 +258,33 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
         self.assertFalse(list(runner.glob("*.args")), "ci ran Bazel instead of checking the workers' results")
         return ran.stdout + ran.stderr
+
+    def test_only_a_worker_can_take_a_part_even_if_an_earlier_step_sets_the_environment(self):
+        runner = self.collector()
+        shutil.rmtree(runner / "package-results")
+        self.collect(runner, LEGION_PACKAGE_PART="web")
+        self.assertEqual(self.selection, (runner / "affected-targets.txt").read_text())
+        self.assertFalse((runner / "bazel-bep/part.json").exists())
+        self.collect(self.collector(), GITHUB_JOB="package-part", LEGION_PACKAGE_PART="")
+
+    def test_incomplete_pr_runs_stop_before_the_checkout(self):
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]
+        first = steps[0]
+        self.assertEqual("Check package job results", first["name"])
+        self.assertEqual(".", first["working-directory"])
+        self.assertEqual("always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", first["if"])
+        for step in steps[1:]:
+            if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
+                self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
+        outcomes = ("success", "skipped", "failure", "cancelled", "")
+        for plan in outcomes:
+            for workers in outcomes:
+                for parts in ("", '["other"]'):
+                    with self.subTest(plan=plan, workers=workers, parts=parts):
+                        ran = self.step(first["name"], self.temp, LEGION_PLAN_RESULT=plan,
+                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
+                        expected = plan == "success" and workers == ("success" if parts else "skipped")
+                        self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
 
     def test_workers_run_only_their_tests_and_ci_accepts_their_evidence_without_running_bazel(self):
         for part, labels in self.parts.items():
@@ -666,6 +695,22 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
+        for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
+            with self.subTest(client):
+                runner, ran = self.build_and_test(f"disk floor {client}", BAZEL_EXIT_test_build=client,
+                                                  CI_DISK_FLOOR_BYTES=str(1 << 62))
+                self.assertEqual(ran.returncode, step_exit, ran.stderr)
+                self.assertTrue((runner / "test-build.args").exists(), "the watcher stopped the step before Bazel ran")
+                self.assertRegex(ran.stderr, r"(?m)^::error title=Runner disk below its floor::Bazel test-build was "
+                                             r"stopped because / had [0-9.]+ GiB and ")
+                self.assertEqual(budget(ran), [])
+                self.assertEqual(re.findall(r"^timeout: sending signal", ran.stderr, re.MULTILINE), [])
+                self.assertFalse((runner / "test.args").exists(), "a Bazel command started after the disk stop")
+                records = self.record(runner)
+                self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
+                self.assertEqual(records["ci-failed-targets"][1], "not_started")
 
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (
