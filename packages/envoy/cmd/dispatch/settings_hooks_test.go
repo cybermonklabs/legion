@@ -251,8 +251,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_ROOM_REREAD"
 		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
 			boot := resolveWith(t, map[string]string{name: raw})
-			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomRereadOff; got != want {
-				t.Errorf("%s=%q: the document service's RoomRereadOff = %t, want %t", name, raw, got, want)
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.RereadOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.RereadOff = %t, want %t", name, raw, got, want)
 			}
 		}
 		for _, invalid := range []string{"1", "false", "Off"} {
@@ -266,8 +266,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
 		} {
 			boot := resolveWith(t, map[string]string{name: raw})
-			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomDropLegacy; !slices.Equal(got, want) {
-				t.Errorf("%s=%q: the document service's RoomDropLegacy = %q, want %q", name, raw, got, want)
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
+				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
 			}
 		}
 		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {

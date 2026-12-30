@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package roombus
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -28,11 +31,12 @@ type Faults struct {
 	mu       sync.Mutex
 	settings FaultSettings
 	changed  func()
+	unread   chan struct{}
 }
 
 // NewFaults starts with settings, as Set takes them.
 func NewFaults(settings FaultSettings) (*Faults, error) {
-	f := &Faults{changed: func() {}}
+	f := &Faults{changed: func() {}, unread: make(chan struct{}, 1)}
 	if err := f.Set(settings); err != nil {
 		return nil, err
 	}
@@ -82,11 +86,49 @@ func (f *Faults) read() FaultSettings {
 	return f.settings
 }
 
-func (f *Faults) onChange(changed func()) {
+func (f *Faults) attach(b *Bus) {
 	if f == nil {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.changed = changed
+	f.changed = func() {
+		b.mu.Lock()
+		b.startSendingLocked()
+		b.mu.Unlock()
+		signal(f.unread)
+	}
+}
+
+func (f *Faults) changes() <-chan struct{} {
+	if f == nil {
+		return nil
+	}
+	return f.unread
+}
+
+// FaultState is the faults in force and what they hold back.
+func (b *Bus) FaultState() FaultState {
+	state := FaultState{FaultSettings: b.faults.read()}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, message := range b.queue {
+		if slices.Contains(state.Hold, message.kind) {
+			state.Held++
+		}
+	}
+	return state
+}
+
+func (r *reception) applyOwnerFault(ctx context.Context) error {
+	owner := r.open[KindOwner]
+	closed := r.faults.read().OwnerClosed
+	switch {
+	case closed && owner != nil:
+		delete(r.open, KindOwner)
+		return owner.Close()
+	case !closed && owner == nil:
+		return r.subscribe(ctx, KindOwner)
+	}
+	return nil
 }
