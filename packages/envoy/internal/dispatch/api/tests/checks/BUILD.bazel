@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "checks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "acceptance_reassigned_test.go",
         "approval_schema_install_test.go",
@@ -148,6 +149,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 3,  # keep
