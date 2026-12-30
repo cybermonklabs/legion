@@ -901,3 +901,60 @@ func TestAFailedRunsReasonCarriesNoWordsFromWhatTheRunRead(t *testing.T) {
 	w.leaveVault(t, private)
 	check("after alice lost VAULT")
 }
+
+func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), newCommandWitness(t)
+	issue, private := createTestIssue(t, w.alice, commandWitnessProject, "Ferry work"), w.vaultIssue(t)
+	const title = "Unannounced moon launch"
+	seedExec(t, w.db, "title the private issue", `update issues set title = $2 where key = $1`, private, title)
+	planner := w.server.changePlanner(ctx)
+	readsVault := func(says string) (string, *changeWork) {
+		path := w.ask(t, goingRunInput{Words: says, Line: "do"})
+		claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "planner-reads"})
+		if refusal != nil || claim.Run == nil || commandBarRuns+"/"+claim.Run.ID != path {
+			t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
+		}
+		work := &changeWork{a: planner, run: *claim.Run}
+		if read, found, err := work.Issue(ctx, private); err != nil || !found || read.Title != title {
+			t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want the title %q", private, read, found, err, title)
+		}
+		return path, work
+	}
+	replied, replier := readsVault("what is the vault work")
+	if err := replier.reply(ctx, "Read "+title); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: replier.run.ID, LeaseToken: replier.run.LeaseToken, State: agentwire.StateDone}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	proposed, proposer := readsVault("rename the ferry work")
+	request := proposer.request(agentwire.KindPlan)
+	request.Proposal = &agentwire.PlanProposal{Summary: "rename it", Changes: []agentwire.PlanChange{e4Rename(t, issue, "Ferry work after the "+title)}}
+	if _, refusal := proposer.retried(ctx, request); refusal != nil {
+		t.Fatal(refusal)
+	}
+	if _, refusal := planner.end(ctx, agentwire.EndRequest{Run: proposer.run.ID, LeaseToken: proposer.run.LeaseToken, State: agentwire.StateWaiting}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	told := func(path string) (code int, said string) {
+		run := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+		requireCommandStatus(t, "read the run", run, http.StatusOK)
+		plan := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+		events := strings.Join(replayEvents(t, w.alice, path, "", ""), "\n")
+		return plan.Code, run.Body.String() + "\n" + plan.Body.String() + "\n" + events
+	}
+	if _, said := told(replied); !strings.Contains(said, "Read "+title) {
+		t.Fatalf("control: the replying run tells %s, want its reply", said)
+	}
+	if code, said := told(proposed); code != http.StatusOK || !strings.Contains(said, title) {
+		t.Fatalf("control: the plan answers HTTP %d and the run tells %s, want the plan with %q", code, said, title)
+	}
+	w.leaveVault(t, private)
+	if _, said := told(replied); strings.Contains(said, title) {
+		t.Errorf("after alice lost VAULT the run whose planner read %s and replied tells %s", private, said)
+	}
+	if code, said := told(proposed); code != http.StatusNotFound || strings.Contains(said, title) {
+		t.Errorf("after alice lost VAULT the plan made from a read of %s answers HTTP %d and the run tells %s, want 404 and no %q", private, code, said, title)
+	}
+}
