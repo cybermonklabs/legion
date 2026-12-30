@@ -75,6 +75,7 @@ export function GitHubAccountSection(): ReactNode {
           <div className="flex flex-wrap items-center gap-3">
             {status.state === "connected" ? null : (
               <form action="/auth/github/start" method="post">
+                <input name="principal_key" type="hidden" value={principalKey} />
                 <Button type="submit" variant="primary">
                   {status.state === "reconnect_required" ? "Reconnect GitHub" : "Connect GitHub"}
                 </Button>

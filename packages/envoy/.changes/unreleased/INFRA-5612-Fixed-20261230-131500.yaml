@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Connect GitHub in Dispatch's settings starts no link when somebody else has signed in since the page
+  was drawn. The form now names the person whose page it is, and the server sends the browser back to
+  Settings when that is not the signed-in person. Before, the GitHub account of the person who pressed
+  the button was linked to the person who had just signed in. A form that names nobody works as before.
+time: 2026-12-30T13:15:00Z
+custom:
+    Issue: INFRA-5612
