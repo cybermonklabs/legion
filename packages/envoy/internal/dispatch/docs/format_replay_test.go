@@ -97,8 +97,8 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	if cleanups != 0 {
 		t.Fatalf("the room made %d cleanup commit(s) after the browser's local cleanup, want none", cleanups)
 	}
-	if localCleanups == 0 {
-		t.Fatal("the initial room ran no local format cleanup transaction after the browser's updates")
+	if localCleanups != 0 {
+		t.Fatalf("the room tidied formats in %d transaction(s) after the browser's updates, want none", localCleanups)
 	}
 
 	want := roomMarkdown(t, service, artifactID)
@@ -129,8 +129,8 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	if cleanups != 0 {
 		t.Fatalf("the reloaded room made %d cleanup commit(s) after the browser's local cleanup, want none", cleanups)
 	}
-	if localCleanups == 0 {
-		t.Fatal("the reloaded room ran no local format cleanup transaction; its load left cleanup disabled")
+	if localCleanups != 0 {
+		t.Fatalf("the reloaded room tidied formats in %d transaction(s) after the browser's updates, want none", localCleanups)
 	}
 }
 

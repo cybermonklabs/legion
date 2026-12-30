@@ -286,8 +286,8 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 	logged, seen := loggedSince(sh, m), watch.since(mark)
 	reportLogged(t, logged, seen)
-	if len(logged) != 2 || len(seen) != 2 {
-		t.Fatalf("the browser's delete left %d logged update(s) and %d observed commit(s), want two of each: the browser's own and ygo's cleanup of the markers it left covering nothing (reearth/ygo #284)",
+	if len(logged) != 1 || len(seen) != 1 {
+		t.Fatalf("the browser's delete left %d logged update(s) and %d observed commit(s), want its own alone: the room keeps the markers that cover nothing now",
 			len(logged), len(seen))
 	}
 
@@ -304,16 +304,6 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 			browserCommit.authors, browserCommit.credited, want)
 	}
 
-	cleanup := seen[1]
-	if cleanup.origin != "nil" {
-		t.Errorf("the second logged update has origin %s, want the cleanup's nil: nothing else commits on the room here", cleanup.origin)
-	}
-	if cleanup.classes != 1 {
-		t.Errorf("the room recorded %d classes for the cleanup, want one: with none, what it was classified as says nothing", cleanup.classes)
-	} else if cleanup.changed {
-		t.Error("the cleanup was classified as a content change: it deletes the formatting markers the delete left covering no text, which no rendering carries")
-	}
-
 	waitForLandedAppends(t, service, artifactID)
 	after := readCreditState(service, artifactID)
 	afterPending := pendingAuthorRows(t, service.store, artifactID)
@@ -322,12 +312,12 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	wantPending := append(actorKeysOf(beforePending), want...)
 	slices.Sort(wantPending)
 	if got := actorKeysOf(afterPending); !slices.Equal(got, wantPending) {
-		t.Errorf("the durable pending authors are %v, want %v: the browser's own update owes its connected browsers and nothing else does",
+		t.Errorf("the durable pending authors are %v, want %v: the browser's update owes its connected browsers",
 			got, wantPending)
 	}
 
 	sh.check(t)
-	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete and ygo's cleanup of it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete")
 	line := paragraphLine(t, roomMarkdown(t, service, artifactID), nilOriginParagraph)
 	t.Logf("the room's paragraph after the delete: %q", line)
 	if strings.Contains(line, nilOriginWord) || strings.Contains(line, "**") {
