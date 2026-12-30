@@ -73,9 +73,11 @@ func init() {
 			synopsis: "[flags]",
 			description: "the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502\n" +
 				"issues in 25 projects, the largest of 7,558; -profile tenfold, ten times the data:\n" +
-				"163,710 issues, the largest project of 75,580) by SQL; writes issue-list-corpus.json\n" +
-				"and prints the counts it reads back",
-			run: runSeedIssueLists,
+				"163,710 issues, the largest project of 75,580; with -issues n, ProductionAt(n): those\n" +
+				"projects scaled to n) by SQL; writes issue-list-corpus.json and prints the counts it\n" +
+				"reads back",
+			detail: seedIssueListsHelp,
+			run:    runSeedIssueLists,
 		},
 		{
 			name:     "seed-tokens",
@@ -123,6 +125,16 @@ func init() {
 			description: "c-v2-tenfold's totals after the window: each page's total beside its form's\n" +
 				"count by SQL, each form's verdict into -json and their table on stdout",
 			run: runIssueListTotals,
+		},
+		{
+			name:     "continuation-cost",
+			synopsis: continuationCostSynopsis,
+			description: "the continued /api/v2 issue lists timed as one caller, one request at a time,\n" +
+				"against a Dispatch on loopback, and what the server's own executions read of the\n" +
+				"continuation tables; writes summary.json and report.md as each phase ends and\n" +
+				"judges the run; exit 1 on a failed verdict",
+			detail: continuationCostHelp,
+			run:    runContinuationCost,
 		},
 		{
 			name:        "refs-shape",

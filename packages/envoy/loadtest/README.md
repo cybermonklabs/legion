@@ -16,7 +16,7 @@ Never point a load-generating command at production or at a pod's live listener:
 | [Replay](#replay) | A project's real write log, re-sent on a restored copy of that project. | `run-step.sh --replay` |
 | [Cluster copy](#cluster-copy) | The series, an hour, the replay and the open-documents drive on a full-size copy in a Kubernetes namespace. | `cluster/cluster.sh` |
 | [VM deployment](#vm-deployment) | The spec loop's load on virtual machines and a Cloud SQL instance of their own. | `vm/vm.sh` |
-| [Jobs](#steps-in-a-kubernetes-job) | The agents lists' read limits and the issue list's checks in a Kubernetes Job. | `job/` |
+| [Jobs](#steps-in-a-kubernetes-job) | The agents lists' read limits, the issue list's checks and the cost of the continued issue lists in a Kubernetes Job. | `job/` |
 
 This guide says what each part is for, how the parts fit together and how to read what they write.
 Each command and flag is described by its own help ([Command help](#command-help)).
@@ -61,19 +61,18 @@ Never copy a PostgreSQL 16 data directory, or its seed and replay records, into 
 | `LOADTEST_DISPATCH_SRC` | The checkout `setup` builds `envoy-dispatch` from; it need not hold this package. |
 | `LOADTEST_DISPATCH_COMMIT` | A commit of `LOADTEST_SRC` that `setup` builds `envoy-dispatch` alone from, ahead of `LOADTEST_DISPATCH_SRC`. |
 | `LOADTEST_PG_BINDIR`, `LOADTEST_PG_LOCALE` | The PostgreSQL 18 bin directory, and the libc locale of the cluster (`C` by default; production's is `en_US.UTF8`). `setup` records both, and later commands refuse another. |
-| `LOADTEST_PG_PORT`, `LOADTEST_PROXY_PORT`, `LOADTEST_PROXY_STATS_PORT`, `LOADTEST_NATS_PORT`, `LOADTEST_NATS_MONITOR_PORT`, `LOADTEST_LISTENER_PORT`, `LOADTEST_DISPATCH_PORT`, `LOADTEST_PPROF_PORT`, `LOADTEST_METRICS_PORT`, `LOADTEST_ENVOY_PROXY_PORT` | Each port, in place of the root's default (below). |
+| `LOADTEST_*_PORT` | Each port, in place of the root's default (below). |
 | `LOADTEST_PROXY_RTT`, `LOADTEST_PG_DIRECT` | The round trip the Postgres latency proxy adds (default `1ms`), and `1` to connect Dispatch to Postgres without it. |
-| `LOADTEST_ENVOY_RTT` | A round trip for a latency proxy between Dispatch and the listener; `run-step.sh` sets it from its flag and clears it otherwise. |
 | `LOADTEST_DISPATCH_ENV` | A file of `NAME=value` lines added to Dispatch's environment, so a key never reaches an argument list; its line wins over the stack's. |
 | `LOADTEST_GOMAXPROCS` | Dispatch's `GOMAXPROCS`. Default: the server list's CPU count, else the machine's; another value beside a server list is refused. |
 | `LOADTEST_SERVER_CPUS`, `LOADTEST_GENERATOR_CPUS` | The CPU lists of the stack and of `loadgen`, as `taskset -c` reads them; the generator's may be `auto`. |
 | `LOADTEST_MAX_BUSY_BEFORE`, `LOADTEST_QUIET_WAIT` | The busiest the machine may be for a step to start (default `0.10`; `1` lets every reading through), and the seconds a step waits for it (default `900`). |
 | `LOADTEST_NO_RESUME` | `1` leaves the resume point out of every session's registration. |
 | `LOADTEST_ISSUE_LIST_PROFILE` | `tenfold` seeds the issue list's corpus at ten times the data, `tenth` at a tenth, to try the harness. |
-| `LOADTEST_PG_STAT_STATEMENTS` | `1` has `setup` and `start` require `pg_stat_statements`, and `start` preload it, for `stack.sh pg-statements`. |
 | `LOADTEST_LISTENER_CENSUS` | The default of `loadgen run -listener-census` under `stack.sh loadgen`. |
 | `LOADTEST_REPLAY_ISSUE`, `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | The replay's inputs ([Replay](#replay)). |
 
+`stack.sh --help` names each port's variable and describes the variables that this table leaves out.
 Every process listens on `127.0.0.1`.
 A hash of the root's physical path picks its block of ports below the machine's ephemeral range, so two roots on one machine almost always differ, and no outgoing connection takes a stack port before its process binds it.
 `start` refuses a port another process holds; `setup` records the ports in `$LOADTEST_ROOT/stack.json`, and `stack.sh status` prints them.
@@ -117,6 +116,9 @@ Options add to it:
 - `--corpus dispatch-seed` first fills the database with `cmd/dispatch-seed` at ten times production's rows, from the Dispatch build's own tree, and adds the list seed (`loadgen seed-lists`) and the people's agent tokens in `tokens.json`; `LOADTEST_CORPUS_DUMP_OUT` and `_IN` keep that database and use it again (`stack.sh --help`).
 
 - `--corpus issue-lists` writes the issue list's corpus (`loadgen seed-issue-lists`) into `issue-list-corpus.json`, then the tokens (`loadgen seed-tokens`); reseed with `--force` when `LOADTEST_ISSUE_LIST_PROFILE` changes.
+
+- `--corpus issue-list-scale` writes that corpus scaled to `LOADTEST_ISSUE_LIST_ISSUES` issues (`loadgen seed-issue-lists -issues`), on a database with no other seed.
+  The continuation cost run seeds 178,440, ten times production's 17,844 issues of 2026-12-03: its largest list must hold exactly the corpus's issues, so that its last page lies in a known chunk.
 
 - `--polls` adds the polls run's fixtures (`loadgen seed-polls`).
 
@@ -375,6 +377,9 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script, and `job/v1-evidence-build.sh` builds a source tree with a fixed clock for the `v1-same` mode's evidence.
 
+- `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
+  The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
+
 The submitter fills the manifests' placeholders at render, the image and the bucket among them, which never go in this public repository.
 
 ### The step directory
@@ -475,7 +480,7 @@ The copy takes no production credential, and no credential is an argument of a p
 
 - Quota: at the 16-vCPU tier the copy requests about 47 CPUs, 121Gi, 9 pods, 8 Services and four claims; the open-documents Job adds 4 CPUs and 8Gi.
 
-- On the worker: `kubectl`, `jq`, `curl`, `gh` that reads the deployment repository, `go`, `git`, `python3` 3.9 or later for `up --stored-order-source`, `setsid`, `timeout`, `tar`, `gzip`, `base64`, `sha256sum`, `uv`, and `dispatch` for uploads.
+- On the worker, the tools that `cluster.sh --help` names at its end.
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`); `gh workflow run release.yaml --ref main -f source_commit=<full sha>` publishes one.
 
@@ -554,12 +559,7 @@ It creates, resizes and removes no machine and no instance.
 Keep the filled file outside the repository, readable by its owner alone.
 
 ```bash
-packages/envoy/loadtest/vm/vm.sh up --config "$deployment_file"
-packages/envoy/loadtest/vm/vm.sh check --config "$deployment_file"
-packages/envoy/loadtest/vm/vm.sh seed --config "$deployment_file"
-packages/envoy/loadtest/vm/vm.sh series --config "$deployment_file"
-packages/envoy/loadtest/vm/vm.sh collect --config "$deployment_file"
-packages/envoy/loadtest/vm/vm.sh down --config "$deployment_file"
+packages/envoy/loadtest/vm/vm.sh <command> --config "$deployment_file"
 ```
 
 `check` reads back every container, the instance's settings, the machines' limits, and that every production address is refused; stop on any difference.
@@ -569,14 +569,12 @@ The run directory is `${LOADTEST_VM_ROOT:-$TMPDIR/dispatch-loadtest-vm}/<run id>
 
 - Each container's settings go in an environment file of mode 600 on its machine, written over ssh's standard input.
 
-- `seed` writes both seeds and the template once a deployment, and a later run adopts them after reading they are complete; to reseed, drop both databases and the load machine's `seed.json`, and keep one Dispatch image until the template exists.
+- To reseed, drop both databases and the load machine's `seed.json`, and keep one Dispatch image until the template exists.
 
 - A machine stops itself 72 hours after it starts, so a step whose machine stopped is discarded and exits 3.
 
-- A stopped step stops its remote work too: the load, the profiling tunnel, the samplers and the Postgres collectors.
-
-- Dispatch's profiling port listens on its machine's loopback, so every profile and snapshot of the window is `loadgen run`'s own, through one ssh tunnel the step proves before the load.
-  The driver reads none: Go serves one CPU profile at a time, and the driver's read would fall inside the window it measures; `profiles.txt` names each file's writer.
+- Every profile of the window is `loadgen run`'s own, through one ssh tunnel: Go serves one CPU profile at a time, and a read by the driver would fall inside the window it measures.
+  `profiles.txt` names each file's writer.
 
 - Each step records the instance's CPU and memory (`loadgen cloudsql-cpu`), its slowest statements and lock waits (`loadgen pg-statements`), and the database's size (`loadgen pg-size`).
 
@@ -594,7 +592,7 @@ From `packages/envoy`:
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
 | `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
 | `cluster/cluster.sh`, `cluster/render-nats.sh`, `vm/vm.sh`, `vm/sample.sh` | `loadtest/<path> --help` |
-| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/v2-tenfold-start-state.sh`, `job/v1-evidence-build.sh` | `loadtest/<path> --help` |
+| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/v2-tenfold-start-state.sh`, `job/v1-evidence-build.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
 
 The CI webhook rig has [its own README](cievents/README.md).
@@ -607,13 +605,14 @@ From `packages/envoy`:
 ```bash
 go test -tags testhooks ./loadtest/...
 bash loadtest/stack.test.sh
-bash loadtest/cluster/cluster.test.sh --parts
 bash loadtest/cluster/cluster.test.sh <part>
-bash loadtest/vm/vm.test.sh --parts
 bash loadtest/vm/vm.test.sh <part>
 bash loadtest/job/lists-run.test.sh
 ```
 
-The shell tests fake their outside tools and need no cluster, machine or network; each part runs alone.
+The shell tests fake their outside tools and need no cluster, machine or network; each part runs alone, and `--parts` lists them.
 Of `cluster.test.sh`'s parts, `render` uses the real `helm`, `module-archives` the real `git` and `go`, and `stored-order-overlays` those two and `python3`; `stack.test.sh`'s `nats-module` case uses the real `go`.
 Outside CI the Postgres tests skip without their server: `LEGION_TEST_PG_DSN` for the durable-probe and marker-trigger tests, `DISPATCH_TEST_DATABASE_URL` for the rest; Bazel's `loadtest_postgres_test` makes the durable-probe test fail instead.
+The copy-mode test of `job/continuation-run.sh` starts a PostgreSQL 18 of its own, and skips outside CI without that version's `initdb`, `pg_ctl` and `psql`.
+
+[testdata/continuation](testdata/continuation) holds the pages and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` of `cmd/dispatch` writes under `ISSUE_CONTINUATION_CAPTURE_DIR`, and the PostgreSQL counters that [capture-counters.sql](testdata/continuation/capture-counters.sql) writes; its header gives the command.
