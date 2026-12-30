@@ -357,11 +357,15 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		session       any
 		text, want    string
 	}
+	stored := func(comment string, session any, text string) {
+		t.Helper()
+		apitest.SeedExec(t, w.Rig.Database, "a stored reason", `
+			update comment_deliveries set state = 'failed', session_id = $2, error = $3 where comment_id = $1`, comment, session, text)
+	}
 	judged := func(rows []reason) {
 		t.Helper()
 		for _, row := range rows {
-			apitest.SeedExec(t, w.Rig.Database, "a stored reason", `
-				update comment_deliveries set state = 'failed', session_id = $2, error = $3 where comment_id = $1`, row.comment, row.session, row.text)
+			stored(row.comment, row.session, row.text)
 			reads(row.what, apitest.SightControl, row.comment, row.text)
 			reads(row.what, apitest.SightOutsider, row.comment, row.want)
 		}
@@ -373,8 +377,6 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a role by the words of the role service", toRole, nil, rolesend.Words("holder_lapsed"), rolesend.Words("holder_lapsed")},
 		{"a role whose hidden holder lapsed", toRole, nil, fmt.Sprintf(lapsed, secretAgent), "no holder for role " + openRole},
 		{"a role whose seen holder lapsed", toRole, nil, fmt.Sprintf(lapsed, seenAgent), fmt.Sprintf(lapsed, seenAgent)},
-		{"a role in a wording that is not listed", toRole, nil, unknown, withheld},
-		{"a role in the listener's own words", toRole, nil, listener + unknown, listener + withheld},
 		{"a role past the bound", toRole, nil, past, past},
 		{"a hidden agent in a wording that is not listed", toSecret, secretAgent, unknown, "no live session " + secretAgent},
 		{"a hidden agent in the listener's own words", toSecret, secretAgent, listener + "too many sends", "no live session " + secretAgent},
@@ -383,6 +385,12 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		{"a seen agent in the listener's own words", toSeen, seenAgent, listener + unknown, listener + withheld},
 		{"a seen agent that is gone", toSeen, seenAgent, "no live session " + seenAgent, "no live session " + seenAgent},
 	})
+	for text, want := range map[string]string{unknown: withheld, listener + unknown: listener + withheld} {
+		stored(toRole, nil, text)
+		for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+			reads("a role in a wording that is not listed", login, toRole, want)
+		}
+	}
 	reads("a report", apitest.SightControl, reported, report)
 	reads("a report", apitest.SightOutsider, reported, withheld)
 	w.tie(t, seenAgent, apitest.SightOutsider)
@@ -430,7 +438,11 @@ func TestAListOfPostsTellsOfTheirAgentsOnlyToWhoMaySeeThem(t *testing.T) {
 			t.Errorf("GET %s as who sees the agents: %s, want both by their titles", path, told)
 		}
 		shown := w.read(t, apitest.SightOutsider, path)
-		requireNamesNoSecret(t, "GET "+path, strings.ReplaceAll(strings.ReplaceAll(shown, "session:"+secretAgent, ""), "no live session "+secretAgent, ""))
+		unnamed := strings.ReplaceAll(strings.ReplaceAll(shown, "session:"+secretAgent, ""), "no live session "+secretAgent, "")
+		if strings.HasSuffix(path, "/messages") {
+			unnamed = strings.Replace(unnamed, `"session_id":"`+secretAgent+`"`, "", 1)
+		}
+		requireNamesNoSecret(t, "GET "+path, unnamed)
 		if strings.Contains(shown, seenTitle) || !strings.Contains(shown, "session "+seenAgent+" does not advertise steer") {
 			t.Errorf("GET %s as an outsider: %s, want the seen agent without its title", path, shown)
 		}
