@@ -117,6 +117,12 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   return renderable === undefined ? state : applyRenderableFrame(state, renderable);
 }
 
+function latestRowEach(frame: AgentStreamSubagentsFrame): AgentStreamSubagentsFrame {
+  const last = new Map(frame.subagents.map(({ id }, index) => [id, index]));
+  if (last.size === frame.subagents.length) return frame;
+  return { ...frame, subagents: frame.subagents.filter(({ id }, index) => last.get(id) === index) };
+}
+
 export function applyRenderableFrame(
   previous: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
@@ -166,7 +172,7 @@ export function applyRenderableFrame(
   }
   if (frame.kind === "subagents") {
     if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
-    return { ...state, subagents: frame };
+    return { ...state, subagents: latestRowEach(frame) };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     const key = "context";

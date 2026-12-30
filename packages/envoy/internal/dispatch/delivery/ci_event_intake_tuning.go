@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"slices"
 	"sync"
@@ -32,6 +33,8 @@ type ciIntakeTuning struct {
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
 	beforeCommit                                atomic.Pointer[func() error]
+	beforeFetchRecord                           atomic.Pointer[func() error]
+	afterFetch                                  atomic.Pointer[func(ctx context.Context, n int, err error)]
 	fetched                                     atomic.Pointer[func(n int)]
 	watched                                     atomic.Pointer[func()]
 	beforePublish                               atomic.Pointer[func() error]

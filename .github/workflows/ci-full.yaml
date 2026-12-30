@@ -1,0 +1,16 @@
+name: Full CI
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  larger:
+    name: Larger package tests
+    if: github.event.pull_request.draft == false
+    uses: ./.github/workflows/ci.yaml
+    with:
+      selection: larger
