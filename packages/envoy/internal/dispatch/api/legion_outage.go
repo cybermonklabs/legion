@@ -55,10 +55,9 @@ func outageJoinComment(input core.LegionOutageInput) string {
 }
 
 func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input core.LegionOutageInput, writer core.IssueWriter) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.outageJoin(w, r, project, input, writer)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.outageJoin(w, r, project, input, writer)
+	}) {
 		return
 	}
 	ctx := r.Context()

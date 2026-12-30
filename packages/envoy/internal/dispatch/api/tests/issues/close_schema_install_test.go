@@ -84,9 +84,8 @@ func TestATokensCloseAnInstallOvertakesNamesItsPersonAndTokenOnce(t *testing.T) 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestASweepAnInstallOvertakesTakesAStoredAskStateOutOnce(t *testing.T) {
 	apitest.UseServedBlockSchema(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	documents, handler, database, served := testserver.BrowserDocumentServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SWEEP", "Swept across an install", apitest.CloseDecision)
-	documents := api.ServerDepsForTest(served).Docs.(*docs.Service)
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
 		t.Fatalf("settle the spec: %v", err)
 	}

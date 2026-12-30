@@ -75,8 +75,7 @@ func (input noticeCommentInput) forbidden() string {
 }
 
 func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.createNoticeCommentV2)
+	if s.AnsweredUnderWriteSchema(w, r, s.createNoticeCommentV2) {
 		return
 	}
 	caller, _, _ := core.AdmittedCallerOf(r)
