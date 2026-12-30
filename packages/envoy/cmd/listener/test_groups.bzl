@@ -60,6 +60,22 @@ def listener_notice_previous(name):
 
 GROUPS = [
     [
+        "TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement",
+        "TestAListenersRenderedGrantStoresAndReadsItsNotice",
+        "TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused",
+        "TestARefusedClaimOfASessionNamedLikeAHandoverHandsNothingOver",
+        "TestARefusedLookAtTheStreamKeepsTheLetterOwed",
+        "TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext",
+        "TestAnEdgeSenderGetsTheLetterOfAPublicRoleOutsideItsToken",
+        "TestAnUnreadLaneMessageGivesUpItsWakeAtTheDeliveryLimit",
+        "TestAnUnkeptOriginLetterUsesAFreshWriterID",
+        "TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane",
+        "TestNoticesFollowTheStreamsCurrentCapture",
+        "TestOldAndNewBuildsReadTheNoticeCursor",
+        "TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring",
+        "TestTwoListenersShareThePendingNoticeOfEachRole",
+        "TestTwoPendingHandoverRecordsMintDifferentNoticeIDs",
+        "TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs",
         "TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice",
         "TestABatchFailureAnswersItsOwnStatusWithWhatItWrote",
         "TestABoundDurableNeverFailsItsProbe",
