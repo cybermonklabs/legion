@@ -298,8 +298,9 @@ for (const [by, open] of [
       await expect(option).toHaveText([/In progress/u]);
       await expect(option).toBeInViewport({ ratio: 1 });
       expect(await activeRow(search)).toMatchObject({ whole: true });
-      await page.keyboard.press("Enter");
       await expect(option).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Enter");
+      await expect(option).toHaveAttribute("aria-selected", "false");
 
       await scriptComes(page, panels.release);
       await expect(option).toHaveText([/In progress/u]);
@@ -399,6 +400,41 @@ test("the issue list of a message to an agent keeps the focus that the reader pu
     await expect(issueOption(row, "CORE-1")).toBeVisible();
     await expect(search).toHaveValue("CORE-1");
     await expect(search).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the Agents page is drawn, and its issue list opened and picked from while its script is held.
+test("the issue list of a message to an agent opens before the panels' script has come with the focus in its search, and stays open as it comes @webkit @firefox", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    const issues = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/issues" && url.searchParams.has("open");
+    });
+    await page.goto("/agents", { waitUntil: "commit" });
+    const row = shownAgentRows(page).nth(0);
+    await row.locator("[data-agent-toggle]").click();
+    await panels.asked;
+    await (await issues).finished();
+    await nextFrames(page);
+    await row.getByRole("button", { name: "Choose issue" }).click();
+    const search = issueSearchIn(row);
+    await expect(issueOption(row, "CORE-1")).toBeVisible();
+    await expect(search).toBeFocused();
+
+    await scriptComes(page, panels.release);
+    await expect(search).toBeFocused();
+    await page.keyboard.type("CORE-1");
+    await page.keyboard.press("Enter");
+    await expect(search).toHaveCount(0);
+    await expect(row.getByRole("button", { name: /CORE-1/u }).first()).toBeVisible();
   } finally {
     await context.close();
   }

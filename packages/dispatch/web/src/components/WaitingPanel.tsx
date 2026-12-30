@@ -131,6 +131,7 @@ export function WaitingPanel({
   }, [box]);
 
   useLayoutEffect(() => {
+    if (box === null) return;
     let pressing = false;
     const press = () => {
       pressing = true;
@@ -138,17 +139,28 @@ export function WaitingPanel({
     const letGo = () => {
       pressing = false;
     };
-    const moveOn = ({ target, type }: Event) => {
+    const moveOn = (event: Event) => {
+      const { target, type } = event;
       if (!(target instanceof Node) || (pressing && type === "focusin")) return;
       const own = [box, anchorRef.current, returnFocusRef.current];
       if (own.some((element) => element?.contains(target))) return;
+      const left = event instanceof FocusEvent && box.contains(event.relatedTarget as Node | null);
+      if (type !== "click" && childrenAtOnce && !left) return;
       close.current(type === "click" ? "press" : "tab");
     };
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
+    const hearKey = (event: KeyboardEvent) => {
+      if (inputMethodKey(event)) return;
+      const opener = returnFocusRef.current;
+      const goesIn = childrenAtOnce && event.key === "Tab" && !event.shiftKey;
+      if (goesIn && document.activeElement === opener) {
+        event.preventDefault();
+        firstFocusableIn(box, () => true)?.focus();
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      returnFocusRef.current?.focus();
+      opener?.focus();
       close.current("escape");
     };
     document.addEventListener("mousedown", press, true);
@@ -156,16 +168,16 @@ export function WaitingPanel({
     document.addEventListener("click", moveOn, true);
     document.addEventListener("focusin", moveOn, true);
     document.addEventListener("input", moveOn, true);
-    window.addEventListener("keydown", cancelOnEscape, true);
+    window.addEventListener("keydown", hearKey, true);
     return () => {
       document.removeEventListener("mousedown", press, true);
       document.removeEventListener("mouseup", letGo, true);
       document.removeEventListener("click", moveOn, true);
       document.removeEventListener("focusin", moveOn, true);
       document.removeEventListener("input", moveOn, true);
-      window.removeEventListener("keydown", cancelOnEscape, true);
+      window.removeEventListener("keydown", hearKey, true);
     };
-  }, [anchorRef, box, returnFocusRef]);
+  }, [anchorRef, box, childrenAtOnce, returnFocusRef]);
 
   const takesFocus = useRef(focusOnOpen);
   useLayoutEffect(() => {
@@ -182,7 +194,7 @@ export function WaitingPanel({
   }, [anchorRef, box, failure]);
 
   const look = childrenAtOnce
-    ? `p-1 text-sm ${className}`
+    ? `p-1 text-sm text-text ${className}`
     : `w-[294px] ${failure === undefined ? "p-3 text-sm" : ""}`;
   const seen = childrenAtOnce || late || failure !== undefined;
   return createPortal(

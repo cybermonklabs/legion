@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
@@ -217,15 +217,20 @@ function Picker({
   closings,
   focusOnOpen,
   fromRow = false,
+  ownerFocuses = false,
   picks = [],
 }: {
   closings: ListClosing[];
   focusOnOpen?: boolean;
   fromRow?: boolean;
+  ownerFocuses?: boolean;
   picks?: string[];
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open && ownerFocuses) searchPeople().focus();
+  }, [open, ownerFocuses]);
   return (
     <>
       <div ref={row}>
@@ -341,6 +346,34 @@ test("a list that does not take the focus as it opens keeps the focus that the r
   await arrives();
   expect(searchPeople()).toHaveFocus();
 });
+
+test("a list stays open when its owner puts the focus into it as it opens", async () => {
+  const user = userEvent.setup();
+  const closings: ListClosing[] = [];
+  render(<Picker closings={closings} ownerFocuses />, { wrapper: MemoryRouter });
+  await user.click(screen.getByRole("button", { name: "Assignee" }));
+  expect(closings).toEqual([]);
+  expect(searchPeople()).toHaveFocus();
+});
+
+for (const when of ["before", "after"] as const) {
+  test(`a list opened ${when} the code has come, and without the focus, stays open as the focus moves on the page, and Tab from its button goes into it`, async () => {
+    const user = userEvent.setup();
+    const closings: ListClosing[] = [];
+    render(<Picker closings={closings} focusOnOpen={false} />, { wrapper: MemoryRouter });
+    if (when === "after") await arrives();
+    const trigger = screen.getByRole("button", { name: "Assignee" });
+    await user.click(trigger);
+    act(() => screen.getByRole("button", { name: "Row" }).focus());
+    expect(closings).toEqual([]);
+
+    act(() => trigger.focus());
+    await user.tab();
+    expect(searchPeople()).toHaveFocus();
+    await act(async () => screen.getByRole("button", { name: "Row" }).focus());
+    expect(closings).toEqual(["tab"]);
+  });
+}
 
 for (const [how, leave] of Object.entries({
   escape: (user: UserEvent) => user.keyboard("{Escape}"),
