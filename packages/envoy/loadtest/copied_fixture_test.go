@@ -238,11 +238,12 @@ type copyCrossLink struct {
 }
 
 type copiedFixtureFacts struct {
-	Kinds     map[string]int64
-	NP        map[string]int
-	Issues    map[string]copyIssueFacts
-	CrossLink copyCrossLink
-	Record    *copyRecord
+	Kinds          map[string]int64
+	DaemonSessions map[string]int64
+	NP             map[string]int
+	Issues         map[string]copyIssueFacts
+	CrossLink      copyCrossLink
+	Record         *copyRecord
 }
 
 var copiedFixture struct {
@@ -291,13 +292,20 @@ func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 			return err
 		}
 		defer source.Pool.Close()
-		facts := &copiedFixtureFacts{Kinds: map[string]int64{}, NP: map[string]int{}}
+		facts := &copiedFixtureFacts{Kinds: map[string]int64{}, DaemonSessions: map[string]int64{}, NP: map[string]int{}}
 		for _, kind := range copyTestKinds {
 			var n int64
 			if err := source.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(kind)).Scan(&n); err != nil {
 				return err
 			}
 			facts.Kinds[kind] = n
+		}
+		for _, kind := range []string{copyKindSessionTitles, copyKindSessionOwners} {
+			var n int64
+			if err := source.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(kind)+` where starts_with(session_id, 'legion-daemon:')`).Scan(&n); err != nil {
+				return err
+			}
+			facts.DaemonSessions[kind] = n
 		}
 		rows, err := source.Pool.Query(ctx, `select key, next_number - 1 from projects`)
 		if err != nil {

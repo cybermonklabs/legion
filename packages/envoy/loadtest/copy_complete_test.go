@@ -147,7 +147,7 @@ func TestCheckCompleteRefusesAnUndecodableCensusRecord(t *testing.T) {
 	if err := prog.ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []string{copyStepCensus, copyStepScrub, copyStepMaps, copyStepDropIndex, copyStepBuildIndex, copyStepNumbers, copyStepRebuild} {
+	for _, step := range []string{copyStepCensus, copyStepScrub, copyStepMaps, copyStepDropIndex, copyStepBuildIndex, copyStepNumbers, copyStepRebuild, copyStepSearch} {
 		if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record) values ($1, $2, '', 0, null)`, "broken-census", step); err != nil {
 			t.Fatal(err)
 		}

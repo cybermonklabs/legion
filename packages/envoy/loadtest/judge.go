@@ -201,6 +201,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, unmeasuredWhere(deployMeasures(in), in.shortOf(keepDeploys))...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
+	if in.Copy != nil {
+		measures = append(measures, checkStateChangedMeasure(in.Copy))
+	}
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	all := func(map[string]string) bool { return true }

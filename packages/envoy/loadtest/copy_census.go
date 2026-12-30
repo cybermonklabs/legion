@@ -39,6 +39,10 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 	if err != nil {
 		return nil, err
 	}
+	eventTypes, err := countEventTypes(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
 	searchWindows, err := countSearchWindows(ctx, pool)
 	if err != nil {
 		return nil, err
@@ -48,6 +52,10 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 		return nil, err
 	}
 	writeTargets, err := countWriteTargets(ctx, pool, writeTargetsFrom, writeTargetsTo)
+	if err != nil {
+		return nil, err
+	}
+	liveSessions, err := countLiveSessions(ctx, pool, recoveryPoint.Add(-24*time.Hour), recoveryPoint)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +84,8 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 			Sizes: copySizes{
 				Clone: dists,
 			},
+			EventTypes:   copyEventTypes{Clone: eventTypes},
+			LiveSessions: &copyLiveSessions{Clone: liveSessions},
 		},
 		WriteTargets: writeTargets,
 		Disk: copyDisk{
@@ -98,6 +108,7 @@ func countCopyKinds(ctx context.Context, pool *store.Pool) ([]copyKindCount, err
 		copyKindSessionOwners,
 		copyKindWorkflowNodes,
 		copyKindWorkflowTuples,
+		copyKindMeaningVectors,
 	}
 	out := make([]copyKindCount, 0, len(tables))
 	for _, tbl := range tables {
@@ -154,6 +165,36 @@ func countEventsByTypeHour(ctx context.Context, pool *store.Pool, from, to time.
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func countEventTypes(ctx context.Context, pool *store.Pool) (copyEventTypeCounts, error) {
+	rows, err := pool.Query(ctx, `select type, count(*)::bigint from events group by type`)
+	if err != nil {
+		return copyEventTypeCounts{}, fmt.Errorf("census events by type: %w", err)
+	}
+	defer rows.Close()
+	out := copyEventTypeCounts{ByType: map[string]int64{}}
+	for rows.Next() {
+		var typ string
+		var n int64
+		if err := rows.Scan(&typ, &n); err != nil {
+			return copyEventTypeCounts{}, fmt.Errorf("scan events by type: %w", err)
+		}
+		out.ByType[typ], out.Total = n, out.Total+n
+	}
+	return out, rows.Err()
+}
+
+func countLiveSessions(ctx context.Context, pool *store.Pool, from, to time.Time) (copyLiveSessionCount, error) {
+	out := copyLiveSessionCount{From: from.UTC(), To: to.UTC()}
+	if err := pool.QueryRow(ctx, `
+		select count(distinct actor->>'id')::bigint
+		from events
+		where actor->>'kind' = 'session' and created_at >= $1 and created_at < $2
+	`, out.From, out.To).Scan(&out.Count); err != nil {
+		return copyLiveSessionCount{}, fmt.Errorf("census live sessions: %w", err)
+	}
+	return out, nil
 }
 
 func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount, error) {

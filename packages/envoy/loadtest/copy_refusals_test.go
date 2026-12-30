@@ -14,8 +14,9 @@ import (
 // a project's partition of meaning_vectors, which the server makes at run time
 // (store.EnsureMeaningVectorPartitions) and whose rows its partitioned table's rule covers, on a
 // database seed-finish has finished, which holds the load test's own commit-time table
-// (commit-trigger.sql). The copy names the first alone, and refuses before it scrubs or
-// multiplies anything.
+// (commit-trigger.sql) and the replay's id tables that replay-prepare moves into public
+// (replayIDsDDL). The copy names the first alone, and refuses before it scrubs or multiplies
+// anything.
 func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

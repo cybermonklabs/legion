@@ -98,12 +98,29 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	need(copyStepBuildIndex, "", 0)
 	need(copyStepNumbers, "", 0)
 	need(copyStepRebuild, "", 0)
+	if multiple >= 2 && (rec == nil || !rec.ImageMigrated || rec.WriteDisplayTrees) {
+		need(copyStepTrees, "", 0)
+	}
+	if rec != nil && rec.ImageMigrated {
+		need("search-fill", "", 0)
+	} else {
+		need(copyStepSearch, "", 0)
+	}
+	need(copyStepVacuum, "", 0)
 
 	if missing != nil {
 		return copyIncompleteError(copyID, *missing)
 	}
+	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
+		return fmt.Errorf("copy %q is not complete: %w", copyID, err)
+	}
+	if rec != nil && rec.ImageMigrated {
+		if err := checkCopyRequiredBehavior(ctx, database.Pool); err != nil {
+			return fmt.Errorf("copy %q is not complete: %w", copyID, err)
+		}
+	}
 	if logger != nil {
-		logger.Printf("copy %s is complete: every step of public.loadtest_copy_progress is recorded", copyID)
+		logger.Printf("copy %s is complete: every step of public.loadtest_copy_progress is recorded, and the schema %s is gone", copyID, copyScratchSchema)
 	}
 	return nil
 }

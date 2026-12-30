@@ -11,7 +11,8 @@ const copySchema = 1
 
 const (
 	copyKeyRule = "replica r in 1..m-1 of issue P-n is P-(n + r*N_P), N_P the project's next_number - 1; " +
-		"a project document's slug gets -r<r>, a stored session's id -r<r>"
+		"a project document's slug gets -r<r>; a session's id gets -r<r> in a replica's session columns, actors, agent topics and " +
+		"session: targets, except a Legion daemon's legion-daemon:<P>, which every replica names as its source does"
 	copyIDRule = "replica r of uuid id is md5(id || ':' || r)::uuid; every event gets a new id from events_id_seq in its source order, its per-issue seq kept"
 )
 
@@ -27,6 +28,7 @@ const (
 	copyKindSessionOwners    = "session_owners"
 	copyKindSearchWindows    = "search_windows"
 	copyKindOpenChecks       = "open_checks"
+	copyKindMeaningVectors   = "meaning_vectors"
 )
 
 const (
@@ -42,28 +44,32 @@ const (
 )
 
 type copyRecord struct {
-	Schema           int                `json:"schema"`
-	CopyID           string             `json:"copy_id"`
-	StartedAt        time.Time          `json:"started_at"`
-	FinishedAt       time.Time          `json:"finished_at"`
-	Clone            copyClone          `json:"clone"`
-	Multiple         int                `json:"multiple"`
-	KeyRule          string             `json:"key_rule"`
-	IDRule           string             `json:"id_rule"`
-	TimeShiftSeconds float64            `json:"time_shift_seconds"`
-	Kinds            []copyKindCount    `json:"kinds"`
-	Census           copyCensus         `json:"census"`
-	PrivateProjects  []string           `json:"private_projects"`
-	Probe            copyProbe          `json:"probe"`
-	Largest          copyLargest        `json:"largest"`
-	ProjectSpans     []copyProjectSpan  `json:"project_spans"`
-	WriteTargets     copyWriteTargets   `json:"write_targets"`
-	Disk             copyDisk           `json:"disk"`
-	Checks           *copyChecks        `json:"checks,omitempty"`
-	Source           copySource         `json:"source"`
-	MultipleRule     copyMultipleRule   `json:"multiple_rule"`
-	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
-	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
+	Schema            int                   `json:"schema"`
+	CopyID            string                `json:"copy_id"`
+	ImageMigrated     bool                  `json:"image_migrated,omitempty"`
+	WriteDisplayTrees bool                  `json:"write_display_trees,omitempty"`
+	SearchSources     map[string]int64      `json:"search_sources,omitempty"`
+	StartedAt         time.Time             `json:"started_at"`
+	FinishedAt        time.Time             `json:"finished_at"`
+	Clone             copyClone             `json:"clone"`
+	Multiple          int                   `json:"multiple"`
+	KeyRule           string                `json:"key_rule"`
+	IDRule            string                `json:"id_rule"`
+	TimeShiftSeconds  float64               `json:"time_shift_seconds"`
+	Kinds             []copyKindCount       `json:"kinds"`
+	Census            copyCensus            `json:"census"`
+	PrivateProjects   []string              `json:"private_projects"`
+	Probe             copyProbe             `json:"probe"`
+	Largest           copyLargest           `json:"largest"`
+	ProjectSpans      []copyProjectSpan     `json:"project_spans"`
+	WriteTargets      copyWriteTargets      `json:"write_targets"`
+	Disk              copyDisk              `json:"disk"`
+	Checks            *copyChecks           `json:"checks,omitempty"`
+	Source            copySource            `json:"source"`
+	MultipleRule      copyMultipleRule      `json:"multiple_rule"`
+	ReadyAt           *time.Time            `json:"ready_at,omitempty"`
+	OneSourceSeed     *copyOneSourceSeed    `json:"one_source_seed,omitempty"`
+	TitleCheck        *copyTitleCheckResult `json:"title_check,omitempty"`
 }
 
 type copyOneSourceSeed struct {
@@ -137,6 +143,29 @@ type copyCensus struct {
 	EventsByTypeHour      []copyEventTypeHour      `json:"events_by_type_hour"`
 	SearchWindows         []copyKindCount          `json:"search_windows"`
 	Sizes                 copySizes                `json:"sizes"`
+	EventTypes            copyEventTypes           `json:"event_types"`
+	LiveSessions          *copyLiveSessions        `json:"live_sessions,omitempty"`
+}
+
+type copyLiveSessions struct {
+	Clone copyLiveSessionCount `json:"clone"`
+	Copy  copyLiveSessionCount `json:"copy"`
+}
+
+type copyLiveSessionCount struct {
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Count int64     `json:"count"`
+}
+
+type copyEventTypes struct {
+	Clone copyEventTypeCounts `json:"clone"`
+	Copy  copyEventTypeCounts `json:"copy"`
+}
+
+type copyEventTypeCounts struct {
+	ByType map[string]int64 `json:"by_type"`
+	Total  int64            `json:"total"`
 }
 
 type copyProjectStatusCount struct {
@@ -151,6 +180,8 @@ type copyEventTypeHour struct {
 	Hour  time.Time `json:"hour"`
 	Count int64     `json:"count"`
 }
+
+const copyEventCheckStateChanged = "check.state_changed"
 
 type copySizes struct {
 	Clone copySizeDistributions `json:"clone"`

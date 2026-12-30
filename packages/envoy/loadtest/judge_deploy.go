@@ -48,6 +48,7 @@ type copyFacts struct {
 	SourceOpenChecks *int64             `json:"source_open_checks,omitempty"`
 	CopyOpenChecks   *int64             `json:"copy_open_checks,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
+	EventTypes       *copyEventTypes    `json:"event_types,omitempty"`
 }
 
 func deployMeasures(in judgeInput) []measure {

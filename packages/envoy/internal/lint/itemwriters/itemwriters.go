@@ -332,6 +332,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"scrubPrivateNodeAttributes": copyScratchException,
 		"scrubPrivateValueTuples":    copyScratchException,
 	},
+	"loadtest/copy_references.go": {
+		"writeBranches": copyScratchException,
+	},
 	"loadtest/copy_rename.go": {
 		"renameWholeNames": copyScratchException,
 	},

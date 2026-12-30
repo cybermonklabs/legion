@@ -28,18 +28,20 @@ var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
 type copyIDTable struct {
-	name                     string
-	columns                  []copyRepoColumn
-	holds                    bool
-	private, public, rewrite string
+	name            string
+	columns         []copyRepoColumn
+	holds           bool
+	private, public string
 }
 
 type copyPrivateIDs struct {
-	seed  uint64
-	keep  map[string]bool
-	words map[string]string
-	keys  map[string]string
-	taken map[string]bool
+	seed      uint64
+	keep      map[string]bool
+	words     map[string]string
+	keys      map[string]string
+	taken     map[string]bool
+	roles     map[string]string
+	roleOrder []string
 }
 
 type copyForeignKey struct {
@@ -88,20 +90,25 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 		s.parted[p] = true
 	}
 	rows, err = pool.Query(ctx, `select table_name::text, column_name::text from information_schema.columns
-		where table_schema = 'public' and column_name in ('project', 'project_key', 'issue_key') order by 1, 2`)
+		where table_schema = 'public' order by 1, 2`)
 	if err != nil {
 		return nil, fmt.Errorf("read the owner columns: %w", err)
 	}
+	present := map[string]map[string]bool{}
 	add := func(cols map[string][]string, table, column string) {
-		if column != "" && !s.parted[table] && !slices.Contains(cols[table], column) {
+		if column != "" && present[table][column] && !s.parted[table] && !slices.Contains(cols[table], column) {
 			cols[table] = append(cols[table], column)
 		}
 	}
 	var table, column string
 	if _, err := pgx.ForEachRow(rows, []any{&table, &column}, func() error {
+		if present[table] == nil {
+			present[table] = map[string]bool{}
+		}
+		present[table][column] = true
 		if column == "issue_key" {
 			add(s.issueCols, table, column)
-		} else {
+		} else if column == "project" || column == "project_key" {
 			add(s.projectCols, table, column)
 		}
 		return nil
@@ -192,8 +199,8 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if _, kept := rule.KeptCols[c.name]; kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
-				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name)) {
+			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name))) {
 				continue
 			}
 			cols = append(cols, c)
@@ -205,9 +212,6 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		if t.holds {
 			t.private = s.private(table, "t", 0, nil)
 			t.public = "not coalesce(" + t.private + ", false)"
-			t.rewrite = t.private
-		} else {
-			t.rewrite = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) join pg_temp.loadtest_id_words p on p.word = w.word)"
 		}
 		out = append(out, t)
 	}
@@ -215,11 +219,92 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 }
 
 func (t copyIDTable) text() string {
-	parts := make([]string, len(t.columns))
-	for i, c := range t.columns {
-		parts[i] = copyIDText(c, "t")
+	parts := make([]string, 0, len(t.columns)+1)
+	for _, c := range t.columns {
+		parts = append(parts, copyIDText(c, "t"))
+	}
+	if t.name == "events" {
+		parts = append(parts, copyEventIDText("t"))
+	}
+	if answerer, ok := copyAnswerers[t.name]; ok {
+		parts = append(parts, answerer.login)
 	}
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+func (t copyIDTable) countWords() string {
+	return fmt.Sprintf("select w.word, count(*) from %s t cross join lateral regexp_split_to_table(%s, '[^[:alnum:]]+') w(word) where w.word = any($1::text[])",
+		quoteIdent(t.name), t.text())
+}
+
+func countedWords(ctx context.Context, tx pgx.Tx, query string, args ...any) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, query+" group by 1", args...)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int64{}
+	var word string
+	var count int64
+	_, err = pgx.ForEachRow(rows, []any{&word, &count}, func() error {
+		counts[word] = count
+		return nil
+	})
+	return counts, err
+}
+
+// publicWords answers which of the words a public row of the table holds: those the whole table
+// holds more often than its private rows do. Asking each row whether it is public would run the
+// private rule's lookups on every row, and no plan with a correlated subquery uses parallel workers.
+func (t copyIDTable) publicWords(ctx context.Context, tx pgx.Tx, words, privateProjects []string) ([]string, error) {
+	all, err := countedWords(ctx, tx, t.countWords(), words)
+	if err != nil {
+		return nil, err
+	}
+	private, err := countedWords(ctx, tx, t.countWords()+" and "+strings.ReplaceAll(t.private, "$1", "$2"), words, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	var public []string
+	for word, count := range all {
+		if count > private[word] {
+			public = append(public, word)
+		}
+	}
+	return public, nil
+}
+
+func (t copyIDTable) rewritten() string {
+	where := t.private
+	if !t.holds {
+		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[]))"
+	}
+	return fmt.Sprintf("select t.tableoid as rel, t.ctid as tid from %s t where %s", quoteIdent(t.name), where)
+}
+
+// allowScanWorkers lets each later statement of tx read a table with every parallel worker the
+// server has. A statement that names a temporary table never gets such a plan.
+func allowScanWorkers(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select set_config('max_parallel_workers_per_gather', current_setting('max_parallel_workers'), true),
+		set_config('parallel_setup_cost', '0', true), set_config('parallel_tuple_cost', '0', true), set_config('min_parallel_table_scan_size', '0', true)`); err != nil {
+		return fmt.Errorf("allow parallel reads: %w", err)
+	}
+	return nil
+}
+
+func copyEventIDText(alias string) string {
+	var arms []string
+	for _, eventType := range slices.Sorted(maps.Keys(copyEventPaths)) {
+		var values []string
+		for _, name := range slices.Sorted(maps.Keys(copyEventPaths[eventType])) {
+			if name == "changed" {
+				continue
+			}
+			values = append(values, fmt.Sprintf("jsonb_path_query_array(%s.payload->%s, '$.** ? (@.type() == \"string\")')::text",
+				alias, sqlLiteral(name)))
+		}
+		arms = append(arms, "when "+sqlLiteral(eventType)+" then concat_ws(' ', "+strings.Join(values, ", ")+")")
+	}
+	return "case " + alias + ".type " + strings.Join(arms, " ") + " else '' end"
 }
 
 func copyIDText(c copyRepoColumn, alias string) string {
@@ -247,7 +332,7 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
 }
 
-func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
+func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects []string, repos []copyRename, seed uint64, checkpoint *copyScrubCheckpoint) (*copyPrivateIDs, error) {
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
@@ -273,8 +358,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		      where starts_with(k, 'bars.') or starts_with(k, 'idle_by_role.')
 		union select substr(c.field, length($1) + 1) from legion_current c where starts_with(c.field, $1)
 		union select substr(o.field, length($1) + 1) from legion_observations o where starts_with(o.field, $1)
+		union select substr(c.field, length($2) + 1) from legion_current c where starts_with(c.field, $2)
+		union select substr(o.field, length($2) + 1) from legion_observations o where starts_with(o.field, $2)
 		union select k from issue_facts f cross join lateral jsonb_object_keys(case jsonb_typeof(f.idle_by_role) when 'object' then f.idle_by_role else '{}' end) k`,
-		legion.ClaimFieldPrefix)
+		legion.ClaimFieldPrefix, legion.InTurnFieldPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read the role names the copy keeps: %w", err)
 	}
@@ -294,6 +381,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the role-holder claims the copy keeps: %w", err)
+	}
+	repoNames := make([]string, len(repos))
+	for i, repo := range repos {
+		repoNames[i] = repo.new
 	}
 	for _, name := range slices.Concat(repoNames, copyHandoffPhases, copyRoles, copyInteractionSources, roles) {
 		for _, word := range copyWords(name) {
@@ -350,8 +441,28 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
 		}
 	}
+	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	roleIDs := map[string]bool{}
+	collect := copyVersionMaps{repos: repos, seed: seed, words: func(s string) {
+		eachWord(s, func(word string) {
+			x.taken[strings.ToLower(word)] = true
+			if !x.keptWord(word) {
+				words[word] = true
+			}
+		})
+	}, roles: func(role string) { roleIDs[role] = true }}
+	if err := collect.versionWords(ctx, pool, documents); err != nil {
+		return nil, err
+	}
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
+	}
+	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := pool.Begin(ctx)
@@ -362,14 +473,8 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `create temp table loadtest_id_words (word text primary key) on commit drop`); err != nil {
+	if err := allowScanWorkers(ctx, tx); err != nil {
 		return nil, err
-	}
-	sortedWords := slices.Sorted(maps.Keys(words))
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_id_words"}, []string{"word"}, pgx.CopyFromSlice(len(sortedWords), func(i int) ([]any, error) {
-		return []any{sortedWords[i]}, nil
-	})); err != nil {
-		return nil, fmt.Errorf("write the private words: %w", err)
 	}
 	for _, t := range tables {
 		if len(words) == 0 {
@@ -378,20 +483,15 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		if !t.holds {
 			continue
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`delete from pg_temp.loadtest_id_words w using (
-			select regexp_split_to_table(%s, '[^[:alnum:]]+') as word from %s t where %s) p where w.word = p.word`,
-			t.text(), quoteIdent(t.name), t.public), privateProjects); err != nil {
+		public, err := t.publicWords(ctx, tx, slices.Sorted(maps.Keys(words)), privateProjects)
+		if err != nil {
 			return nil, fmt.Errorf("find the public words of %s: %w", t.name, err)
 		}
+		for _, word := range public {
+			delete(words, word)
+		}
 	}
-	rows, err = tx.Query(ctx, `select word from pg_temp.loadtest_id_words order by 1`)
-	if err != nil {
-		return nil, err
-	}
-	private, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
+	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
 		if !privateKeys[word] {
 			image, err := x.image(word)
@@ -423,12 +523,20 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, key := range held {
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
+	x.keepRoles(roleIDs)
+	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
+	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
 	}
-	var reseed []string
 	for range 2 {
 		docs, err := renameWholeNames(ctx, tx, byTable, keyRenames, copyKeyNameForm)
 		if err != nil {
@@ -438,7 +546,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 			return nil, err
 		}
-		if err := dropOldKeyRows(ctx, tx, keyRenames); err != nil {
+		if err := dropOldKeyRows(ctx, tx, byTable, keyRenames); err != nil {
 			return nil, err
 		}
 	}
@@ -456,7 +564,13 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
-	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
+	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
+		return nil, err
+	}
+	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
+		return nil, err
+	}
+	if err := x.rewriteAnswerers(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
 	renamed := make([]string, len(keyRenames))
@@ -571,40 +685,25 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 		if len(images) == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `create temp table loadtest_id_images (image text primary key) on commit drop`); err != nil {
-			return err
-		}
 		sorted := slices.Sorted(maps.Keys(images))
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_id_images"}, []string{"image"}, pgx.CopyFromSlice(len(sorted), func(i int) ([]any, error) {
-			return []any{sorted[i]}, nil
-		})); err != nil {
-			return err
-		}
 		held := map[string]bool{}
-		sources := []string{"select key as word from projects"}
+		sources := []string{"select key, count(*) from projects where key = any($1::text[])"}
 		for _, t := range tables {
-			sources = append(sources, fmt.Sprintf("select regexp_split_to_table(%s, '[^[:alnum:]]+') from %s t", t.text(), quoteIdent(t.name)))
+			sources = append(sources, t.countWords())
 		}
 		for _, source := range sources {
-			rows, err := tx.Query(ctx, "select i.image from pg_temp.loadtest_id_images i where i.image in ("+source+")")
+			found, err := countedWords(ctx, tx, source, sorted)
 			if err != nil {
 				return err
 			}
-			found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				return err
-			}
-			for _, image := range found {
+			for image := range found {
 				held[image] = true
 			}
-		}
-		if _, err := tx.Exec(ctx, `drop table pg_temp.loadtest_id_images`); err != nil {
-			return err
 		}
 		if len(held) == 0 {
 			return nil
 		}
-		for image := range held {
+		for _, image := range slices.Sorted(maps.Keys(held)) {
 			word := images[image]
 			if _, ok := x.keys[word]; ok {
 				replacement, err := x.projectKeyImage(word)
@@ -640,7 +739,7 @@ func (x *copyPrivateIDs) key(key string) string {
 }
 
 func (x *copyPrivateIDs) text(s string) string {
-	if len(x.words) == 0 {
+	if len(x.words) == 0 && len(x.roles) == 0 {
 		return s
 	}
 	var b strings.Builder
@@ -658,15 +757,23 @@ func (x *copyPrivateIDs) text(s string) string {
 			b.WriteString(word)
 			start = -1
 		}
-		for i, r := range part {
+		for i := 0; i < len(part); {
+			r, size := utf8.DecodeRuneInString(part[i:])
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
 				if start < 0 {
+					if role := x.roleAt(part, i); role != "" {
+						b.WriteString(x.roles[role])
+						i += len(role)
+						continue
+					}
 					start = i
 				}
+				i += size
 				continue
 			}
 			flush(i)
-			b.WriteRune(r)
+			b.WriteString(part[i : i+size])
+			i += size
 		}
 		flush(len(part))
 	}
@@ -676,6 +783,25 @@ func (x *copyPrivateIDs) text(s string) string {
 		last = m[1]
 	}
 	return b.String()
+}
+
+func (x *copyPrivateIDs) roleAt(part string, i int) string {
+	for _, role := range x.roleOrder {
+		end := i + len(role)
+		if !strings.HasPrefix(part[i:], role) {
+			continue
+		}
+		if i > 0 && (part[i-1] == '-' || part[i-1] == '_') && !strings.HasSuffix(part[:i], "#b-") {
+			continue
+		}
+		if end < len(part) {
+			if r, _ := utf8.DecodeRuneInString(part[end:]); unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+				continue
+			}
+		}
+		return role
+	}
+	return ""
 }
 
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
@@ -702,8 +828,13 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 			}
 			return v
 		case map[string]any:
+			_, actor := v["kind"].(string)
 			out := make(map[string]any, len(v))
 			for k, e := range v {
+				if origin, ok := e.(map[string]any); ok && actor && k == "origin" {
+					out[k] = x.origin(origin, &changed)
+					continue
+				}
 				out[text(k)] = walk(e)
 			}
 			return out
@@ -716,6 +847,18 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	}
 	out, err := json.Marshal(value)
 	return string(out), true, err
+}
+
+func (x *copyPrivateIDs) origin(origin map[string]any, changed *bool) map[string]any {
+	out := make(map[string]any, len(origin))
+	for name, value := range origin {
+		if text, ok := value.(string); ok {
+			value = replacePrivateString(text, hashScrubSeed(x.seed, "actor", "origin."+name, 0))
+			*changed = *changed || value != text
+		}
+		out[name] = value
+	}
+	return out
 }
 
 var copyOriginTexts = map[string]map[string]string{
@@ -799,21 +942,128 @@ func copyGroupWord(id string, length int, used map[string]bool, hexAt map[int]in
 func copyOriginColumn(table, column string) bool {
 	rule := copyRules[table]
 	_, kept := rule.KeptCols[column]
-	return !kept && !slices.Contains(rule.RepoCols, column)
+	return !kept && !copyBranchColumn(table, column) && !slices.Contains(rule.RepoCols, column)
 }
+
+const copyActorWordsPath = `$.** ? (exists (@.origin) || exists (@.token_name))`
 
 func copyOriginRewrite(expr, udt string) (rewrite, held string) {
 	value, cast := expr, ""
 	if udt == "json" {
 		value, cast = expr+"::jsonb", "::json"
 	}
-	held = value + " @? '$.**.origin'"
+	held = value + " @? '" + copyActorWordsPath + "'"
 	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s)%s else %s end", held, value, cast, expr), held
 }
 
 func copyValueOriginRewrite(expr string) (rewrite, held string) {
-	held = fmt.Sprintf(`case when left(%[1]s, 1) in ('{', '[') and strpos(%[1]s, '"origin"') > 0 and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb @? '$.**.origin' else false end`, expr)
+	held = fmt.Sprintf(`case when left(%[1]s, 1) in ('{', '[') and (strpos(%[1]s, '"origin"') > 0 or strpos(%[1]s, '"token_name"') > 0) and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb @? '%[2]s' else false end`, expr, copyActorWordsPath)
 	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s::jsonb)::text else %s end", held, expr, expr), held
+}
+
+// copyAnswerers is, by table, where a row names the person who gave an answer. The server reads an
+// ask.answered event as an answer only where that person is also its actor.
+var copyAnswerers = map[string]struct{ column, path, login string }{
+	"asks":   {"answer", "{user}", "t.answer #>> '{user}'"},
+	"events": {"payload", "{answer,user}", "case when starts_with(t.type, 'ask.') then t.payload #>> '{answer,user}' end"},
+}
+
+func (x *copyPrivateIDs) rewriteAnswerers(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
+	for _, t := range tables {
+		answerer, ok := copyAnswerers[t.name]
+		if !ok {
+			continue
+		}
+		where := answerer.login + " is not null and " + t.private
+		rows, err := tx.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", answerer.login, quoteIdent(t.name), where), privateProjects)
+		if err != nil {
+			return fmt.Errorf("read who answered in %s: %w", t.name, err)
+		}
+		logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read who answered in %s: %w", t.name, err)
+		}
+		images := make([]string, len(logins))
+		for i, login := range logins {
+			images[i] = x.text(login)
+		}
+		if slices.Equal(images, logins) {
+			continue
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`update %[1]s t set %[2]s = jsonb_set(t.%[2]s, '%[3]s', to_jsonb(m.image))
+			from unnest($2::text[], $3::text[]) m (login, image) where %[4]s = m.login and m.image <> m.login and %[5]s`,
+			quoteIdent(t.name), answerer.column, answerer.path, answerer.login, where), privateProjects, logins, images); err != nil {
+			return fmt.Errorf("rename who answered in %s: %w", t.name, err)
+		}
+	}
+	return nil
+}
+
+func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
+	where, err := scrubWhereClause(copyRules["events"])
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `declare loadtest_event_references no scroll cursor for
+		select t.id, t.type, t.payload from events t where (`+where+`) and t.type = any($2::text[])`,
+		privateProjects, slices.Sorted(maps.Keys(copyEventPaths))); err != nil {
+		return err
+	}
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf("fetch forward %d from loadtest_event_references", copyScrubBatchRows), pgx.QueryExecModeSimpleProtocol)
+		if err != nil {
+			return err
+		}
+		type change struct {
+			id      int64
+			payload []byte
+		}
+		var changes []change
+		count := 0
+		var id int64
+		var eventType string
+		var raw []byte
+		if _, err := pgx.ForEachRow(rows, []any{&id, &eventType, &raw}, func() error {
+			count++
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				return err
+			}
+			changed := false
+			for name := range copyEventPaths[eventType] {
+				if name == "changed" || payload[name] == nil {
+					continue
+				}
+				out, differs, err := x.json(string(payload[name]))
+				if err != nil {
+					return err
+				}
+				if differs {
+					payload[name], changed = json.RawMessage(out), true
+				}
+			}
+			if changed {
+				out, err := json.Marshal(payload)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change{id, out})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, c := range changes {
+			if _, err := tx.Exec(ctx, `update events set payload = $2::jsonb where id = $1`, c.id, c.payload); err != nil {
+				return err
+			}
+		}
+		if count < copyScrubBatchRows {
+			break
+		}
+	}
+	_, err = tx.Exec(ctx, "close loadtest_event_references")
+	return err
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
@@ -863,18 +1113,31 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	return nil, false, fmt.Errorf("the id rule reads no value of type %T", v)
 }
 
-func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
-	if len(x.words) == 0 && len(x.keys) == 0 {
-		return nil
-	}
+func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects, words []string) error {
+	origins := len(x.words) == 0 && len(x.keys) == 0 && len(x.roles) == 0
 	var updates []string
 	for n, t := range tables {
+		columns := slices.DeleteFunc(slices.Clone(t.columns), func(c copyRepoColumn) bool {
+			return copyBranchColumn(t.name, c.name) || origins && c.typ != "json" && c.typ != "jsonb"
+		})
+		if len(columns) == 0 || !t.holds && len(words) == 0 {
+			continue
+		}
+		found, args := fmt.Sprintf("loadtest_id_found_%d", n), []any{words}
+		if t.holds {
+			args = []any{privateProjects}
+		}
+		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, t.rewritten()), args...); err != nil {
+			return fmt.Errorf("find the rows of %s the id rule rewrites: %w", t.name, err)
+		} else if tag.RowsAffected() == 0 {
+			continue
+		}
 		temp := fmt.Sprintf("loadtest_id_rows_%d", n)
 		defs := []string{"rel oid", "tid text"}
 		names := []string{"rel", "tid"}
 		selects := []string{"t.tableoid", "t.ctid::text"}
 		var sets, inputsChanged []string
-		for i, c := range t.columns {
+		for i, c := range columns {
 			col := fmt.Sprintf("c%d", i)
 			typ, read := "text", "t."+quoteIdent(c.name)+"::text"
 			switch {
@@ -891,22 +1154,15 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				target += "[]"
 			}
 			sets = append(sets, fmt.Sprintf("%s = x.%s::%s", quoteIdent(c.name), col, target))
-			if t.name == "pull_request_heads" && (c.name == "head_sha" || c.name == "base_ref") {
+			if t.name == "pull_request_heads" && c.name == "head_sha" {
 				inputsChanged = append(inputsChanged, fmt.Sprintf("t.%s is distinct from x.%s::%s", quoteIdent(c.name), col, target))
 			}
 		}
 		if len(inputsChanged) > 0 {
 			sets = append(sets, "read_inputs_digest = case when t.read_inputs_digest is not null and ("+strings.Join(inputsChanged, " or ")+") then '' else t.read_inputs_digest end")
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
-			return err
-		}
-		var args []any
-		if t.holds {
-			args = []any{privateProjects}
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("declare loadtest_id_cursor no scroll cursor for select %s from %s t where %s",
-			strings.Join(selects, ", "), quoteIdent(t.name), t.rewrite), args...); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("declare loadtest_id_cursor no scroll cursor for select %s from pg_temp.%s f join %s t on t.tableoid = f.rel and t.ctid = f.tid",
+			strings.Join(selects, ", "), found, quoteIdent(t.name))); err != nil {
 			return fmt.Errorf("read the rows of %s the id rule rewrites: %w", t.name, err)
 		}
 		changed := false
@@ -926,7 +1182,7 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				}
 				row := []any{vals[0], vals[1]}
 				differs := false
-				for i, c := range t.columns {
+				for i, c := range columns {
 					v, rewritten, err := x.value(c, vals[i+2])
 					if err != nil {
 						rows.Close()
@@ -944,6 +1200,11 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 				return err
 			}
 			if len(page) > 0 {
+				if !changed {
+					if _, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s (%s) on commit drop", temp, strings.Join(defs, ", "))); err != nil {
+						return err
+					}
+				}
 				changed = true
 				if _, err := tx.CopyFrom(ctx, pgx.Identifier{temp}, names, pgx.CopyFromRows(page)); err != nil {
 					return fmt.Errorf("write the rows of %s the id rule rewrites: %w", t.name, err)
@@ -979,6 +1240,13 @@ func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	}
 	for i, e := range rec.Census.EventsByTypeHour {
 		rec.Census.EventsByTypeHour[i].Type = x.text(e.Type)
+	}
+	if byType := rec.Census.EventTypes.Clone.ByType; byType != nil {
+		renamed := make(map[string]int64, len(byType))
+		for typ, n := range byType {
+			renamed[x.text(typ)] += n
+		}
+		rec.Census.EventTypes.Clone.ByType = renamed
 	}
 	for i, w := range rec.WriteTargets.Targets {
 		rec.WriteTargets.Targets[i].Project, rec.WriteTargets.Targets[i].EventType = x.key(w.Project), x.text(w.EventType)
@@ -1016,6 +1284,16 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 			names = append(names, strings.TrimSpace(name))
 		}
 	}
+	for _, paused := range copyPausedTriggers {
+		names = append(names, paused...)
+	}
+	return pauseTriggers(ctx, tx, names, tables)
+}
+
+func pauseTriggers(ctx context.Context, tx pgx.Tx, names, tables []string) (func() error, error) {
+	if len(names) == 0 && len(tables) == 0 {
+		return func() error { return nil }, nil
+	}
 	rows, err := tx.Query(ctx, `select c.relname::text, t.tgname::text, t.tgenabled::text from pg_trigger t join pg_class c on c.oid = t.tgrelid
 		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
 		  and (t.tgname = any($1::text[]) or c.relname = any($2::text[]))
@@ -1023,9 +1301,8 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 	if err != nil {
 		return nil, fmt.Errorf("read the triggers that keep rows: %w", err)
 	}
-	type trigger struct{ table, name, enabled string }
-	var paused []trigger
-	var tr trigger
+	var paused []pausedTrigger
+	var tr pausedTrigger
 	if _, err := pgx.ForEachRow(rows, []any{&tr.table, &tr.name, &tr.enabled}, func() error {
 		paused = append(paused, tr)
 		return nil
@@ -1033,17 +1310,13 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 		return nil, fmt.Errorf("read the triggers that keep rows: %w", err)
 	}
 	for _, p := range paused {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(p.table), quoteIdent(p.name))); err != nil {
+		if err := p.alter(ctx, tx, "disable"); err != nil {
 			return nil, err
 		}
 	}
 	return func() error {
 		for _, p := range paused {
-			mode := map[string]string{"A": "enable always", "R": "enable replica"}[p.enabled]
-			if mode == "" {
-				mode = "enable"
-			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(p.table), mode, quoteIdent(p.name))); err != nil {
+			if err := p.alter(ctx, tx, p.mode()); err != nil {
 				return err
 			}
 		}
@@ -1051,7 +1324,24 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 	}, nil
 }
 
-func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error {
+type pausedTrigger struct{ table, name, enabled string }
+
+func (p pausedTrigger) mode() string {
+	switch p.enabled {
+	case "A":
+		return "enable always"
+	case "R":
+		return "enable replica"
+	}
+	return "enable"
+}
+
+func (p pausedTrigger) alter(ctx context.Context, tx pgx.Tx, mode string) error {
+	_, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(p.table), mode, quoteIdent(p.name)))
+	return err
+}
+
+func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRepoColumn, renames []copyRename) error {
 	if len(renames) == 0 {
 		return nil
 	}
@@ -1060,14 +1350,14 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error 
 		olds[i] = regexp.QuoteMeta(r.old)
 	}
 	key := "^(" + strings.Join(olds, "|") + ")(-[0-9]+)?$"
-	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
 		rule := copyRules[table]
 		if rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal {
 			continue
 		}
 		var cols []string
 		for _, col := range append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol) {
-			if col != "" && !slices.Contains(cols, col) {
+			if col != "" && slices.ContainsFunc(byTable[table], func(c copyRepoColumn) bool { return c.name == col }) && !slices.Contains(cols, col) {
 				cols = append(cols, col)
 			}
 		}

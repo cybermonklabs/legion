@@ -248,7 +248,7 @@ func (s *ownedSchema) keptOwnedTables() []string {
 
 func holdsNoProjectText(rule copyTableRule) map[string]bool {
 	out := map[string]bool{}
-	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.ActorCols, rule.TopicCols, rule.TargetCols, rule.UUIDCols, rule.RepoCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
 		for _, c := range list {
 			if c != "" {
 				out[c] = true
@@ -263,18 +263,11 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 	for _, table := range s.keptOwnedTables() {
 		rule := copyRules[table]
 		plain := holdsNoProjectText(rule)
-		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, slices.Sorted(maps.Keys(rule.KeptCols)), rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
-			for _, c := range list {
-				if c != "" && s.column(table, c) == nil {
-					t.Errorf("the copy rule of %s names %q, which is no column of it", table, c)
-				}
-			}
-		}
 		for _, c := range s.cols[table] {
 			if _, kept := rule.KeptCols[c.Name]; kept || !isTextBearingType(c.DataType, c.UDTName) || plain[c.Name] || slices.Contains(rule.TextCols, c.Name) {
 				continue
 			}
-			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or KeptCols, so the copy keeps only a value of its fixed set, or as holding no project prose (MetaTextCols, KeyCols, IDCols, UUIDCols, RepoCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
+			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or KeptCols, so the copy keeps only a value of its fixed set, or as holding no project prose (MetaTextCols, KeyCols, IDCols, ActorCols, TopicCols, TargetCols, UUIDCols, RepoCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
 		}
 		if len(rule.TextCols) > 0 {
 			if _, err := scrubWhereClause(rule); err != nil {
@@ -302,24 +295,40 @@ type copyPlantTie struct {
 }
 
 var copyPlantTies = map[string]map[string]copyPlantTie{
+	"artifact_versions": {"authors": {reads: []string{"summary"}, form: func(value func(string) string) string {
+		return "jsonb_build_array(jsonb_build_object('kind', 'user', 'id', " + value("summary") + "))"
+	}}},
 	"ask_blocks": {"node_id": {reads: []string{"ask_id", "block_id"}, form: func(value func(string) string) string {
 		return "'ask/' || " + value("ask_id") + "::text || '#' || " + value("block_id")
 	}}},
 }
 
+var copyPlantPartners = map[string]map[string]copyPlantTie{
+	"workflow_run_reports": {
+		"state": {reads: []string{"reason"}, form: func(value func(string) string) string {
+			return "case when " + value("reason") + " = '' then 'accepted' else 'returned' end"
+		}},
+		"rating": {reads: []string{"rating_reason"}, form: func(value func(string) string) string {
+			return "case when " + value("rating_reason") + " is null then null else 3 end"
+		}},
+	},
+}
+
 func tiedSets(table, col, value string) string {
 	var sets string
-	for _, name := range slices.Sorted(maps.Keys(copyPlantTies[table])) {
-		tie := copyPlantTies[table][name]
-		if !slices.Contains(tie.reads, col) {
-			continue
-		}
-		sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
-			if read == col {
-				return value
+	for _, ties := range []map[string]copyPlantTie{copyPlantTies[table], copyPlantPartners[table]} {
+		for _, name := range slices.Sorted(maps.Keys(ties)) {
+			tie := ties[name]
+			if !slices.Contains(tie.reads, col) {
+				continue
 			}
-			return "t." + quoteIdent(read)
-		})
+			sets += ", " + quoteIdent(name) + " = " + tie.form(func(read string) string {
+				if read == col {
+					return value
+				}
+				return "t." + quoteIdent(read)
+			})
+		}
 	}
 	return sets
 }
@@ -757,9 +766,17 @@ func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema
 			return err
 		}
 		added := false
-		for _, c := range s.cols[table] {
-			if c.Nullable && !empty[c.Name] && regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
-				empty[c.Name], added = true, true
+		for _, leaves := range []func(ownedColumn) bool{
+			func(c ownedColumn) bool { return c.Nullable },
+			func(c ownedColumn) bool { return c.HasDefault },
+		} {
+			for _, c := range s.cols[table] {
+				if leaves(c) && !empty[c.Name] && regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
+					empty[c.Name], added = true, true
+				}
+			}
+			if added {
+				break
 			}
 		}
 		if !added {

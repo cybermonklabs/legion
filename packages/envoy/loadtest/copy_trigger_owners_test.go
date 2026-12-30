@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,7 +24,7 @@ var copyTriggerCall = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])([a-z_][a-z0-9_]*)
 
 type copyTriggerUse struct {
 	Owner, Trigger, Table string
-	Inserts               bool
+	Inserts, Changes      bool
 }
 
 func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copyTriggerUse {
@@ -44,8 +46,8 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 		t.Fatal(err)
 	}
 	type tableNames struct {
-		name        string
-		use, insert *regexp.Regexp
+		name                string
+		use, insert, change *regexp.Regexp
 	}
 	var tables []tableNames
 	rows, err = pool.Query(ctx, `select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`)
@@ -62,6 +64,7 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 			name:   name,
 			use:    regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.])(?:public\.)?` + quoted + `(?:[^a-z0-9_]|$)`),
 			insert: regexp.MustCompile(`(?i)insert\s+into\s+(?:public\.)?` + quoted + `(?:[^a-z0-9_]|$)`),
+			change: regexp.MustCompile(`(?i)(?:update|delete\s+from)\s+(?:only\s+)?(?:public\.)?` + quoted + `(?:[^a-z0-9_]|$)`),
 		})
 	}
 	rows.Close()
@@ -116,6 +119,7 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 					if table.use.MatchString(src) {
 						named = true
 						use.Inserts = use.Inserts || table.insert.MatchString(src)
+						use.Changes = use.Changes || table.change.MatchString(src)
 					}
 				}
 			}
@@ -129,16 +133,16 @@ func copyTriggerUses(t *testing.T, ctx context.Context, pool *store.Pool) []copy
 
 var (
 	copyKeptWhole = map[string]string{
-		"search_coverage_issues": "search_coverage_issue_refresh recomputes an issue's row from its documents, versions, sources and embeddings, whichever table's trigger calls it",
-		"priority_members":       "priority_members_recompute writes an issue's membership from its chain and its priority tuples, whether issues' or priority_tuples' trigger calls it",
-		"issue_resolved":         "issue_resolved_recompute writes what an issue resolves from its chain and its component, whether issues' or issue_components' trigger calls it",
+		"priority_members": "priority_members_recompute writes an issue's membership from its chain and its priority tuples, whether issues' or priority_tuples' trigger calls it",
+		"issue_resolved":   "issue_resolved_recompute writes what an issue resolves from its chain and its component, whether issues' or issue_components' trigger calls it",
 	}
-	copyKeptCounters = map[string]string{
-		"comment_list_marks":          "comment_list_mark stamps each comment with its list's advancing watermark in the same transaction; a kept list reads only marks past its own watermark (api/comment_list_rows.go)",
-		"comment_watermarks":          "comment_list_mark advances a list's watermark with its comment marks; validators compare only that list's own write history (api/comment_queries.go)",
-		"question_document_revisions": "a revision is a counter each write of a document's keys moves, compared only with itself (api/question_map_etag.go)",
-		"question_owner_revisions":    "a revision is a counter each write of an owner's keys moves, compared only with itself (api/question_map_etag.go)",
-		"question_version_revisions":  "a stamp each write of a version moves, compared only with itself (refs/question_blocks_cache.go)",
+	copyWrittenForPaused = map[string]string{
+		"document_search":        "copyBulkWrites writes each document's row from its newest version",
+		"issues":                 "copyBulkWrites computes each issue's search vector over its newest spec",
+		"search_coverage_issues": "rebuild recomputes each issue's row, whatever its triggers wrote",
+
+		"meaning_vectors":             "the trigger clears a vector whose embedding changed, and the copy changes an embedding's times alone",
+		"user_agent_thread_dismissed": "the trigger clears a mark at a later message, and the source's marks already follow all its messages",
 	}
 )
 
@@ -151,11 +155,22 @@ var (
 //   - a trigger that keeps a table the copy leaves to triggers (KeptBy), and reads a table the copy
 //     writes, has that table written before its own, so the row it writes for a replica reads the
 //     replica's rows; where each writer computes the kept rows whole (copyKeptWhole), the writer
-//     written last follows every table the writers read, and a counter (copyKeptCounters) takes
-//     any order.
+//     written last follows every table the writers read.
+//
+// A trigger the multiply pauses writes nothing, so it takes no part. It holds each of
+// copySchemas to that.
 func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requireTriggerOwnersInOrder(t, schema.open(t))
+		})
+	}
+}
+
+func requireTriggerOwnersInOrder(t *testing.T, database *store.Store) {
+	t.Helper()
 	ctx := context.Background()
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
@@ -182,14 +197,15 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 	}
 	kept := func(table string) bool {
 		rule, ok := copyRules[table]
-		return ok && rule.Table == copyRuleReplicate && rule.KeptBy != ""
+		return ok && rule.Table == copyRuleReplicate && !rule.replicated()
 	}
+	paused := copyPausedNames(t, ctx, database.Pool)
 
 	uses := copyTriggerUses(t, ctx, database.Pool)
 	keeps := map[string][]copyTriggerUse{}
 	reads := map[[2]string][]string{}
 	for _, use := range uses {
-		if !written[use.Owner] {
+		if !written[use.Owner] || paused[[2]string{use.Owner, use.Trigger}] {
 			continue
 		}
 		switch {
@@ -208,7 +224,7 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 		t.Fatal("no trigger of a table the copy writes keeps a table the copy leaves to triggers, so the test reads nothing")
 	}
 	for _, target := range slices.Sorted(maps.Keys(keeps)) {
-		if _, ok := copyKeptCounters[target]; ok {
+		if _, ok := copyWrittenForPaused[target]; ok {
 			continue
 		}
 		if _, ok := copyKeptWhole[target]; ok {
@@ -235,7 +251,7 @@ func TestEveryTriggerOwnerIsWrittenInOrder(t *testing.T) {
 		for _, use := range keeps[target] {
 			for _, table := range reads[[2]string{use.Owner, use.Trigger}] {
 				if !after[use.Owner][table] {
-					t.Errorf("%s: the trigger %s of %s that keeps it reads %s, so the copy writes %s after %s (copyWrittenAfter), or names %s in copyKeptWhole or copyKeptCounters with its reason", target, use.Trigger, use.Owner, table, use.Owner, table, target)
+					t.Errorf("%s: the trigger %s of %s that keeps it reads %s, so the copy writes %s after %s (copyWrittenAfter), or names %s in copyKeptWhole with its reason", target, use.Trigger, use.Owner, table, use.Owner, table, target)
 				}
 			}
 		}
@@ -306,7 +322,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		key, document, commentXID, etag string
 		watermark                       int64
 	}
-	history := func(key string) (int64, string) {
+	history := func(key string, serverWrite bool) (int64, string) {
 		t.Helper()
 		var watermark, mark int64
 		var paired bool
@@ -319,9 +335,9 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 			where c.issue_key = $1`, key).Scan(&watermark, &mark, &paired, &commentXID); err != nil {
 			t.Fatalf("read %s's copied comment history: %v", key, err)
 		}
-		if watermark <= 0 || mark != watermark || !paired {
-			t.Fatalf("%s: watermark=%d mark=%d same transaction=%t, want the comment marked at its list's positive watermark in the same transaction",
-				key, watermark, mark, paired)
+		if watermark <= 0 || mark <= 0 || mark > watermark || serverWrite && (mark != watermark || !paired) {
+			t.Fatalf("%s: watermark=%d mark=%d same transaction=%t server write=%t; want a positive watermark covering the mark, and a server write stamped together",
+				key, watermark, mark, paired, serverWrite)
 		}
 		return watermark, commentXID
 	}
@@ -331,7 +347,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, list.key).Scan(&list.document); err != nil {
 			t.Fatalf("read %s's copied spec: %v", list.key, err)
 		}
-		list.watermark, list.commentXID = history(list.key)
+		list.watermark, list.commentXID = history(list.key, false)
 		list.etag = read(list.key, "", http.StatusOK, &list.document)
 		read(list.key, list.etag, http.StatusNotModified, nil)
 	}
@@ -347,7 +363,7 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `update artifacts set is_primary = false where id = $1`, list.document); err != nil {
 			t.Fatalf("remove %s's spec: %v", list.key, err)
 		}
-		watermark, commentXID := history(list.key)
+		watermark, commentXID := history(list.key, true)
 		if watermark <= list.watermark || commentXID != list.commentXID {
 			t.Fatalf("%s's scope-only write moved watermark %d to %d and comment transaction %s to %s, want a raised watermark without rewriting the comment",
 				list.key, list.watermark, watermark, list.commentXID, commentXID)
@@ -366,10 +382,73 @@ func TestCopiedCommentListsKeepTheirScopeMarks(t *testing.T) {
 	}
 }
 
+func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2]string]bool {
+	t.Helper()
+	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers())
+	if err != nil {
+		t.Fatalf("read the triggers the multiply pauses: %v", err)
+	}
+	paused := map[[2]string]bool{}
+	var table, name, enabled string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &name, &enabled}, func() error {
+		paused[[2]string{table, name}] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return paused
+}
+
+// TestEachPausedTriggerWritesRowsTheCopyWritesItself reads what each trigger that the multiply
+// pauses writes. Each table is one the copy empties or keeps as the source's, one it writes from its
+// source's rows, or one with its own statement (copyWrittenForPaused): the copy lacks no row for a
+// pause. No trigger that counts rows for search coverage is paused. It holds each of
+// copySchemas to that.
+func TestEachPausedTriggerWritesRowsTheCopyWritesItself(t *testing.T) {
+	t.Parallel()
+	for _, schema := range copySchemas {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			requirePausedTriggersCovered(t, schema.open(t))
+		})
+	}
+}
+
+func requirePausedTriggersCovered(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	paused := copyPausedNames(t, ctx, database.Pool)
+	read := map[string]bool{}
+	for _, use := range copyTriggerUses(t, ctx, database.Pool) {
+		if !paused[[2]string{use.Owner, use.Trigger}] || !use.Inserts && !use.Changes {
+			continue
+		}
+		read[use.Table] = true
+		rule := copyRules[use.Table]
+		_, named := copyWrittenForPaused[use.Table]
+		switch {
+		case named, rule.Table == copyRuleOmit, rule.Table == copyRuleCache, rule.Table == copyRuleOwed:
+		case use.Table == "search_coverage_deltas":
+			t.Errorf("the multiply pauses the trigger %s of %s, which counts its rows for search coverage", use.Trigger, use.Owner)
+		case !rule.replicated():
+			t.Errorf("the multiply pauses the trigger %s of %s, which writes %s, and the copy writes no row of it itself", use.Trigger, use.Owner, use.Table)
+		case !use.Inserts:
+			t.Errorf("the multiply pauses the trigger %s of %s, which changes rows of %s that the copy takes from its source: name the statement that changes them in copyWrittenForPaused", use.Trigger, use.Owner, use.Table)
+		}
+	}
+	for table := range copyWrittenForPaused {
+		if !read[table] {
+			t.Errorf("copyWrittenForPaused names %s, which no paused trigger writes", table)
+		}
+	}
+}
+
 // TestEachReplicaHoldsItsMeaningVectors writes issues with comments, gives each issue and each
-// comment's block an embedding, so the embeddings triggers write the clone's meaning vectors, and
-// copies at multiple 3: meaning_vectors holds three times the clone's rows, a replica's written by
-// the trigger from the replica's own owner.
+// comment's block an embedding, so the embeddings triggers write the clone's meaning vectors,
+// deletes one issue's vector, since production holds a vector for only some of its embeddings, and
+// copies at multiple 3: meaning_vectors holds three times the clone's rows, as the copy's record
+// counts them, no replica of that issue holds a vector, and each vector is its own embedding's,
+// the halfvec's rounding apart.
 func TestEachReplicaHoldsItsMeaningVectors(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -385,16 +464,46 @@ func TestEachReplicaHoldsItsMeaningVectors(t *testing.T) {
 		copyTestVector(1)); err != nil {
 		t.Fatalf("embed the source: %v", err)
 	}
-	clone := countTable(t, ctx, database.Pool, "meaning_vectors")
-	if clone == 0 {
-		t.Fatal("the embeddings triggers wrote no meaning vector for the source, so the test reads nothing")
+	unvectored := func() (n int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e where e.kind = 'issue'
+			and not exists (select from meaning_vectors m where m.kind = e.kind and m.id = e.id)`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+	if _, err := database.Pool.Exec(ctx, `delete from meaning_vectors
+		where kind = 'issue' and id = (select min(id) from meaning_vectors where kind = 'issue')`); err != nil {
+		t.Fatalf("delete an issue's meaning vector: %v", err)
+	}
+	clone := countTable(t, ctx, database.Pool, "meaning_vectors")
+	if clone == 0 || unvectored() != 1 {
+		t.Fatalf("the source holds %d meaning vectors and %d issue embeddings without one, want some and 1, so the test reads nothing", clone, unvectored())
+	}
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	if copied := countTable(t, ctx, database.Pool, "meaning_vectors"); copied != 3*clone {
+	copied := countTable(t, ctx, database.Pool, "meaning_vectors")
+	if copied != 3*clone {
 		t.Errorf("meaning_vectors holds %d rows after the copy, want 3 times the clone's %d", copied, clone)
+	}
+	if i := slices.IndexFunc(rec.Kinds, func(k copyKindCount) bool { return k.Kind == copyKindMeaningVectors }); i < 0 ||
+		rec.Kinds[i].Clone != clone || rec.Kinds[i].Copy != copied {
+		t.Errorf("the copy's record counts the kinds %+v, want meaning_vectors at clone %d and copy %d", rec.Kinds, clone, copied)
+	}
+	if n := unvectored(); n != 3 {
+		t.Errorf("%d issue embeddings have no meaning vector after the copy, want the issue's and its 2 replicas'", n)
+	}
+	var stray int64
+	var far float64
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where e.id is null), coalesce(max(m.embedding <=> e.embedding::halfvec), 0)
+		from meaning_vectors m left join embeddings e on e.kind = m.kind and e.id = m.id`).Scan(&stray, &far); err != nil {
+		t.Fatal(err)
+	}
+	if stray != 0 || far > 1e-4 {
+		t.Errorf("%d meaning vectors name no embedding, and the farthest stands %g from its embedding's, want none and at most 1e-4", stray, far)
 	}
 }

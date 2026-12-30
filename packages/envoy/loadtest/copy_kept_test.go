@@ -93,7 +93,9 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 		"going_events.kind":          "comment",
 		"going_events.state":         "done",
 		"going_events.code":          "NO_MODEL_CONFIGURED",
+		"events.answer.user":         "alice",
 		"asks.kind":                  "declined",
+		"asks.user":                  "alice",
 		"spec_check_results.verdict": "could_not_run",
 		"legion_current.kind":        "ask",
 		"legion_current.state":       "working",
@@ -117,6 +119,21 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 				t.Errorf("%s is kept and no test names a value of it the copy keeps and one it replaces", name)
 			}
 		}
+	}
+}
+
+// TestAnEventKeepsThePersonOfItsAnswerAlone scrubs a private event whose answer names its person and
+// whose other object holds a member of the same name: the answer's person stays for the id rule to
+// map, and the answer's text and the other member are replaced.
+func TestAnEventKeepsThePersonOfItsAnswerAlone(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"answer": {"user": "alice", "text": "Ship the harbor."}, "note": {"user": "harbor master"}}`)
+	out, err := scrubColumnValue(raw, colTypeInfo{dataType: "jsonb", udtName: "jsonb"}, 5, nil, copyKept{fields: copyRules["events"].KeptJSONFields, seed: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := out.(string); !strings.Contains(held, `"user":"alice"`) || strings.Contains(held, "harbor") {
+		t.Errorf("the scrub leaves %s, want the answer's person as written and every other word replaced", held)
 	}
 }
 

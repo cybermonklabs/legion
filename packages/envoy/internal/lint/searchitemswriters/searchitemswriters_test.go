@@ -76,3 +76,20 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		"cmd/server: internal/dispatch/api/api.go:44: searchitemswriters: searchitemswriters.Stops names api.server.unreached, which no route's handler reaches any more",
 	)
 }
+
+func TestLockExemptionKeepsRoutesOtherWritersAndCensusChecks(t *testing.T) {
+	t.Parallel()
+	const file = "internal/dispatch/store/offline.go"
+	offline := Census{
+		Writers: []Function{{file, "OfflineCopy"}, {file, "OtherWrite"}, {file, "NoWrite"}},
+		LockExemptions: []LockExemption{
+			{Function{file, "OfflineCopy"}, "the offline copy writes without a serving process"},
+			{Function{file, "NoWrite"}, "a former writer"},
+			{Function{file, "Gone"}, "a removed writer"},
+			{Function{"internal/dispatch/store/moved.go", "OtherWrite"}, "a writer named in the wrong file"},
+		},
+	}
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "offline"), newAnalyzer(offline), linttest.Elsewhere, serverPackage, storePackage),
+		"cmd/server: internal/dispatch/store/offline.go:12: searchitemswriters: store.OfflineCopy writes search_items, and the route POST /api/v1/offline-copy reaches it (api.server.copy -> store.OfflineCopy). Every writer of search_items takes the search items lock",
+	)
+}

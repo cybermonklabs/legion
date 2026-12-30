@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 		"generation":        {Why: "a whole number, the run of the issue it counts"},
 		"task":              {Why: "a task id of the plan (contracts.StepTaskPattern)"},
 		"step":              {Why: "a whole number, the step's place in the plan"},
+		"start_ordinal":     {Why: "a whole number of at least 1, the step's start, which a run launch's start_no names"},
 		"kind":              {Why: "one of contracts' step kinds, which the reads of an issue's runs match"},
 		"role":              {Why: "a role, a lower-case word of at most 32 letters, digits and hyphens"},
 		"type":              {Why: "a type of work, a lower-case word of at most 32 letters, digits and hyphens"},
@@ -102,24 +104,28 @@ func copyPlanTasksJSON(raw []byte, seed uint64) ([]byte, error) {
 	if err := decoder.Decode(&tasks); err != nil {
 		return nil, err
 	}
-	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}
 	for i := range tasks {
 		if len(tasks[i].Steps) == 0 {
 			return nil, fmt.Errorf("plan task %s has no steps", tasks[i].ID)
 		}
 		for j, word := range tasks[i].Steps {
-			steps := workflowstore.JoinedSteps(word)
-			for k, step := range steps {
-				role, key, keyed := strings.Cut(step, ":")
-				steps[k], _ = kept.value("role", role)
-				if keyed {
-					steps[k] += ":" + key
-				}
-			}
-			tasks[i].Steps[j] = strings.Join(steps, workflowstore.StepJoin)
+			tasks[i].Steps[j] = copyPlanStepRoles(word, seed)
 		}
 	}
 	return json.Marshal(tasks)
+}
+
+func copyPlanStepRoles(word string, seed uint64) string {
+	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}
+	steps := workflowstore.JoinedSteps(word)
+	for k, step := range steps {
+		role, key, keyed := strings.Cut(step, ":")
+		steps[k], _ = kept.value("role", role)
+		if keyed {
+			steps[k] += ":" + key
+		}
+	}
+	return strings.Join(steps, workflowstore.StepJoin)
 }
 
 func copyPlanTaskRoles(value any, seed uint64) (any, bool) {
@@ -165,6 +171,46 @@ func privateValue(value string, kept copyKept, classes map[string]copyAttribute,
 	return replacePrivateString(value, seed)
 }
 
+func scrubDirectiveStringList(raw, value string, rng *rand.Rand, fill func(int, *rand.Rand) string) (string, bool) {
+	var items []string
+	if err := json.Unmarshal([]byte(value), &items); err != nil {
+		return "", false
+	}
+	if len(items) == 0 {
+		return raw, true
+	}
+	scrubbed := make([]string, len(items))
+	for i, item := range items {
+		scrubbed[i] = fill(len(item), rng)
+	}
+	encoded, err := json.Marshal(scrubbed)
+	if err != nil {
+		return "", false
+	}
+	escaped := escapeDirectiveValue(string(encoded))
+	if short := len(raw) - len(escaped); short > 0 {
+		last := len(scrubbed) - 1
+		scrubbed[last] = fill(len(scrubbed[last])+short, rng)
+		if encoded, err = json.Marshal(scrubbed); err != nil {
+			return "", false
+		}
+		escaped = escapeDirectiveValue(string(encoded))
+	}
+	return escaped, len(escaped) == len(raw)
+}
+
+var copyDirectiveValueEscapes = strings.NewReplacer("&", "&amp;", `"`, "&#x22;", "<", "&lt;", ">", "&gt;", "\n", "&#xA;", "\r", "&#xD;")
+
+func escapeDirectiveValue(value string) string { return copyDirectiveValueEscapes.Replace(value) }
+
+func directiveValueNamesIDs(attribute pmdoc.BlockAttributeSchema) bool {
+	switch attribute.Kind {
+	case pmdoc.BlockAttributeActor, pmdoc.BlockAttributeAsk, pmdoc.BlockAttributeIssue, pmdoc.BlockAttributeBlockList:
+		return true
+	}
+	return false
+}
+
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	clauses := []string{`n.visibility = 'author'`}
 	if hasProjectKey {
@@ -198,11 +244,17 @@ func nodeTuples() map[string]string {
 	return out
 }
 
-func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
+func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
 	base := `select a.kind from (values ` + graphstore.BaseAttributeValues() + `) as a(bit, ordinal, kind)`
 	tuplesOf := nodeTuples()
 	for _, nodes := range slices.Sorted(maps.Keys(tuplesOf)) {
 		table := tuplesOf[nodes]
+		stage := "tuples:" + table
+		if done, err := checkpoint.stage(ctx, stage, nil); err != nil {
+			return err
+		} else if done {
+			continue
+		}
 		rule := copyRules[table]
 		kept := copyKept{fields: copyRules[nodes].KeptJSONFields, seed: seedBase}
 		if len(rule.PKCols) != 1 {
@@ -291,15 +343,21 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 				return fmt.Errorf("replace the private values of %s: %w", table, err)
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := checkpoint.commitStage(ctx, tx, stage, nil); err != nil {
 			return err
 		}
 	}
-	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase)
+	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase, checkpoint)
 }
 
-func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64) error {
+func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
 	for _, nodes := range slices.Sorted(maps.Keys(copyStoreAttributes)) {
+		stage := "attributes:" + nodes
+		if done, err := checkpoint.stage(ctx, stage, nil); err != nil {
+			return err
+		} else if done {
+			continue
+		}
 		tuples, ok := tuplesOf[nodes]
 		if !ok {
 			return fmt.Errorf("copyStoreAttributes classifies %s, and no rule names it as a tuple table's nodes (ValueTuplesOf)", nodes)
@@ -382,7 +440,7 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 				return fmt.Errorf("replace the private attributes of %s: %w", nodes, err)
 			}
 		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := checkpoint.commitStage(ctx, tx, stage, nil); err != nil {
 			return err
 		}
 	}
@@ -420,7 +478,7 @@ func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
 }
 
-func privateRepositoriesSQL() string {
+func repositoryOwnersSQL(selection string) string {
 	var owners []string
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]
@@ -446,13 +504,53 @@ named as (
 forks as (
 	select lower(x.head_repo) as repo from pull_request_texts x join named n on n.repo = lower(x.repo) and n.private where x.head_repo <> ''
 )
-select repo from named where private
-union
-select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
-order by 1`
+` + selection
 }
 
-func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64) ([]string, error) {
+func privateRepositoriesSQL() string {
+	return repositoryOwnersSQL(`select repo from named where private
+union
+select f.repo from forks f where not exists (select 1 from named n where n.repo = f.repo and not n.private)
+order by 1`)
+}
+
+func publicRepositoriesSQL() string {
+	return repositoryOwnersSQL(`select repo from named where not private order by 1`)
+}
+
+const copyRepositoryImageDraws = 64
+
+func copyRepositoryImage(seed uint64, repo string, attempt int) string {
+	key := strconv.FormatUint(seed, 10) + ":" + repo
+	if attempt > 0 {
+		key += ":" + strconv.Itoa(attempt)
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
+}
+
+func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
+	const stage = "repositories"
+	var saved struct {
+		Repos  []string `json:"repos"`
+		Names  []string `json:"names"`
+		Reseed []string `json:"reseed"`
+	}
+	renamesOf := func() []copyRename {
+		renames := make([]copyRename, len(saved.Repos))
+		for i, repo := range saved.Repos {
+			renames[i] = copyRename{old: repo, new: saved.Names[i]}
+		}
+		return renames
+	}
+	if done, err := checkpoint.stage(ctx, stage, &saved); err != nil {
+		return nil, err
+	} else if done {
+		if len(saved.Repos) != len(saved.Names) {
+			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
+		}
+		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
+	}
 	pool := database.Pool
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
 	if err != nil {
@@ -462,17 +560,45 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err != nil {
 		return nil, fmt.Errorf("read the private repositories: %w", err)
 	}
+	documented, err := privateDocumentRepositories(ctx, pool, privateProjects)
+	if err != nil {
+		return nil, err
+	}
+	rows, err = pool.Query(ctx, publicRepositoriesSQL(), privateProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
+	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the repositories a public owner names: %w", err)
+	}
 	byTable, err := keptTextColumns(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	renames := make([]copyRename, len(repos))
-	names := make([]string, len(repos))
+	saved.Repos, saved.Names = repos, make([]string, len(repos))
 	for i, repo := range repos {
-		sum := sha256.Sum256([]byte(strconv.FormatUint(seedBase, 10) + ":" + repo))
-		names[i] = "private-" + hex.EncodeToString(sum[:4]) + "/repo-" + hex.EncodeToString(sum[4:9])
-		renames[i] = copyRename{old: repo, new: names[i]}
+		saved.Names[i] = copyRepositoryImage(seedBase, repo, 0)
 	}
+	held := map[string]bool{}
+	for _, repo := range slices.Concat(repos, public, saved.Names) {
+		held[repo] = true
+	}
+	for _, repo := range slices.Sorted(maps.Keys(documented)) {
+		if held[repo] {
+			continue
+		}
+		attempt := 0
+		for held[copyRepositoryImage(seedBase, repo, attempt)] {
+			if attempt++; attempt == copyRepositoryImageDraws {
+				return nil, fmt.Errorf("every made-up repository for %s, which only private documents name, is held after %d draws", repo, copyRepositoryImageDraws)
+			}
+		}
+		name := copyRepositoryImage(seedBase, repo, attempt)
+		held[repo], held[name] = true, true
+		saved.Repos, saved.Names = append(saved.Repos, repo), append(saved.Names, name)
+	}
+	renames := renamesOf()
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -486,10 +612,11 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	saved.Reseed = reseed
+	if err := checkpoint.commitStage(ctx, tx, stage, saved); err != nil {
 		return nil, err
 	}
-	return names, reseedDocuments(ctx, database, reseed)
+	return renames, reseedDocuments(ctx, database, reseed)
 }
 
 func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {

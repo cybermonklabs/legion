@@ -32,6 +32,10 @@
 // rule must see write, so it cannot pass by seeing nothing, and the store's constant gone is
 // reported too.
 //
+// LockExemptions names offline writers by file and function, with the reason they need no lock.
+// It exempts only their own writes from the lock check, never a caller or a route that reaches
+// them. An entry whose exact file and function no longer writes search_items is reported.
+//
 // The routes are judged in each root pass (a main package, a test package) whose closure holds
 // package api, over the server program as package program summarises it: no route the server
 // mounts with its test hooks in (package routes) reaches a write of search_items from its handler,
@@ -58,25 +62,25 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each write of search_items in a non-test file that runs outside the search
-// items lock, each write of search_items a route reaches, and each entry of Writers and Stops the
-// rule no longer sees as it says.
-var Analyzer = newAnalyzer(Census{Writers: Writers, Stops: Stops})
+// Analyzer reports each unexempted write of search_items outside the search items lock, every write
+// a route reaches, and each stale entry of Writers, Stops and LockExemptions.
+var Analyzer = newAnalyzer(Census{Writers: Writers, Stops: Stops, LockExemptions: LockExemptions})
 
-// Census is what the rule judges by: the module's own (Writers, Stops), or a test's.
+// Census is what the rule judges by: the module's own writers, route stops and lock exemptions.
 type Census struct {
-	Writers []Function
-	Stops   []Stop
+	Writers        []Function
+	Stops          []Stop
+	LockExemptions []LockExemption
 }
 
 // newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "searchitemswriters",
-		Doc:      "reports a write of search_items in a non-test file that runs outside the search items lock (store's lockSearchItemsQuery), a write of search_items a route's handler reaches past searchitemswriters.Stops, and a stale entry of searchitemswriters.Writers or searchitemswriters.Stops",
+		Doc:      "reports an unexempted write of search_items outside the search items lock (store's lockSearchItemsQuery), a write a route's handler reaches past searchitemswriters.Stops, and a stale entry of searchitemswriters.Writers, searchitemswriters.Stops or searchitemswriters.LockExemptions",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer, program.Analyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
-			judgeLocks(pass, census.Writers)
+			judgeLocks(pass, census.Writers, census.LockExemptions)
 			judgeRoutes(pass, census.Stops)
 			return nil, nil
 		},
@@ -96,12 +100,23 @@ type Stop struct {
 	Reason string
 }
 
+// LockExemption permits one function to write without the lock, but never on a route's path.
+type LockExemption struct {
+	Function
+	Reason string
+}
+
 // Writers are the writers of search_items the rule must see write: the worker's batch, which takes
 // the lock itself, and the upsert that the worker's batch and the fill's batch call under it. If a
 // rename or a refactor hid them from the rule, it would pass by seeing nothing.
 var Writers = []Function{
 	{"internal/dispatch/store/search_items_worker.go", "DrainSearchItemsQueueIn"},
 	{"internal/dispatch/store/search_items.go", "upsertSearchItems"},
+}
+
+// LockExemptions names offline writers whose disjoint shards run without a serving process.
+var LockExemptions = []LockExemption{
+	{Function{"loadtest/copy_search_items.go", "copySearchShard.write"}, "offline copy writes disjoint key-range shards while search_items_word_counts_insert is paused; writeSearchTerms rebuilds counts before the copy is ready"},
 }
 
 // Stops are the functions the route walk does not follow.
@@ -162,7 +177,7 @@ type callSite struct {
 // judgeLocks reports, in the pass of each package of the module, each function of its non-test
 // files that writes search_items outside the search items lock, each entry of census in the
 // package that the rule no longer sees write, and, in the store's pass, the lock's constant gone.
-func judgeLocks(pass *analysis.Pass, census []Function) {
+func judgeLocks(pass *analysis.Pass, census []Function, exemptions []LockExemption) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	var lock types.Object
 	var wait *types.Func
@@ -309,11 +324,23 @@ func judgeLocks(pass *analysis.Pass, census []Function) {
 		return ok
 	}
 	seen := map[string]bool{}
+	exempt := map[Function]bool{}
+	for _, entry := range exemptions {
+		exempt[entry.Function] = true
+	}
+	seenExempt := map[Function]bool{}
 	for _, w := range writers {
 		if len(w.writes) == 0 {
 			continue
 		}
 		seen[w.name] = true
+		if site, ok := report.SiteOf(pass, w.writes[0].at); ok {
+			entry := Function{File: site.Path, Name: w.name}
+			if exempt[entry] {
+				seenExempt[entry] = true
+				continue
+			}
+		}
 		if w.lockAt.IsValid() && w.lockAt < w.writes[0].at {
 			continue
 		}
@@ -332,6 +359,13 @@ func judgeLocks(pass *analysis.Pass, census []Function) {
 		}
 		function := entry.Name[strings.LastIndex(entry.Name, ".")+1:]
 		report.Absence(pass, astread.DeclarationOf(files[entry.File], function), "searchitemswriters.Writers names %s, which the rule no longer sees write search_items: point the census at the writer that does now, or teach the rule to see it", entry.Name)
+	}
+	for _, entry := range exemptions {
+		if program.PackageOf(entry.File) != pass.Pkg.Path() || seenExempt[entry.Function] {
+			continue
+		}
+		function := entry.Name[strings.LastIndex(entry.Name, ".")+1:]
+		report.Absence(pass, astread.DeclarationOf(files[entry.File], function), "searchitemswriters.LockExemptions names %s, which the rule no longer sees write search_items: point the census at the writer that does now, or remove the exemption", entry.Name)
 	}
 }
 

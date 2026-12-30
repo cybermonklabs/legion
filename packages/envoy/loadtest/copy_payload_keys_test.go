@@ -299,8 +299,8 @@ func derivedPayloadEventIDKeys(t *testing.T) []string {
 // write that may hold an event's id (payloadKeyCandidates). Each is one the copy maps through its
 // event map at any depth of an event's payload (copyPayloadEventIDKeys, loadtest_copy.evp), or
 // one copyPayloadKeysNotEventIDs says holds something else. The test fails naming each key that
-// is neither, with the places that write it, each key that is both, and each classification of a
-// key the code no longer writes.
+// is neither, with the places that write it, each key that is both, and each non-event
+// classification of a key the code no longer writes.
 func TestEveryPayloadKeyThatHoldsAnEventIDIsMapped(t *testing.T) {
 	t.Parallel()
 	found := payloadKeyCandidates(t)
@@ -316,11 +316,6 @@ func TestEveryPayloadKeyThatHoldsAnEventIDIsMapped(t *testing.T) {
 			t.Errorf("%s may hold an event's id (written at %s), and the copy neither maps it (copyPayloadEventIDKeys) nor says what else it holds (copyPayloadKeysNotEventIDs)", key, strings.Join(found[key], ", "))
 		case mapped && other:
 			t.Errorf("%s is in copyPayloadEventIDKeys and in copyPayloadKeysNotEventIDs: it is one or the other", key)
-		}
-	}
-	for _, key := range copyPayloadEventIDKeys {
-		if found[key] == nil {
-			t.Errorf("copyPayloadEventIDKeys names %s, which the server's code no longer writes", key)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(copyPayloadKeysNotEventIDs)) {

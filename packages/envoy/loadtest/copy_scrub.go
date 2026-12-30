@@ -59,25 +59,29 @@ func replacePrivateString(src string, seed uint64) string {
 }
 
 func replacePrivateLine(line string, rng *rand.Rand) string {
+	return replaceLine(line, rng, syntheticProseBytes)
+}
+
+func replaceLine(line string, rng *rand.Rand, fill func(int, *rand.Rand) string) string {
 	if len(line) == 0 {
 		return ""
 	}
 	matches := scrubDispatchLinkRE.FindAllStringIndex(line, -1)
 	if len(matches) == 0 {
-		return syntheticProseBytes(len(line), rng)
+		return fill(len(line), rng)
 	}
 	var b strings.Builder
 	b.Grow(len(line))
 	pos := 0
 	for _, m := range matches {
 		if m[0] > pos {
-			b.WriteString(syntheticProseBytes(m[0]-pos, rng))
+			b.WriteString(fill(m[0]-pos, rng))
 		}
 		b.WriteString(syntheticDispatchLink(m[1]-m[0], rng))
 		pos = m[1]
 	}
 	if pos < len(line) {
-		b.WriteString(syntheticProseBytes(len(line)-pos, rng))
+		b.WriteString(fill(len(line)-pos, rng))
 	}
 	return b.String()
 }
@@ -125,6 +129,14 @@ func syntheticProseBytes(n int, rng *rand.Rand) string {
 	return b.String()
 }
 
+func syntheticLetters(n int, rng *rand.Rand) string {
+	letters := make([]byte, max(n, 0))
+	for i := range letters {
+		letters[i] = byte('a' + rng.IntN(26))
+	}
+	return string(letters)
+}
+
 func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool, kept copyKept) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
@@ -150,8 +162,14 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 	}
 	switch x := v.(type) {
 	case string:
-		if out, ok := kept.value(field, x); ok {
-			return out
+		for _, name := range []string{path, field} {
+			if out, ok := kept.value(name, x); ok {
+				return out
+			}
+		}
+		top, _, _ := strings.Cut(path, ".")
+		if kept.paths[top] {
+			return x
 		}
 		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
@@ -195,8 +213,35 @@ func issueReferencesKept(table, col, eventType string) map[string]bool {
 	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
 		return copyIssueReferences
 	}
+	if (table == "legion_current" || table == "legion_observations") && eventType == legion.FieldTree {
+		return map[string]bool{"": true}
+	}
 	return nil
 }
+
+var copyEventPaths = func() map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for eventType, names := range map[string][]string{
+		"check.state_changed":        {"repo", "head", "checks", "check", "results", "reason", "ci_case"},
+		"step.recorded":              {"changed"},
+		"plan.recorded":              {"changed"},
+		"issue.role_holders_changed": {"holders", "previous_holders"},
+	} {
+		paths := make(map[string]bool, len(names))
+		for _, name := range names {
+			paths[name] = true
+		}
+		out[eventType] = paths
+	}
+	for _, eventType := range []string{"step.recorded", "plan.recorded"} {
+		for name, attribute := range copyStoreAttributes["workflow_nodes"] {
+			if !attribute.Prose {
+				out[eventType][name] = true
+			}
+		}
+	}
+	return out
+}()
 
 var (
 	scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
@@ -232,6 +277,7 @@ var (
 type copyKept struct {
 	fields map[string]copyKeptField
 	seed   uint64
+	paths  map[string]bool
 }
 
 func (k copyKept) value(field, s string) (string, bool) {
@@ -334,33 +380,34 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	tables := orderedScrubTables()
 	for _, table := range tables {
 		rule := copyRules[table]
-		if len(rule.TextCols) == 0 {
+		rule.TextCols = slices.DeleteFunc(slices.Clone(rule.TextCols), func(col string) bool {
+			_, held := colTypes[table][col]
+			return !held
+		})
+		if len(scrubbedTextCols(table, rule)) == 0 {
 			continue
 		}
-		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase); err != nil {
+		if err := scrubTableTextCols(ctx, database.Pool, table, rule, colTypes[table], privateProjects, seedBase, checkpoint); err != nil {
 			return nil, nil, fmt.Errorf("scrub table %s: %w", table, err)
 		}
 	}
-	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := keepPrivateKeptCols(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := keepPrivateRoleNames(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := keepPrivateRoleNames(ctx, database.Pool, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := rehashPrivateVersionForms(ctx, database.Pool, privateProjects, seedBase); err != nil {
+	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}
-	if err := scrubPrivateValueTuples(ctx, database.Pool, colTypes, privateProjects, seedBase); err != nil {
-		return nil, nil, err
-	}
-	repoNames, err := scrubPrivateRepositories(ctx, database, privateProjects, seedBase)
+	repos, err := scrubPrivateRepositories(ctx, database, privateProjects, seedBase, checkpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace private repositories: %w", err)
 	}
 	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
 		return nil, nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
-	ids, err := scrubPrivateIDs(ctx, database, privateProjects, repoNames, seedBase, checkpoint)
+	ids, err := scrubPrivateIDs(ctx, database, privateProjects, repos, seedBase, checkpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace the private words of id, key and meta-text columns: %w", err)
 	}
@@ -393,10 +440,21 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 		return fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
 
+	return forgetProductionSignIns(ctx, database.Pool)
+}
+
+func forgetProductionSignIns(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where refresh_token is not null or confirmed_at is not null`); err != nil {
+		return fmt.Errorf("forget production's sign-ins: %w", err)
+	}
 	return nil
 }
 
-func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	const stage = "kept"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -482,10 +540,14 @@ func keepPrivateKeptCols(ctx context.Context, pool *store.Pool, privateProjects 
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
-func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
+func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	const stage = "roles"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	kept := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seedBase}
 	role := func(name string) string {
 		out, _ := kept.value("role", name)
@@ -540,12 +602,14 @@ func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects
 		}
 		return nil
 	}
-	claim := func(field string) (string, error) {
-		return legion.ClaimFieldPrefix + role(strings.TrimPrefix(field, legion.ClaimFieldPrefix)), nil
-	}
-	for _, table := range []string{"legion_current", "legion_observations"} {
-		if err := rename(table, "field", "starts_with(t.field, "+sqlLiteral(legion.ClaimFieldPrefix)+")", claim); err != nil {
-			return err
+	for _, prefix := range []string{legion.ClaimFieldPrefix, legion.InTurnFieldPrefix} {
+		field := func(held string) (string, error) {
+			return prefix + role(strings.TrimPrefix(held, prefix)), nil
+		}
+		for _, table := range []string{"legion_current", "legion_observations"} {
+			if err := rename(table, "field", "starts_with(t.field, "+sqlLiteral(prefix)+")", field); err != nil {
+				return err
+			}
 		}
 	}
 	for _, col := range []string{"idle_by_role", "bars", "growth"} {
@@ -613,7 +677,7 @@ func keepPrivateRoleNames(ctx context.Context, pool *store.Pool, privateProjects
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
 func privateArgs(where string, privateProjects []string) []any {
@@ -709,7 +773,11 @@ func quoteIdent(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
 
-func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rule copyTableRule, types map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
+func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rule copyTableRule, types map[string]colTypeInfo, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) error {
+	stage := "text:" + table
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	where, err := scrubWhereClause(rule)
 	if err != nil {
 		return err
@@ -717,12 +785,13 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	if len(rule.PKCols) == 0 {
 		return fmt.Errorf("table %s has TextCols but no PKCols", table)
 	}
+	textCols := scrubbedTextCols(table, rule)
 
-	selectCols := make([]string, 0, len(rule.PKCols)+len(rule.TextCols))
+	selectCols := make([]string, 0, len(rule.PKCols)+len(textCols))
 	for _, pk := range rule.PKCols {
 		selectCols = append(selectCols, "t."+quoteIdent(pk))
 	}
-	for _, col := range rule.TextCols {
+	for _, col := range textCols {
 		value := "t." + quoteIdent(col)
 		if types[col].udtName == "json" || types[col].udtName == "jsonb" {
 			value += "::text"
@@ -740,14 +809,14 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		strings.Join(selectCols[:len(rule.PKCols)], ", "),
 	)
 
-	setParts := make([]string, len(rule.TextCols))
-	for i, col := range rule.TextCols {
+	setParts := make([]string, len(textCols))
+	for i, col := range textCols {
 		setParts[i] = fmt.Sprintf("%s = $%d", quoteIdent(col), i+1)
 	}
 	if table == "pull_request_heads" {
 		var changed []string
-		for i, col := range rule.TextCols {
-			if col == "head_ref" || col == "title" {
+		for i, col := range textCols {
+			if col == "title" {
 				changed = append(changed, fmt.Sprintf("%s is distinct from $%d::text", quoteIdent(col), i+1))
 			}
 		}
@@ -757,7 +826,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	}
 	whereParts := make([]string, len(rule.PKCols))
 	for i, pk := range rule.PKCols {
-		whereParts[i] = fmt.Sprintf("%s = $%d", quoteIdent(pk), len(rule.TextCols)+i+1)
+		whereParts[i] = fmt.Sprintf("%s = $%d", quoteIdent(pk), len(textCols)+i+1)
 	}
 	updateSQL := fmt.Sprintf("update %s set %s where %s",
 		quoteIdent(table),
@@ -766,8 +835,8 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	)
 	if table == "pull_request_texts" {
 		var changed []string
-		for i, col := range rule.TextCols {
-			if col == "title" || col == "body" || col == "head_ref" {
+		for i, col := range textCols {
+			if col == "title" || col == "body" {
 				changed = append(changed, fmt.Sprintf("%s is distinct from $%d::text", quoteIdent(col), i+1))
 			}
 		}
@@ -824,9 +893,12 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		copy(pkVals, rawVals[:len(rule.PKCols)])
 		kind := ""
 		if discriminator != "" {
-			kind, _ = rawVals[len(rule.PKCols)+len(rule.TextCols)].(string)
+			kind, _ = rawVals[len(rule.PKCols)+len(textCols)].(string)
 		}
 		rowKept := kept
+		if discriminator == "type" {
+			rowKept.paths = copyEventPaths[kind]
+		}
 		if discriminator == "field" {
 			switch {
 			case kind == legion.FieldStepRole:
@@ -837,8 +909,8 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 				rowKept = copyKept{fields: fields, seed: seedBase}
 			}
 		}
-		newVals := make([]any, len(rule.TextCols))
-		for i, col := range rule.TextCols {
+		newVals := make([]any, len(textCols))
+		for i, col := range textCols {
 			orig := rawVals[len(rule.PKCols)+i]
 			if value, ok := orig.(string); ok && (types[col].udtName == "json" || types[col].udtName == "jsonb") {
 				orig = []byte(value)
@@ -864,7 +936,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	if err := flush(); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 
 func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
@@ -951,7 +1023,19 @@ func scrubPrivateEmbeddings(ctx context.Context, pool *store.Pool, privateProjec
 		hashHex      string
 		hasEmbedding bool
 	}
-	rows, err := pool.Query(ctx, `select t.kind, t.id, t.text_snapshot, (t.embedding is not null) from embeddings t where `+where+` order by t.kind, t.id`, privateProjects)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `update embeddings t
+		set text_snapshot = issue_embedding_text(i.title, issue_embedding_spec(i.key))
+		from issues i
+		where t.kind = 'issue' and t.id = i.key and (`+where+`)`, privateProjects); err != nil {
+		return fmt.Errorf("refresh private issue embeddings text: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, `select t.kind, t.id, t.text_snapshot, (t.embedding is not null) from embeddings t where `+where+` order by t.kind, t.id`, privateProjects)
 	if err != nil {
 		return fmt.Errorf("select private embeddings: %w", err)
 	}
@@ -972,15 +1056,8 @@ func scrubPrivateEmbeddings(ctx context.Context, pool *store.Pool, privateProjec
 	}
 	rows.Close()
 	if len(list) == 0 {
-		return nil
+		return tx.Commit(ctx)
 	}
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-
 	batch := &pgx.Batch{}
 	flush := func() error {
 		n := batch.Len()
@@ -1132,6 +1209,8 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 	return sendCopyBatch(ctx, tx, after)
 }
 
+// truncateNonKeptTables empties the tables whose rule keeps none of their rows. A dump holds the
+// tables of the release that wrote it, so a rule may name one that this database lacks.
 func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	var tables []string
 	for table, rule := range copyRules {
@@ -1141,12 +1220,18 @@ func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 			tables = append(tables, quoteIdent(table))
 		}
 	}
-	slices.Sort(tables)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rows, err := tx.Query(ctx, `select t.name from unnest($1::text[]) t (name) where to_regclass('public.' || t.name) is not null order by t.name`, tables)
+	if err != nil {
+		return err
+	}
+	if tables, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
 		return err
 	}

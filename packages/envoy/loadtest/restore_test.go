@@ -140,6 +140,7 @@ func seedRestoreTestSource(t *testing.T, source *store.Store) {
 			('https://issuer.invalid', 'connected-with-refresh', 'connected', 1, 'one', '` + restoreTestSecret + `', '` + restoreTestSecret + `', now() + interval '1 day'),
 			('https://issuer.invalid', 'connected-no-refresh', 'connected', 2, 'two', '` + restoreTestSecret + `', null, null),
 			('https://issuer.invalid', 'unlinked', 'unlinked', null, null, '` + restoreTestSecret + `', '` + restoreTestSecret + `', null)`,
+		`insert into session_titles (session_id, title, titled_at) values ('rst-titled', 'A restored session of the fixture dump', now())`,
 	} {
 		if _, err := source.Pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("seed the source: %v", err)

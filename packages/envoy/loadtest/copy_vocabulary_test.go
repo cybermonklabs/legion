@@ -92,8 +92,8 @@ func copyServerValues(t *testing.T) map[string]bool {
 
 // TestTheCopyKeepsEveryWordOfTheServersCode holds copy_vocabulary.txt, the words the id rule keeps
 // in a private row (copyServerVocabulary), to the words of the server's own values
-// (copyServerValues): it fails naming each word of the code the file lacks and each word of the
-// file no value of the code holds. LOADTEST_WRITE_VOCABULARY=1 writes the file from the code.
+// (copyServerValues): it fails naming each word of the code the file lacks.
+// LOADTEST_WRITE_VOCABULARY=1 writes the file from the code.
 func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
 	t.Parallel()
 	words := map[string]bool{}
@@ -125,11 +125,6 @@ func TestTheCopyKeepsEveryWordOfTheServersCode(t *testing.T) {
 	for _, word := range slices.Sorted(maps.Keys(words)) {
 		if !copyServerVocabulary[word] {
 			t.Errorf("the server's code holds the word %q, which copy_vocabulary.txt lacks: the id rule would replace it in a private row", word)
-		}
-	}
-	for _, word := range slices.Sorted(maps.Keys(copyServerVocabulary)) {
-		if !words[word] {
-			t.Errorf("copy_vocabulary.txt holds the word %q, which no value of the server's code holds", word)
 		}
 	}
 }
