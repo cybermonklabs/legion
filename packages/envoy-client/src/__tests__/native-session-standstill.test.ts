@@ -120,20 +120,41 @@ test("rule 12: the silence of such a read begins with the next mail that it owes
   expect(silentSince(rig)).toEqual([MINUTE]);
 });
 
-test("rule 11: a wait that the service names for such a read holds the next one, also after a regular heartbeat", () => {
-  const rig = beat(idle(), known(1n));
-  saveAll(rig);
-  const older = rig.last("mail");
-  answerTo(rig.advance(5_000), rig.last("mail"), { refusal: { code: "bad_request" } });
-  ack(comes(rig, copy(1)).word("m1", "handled"));
-  answerTo(rig, older, { refusal: { code: "unavailable", retry_after_ms: MINUTE } });
-  const reads = rig.calls("mail").length;
-  rig.advance(20_000);
-  const fence = heartbeatFence(rig.state);
-  rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
-  expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
-  expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
-});
+test.each([
+  ["with the regular heartbeat", [{ regular: true, newest: 2n }]],
+  [
+    "behind it",
+    [
+      { regular: true, newest: 1n },
+      { regular: false, newest: 2n },
+    ],
+  ],
+  [
+    "before it",
+    [
+      { regular: false, newest: 2n },
+      { regular: true, newest: 2n },
+    ],
+  ],
+] as const)(
+  "rule 11: a wait that the service names for such a read holds the next one, where new mail shows %s",
+  (_, beats) => {
+    const rig = beat(idle(), known(1n));
+    saveAll(rig);
+    const older = rig.last("mail");
+    answerTo(rig.advance(5_000), rig.last("mail"), { refusal: { code: "bad_request" } });
+    ack(comes(rig, copy(1)).word("m1", "handled"));
+    answerTo(rig, older, { refusal: { code: "unavailable", retry_after_ms: MINUTE } });
+    const reads = rig.calls("mail").length;
+    rig.advance(20_000);
+    for (const { regular, newest } of beats) {
+      const fence = heartbeatFence(rig.state);
+      rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
+    }
+    expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
+    expect(rig.advance(MINUTE + 5_000).calls("mail")).toHaveLength(reads + 1);
+  }
+);
 
 const T = "notifications.dispatch.ACME.issue.ACME-1";
 const wishes = (rig: Rig, id: string, kind: "follow" | "unfollow") =>
