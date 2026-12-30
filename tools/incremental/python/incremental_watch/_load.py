@@ -225,6 +225,8 @@ _KINDS = {
     "D": "dir",
     "s": "link",
     "l": "link",
+    "y": "link",
+    "z": "link",
 }
 
 

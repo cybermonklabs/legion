@@ -671,20 +671,30 @@ static void note_rights(int asked, int given, int names, int dir, const char *pa
     errno = before;
 }
 
-// After a call that failed with EACCES: where a directory above the path may not be searched, an o for the first of these.
-// Whether there is one.
+// After a call that failed with EACCES: where a directory on the way to what the path leads to may not be searched, an o for
+// the first of these, and an l for each link at the end of the path that led there. Whether there is one.
 static int closed_above(int error, int dir, const char *path, const void *from) {
     struct stat s;
-    if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) != -EACCES) return 0;
-    char *room = listening() ? take_room() : NULL;
+    if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, 0) != -EACCES) return 0;
+    char *room = listening() ? take_room() : NULL, *next = room ? room + ROOM / 2 : NULL;
     long size = room ? whole_path(dir, path, room) : -1;
     int found = 0;
-    for (long i = 1; i < size && !found; i++)
-        if (room[i] == '/') {
-            room[i] = 0;
-            if (K4(SYS_faccessat, AT_FDCWD, room, X_OK, 0) == -EACCES) found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);
-            room[i] = '/';
-        }
+    if (size > 0) room[size] = 0;
+    for (int links = 0; size > 0 && links < 40; links++) {
+        for (long i = 1; i < size && !found; i++)
+            if (room[i] == '/') {
+                room[i] = 0;
+                if (K4(SYS_faccessat, AT_FDCWD, room, X_OK, 0) == -EACCES) found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);
+                room[i] = '/';
+            }
+        long n = found ? 0 : K4(SYS_readlinkat, AT_FDCWD, room, next, PATH_MAX);
+        if (n <= 0) break;
+        note_at('l', LOOKS, AT_FDCWD, room, from);
+        long folder = *next == '/' ? 0 : without_last_name(room, size);
+        if (folder + n + 2 > ROOM / 2) break;
+        if (folder > 1) room[folder++] = '/';
+        memcpy(room + folder, next, (size_t)n), size = folder + n, room[size] = 0;
+    }
     give_room(room);
     return found;
 }
@@ -954,8 +964,10 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
+// Without O_CREAT it opens what somebody made before, so that counts as used too (b).
 #define KIND(flags) \
     (((flags) & O_ACCMODE) == O_RDONLY ? 'r' \
+     : !((flags) & O_CREAT) ? 'b' \
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
      : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \
      : 'b')
@@ -1060,7 +1072,7 @@ static long opened_as(long answer, long fd, int flags, int dir, const char *path
     int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
     if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
-    else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))
+    else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
         failed_at(error, 0, OPENS, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
@@ -2143,7 +2155,7 @@ OUT int __open64(const char *p, int flags, ...) {
 }
 
 static int flags_of(const char *mode) {
-    int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_APPEND : O_WRONLY | O_TRUNC;
+    int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_CREAT | O_APPEND : O_WRONLY | O_CREAT | O_TRUNC;
     if (mode && strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
     return mode && strchr(mode, 'x') ? flags | O_EXCL : flags;
 }

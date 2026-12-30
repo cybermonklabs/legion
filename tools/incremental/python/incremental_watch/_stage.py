@@ -1398,7 +1398,8 @@ def _is_as_before(seen: Seen, path: str) -> bool:
     these is in the database before it goes away, unless a program or another process took it."""
     if path in seen.hollow:
         is_alone = not seen.programs and not seen.has_forked
-        return (is_alone or _is_new(seen, path) is True) and not _is_filled(path)
+        if is_alone or _is_new(seen, path) is True:
+            return not _is_filled(path)
     if path not in seen.wrote or path in seen.removed or path in seen.folders:
         return False
     found = there(path), there(path, follow=False)

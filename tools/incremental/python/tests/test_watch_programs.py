@@ -182,15 +182,16 @@ def with_words(root: pathlib.Path, mode: str) -> None:
 @pytest.mark.parametrize("mode", ["wal", "delete"])
 @pytest.mark.parametrize("name", ["words.db", "file:words.db?mode=ro"])
 @pytest.mark.parametrize("is_open", [False, True])
+@pytest.mark.parametrize("more", ["", "; subprocess.run(['true'], check=True)"])
 def test_who_reads_a_database_changed_nothing_that_another_stage_sees(
-    mode: str, name: str, is_open: bool, root: pathlib.Path, stages: Stages
+    mode: str, name: str, is_open: bool, more: str, root: pathlib.Path, stages: Stages
 ) -> None:
     """SQLite opens it to write, and makes and removes empty files beside it."""
     with_words(root, mode)
     with contextlib.closing(sqlite3.connect(root / "words.db")) as other:
         if is_open:
             other.execute("select * from words").fetchall()
-        for record in stages(*[OF_A_DATABASE + f"read({name!r})"] * 2):
+        for record in stages(*[OF_A_DATABASE + f"read({name!r})" + more] * 2):
             assert (record["own_changed"], record["unheard"]) == ([], [])
 
 
@@ -1285,16 +1286,21 @@ def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
     assert list((root.parent / "scratch").glob("*.notes")) == []
 
 
+LOOKS_BY_C = "import ctypes; ctypes.CDLL(None).access(b'{}', 0)"
+
+
 @pytest.mark.parametrize(
-    ("line", "file"),
+    ("line", "asks"),
     [
-        ("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True)", "words.txt"),
-        ("import os; [entry.stat() for entry in os.scandir('notes')]", "notes/one.txt"),
+        ("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True)", {"file": "words.txt"}),
+        ("import os; [entry.stat() for entry in os.scandir('notes')]", {"file": "notes/one.txt"}),
+        *((LOOKS_BY_C.format(path), {"link": path}) for path in ("words.txt", "notes", "led", "nothing")),
     ],
 )
 def test_what_python_does_not_announce_in_the_load(
-    line: str, file: str, root: pathlib.Path, library: str
+    line: str, asks: dict[str, str], root: pathlib.Path, library: str
 ) -> None:
+    (root / "led").symlink_to("nowhere")
     (root / "project.py").write_text(line)
     host = root.parent / "host.py"
     host.write_text(
@@ -1318,7 +1324,7 @@ def test_what_python_does_not_announce_in_the_load(
     )
     assert not done.returncode, done.stderr
     asked, missed = json.loads(done.stdout)
-    assert {"file": file} in asked
+    assert asks in asked
     assert missed == []
 
 
@@ -1509,6 +1515,46 @@ def test_which_rights_a_process_of_the_stage_was_given(
     assert (one["may"], one["may_write"], one["unheard"]) == (may, may_write, [])
 
 
+@pytest.mark.parametrize("process", [*OF_THE_STAGE, "a program", "a started Python"])
+@pytest.mark.parametrize(
+    "line", ["os.stat('led')", "os.path.exists('led')", "os.access('led', os.F_OK)", "open('led').read()", "os.listdir('led')"]
+)
+def test_what_nobody_may_reach_by_a_link(process: str, line: str, root: pathlib.Path, stages: Stages) -> None:
+    """With the right to search that directory, or with a link that leads elsewhere, the stage does something else. Of a
+    link the host asks each step, and whether it may be looked at."""
+    (root / "hidden").mkdir()
+    (root / "hidden/it").write_text("")
+    (root / "led").symlink_to("hidden/it")
+    (root / "hidden").chmod(0)
+    of_programs = {
+        "a program": "import subprocess; subprocess.run(['sh', '-c', 'cat led; test -e led; ls led/'], stderr=-3)",
+        "a started Python": "import subprocess, sys; subprocess.run([sys.executable, '-c', {!r}], stderr=-3)",
+    }
+    try:
+        if process in of_programs:
+            (one,) = stages(of_programs[process].format("import os; " + line))
+        else:
+            (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    finally:
+        (root / "hidden").chmod(0o755)
+    assert "led" in one["files"] + one["dirs"] + one["links"], one
+
+
+@pytest.mark.parametrize("process", [*OF_THE_STAGE, "a started Python"])
+@pytest.mark.parametrize("flags", ["os.O_WRONLY", "os.O_WRONLY | os.O_APPEND", "os.O_WRONLY | os.O_TRUNC", "os.O_RDWR"])
+def test_a_write_that_cannot_make_the_file_asks_for_it(
+    process: str, flags: str, root: pathlib.Path, stages: Stages
+) -> None:
+    """The stage fails where nothing is there, so it uses what somebody made before."""
+    (root / "log.txt").write_text("")
+    line = f"file = os.open('log.txt', {flags}); os.write(file, b'x'); os.close(file)"
+    if process == "a started Python":
+        (one,) = stages(f"import subprocess, sys; subprocess.run([sys.executable, '-c', {'import os; ' + line!r}], check=True)")
+    else:
+        (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    assert (one["left"], one["own_changed"]) == (["log.txt"], ["log.txt"])
+
+
 @pytest.mark.parametrize("process", OF_THE_STAGE)
 @pytest.mark.parametrize("line", ["open('closed.txt', 'a')", "open('closed.txt', 'r+')", "os.truncate('closed.txt', 0)"])
 def test_a_refused_change_of_a_process_of_the_stage(
@@ -1542,6 +1588,12 @@ def test_rights_that_somebody_else_took_after_a_program_asked(line: str, rights:
 REFUSED: dict[str, tuple[dict[str, tuple[str, int]], str, dict[str, str]]] = {
     "no right to run": ({"a": (SCRIPT := "#!/bin/sh\necho hi\n", 0o644)}, "./a", {"a": "run"}),
     "no way through the directory": ({"shut/b": (SCRIPT, 0o755)}, "shut/b", {"shut": "run"}),
+    "no way to where a link leads": ({"shut/o": (SCRIPT, 0o755), "o": ("-> shut/o", 0)}, "./o", {"o": "there", "shut": "run"}),
+    "no way to where two links lead": (
+        {"shut/q": (SCRIPT, 0o755), "one/q": ("-> ../shut/q", 0), "q": ("-> one/q", 0)},
+        "./q",
+        {"q": "there", "one/q": "there", "shut": "run"},
+    ),
     "nothing there": ({}, "./c", {"c": "there"}),
     "a link to nothing": ({"d": ("-> nowhere", 0)}, "./d", {"d": "there"}),
     "a directory": ({"e/one": ("", 0o644)}, "./e", {"e": "there"}),
