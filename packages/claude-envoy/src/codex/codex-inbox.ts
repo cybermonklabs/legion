@@ -516,7 +516,9 @@ export async function sentRuns(directory: string): Promise<readonly (OwnRun | Le
   for (const name of await namesIn(sentDirectory)) {
     const digest = /^([0-9a-f]{64})\.json$/.exec(name)?.[1]
     if (digest === undefined) continue
-    const sent = await readKeptFile(join(sentDirectory, name), asSent)
+    const sent = asSent(
+      JSON.parse(process.getBuiltinModule("node:fs").readFileSync(join(sentDirectory, name), "utf8")),
+    )
     for (const [index, entry] of (sent ?? []).entries()) {
       const fields = record(entry)
       const at = fields?.["at"]
