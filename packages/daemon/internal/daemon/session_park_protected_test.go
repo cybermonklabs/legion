@@ -337,8 +337,10 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 			park.actor(), park.Actor.Proven, park.Payload.Status, park.Payload.StatusRole, protectedParkControllerA)
 	}
 	p.withheld(t, tree, park.Seq)
+	p.controllerIs(t, protectedParkControllerA)
 	watch := p.watchTake(t, tree.root)
 	p.controller(t, protectedParkControllerB)
+	p.controllerIs(t, protectedParkControllerB)
 	p.controller(t, protectedParkControllerA)
 	p.refused(t, other, "the former controller "+protectedParkControllerA, protectedParkControllerA, other.root,
 		map[string]any{"status": "backlog"}, "STATUS_WRITE_NOT_PERMITTED")
@@ -690,6 +692,7 @@ func (p *protectedParkRig) treeEnds(t *testing.T, what string, tree admittedPark
 
 func (p *protectedParkRig) watchTake(t *testing.T, key string) func() (string, int) {
 	t.Helper()
+	project := claimProjectOf(t, p.cfg)
 	done, ended := make(chan struct{}), make(chan struct{})
 	var current string
 	polls := 0
@@ -701,7 +704,7 @@ func (p *protectedParkRig) watchTake(t *testing.T, key string) func() (string, i
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			var by, session string
 			err := p.pool.QueryRow(ctx, `select coalesce((select stopped_by from issues where key = $1), ''), coalesce((select session from controllers where project = $2), '')`,
-				key, p.cfg.Project).Scan(&by, &session)
+				key, project).Scan(&by, &session)
 			cancel()
 			if err == nil {
 				polls++
@@ -725,6 +728,18 @@ func (p *protectedParkRig) watchTake(t *testing.T, key string) func() (string, i
 	}
 	t.Cleanup(func() { stop() })
 	return stop
+}
+
+func (p *protectedParkRig) controllerIs(t *testing.T, want string) {
+	t.Helper()
+	var session string
+	if err := p.pool.QueryRow(t.Context(), `select coalesce((select session from controllers where project = $1), '')`, claimProjectOf(t, p.cfg)).Scan(&session); err != nil {
+		t.Fatalf("read the daemon's controller record of %s: %v", p.cfg.Project, err)
+	}
+	t.Logf("the daemon's controller record of %s names %q", p.cfg.Project, session)
+	if session != want {
+		t.Fatalf("premise: the daemon's controller record of %s names %q, want %s", p.cfg.Project, session, want)
+	}
 }
 
 func (p *protectedParkRig) treeWorkers(tree admittedParkTree) []admittedParkWorker {
