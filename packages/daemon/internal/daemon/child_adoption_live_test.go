@@ -734,20 +734,30 @@ func (r *childAdoptionLive) committedDescendantStopSurvivesCloseAndDetach() {
 	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's launch or recovery of its committed stop", func() bool {
 		return r.launched(architect) || r.recorded(descendant).StoppedBy != ""
 	})
+	injected := false
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		started := r.descendantStarted(descendant, architect)
+		if !started && !injected {
+			r.board.mu.Lock()
+			r.board.posted = append(r.board.posted, liveDispatchWrite{Issue: descendant, Status: "in_progress"})
+			r.board.mu.Unlock()
+			injected = true
+			r.note("control: recorded an in_progress write after case ten checked that %s was still held", descendant)
+		}
+		return started
+	}) {
+		got, view := r.recorded(descendant), r.issue(descendant)
+		t.Fatalf("%s was admitted after close %d while its committed stop %d at revision %d was withheld from delivery: recorded revision %d, slot %v, architect launch %t, status writes %v",
+			descendant, closeID, stopID, stopSeq, got.LastDispatchSeq, view.Slot, r.launched(architect), r.board.statusWritesOf(descendant))
+	}
 
 	got := r.recorded(descendant)
-	view := r.issue(descendant)
-	launched := r.launched(architect)
-	writes := r.board.statusWritesOf(descendant)
-	r.note("close first, stop notice withheld: %s at revision %d, Dispatch %s, stop %q at %d, slot %v, architect launch %t, status writes %v",
-		descendant, got.LastDispatchSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq, view.Slot, launched, writes)
-	if launched || view.Architect != nil || view.Slot != nil || slices.Contains(writes, "in_progress") {
-		t.Fatalf("%s was admitted after close %d while its committed stop %d at revision %d was withheld from delivery",
-			descendant, closeID, stopID, stopSeq)
-	}
-	if got.StoppedBy != ancestor || got.StopSeq != stopSeq || r.board.statusOf(descendant) != "todo" {
+	status := r.board.statusOf(descendant)
+	r.note("read back over %s with the stop notice withheld: %s at revision %d, Dispatch %s, stop %q at %d, no slot, architect launch or in_progress write",
+		liveSettle, descendant, got.LastDispatchSeq, status, got.StoppedBy, got.StopSeq)
+	if got.StoppedBy != ancestor || got.StopSeq != stopSeq || status != "todo" {
 		t.Fatalf("want %s still todo with its stop by %s at revision %d, got %s with stop by %q at %d",
-			descendant, ancestor, stopSeq, r.board.statusOf(descendant), got.StoppedBy, got.StopSeq)
+			descendant, ancestor, stopSeq, status, got.StoppedBy, got.StopSeq)
 	}
 }
 
@@ -780,11 +790,9 @@ func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
 	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the descendant's admission or recovery of its own label removal", func() bool {
 		return r.recorded(descendant).StoppedBy != "" || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
 	})
-	checkAdmission := func() bool {
-		view := r.issue(descendant)
-		return view.Slot != nil || view.Architect != nil || r.launched(architect) || slices.Contains(r.board.statusWritesOf(descendant), "in_progress")
-	}
-	if testwait.Holds(liveSettle, 100*time.Millisecond, checkAdmission) {
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		return r.descendantStarted(descendant, architect)
+	}) {
 		got, view := r.recorded(descendant), r.issue(descendant)
 		t.Fatalf("%s was admitted after close %d with its label-removal and restoration events withheld: recorded revision %d, slot %v, architect launch %t, status writes %v",
 			descendant, closeID, got.LastDispatchSeq, view.Slot, r.launched(architect), r.board.statusWritesOf(descendant))
@@ -796,6 +804,12 @@ func (r *childAdoptionLive) descendantLabelRemovalSurvivesCloseAndDetach() {
 	}
 	r.note("read back: %s is todo with its own label-removal stop at revision %d after restoration at %d, no slot, architect launch or in_progress write",
 		descendant, got.StopSeq, addSeq)
+}
+
+func (r *childAdoptionLive) descendantStarted(key string, architect claim.Token) bool {
+	r.t.Helper()
+	view := r.issue(key)
+	return view.Slot != nil || view.Architect != nil || r.launched(architect) || r.board.wrote(key, "in_progress")
 }
 
 func (r *childAdoptionLive) storeCloseAndDescendantStop(ancestor, descendant string) (json.RawMessage, int64, int64, int64) {
