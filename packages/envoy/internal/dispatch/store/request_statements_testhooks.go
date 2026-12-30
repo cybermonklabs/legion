@@ -66,6 +66,23 @@ func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSe
 	}
 }
 
+func unobserved(tx pgx.Tx) pgx.Tx {
+	if observed, ok := tx.(*observedTx); ok {
+		return observed.Tx
+	}
+	return tx
+}
+
+func observeUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) {
+	observed, ok := tx.(*observedTx)
+	if !ok {
+		return
+	}
+	for _, query := range batch.QueuedQueries {
+		observed.see(ctx, query.SQL, query.Arguments)
+	}
+}
+
 func (t *observedTx) see(ctx context.Context, sql string, args []any) {
 	switch {
 	case sql == switchToOwnerSQL:
