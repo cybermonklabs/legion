@@ -429,7 +429,6 @@ go_library(
         "role_document_kind.go",
         "role_file.go",
         "role_route_reply.go",
-        "roll_window_approval.go",
         "routes_query_keys.go",
         "routes_table.go",
         "routes_v2_shape.go",
