@@ -3,7 +3,7 @@
 # must fail: TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -232,7 +232,9 @@
+@@ -255,7 +255,9 @@
  	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
  	cancel()
  	c.mu.Lock()
