@@ -459,6 +459,13 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
+/// The time by the clock that goes on in ticks of the kernel and costs no call.
+pub fn tick() -> (i64, i64) {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_MONOTONIC_COARSE, &raw mut now) };
+    (now.tv_sec, now.tv_nsec)
+}
+
 /// Every process that is there now, with its parent and when it began. `None` where the recorder could not look at each.
 fn tree() -> Option<HashMap<i32, (i32, u64)>> {
     let mut all = HashMap::new();

@@ -7,7 +7,7 @@ use crate::plan::{Listed, Plan};
 use crate::plugin::WithoutRun;
 use crate::store::Record;
 use crate::{Early, Error, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};

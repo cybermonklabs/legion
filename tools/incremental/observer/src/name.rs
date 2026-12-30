@@ -6,9 +6,14 @@
 //!
 //! The kernel says which directory it is, by its device and its inode, at the moment of the call. Such a number says nothing of
 //! what is below what, so each has one text: the real path under which it was seen first. That is only good while the same
-//! directory is there, and each use looks.
+//! directory is there, so somebody has to look.
+//!
+//! A directory that is at its own text has no link on its way, and that stays so until somebody takes a directory away there,
+//! moves something or makes a link. The work does none of that unseen, but what is outside the work can, as the client does
+//! between two units. So such a directory is looked at once in each tick of the clock, and at each begin and each end of a unit.
+//! If it is another one then, by its number, and no call of the work was to turn it, a stranger did that.
 
-use crate::own::{join, split};
+use crate::own::{below, join, split, ups};
 use crate::{answer, mem};
 use libc::*;
 use std::collections::HashMap;
@@ -23,32 +28,81 @@ pub struct Place {
     pub by: Vec<Vec<u8>>,
 }
 
+/// The device and the inode of a directory.
+type Number = (u64, u64);
+
+/// How many units began or ended until now, and the time by the clock that goes on in ticks.
+type Now = (usize, (i64, i64));
+
+/// A directory that was at its own text, and the last look that found it there.
+struct Kept {
+    number: Number,
+    /// When it was made, or nothing where the file system does not say it. A new one can get the number of one that is gone.
+    born: (i64, u32),
+    at: Now,
+}
+
+/// A stranger took a directory away or put another one in its place.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Swapped {
+    pub dir: Vec<u8>,
+    /// How many units had begun or ended at the last look that found it as it was.
+    pub seen: usize,
+    /// Only the time at which it was made is another one. On an overlay that is also so where the work is the first to write into
+    /// a directory from below.
+    pub is_only_younger: bool,
+}
+
 /// The one text of each directory that was seen.
 #[derive(Default)]
 pub struct Names {
-    dirs: HashMap<(u64, u64), Vec<u8>>,
+    dirs: HashMap<Number, Vec<u8>>,
+    now: Now,
+    /// Those that are at their own text.
+    plain: HashMap<Vec<u8>, Kept>,
+    pub swapped: Vec<Swapped>,
+    /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
+    /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
+    turned: HashMap<Vec<u8>, bool>,
+}
+
+/// What a call can do to the directory at a name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// It takes it away, if nothing is in it.
+    Goes,
+    /// It puts something there that can be a link.
+    Link,
+    /// It gives another name to it and to all below it, and something else can come there.
+    Moves,
 }
 
 /// As many links as the kernel follows in one path.
 const LINKS: usize = 40;
 
 impl Names {
+    /// Says how many units began or ended until now, before anybody asks.
+    pub fn at(&mut self, now: usize) -> &mut Self {
+        self.now = (now, mem::tick());
+        self
+    }
+
     /// The place to which a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
         // Nearly every path has no link on its way. Then the closest directory that is there says so by its text.
         if !path.split(|byte| *byte == b'/').any(|name| name == b"..") {
-            let (mut up, mut below) = (split(path).0, path);
-            let text = loop {
+            let (mut up, mut rest) = (split(path).0, path);
+            let is_plain = loop {
                 match self.dir(up) {
-                    Some(text) => break text,
-                    None if up == b"/" => break b"/".to_vec(), // nobody gets there
-                    None => (up, below) = (split(up).0, up),
+                    Some((_, is_plain)) => break is_plain,
+                    None if up == b"/" => break true, // nobody gets there
+                    None => (up, rest) = (split(up).0, up),
                 }
             };
-            let goes_on = follow || below.len() < path.len();
-            if text == up && !(goes_on && is_link(below)) {
+            let goes_on = follow || rest.len() < path.len();
+            if is_plain && !(goes_on && is_link(rest)) {
                 // Where a directory on the way is missing, or no directory, what is made there makes another answer below.
-                let by = if below.len() < path.len() { vec![below.to_vec()] } else { Vec::new() };
+                let by = if rest.len() < path.len() { vec![rest.to_vec()] } else { Vec::new() };
                 return Place { name: path.to_vec(), by };
             }
         }
@@ -105,25 +159,70 @@ impl Names {
             return path.to_vec();
         }
         let (dir, name) = split(path);
-        let dir = self.dir(dir).unwrap_or_else(|| self.text(dir));
+        let dir = self.dir(dir).map_or_else(|| self.text(dir), |(text, _)| text);
         join(&dir, name)
     }
 
-    /// The one text of a directory that is there.
-    fn dir(&mut self, dir: &[u8]) -> Option<Vec<u8>> {
-        let number = |path: &[u8]| {
-            let there = answer::stat(path, true).ok()?;
-            (there.st_mode & S_IFMT == S_IFDIR).then_some((there.st_dev, there.st_ino))
-        };
-        let it = number(dir)?;
-        if let Some(text) = self.dirs.get(&it)
-            && (text == dir || number(text) == Some(it))
+    /// The call can turn what is at this name.
+    pub fn turns(&mut self, name: &[u8], turn: Turn) {
+        *self.turned.entry(name.to_vec()).or_default() |= turn != Turn::Goes;
+        self.plain.remove(name);
+        if turn == Turn::Moves {
+            self.plain.retain(|dir, _| !below(dir, name));
+        }
+    }
+
+    /// The one text of a directory that is there, and whether this is its path without a link on the way.
+    pub fn dir(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
+        if self.plain.get(dir).is_some_and(|had| had.at == self.now) {
+            return Some((dir.to_vec(), true));
+        }
+        self.look_at(dir)
+    }
+
+    /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
+    /// to it was put in its place, or in the place of one above it.
+    fn is_by_link(&self, dir: &[u8]) -> bool {
+        ups(dir).any(|up| self.turned.get(up) == Some(&true)) && mem::realpath(dir).as_deref() != Some(dir)
+    }
+
+    /// Looks at a directory that was at its own text the last time, whenever that was.
+    pub fn look_again(&mut self, dir: &[u8]) {
+        if self.plain.contains_key(dir) {
+            self.look_at(dir);
+        }
+    }
+
+    fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
+        let there = answer::directory(dir);
+        let text = there.and_then(|(number, _)| self.text_of(dir, number));
+        let now = there.filter(|_| text.as_deref() == Some(dir) && !self.is_by_link(dir));
+        if let Some(had) = self.plain.remove(dir)
+            && now != Some((had.number, had.born))
+        {
+            let is_only_younger = now.is_some_and(|(number, _)| number == had.number);
+            self.swapped.push(Swapped { dir: dir.to_vec(), seen: had.at.0, is_only_younger });
+        }
+        // The kernel changes what is below `/proc` itself.
+        if let Some((number, born)) = now
+            && !answer::is_made_up(dir)
+            && !ups(dir).any(|up| self.turned.contains_key(up))
+        {
+            self.plain.insert(dir.to_vec(), Kept { number, born, at: self.now });
+        }
+        text.map(|text| (text, now.is_some()))
+    }
+
+    /// The one text of the directory with this number, which is at `dir`.
+    fn text_of(&mut self, dir: &[u8], number: Number) -> Option<Vec<u8>> {
+        if let Some(text) = self.dirs.get(&number)
+            && (text == dir || answer::directory(text).is_some_and(|(it, _)| it == number))
         {
             return Some(text.clone());
         }
         let real = mem::realpath(dir)?;
         let text = if real == b"/" { real } else { self.text(&real) };
-        self.dirs.insert(it, text.clone());
+        self.dirs.insert(number, text.clone());
         Some(text)
     }
 }
@@ -197,7 +296,12 @@ mod tests {
     fn a_directory_that_was_moved_or_replaced_gets_its_new_name() {
         let at = ready("moved");
         let mut names = Names::default();
-        let mut name = |path: &str| names.place(bytes(&at.join(path)), true).name;
+        // A unit begins or ends before each look, so what somebody did outside the work is seen.
+        let mut now = 0;
+        let mut name = |path: &str| {
+            now += 1;
+            names.at(now).place(bytes(&at.join(path)), true).name
+        };
         assert_eq!(name("real/sub/x"), bytes(&at.join("real/sub/x")));
         std::fs::rename(at.join("real"), at.join("other")).expect("it moves");
         assert_eq!(name("other/sub/x"), bytes(&at.join("other/sub/x")));
@@ -207,6 +311,66 @@ mod tests {
         std::fs::remove_file(at.join("real")).expect("it goes");
         std::fs::create_dir_all(at.join("real/sub")).expect("another one");
         assert_eq!(name("real/sub/x"), bytes(&at.join("real/sub/x")));
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// The recorder says that a call can turn a place before the kernel makes the call, and other threads look in between.
+    #[test]
+    fn a_place_that_a_call_was_to_turn_is_looked_at_each_time() {
+        let at = ready("turned");
+        let mut names = Names::default();
+        let (real, sub) = (at.join("real"), at.join("real/sub"));
+        let name = |names: &mut Names, path: &str| names.place(bytes(&at.join(path)), true);
+        let is_missing = |place: Place| place.by == [bytes(&sub)];
+        assert!(name(&mut names, "real/sub/x").by.is_empty());
+        // No tick goes by here, so only what the recorder was told has it look again.
+        names.turns(bytes(&sub), Turn::Goes);
+        assert!(name(&mut names, "real/sub/x").by.is_empty(), "it is there until the kernel makes the call");
+        std::fs::remove_dir(&sub).expect("it goes");
+        assert!(is_missing(name(&mut names, "real/sub/x")));
+        // The same for all below a directory that is moved. It keeps its text while a link in its old place leads there, but that
+        // link is on the way then.
+        assert!(name(&mut names, "a/b/x").by.is_empty());
+        names.turns(bytes(&at.join("a")), Turn::Moves);
+        assert!(name(&mut names, "a/b/x").by.is_empty(), "nothing was moved yet");
+        std::fs::rename(at.join("a"), real.join("a")).expect("it moves");
+        names.turns(bytes(&at.join("a")), Turn::Link);
+        symlink("real/a", at.join("a")).expect("a link in its place");
+        let place = name(&mut names, "a/b/x");
+        assert_eq!(place.name, name(&mut names, "real/a/b/x").name);
+        assert_eq!(place.by, [bytes(&at.join("a"))]);
+        assert_eq!(names.swapped, [], "no stranger did any of this");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    #[test]
+    fn what_a_stranger_did_to_a_directory_is_said_once() {
+        let at = ready("kept");
+        let sub = at.join("real/sub");
+        let mut names = Names::default();
+        let mut looks = |now: usize| {
+            let place = names.at(now).place(bytes(&sub.join("x")), true);
+            (place.by.is_empty(), std::mem::take(&mut names.swapped))
+        };
+        let swapped = |seen, is_only_younger| vec![Swapped { dir: bytes(&sub).to_vec(), seen, is_only_younger }];
+        assert_eq!(looks(1), (true, vec![]));
+        assert_eq!(looks(2), (true, vec![]));
+        std::fs::rename(&sub, at.join("old")).expect("it moves");
+        std::fs::create_dir(&sub).expect("another one");
+        assert_eq!(looks(3), (true, swapped(2, false)));
+        assert_eq!(looks(4), (true, vec![]));
+        std::fs::remove_dir(&sub).expect("it goes");
+        assert_eq!(looks(5), (false, swapped(4, false)));
+        assert_eq!(looks(6), (false, vec![]));
+        // A new one can get the number of the one that is gone.
+        std::fs::create_dir(&sub).expect("one more");
+        assert_eq!(looks(7), (true, vec![]));
+        std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+        let number = answer::directory(bytes(&sub)).expect("it is there").0;
+        std::fs::remove_dir(&sub).expect("it goes");
+        std::fs::create_dir(&sub).expect("one more");
+        let is_same = answer::directory(bytes(&sub)).expect("it is there").0 == number;
+        assert_eq!(looks(8), (true, swapped(7, is_same)));
         std::fs::remove_dir_all(at).expect("it goes");
     }
 }

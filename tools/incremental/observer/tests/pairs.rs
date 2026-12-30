@@ -273,7 +273,8 @@ impl Cases {
     }
 
     /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
-    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins.
+    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins, and
+    /// a line `out <order>` by a program that no recorder watches.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
         self.begun(orders, always, &mut |_, _| {})
     }
@@ -348,6 +349,11 @@ impl Cases {
                 saw[at].push((order, said));
                 continue;
             }
+            if who == "out" {
+                assert_eq!(self.free.ask(&format!("in {}", root.to_str().expect("a text"))), "ok");
+                assert_eq!(self.free.ask(&format!("a {order}")), "ok", "{order}");
+                continue;
+            }
             let said = worker.ask(line);
             let mut sees = |at: usize, order: &str, said: &str| {
                 if !has_ended[at] {
@@ -391,6 +397,26 @@ impl Cases {
             back.split("; ").for_each(|order| assert_eq!(worker.ask(&format!("b {order}")), "ok", "{order}"));
         });
         end.alone = [None, None];
+        end
+    }
+
+    /// The first unit looks again and again for a file that is not in the directory that it made, and something outside the work
+    /// puts a directory with such a file in the place of that one in one call. No file of the unit's own tells it.
+    fn swapped_at_once(&mut self) -> End {
+        let root = self.scratch.at.join(format!("case{}", self.many + 1));
+        let [end, _] = self.begun(&[], false, &mut |worker, saw| {
+            std::fs::create_dir(root.join("r/w")).expect("another directory");
+            std::fs::write(root.join("r/w/p"), "1").expect("a file in it");
+            saw.push(("mkdir r/d2/m".to_owned(), worker.ask("a mkdir r/d2/m")));
+            assert_eq!(worker.ask("go until r/d2/m/p"), "ok");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let [one, other] = ["r/w", "r/d2/m"].map(|path| {
+                std::ffi::CString::new(root.join(path).into_os_string().into_encoded_bytes()).expect("a path")
+            });
+            let (at, how) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
+            assert_eq!(unsafe { libc::renameat2(at, one.as_ptr(), at, other.as_ptr(), how) }, 0);
+            saw.push(("until r/d2/m/p".to_owned(), worker.ask("hear a")));
+        });
         end
     }
 
@@ -723,14 +749,70 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
     ];
     let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The first write is there for 60 ms only, and on a machine with much to do the look can come later than that.
     let mut saw = 0;
-    for _ in 0..5 {
+    for turn in 0..50 {
+        if turn >= 5 && saw > 0 {
+            break;
+        }
         let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
         let [end, _] = cases.case(&lines(orders), false);
         assert!(!end.is_wrong(), "{}", end.text());
         saw += usize::from(end.saw.iter().any(|(order, said)| order == "get" && said == "\"1\""));
     }
     assert!(saw > 0, "it never saw what the process that was left wrote, so this shows nothing");
+}
+
+/// Somebody whom no recorder watches puts another directory, or a link to one, where a unit made its own, between two looks of the
+/// unit, or takes it away and makes it anew. No call says so, and what the unit does not see alone is at a place of its own, about
+/// which there is no question.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
+    let mut cases = Cases::new("pairs-stranger");
+    let swaps = [
+        ("out rename r/d2/m r/old; out rename r/w r/d2/m", "out rename r/d2/m r/w; out rename r/old r/d2/m"),
+        ("out rename r/d2/m r/old; out symlink ../w r/d2/m", "out remove r/d2/m; out rename r/old r/d2/m"),
+        (
+            "out remove r/d2/m/p; out remove r/d2/m/s/n; out rmdir r/d2/m/s; out rmdir r/d2/m; out mkdir r/d2/m; out write r/d2/m/x 1",
+            "out new r/d2/m/p",
+        ),
+    ];
+    let looks = ["stat r/d2/m/p", "read r/d2/m/x", "list r/d2/m", "stat r/d2/m/s/n"];
+    let start = "out mkdir r/w; out write r/w/x 1; a mkdir r/d2/m; a new r/d2/m/p; a mkdir r/d2/m/s; a new r/d2/m/s/n; \
+                 a stat r/d2/m/p; a stat r/d2/m/s/n";
+    for look in looks {
+        let [a, _] = cases.case(&lines(&format!("{start}; a {look}")), true);
+        assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "{look}");
+        assert!(a.is_kept(0), "with nothing swapped it is not kept, so the rest shows nothing: {look}: {:?}", a.gaps);
+    }
+    let all = swaps.iter().flat_map(|(swap, back)| {
+        looks.iter().flat_map(move |look| {
+            // The recorder looks once in each tick of the clock.
+            let swapped = format!("{start}; {swap}; a sleep 15; a {look}");
+            let taken_back = format!("{swapped}; {back}; a stat r/d2/m/p");
+            [swapped, taken_back]
+        })
+    });
+    let wrong = kept_wrongly(&mut cases, all);
+    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_unit() {
+    let mut cases = Cases::new("pairs-at-once");
+    let (mut met, mut tries) = (0, 0);
+    while met < 5 && tries < 200 {
+        tries += 1;
+        let end = cases.swapped_at_once();
+        let said = &end.saw[2].1;
+        // Else the swap came before its first look.
+        if said.starts_with("nothing then file 1") {
+            assert!(!end.is_kept(0), "kept wrongly: {:?}: {:?}", end.saw, end.facts);
+            met += usize::from(said.ends_with(" in one tick"));
+        }
+    }
+    println!("{met} of {tries} swaps came between two looks in one tick");
+    assert!(met > 0, "no swap came between two looks in one tick, so this shows nothing");
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.

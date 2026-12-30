@@ -107,6 +107,26 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
+/// The device and the inode of the directory at a path, and when it was made, or nothing where the file system does not say that.
+pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+    let name = cstr(path)?;
+    let mut there: statx = unsafe { std::mem::zeroed() };
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    look(looks::PLACE, path, || {
+        match unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, asks, &raw mut there) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    })
+    .ok()?;
+    if u32::from(there.stx_mode) & S_IFMT != S_IFDIR {
+        return None;
+    }
+    let born =
+        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
+    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+}
+
 /// Opens a file to read it.
 pub fn open(at: &[u8]) -> Result<File, i32> {
     look(looks::BYTES, at, || File::open(path(at)))

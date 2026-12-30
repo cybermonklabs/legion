@@ -18,7 +18,7 @@ use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
-use crate::name::Place;
+use crate::name::{Place, Turn};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -449,6 +449,17 @@ impl State {
         there
     }
 
+    /// Takes a look at a mark ([`Spans::look`]). For a unit that ends with it, the directories in which it was at places of its
+    /// own are looked at once more.
+    fn mark(&mut self, tid: i32, path: &[u8]) -> Option<crate::span::Look> {
+        let look = self.spans.look(tid, path);
+        for target in std::mem::take(&mut self.spans.over) {
+            let places = self.spans.looks_of(target).flat_map(|one| one.own_places.keys());
+            self.owned.look_again(places.map(|(place, _)| &**place));
+        }
+        look
+    }
+
     /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
     /// its call, so that it did nothing.
     fn doer(&mut self, tid: i32) -> Option<Doer> {
@@ -570,6 +581,7 @@ impl World {
                 state.use_own(path, &to, who);
                 state.spans.note_own(target, to.clone(), kind);
                 if kind == NAMES {
+                    state.owned.lists(&to.name);
                     state.spans.targets[target].own_listed.insert(path.to_vec());
                 }
                 drop(state);
@@ -1109,6 +1121,9 @@ impl World {
     /// The call makes something at `path` where nothing is there.
     fn make(&self, tid: i32, path: &[u8], is_link: bool) {
         self.means(tid, path, false);
+        if is_link {
+            self.state().owned.turns_dir(path, Turn::Link);
+        }
         self.look_at(tid, path);
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
@@ -1196,6 +1211,9 @@ impl World {
     /// The call takes away what is at `path`.
     fn take_away(&self, tid: i32, path: &[u8], is_rmdir: bool) {
         self.means(tid, path, false);
+        if is_rmdir {
+            self.state().owned.turns_dir(path, Turn::Goes);
+        }
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
         self.right_beside(tid, path);
@@ -1274,8 +1292,10 @@ impl World {
     }
 
     fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
-        self.means(tid, from, false);
-        self.means(tid, to, false);
+        for at in [from, to] {
+            self.means(tid, at, false);
+            self.state().owned.turns_dir(at, Turn::Moves);
+        }
         self.look_at(tid, from);
         self.look_at(tid, to);
         let Ok(there) = answer::stat(from, false) else {
@@ -1734,7 +1754,7 @@ impl World {
             Ok((path, ends, base)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
-                    let look = self.state().spans.look(tid, &path);
+                    let look = self.state().mark(tid, &path);
                     if let Some(look) = look {
                         // Without the state, since a call that it waits for can need that to end.
                         let held = mem::held(&look.of);
@@ -3582,29 +3602,39 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A link on the way to what the work asks for is a look of its own, and an error of it is in the record too. Each case has its
-    /// own link, since what a link says is kept.
+    /// A link or a directory on the way to what the work asks for is a look of its own, and an error of it is in the record too. Each
+    /// case has its own, since what a link says is kept.
     #[test]
-    fn an_error_at_a_link_on_the_way_is_in_the_record() {
+    fn an_error_at_a_link_or_a_directory_on_the_way_is_in_the_record() {
+        use looks::{PLACE, TARGET, tests};
         let root = std::env::temp_dir().join(format!("observer-lost-way-{}", std::process::id()));
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let root = root.canonicalize().unwrap();
         std::fs::write(root.join("dir/file"), "a").unwrap();
-        for (name, error) in [("fine", None), ("broken", Some(EIO)), ("no-more", Some(EMFILE))] {
-            let link = root.join(name);
-            std::os::unix::fs::symlink("dir", &link).unwrap();
-            let link = link.as_os_str().as_encoded_bytes();
-            let asked = std::ffi::CString::new([link, b"/file"].concat()).unwrap();
+        for (number, (what, error)) in [TARGET, PLACE]
+            .into_iter()
+            .flat_map(|what| [None, Some(EIO), Some(EMFILE)].map(|error| (what, error)))
+            .enumerate()
+        {
+            let on_way = root.join(number.to_string());
+            if what == TARGET {
+                std::os::unix::fs::symlink("dir", &on_way).unwrap();
+            } else {
+                std::fs::create_dir(&on_way).unwrap();
+                std::fs::write(on_way.join("file"), "a").unwrap();
+            }
+            let on_way = on_way.as_os_str().as_encoded_bytes();
+            let asked = std::ffi::CString::new([on_way, b"/file"].concat()).unwrap();
             let world = World::new(Settings::default(), &[], String::new());
             if let Some(error) = error {
-                looks::tests::plant(looks::TARGET, link, error);
+                tests::plant(what, on_way, error);
             }
             let args = [AT_FDCWD as u64, asked.as_ptr() as u64, 0, 0, 0, 0];
             world.take(&Call { tid: unsafe { gettid() }, nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
             let gaps = world.seen_of(None, &[], &[]).gaps;
-            looks::tests::unplant(link);
+            tests::unplant(on_way);
             let is_told = gaps.iter().any(|gap| gap.contains("when the recorder looked"));
-            assert_eq!(is_told, error.is_some(), "{name}: {gaps:?}");
+            assert_eq!(is_told, error.is_some(), "{what}, {error:?}: {gaps:?}");
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

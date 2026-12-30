@@ -561,7 +561,11 @@ fn a_name_that_came_to_a_directory_before_the_unit_changed_the_link_to_it_itself
             let gaps = worker.watched.seen(unit, &[], &[]).gaps;
             let is_of_the_list = |gap: &String| gap.ends_with(": its list of names changed while the work ran");
             println!("{own}: unit {unit}: {gaps:?}");
-            assert_eq!((gaps.iter().any(is_of_the_list), gaps.is_empty()), (comes, !comes), "{own}: unit {unit}: {gaps:?}");
+            assert_eq!(
+                (gaps.iter().any(is_of_the_list), gaps.is_empty()),
+                (comes, !comes),
+                "{own}: unit {unit}: {gaps:?}"
+            );
         }
         worker.end();
     }

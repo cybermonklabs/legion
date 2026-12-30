@@ -79,6 +79,9 @@ that name and had not ended before the call, since then nobody knows which of th
 The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
 the next start as well, so no question says it.
 
+A unit that writes to a file with more than one name counts as raced with every unit that ran beside it and wrote there, also with
+one that had ended before. That can cost a run that was not needed.
+
 **Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
 same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
 file. Only the end of a unit is an order that holds: it did all that it did before that.
@@ -86,6 +89,11 @@ file. Only the end of a unit is an order that holds: it did all that it did befo
 What belongs to no unit counts for each unit that it reaches, if it was done before the unit began. If a process outside the
 units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
 directory, or has one open, that another one took away or replaced.
+
+The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
+one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
+all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
+work that can move or replace the directory, and else at the first use in each tick of the kernel's clock (1 to 10 ms).
 
 So these units are not kept, or not each time:
 
@@ -99,6 +107,9 @@ What this rule does not see:
 - Units that are open together in one process have what they do in common, so none of them races with another one of these.
 - A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
   end, and the kernel makes it after that.
+- Something outside the work can put another directory in the place of one, and put the first one back, all within one tick of
+  the clock. What a unit saw there in between is not known as such. Nor is a new directory with the inode of the old one, if both
+  were made in the same tick or the file system does not say when a directory was made.
 
 ## What the client has to say
 
@@ -288,9 +299,10 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
   say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
   without need.
-  - Goes unnoticed: a directory on the way that was moved away, had another one in its place and was moved back; a name that came to a
-    listed directory and went, or went and came back; and something that was there for a while where the unit found nothing. There the
-    record compares what was found and not when it changed.
+  - A directory on the way that was moved away, had another one in its place and was moved back is seen where the recorder looked in
+    between, and it looks once in each tick of the clock while units use what is below it.
+  - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
+    where the unit found nothing. There the record compares what was found and not when it changed.
   - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a
     stranger changes the file and changes it back while such a call is on its way, and sets the time of the last write back as well,
     that goes unnoticed.

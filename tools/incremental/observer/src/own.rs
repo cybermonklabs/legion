@@ -14,11 +14,12 @@
 //! nobody asks here who came first: [`crate::races`] says who changed what beside whom.
 
 use crate::answer::{self, Stamp};
-use crate::name::{Names, Place};
+use crate::name::{Names, Place, Swapped, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
-use crate::span::{By, FILE, LINK, right};
+use crate::span::{By, FILE, LINK, SHARED, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Who did something.
 #[derive(Clone, Copy)]
@@ -136,6 +137,37 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 impl Owned {
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        self.names.at(self.races.now.load(Relaxed));
+        let place = self.place_now(path, follow);
+        self.note_strangers();
+        place
+    }
+
+    /// What was at such a place and all below it is another thing since the last look that found it as it was, and nobody of the
+    /// work did that.
+    fn note_strangers(&mut self) {
+        for Swapped { dir, seen, is_only_younger } in std::mem::take(&mut self.names.swapped) {
+            if !is_only_younger || self.nearest(&dir).is_some() {
+                self.races.note_at(&dir, SHARED, ENTRY | BELOW, seen);
+            }
+        }
+    }
+
+    /// Somebody lists this directory, so it counts itself which one it is, and not only the one that it is in.
+    pub fn lists(&mut self, dir: &[u8]) {
+        self.names.at(self.races.now.load(Relaxed)).dir(dir);
+        self.note_strangers();
+    }
+
+    /// Looks once more at these places, where they are directories, and at the directories that they are in.
+    pub fn look_again<'a>(&mut self, places: impl Iterator<Item = &'a Place>) {
+        self.names.at(self.races.now.load(Relaxed));
+        let dirs: HashSet<&[u8]> = places.flat_map(|place| [&place.name[..], split(&place.name).0]).collect();
+        dirs.into_iter().for_each(|dir| self.names.look_again(dir));
+        self.note_strangers();
+    }
+
+    fn place_now(&mut self, path: &[u8], follow: bool) -> Place {
         // What the work made is no link unless it made one, so nobody has to look.
         // Where it was to be taken away, the kernel can have refused that.
         if follow && self.made.contains_key(path) && !self.links.contains(path) && !self.taken.contains_key(path) {
@@ -145,6 +177,19 @@ impl Owned {
             }
         }
         self.names.place(path, follow)
+    }
+
+    /// The call can turn what is at this path ([`Names::turns`]).
+    pub fn turns_dir(&mut self, path: &[u8], turn: Turn) {
+        // Nothing is below what is no directory.
+        let is_dir = || answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR);
+        let turn = if turn == Turn::Moves && !is_dir() { Turn::Link } else { turn };
+        let name = self.place(path, false).name;
+        // Nobody can tell afterwards whether it was still the same one.
+        self.names.look_again(&name);
+        self.note_strangers();
+        // Where the path leads can be another place by the time of the call.
+        [path, &name].into_iter().for_each(|at| self.names.turns(at, turn));
     }
 
     /// Whose the answer to a question of this kind about a place is. `is_own` says whether what another span did counts for
@@ -412,5 +457,26 @@ impl Owned {
         self.made.extend(made);
         self.written.extend(written);
         self.taken.extend(taken);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::UNKNOWN;
+
+    /// On an overlay, the first write of the work into a directory from below gives it a new time.
+    #[test]
+    fn a_directory_that_is_only_younger_is_another_one_only_below_what_the_work_made() {
+        let mut owned = Owned::default();
+        owned.make(b"/made", Doer { span: 7, program: UNKNOWN }, true, false);
+        let mut is_said = |dir: &[u8], is_only_younger| {
+            owned.names.swapped.push(Swapped { dir: dir.to_vec(), seen: 1, is_only_younger });
+            owned.note_strangers();
+            owned.races.has(dir)
+        };
+        assert!(!is_said(b"/there", true));
+        assert!(is_said(b"/there", false));
+        assert!(is_said(b"/made/sub", true));
     }
 }

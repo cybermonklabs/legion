@@ -412,6 +412,8 @@ pub struct Spans {
     pub now: Arc<AtomicUsize>,
     /// [`SHARED`], [`GONE`], and then the units and the families as they came.
     pub targets: Vec<Target>,
+    /// The units that ended just now, for whoever has something to do at the end of one.
+    pub over: Vec<usize>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
     /// Where each thread is, as far as that holds ([`Spans::holds`]). It is forgotten at each mark, because then what the
@@ -485,6 +487,7 @@ impl Spans {
             forks: HashMap::new(),
             known: HashSet::new(),
             now: Arc::default(),
+            over: Vec::new(),
             heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
@@ -791,6 +794,7 @@ impl Spans {
             });
             if let Some(old) = old {
                 self.targets[old].ended.get_or_insert(began);
+                self.over.push(old);
             }
             // The same unit once more: this time can go on from what the first time left in the memory of the process.
             if let Some(old) = old {
@@ -810,6 +814,7 @@ impl Spans {
         self.targets[one.target].ended = Some(self.now.fetch_add(1, Relaxed) + 1);
         one.is_split = who != Some(one.by);
         let (target, by) = (one.target, one.by);
+        self.over.push(target);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.
         let lives_on = self.left_running(target, by);
         let is_told = lives_on.is_some();
