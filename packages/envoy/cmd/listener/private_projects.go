@@ -610,12 +610,15 @@ type sessionScope struct {
 
 type mailAccess struct {
 	receives []string
+	named    []string
 	known    bool
+	stale    bool
+	noToken  bool
 }
 
 func (s sessionScope) mail() mailAccess {
 	receives := slices.DeleteFunc(slices.Clone(s.projects), func(project string) bool { return slices.Contains(s.refused, project) })
-	return mailAccess{receives: receives, known: s.known}
+	return mailAccess{receives: receives, named: s.projects, known: s.known}
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
