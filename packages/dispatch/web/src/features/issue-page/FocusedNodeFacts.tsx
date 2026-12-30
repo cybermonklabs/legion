@@ -28,7 +28,6 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
-
 import {
   type DeliveryOutcome,
   deliveryMode,
@@ -244,7 +243,6 @@ interface Delivery extends DeliveryOutcome {
   readonly mode: MessageDeliveryMode;
   readonly offered: boolean;
   readonly reached: string | null;
-
   readonly recipient: AgentPart;
   readonly retry: (mode: MessageDeliveryMode, bounds: WriteBounds) => Promise<unknown>;
   readonly withdrawn: boolean;
@@ -453,7 +451,6 @@ function ItemControls({
                   {delivery.withdrawn ? (
                     withdrawnText
                   ) : delivery.state === "queued" ? (
-
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.keptFor ?? delivery.recipient,

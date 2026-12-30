@@ -877,6 +877,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
 
+- `accesswire` is the one form of Dispatch's list of who may see which project, for Dispatch and for each service that follows the list, and imports the standard library and go-jose alone.
+  No server imports it yet.
+  A follower gets the same bytes that Dispatch keeps outside its database, and their number is signed beside them with their hash, so a follower's record can be compared with that copy.
+  An answer that brings no list is signed too, over the follower's own challenge, since a copied answer or a stuck server could otherwise pass for a fresh one.
+  Each follower judges an answer by `Keys.Judge` and reads the list by `List.Sees`, so no two services decide differently.
+  The package compares no two lists: what a follower ends when somebody has lost a project is its own to decide.
+
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
   The public package defines its own input type and converts it by value at the parser boundary.
@@ -1077,7 +1084,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Of the listener pods that share a machine id, only the delivery lease holder delivers from the machine's durable, relays the session consumers and runs the holder-only loops.
   Each receive term ends at its lease validity deadline, even while a bucket call is unanswered, and handles only that term's messages.
   A term replies through the client's current connection; after it ends, it takes no new message but keeps its in-hand message alive and answers it once.
-  A receiver follows connection changes independently of reconnect hooks, which can stop at an earlier failed hook.
+  A receiver follows connection changes independently of reconnect hooks, whose earlier slow calls can delay later hooks.
+  A reconnect run continues past a hook's error and reports its errors together; a retry for the same connection event runs only hooks that have not succeeded, and a connection that ends stops that run.
   With fixed consumer names it reads the cutover marker itself before it writes or subscribes to the durable, but not with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` and not as a host's listener, which read no marker.
   An unreadable marker refuses both, except when the NATS grant refuses the read: that refusal means no marker and opens the gate.
   Interest-row reads can use a replacement connection before its watch succeeds, but those reads never fill the watch's cache under its earlier epoch.

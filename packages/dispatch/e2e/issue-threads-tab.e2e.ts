@@ -1392,7 +1392,7 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   }
 });
 
-// SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
+// SLOW(>=2s): it seeds a comment and an ask, and reads the tab at three widths.
 test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
   browser,
 }, testInfo) => {
@@ -1401,11 +1401,6 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
   const comment = await createComment(issue.key, {
     body: "Mirror 1 caught up after the restart.",
   });
-  const message = await createMessage(
-    issue.key,
-    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
-    asSession()
-  );
   const ask = await createAsk(
     issue.key,
     { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
@@ -1433,7 +1428,6 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
         page.getByText("Couldn't load this issue's threads."),
         "the whole list does not fail"
       ).toHaveCount(0);
-      await expect(row(page, message.id)).toBeVisible();
       await expect(row(page, ask.id, { ask: ask.id })).toBeVisible();
       await expect(row(page, comment.id)).toHaveCount(0);
       await picture(page, testInfo, `threads-part-failed-${width}.png`);

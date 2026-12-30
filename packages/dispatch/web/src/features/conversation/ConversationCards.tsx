@@ -258,7 +258,6 @@ function CommentDeliveryList({
               {withdrawn ? (
                 withdrawnText
               ) : delivery.state === "queued" ? (
-
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,

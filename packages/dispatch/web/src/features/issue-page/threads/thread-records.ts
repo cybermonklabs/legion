@@ -100,8 +100,7 @@ function partsOf<P extends Post>(
 
 function onTextIn(parts: readonly Part<Post>[]): boolean {
   return parts.some(
-    ({ onText, posts }) =>
-      onText || posts.some((post) => post.reply_block?.quote_withheld === true)
+    ({ onText, posts }) => onText || posts.some((post) => post.reply_block?.quote_withheld === true)
   );
 }
 

@@ -1100,9 +1100,7 @@ test("a mention a hidden session received reads as sent to the role it was addre
     expect(lists).toHaveLength(2);
     expect(screen.getByText(wholeText("role:reviewer · sent"))).toBeInTheDocument();
     expect(
-      screen.getByText(
-        wholeText(`role:reviewer · failed · the delivery failed. ${retryGuidance}`)
-      )
+      screen.getByText(wholeText(`role:reviewer · failed · the delivery failed. ${retryGuidance}`))
     ).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     for (const list of lists) expect(within(list).queryByRole("link")).not.toBeInTheDocument();

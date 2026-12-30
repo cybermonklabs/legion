@@ -16,3 +16,11 @@
 set local lock_timeout = '500ms';
 
 alter table comments add column moved boolean not null default false;
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (moved) on comments to dispatch_reader;
+  end if;
+end
+$$;
