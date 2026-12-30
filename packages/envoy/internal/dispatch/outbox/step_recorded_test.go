@@ -388,9 +388,10 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			deps.lanes = newLanes(func() {})
+			holder := holding(t, deps).instance
 			readOf := func(name string) (pendingEvent, bool, bool) {
 				t.Helper()
-				pending, stopped, excluded, err := readBatch(ctx, deps)
+				pending, stopped, excluded, err := readBatch(ctx, deps, holder)
 				if err != nil || stopped {
 					t.Fatalf("%s: stopped %v, %v", name, stopped, err)
 				}
@@ -448,7 +449,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	}
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, deps)
+	pending, stopped, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil || stopped {
 		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
 	}
@@ -464,7 +465,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	if batch[plan.ID] == nil || batch[owned.ID] == nil {
 		t.Fatalf("the batch read events %v, want plan record %d and event %d in the one batch", ids, plan.ID, owned.ID)
 	}
-	if _, err := resolveDestinations(ctx, deps, read); err != nil {
+	if err := resolveDestinations(ctx, deps, read); err != nil {
 		t.Fatalf("resolve the batch's destinations: %v", err)
 	}
 	wake := contracts.DispatchIssueSubject("TT", recordIssueKey, report.TaskDependencyChangedEvent)

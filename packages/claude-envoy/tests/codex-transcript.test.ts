@@ -19,7 +19,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
   type CodexInboxItem,
@@ -29,6 +28,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexRow } from "../src/codex/codex-rows"
 import {
   type CodexTranscriptEvent,
   findTranscript,
@@ -133,7 +133,26 @@ describe("transcriptReader", () => {
       type: "event_msg",
     })
     expect(transcriptEvents(line)).toEqual([
-      { at: Date.parse("2026-11-14T00:00:00.000Z"), kind: "turn-ended", turnId: "t1" },
+      {
+        at: Date.parse("2026-11-14T00:00:00.000Z"),
+        kind: "turn-ended",
+        outcome: "incomplete",
+        turnId: "t1",
+      },
+    ])
+  })
+
+  test("a completed turn ends completed, and failed when it records an error", () => {
+    const ended = (error?: object): string =>
+      JSON.stringify({
+        payload: { turn_id: "t1", type: "task_complete", ...(error && { error }) },
+        type: "event_msg",
+      })
+    expect(transcriptEvents(ended())).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "completed", turnId: "t1" },
+    ])
+    expect(transcriptEvents(ended({ codex_error_info: "other", message: "refused" }))).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "failed", turnId: "t1" },
     ])
   })
 
@@ -148,7 +167,9 @@ describe("transcriptReader", () => {
       payload: { reason: "interrupted", turn_id: "t1", type: "turn_aborted" },
       type: "event_msg",
     })
-    expect(transcriptEvents(line)).toEqual([{ at: 0, kind: "turn-ended", turnId: "t1" }])
+    expect(transcriptEvents(line)).toEqual([
+      { at: 0, kind: "turn-ended", outcome: "incomplete", turnId: "t1" },
+    ])
   })
 
   const contextLine = (
@@ -433,6 +454,89 @@ describe("transcriptReader", () => {
     ])
     expect(took).toBeLessThan(1_000)
   })
+
+  test("reads a subagent tool call and a subagent activity each as one subagent event", () => {
+    const item = (body: object): string =>
+      JSON.stringify({
+        timestamp: "2026-12-28T21:28:18.919Z",
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: body,
+          started_at_ms: 1_798_493_298_665,
+          completed_at_ms: 1_798_493_298_919,
+        },
+      })
+    const at = Date.parse("2026-12-28T21:28:18.919Z")
+    const times = {
+      at,
+      endedAt: 1_798_493_298_919,
+      kind: "subagent",
+      startedAt: 1_798_493_298_665,
+    } as const
+
+    expect(
+      transcriptEvents(
+        item({
+          type: "CollabAgentToolCall",
+          tool: "spawn_agent",
+          status: "completed",
+          prompt: "Check the notes",
+          receiver_agents: [
+            { thread_id: "child", agent_nickname: "Russell", agent_role: "explorer" },
+            { thread_id: " " },
+            null,
+          ],
+          agents_states: {
+            child: "pending_init",
+            done: { completed: "Finished." },
+            broken: { errored: "No." },
+            gone: "shutdown",
+            odd: "sleeping",
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        ...times,
+        item: {
+          failed: false,
+          prompt: "Check the notes",
+          receivers: [{ id: "child", nickname: "Russell", role: "explorer" }],
+          states: [
+            { id: "child", status: "pending_init" },
+            { id: "done", status: "completed" },
+            { id: "broken", status: "errored" },
+            { id: "gone", status: "shutdown" },
+          ],
+          tool: "spawn_agent",
+          type: "tool-call",
+        },
+      },
+    ])
+    expect(
+      transcriptEvents(
+        item({
+          type: "SubAgentActivity",
+          kind: "started",
+          agent_thread_id: "child",
+          agent_path: "/root/code_child",
+        }),
+      ),
+    ).toEqual([
+      {
+        ...times,
+        item: {
+          activity: "started",
+          call: undefined,
+          id: "child",
+          path: "/root/code_child",
+          type: "activity",
+        },
+      },
+    ])
+    expect(transcriptEvents(item({ type: "SubAgentActivity", kind: "started" }))).toEqual([])
+  })
 })
 
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
@@ -632,6 +736,7 @@ describe("the sender of a row this plugin delivered", () => {
     const publisher = new AgentStreamPublisher({
       now: () => 1_000,
       publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+      transcriptSources: () => ({ kind: "none" }),
     })
     publisher.noteViewer()
     const context = { model: undefined, paths: [] }
@@ -853,7 +958,7 @@ describe("the sender of a row this plugin delivered", () => {
           texts: ["Check the build."],
         },
         unrecordedRow("later"),
-        { at, kind: "turn-ended", turnId: "turn-1" },
+        { at, kind: "turn-ended", outcome: "completed", turnId: "turn-1" },
         { at, kind: "turn-started", turnId: "turn-2" },
         unrecordedRow("next-turn"),
       ])

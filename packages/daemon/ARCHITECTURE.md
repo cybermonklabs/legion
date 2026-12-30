@@ -12,7 +12,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Envoy deliveries cue the affected issue to read again.
   Boot and reconnect subscribe before listing active issues, then read each issue's current state.
-  Ordinary reread notices can be combined. Reports and other actionable events keep their receipt identities.
+  Ordinary reread notices can be combined.
+  Reports and other actionable events keep their receipt identities.
 
 - The daemon still applies intake facts from Envoy deliveries, API writes and supervision events.
   Handlers include admission (`internal/admit`), the blocker mirror (`internal/blockers`) and the retained phase workflow (`internal/workflow`, with its core in `internal/core`).
@@ -26,7 +27,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The parent role service and model provider read their credentials outside that shell sandbox.
   Managed working-copy preparation, handoff snapshots, and update head reads start through the runtime's Legion executable.
   The same native filesystem restrictions apply to each process and its descendants.
-  A Codex implementation turn ends without completing its assignment. Only the applicable handoff completes it.
+  A Codex implementation turn ends without completing its assignment.
+  Only the applicable handoff completes it.
   The bridge waits for the lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
   The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
@@ -71,6 +73,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
+
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
 
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
@@ -139,6 +144,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
+  Dispatch's typed answer alone decides whether a native issue takes a slot.
+  Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -173,7 +180,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Dispatch groups a failure with reports from checks whose launches it had already confirmed and that attest one of the same task attempts.
   It sends the findings together and returns each named unmerged task once.
-  An applicable CI failure goes to the implementation fix immediately. Later findings go to that active fix.
+  An applicable CI failure goes to the implementation fix immediately.
+  Later findings go to that active fix.
   An accepted historical report remains readable while the current attempt keeps its own evidence.
 
 - The daemon writes the reviewer's round rules into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
@@ -187,10 +195,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Cancellation of unmerged implementation requires a remote tag that Dispatch verifies reaches the retained revision.
   The tag stays available and the architect closes any pull request Dispatch identifies as obsolete.
 
-- A review report carries its exact checked revision. A repeat review receives the previous report and revision for the same task.
-  A GitHub review serves the repository's merge rules. The worker's Dispatch report supplies the task verdict.
-  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins). GitHub can rewrite `commit_id`, so use the recorded head.
-  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer; the footer names the entry only where the reviewer's claim serves one when it submits.
+- A review report carries its exact checked revision.
+  A repeat review receives the previous report and revision for the same task.
+  A GitHub review serves the repository's merge rules.
+  The worker's Dispatch report supplies the task verdict.
+  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins).
+  GitHub can rewrite `commit_id`, so use the recorded head.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer;
+  the footer names the entry only where the reviewer's claim serves one when it submits.
 
 - In a retained phase round, a review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
   One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
@@ -205,7 +217,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
-  A defect found after delivery is a new task of the issue's plan. Cancellation and manual close convey neither delivery nor a pass.
+  A defect found after delivery is a new task of the issue's plan.
+  Cancellation and manual close convey neither delivery nor a pass.
 
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
@@ -213,7 +226,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 ### The pure cores and their runner
 
-- `internal/core` holds pure decisions. A transition reads no clock, database, network or random source and starts no goroutine.
+- `internal/core` holds pure decisions.
+  A transition reads no clock, database, network or random source and starts no goroutine.
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
   Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
 
@@ -308,6 +322,55 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home goes with the pod; each role's `/tmp` and `/var/tmp` are on the pod's volume.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+
+- A Claude Code launch that names its claim takes ownership of its session before the launcher reads the session's saved files: claim, session, launch generation and an id of that one opening, in a row of the session table.
+  Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
+  A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
+  For the same reason each of its saves leaves the row longer than it was.
+  After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
+  A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
+  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
+  Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
+  The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
+  At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
+  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
+  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+  The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
+  A start writes the saved records back where the local file is missing or does not begin with them.
+  A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
+
+- Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
+  On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.
+  The receipt of a row names its session, journal, transcript incarnation, launch generation and opening.
+  The save socket takes rows of the keeper's own transcript and a prefix of its own host-record file, and refuses a row of any other path.
+  An opening that another one replaced gets no receipt and saves nothing more.
+  A new opening notes a transcript write by a launcher that takes no ownership, as during a rollback, and each later opening reports it until the host acknowledges it with a checkpoint that is saved.
+
+- The Claude bridge reports a sent person's input as withdrawn only when exact lifecycle evidence says it was cancelled before starting.
+  Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
+  A line that repeats an input (`repeats`) is a later copy of the same message.
+  It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
+  Two connections are read in no fixed order, so a message's first line can also come after its later copy.
+  The later copy then keeps its place, and the first line ends as `repeat_pending`, or with the answer that a Stop already gave.
+  A later copy of a message that Claude Code confirmed is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  Claude Code can echo an input and then drop it, so an echo confirms nothing by itself.
+  One that comes after Claude Code started the input, or said that it completed, counts.
+  An earlier one is only noted, and it counts once Claude Code says that the input completed, or names it in a result that ran a turn, also after its step.
+  An input that Claude Code dropped stays dropped, also when an echo of it comes after that, so a later copy goes to Claude Code.
+  An echo of a message's first line with no other word can also mean that Claude Code had the input before, so the bridge refuses that line as `repeat_pending` and ends its step.
+  It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
+  An input whose step ended with none of these stays open.
+  Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
+  A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
+  A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
+  Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
+  A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
+  It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
+  Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
@@ -457,9 +520,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
   A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
-  The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces. Repository role files cannot remove that text.
-  A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch reads the commit the default branch's head names and its role file at that commit; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  The task brief or the daemon's refusal supplies the submission or report requirements that the runtime enforces.
+  Repository role files cannot remove that text.
+  A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
+  the controller reads its repository's skills at the same commit as its role files.
+  A launch reads the commit the default branch's head names and its role file at that commit;
+  a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Where a Claude Code role's environment holds `ANTHROPIC_API_KEY`, that environment alone decides where its model calls go, and no settings file does, the repository's included (`HoldModelRoute` in `internal/claudelaunch`).

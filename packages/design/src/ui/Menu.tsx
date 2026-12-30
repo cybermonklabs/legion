@@ -10,7 +10,7 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
 
 const MenuContext = createContext<{
@@ -28,6 +28,7 @@ export function Menu<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   held = false,
+  modal = false,
   restoreFocusTo,
   ...props
 }: MenuProps<Payload>) {
@@ -38,6 +39,7 @@ export function Menu<Payload = unknown>({
     <MenuContext.Provider value={{ held, finalFocus }}>
       <BaseMenu.Root
         {...props}
+        modal={modal}
         open={open}
         onOpenChange={(next, details) => {
           if (held && next) {
@@ -125,7 +127,7 @@ export function MenuPopup({
             onKeyDown?.(event);
             stopPopupKey(event);
           }}
-          className={`${POPUP_SURFACE} ${SCROLL_LIST} ${placement.layer} flex max-h-(--available-height) min-w-0 flex-col ${className ?? ""}`}
+          className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
@@ -139,7 +141,7 @@ export function MenuItem({ className, ...props }: MenuItemProps) {
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     />
   );
 }

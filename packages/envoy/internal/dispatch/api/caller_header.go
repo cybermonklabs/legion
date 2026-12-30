@@ -2,53 +2,21 @@ package api
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const callerHeader = "Dispatch-Caller"
 
-type heldCallerKey struct{}
-
-type heldCaller struct {
-	guard    sync.Mutex
-	resolved bool
-	actor    model.Actor
-	human    bool
-}
-
-func holdCaller(ctx context.Context, actor model.Actor, human bool) {
-	held, _ := ctx.Value(heldCallerKey{}).(*heldCaller)
-	if held == nil {
-		return
-	}
-	held.guard.Lock()
-	held.resolved, held.actor, held.human = true, actor, human
-	held.guard.Unlock()
-}
-
-// HoldSignedInPerson retains a successful foreground sign-in even when a later lookup fails.
-func HoldSignedInPerson(ctx context.Context, login string) {
-	holdCaller(ctx, signedInPerson(login), true)
-}
-
-func signedInPerson(login string) model.Actor {
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
-}
-
-func (held *heldCaller) value(r *http.Request) (string, bool) {
-	held.guard.Lock()
-	actor, human, resolved := held.actor, held.human, held.resolved
-	held.guard.Unlock()
+func callerHeaderOf(r *http.Request, held *core.HeldCaller) (string, bool) {
+	actor, human, resolved := held.Caller()
 	if !resolved {
 		return "", false
 	}
@@ -60,13 +28,11 @@ func callerAllowsNotModified(r *http.Request) bool {
 		r.Header.Get(identity.UserHeader) == "" && r.Header.Get(identity.IAPAssertionHeader) == "" {
 		return true
 	}
-	held, _ := r.Context().Value(heldCallerKey{}).(*heldCaller)
+	held := core.HeldCallerOf(r.Context())
 	if held == nil {
 		return true
 	}
-	held.guard.Lock()
-	resolved := held.resolved
-	held.guard.Unlock()
+	_, _, resolved := held.Caller()
 	return resolved
 }
 
@@ -79,14 +45,14 @@ func callerAllowsNotModified(r *http.Request) bool {
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}
-		handler.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), heldCallerKey{}, &answer.held)))
+		handler.ServeHTTP(answer, r.WithContext(core.WithHeldCaller(r.Context(), &answer.held)))
 	}
 }
 
 type callerWriter struct {
 	http.ResponseWriter
 	request *http.Request
-	held    heldCaller
+	held    core.HeldCaller
 	named   bool
 }
 
@@ -113,7 +79,7 @@ func (w *callerWriter) name(status int) {
 			header.Add("Vary", field)
 		}
 	}
-	value, resolved := w.held.value(w.request)
+	value, resolved := callerHeaderOf(w.request, &w.held)
 	if !resolved {
 		delete(header, callerHeader)
 		return
@@ -127,7 +93,7 @@ func (w *callerWriter) name(status int) {
 			}
 		}
 	}
-	policy := taggedAnswerCacheControl
+	policy := core.TaggedAnswerCacheControl
 	if status >= http.StatusBadRequest && (w.request.Method == http.MethodGet || w.request.Method == http.MethodHead) {
 		policy = "private, no-store"
 	}
@@ -178,7 +144,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return conn, buffered, err
 	}
 	w.named = true
-	value, resolved := w.held.value(w.request)
+	value, resolved := callerHeaderOf(w.request, &w.held)
 	if !resolved {
 		return conn, buffered, nil
 	}
