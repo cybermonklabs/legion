@@ -56,7 +56,7 @@ function linesOf(entries: readonly unknown[], identity: HandledIdentity): readon
 
 function isAnswer(message: unknown): boolean {
   const reason = stringField(message, "stopReason");
-  return stringField(message, "role") === "assistant" && reason !== "aborted" && reason !== "error";
+  return stringField(message, "role") === "assistant" && reason !== "aborted";
 }
 
 function answered(entries: readonly unknown[], identity: HandledIdentity): boolean {
