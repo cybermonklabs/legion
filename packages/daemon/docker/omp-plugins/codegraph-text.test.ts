@@ -1194,7 +1194,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         build(built);
       }
       const dir = join(root, name);
-      cpSync(built, dir, { recursive: true, preserveTimestamps: true });
+      cpSync(label === "ASCII" ? join(scratch, "fixtures", "base") : built, dir, { recursive: true, preserveTimestamps: true });
       return dir;
     };
     const init = (dir: string) => command(cli, ["init", dir, "--yes"], dir, env);
