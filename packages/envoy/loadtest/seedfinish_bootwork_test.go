@@ -92,8 +92,8 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
-// declaredIndexDB answers as a database that holds the tables of the meaning vectors and of the declared indexes alone.
-// One declared index is missing, and to a binary's own rule the graphs are owed too, so the first wait names what it met.
+// declaredIndexDB answers as a database that holds the tables of the meaning vectors and of the declared indexes alone,
+// whose meaning vector work is done and one of whose declared indexes is missing.
 type declaredIndexDB struct{ fakeSeedDB }
 
 func (db *declaredIndexDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
