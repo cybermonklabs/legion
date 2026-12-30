@@ -255,12 +255,14 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 		return false, &unsentCursorWrite{lane: c, cursor: cursor, err: err}
 	}
 	stored, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
+	same := stored.Cursor
+	same.EndID = cursor.EndID
 	switch {
 	case lostConnection(readErr) != nil:
 		return false, &unsettledConfirm{role: c.role, holder: c.holder, subject: c.subject, cursor: cursor, err: err, readErr: readErr}
 	case readErr != nil || !cursorReaches(stored.Cursor, cursor):
 		return false, err
-	case stored.Cursor.Kept == cursor.Kept && stored.Cursor.Claiming == 0 && slices.Equal(stored.Cursor.Passed, cursor.Passed):
+	case same.Equal(cursor):
 		c.stands(stored.Sequence, cursor)
 		c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its cursor write stored though the stream's answer was lost",
 			slog.String("role", c.role),
