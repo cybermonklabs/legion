@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,23 +29,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A take-over starts a durable that exists after its ack floor, or after the stream's last message
-// for one that has delivered nothing, and creates a durable that is gone at the start its hold
-// recorded. A start past the end of the one read of the stream moves to the first message that read
-// names, whatever the server reports of the durable's last delivery, and a stream created after the
-// durable moves the start down to its first message where that lies below, and keeps nothing. The
-// rows of a stream created after the durable whose first message lies below the floor rule's start
-// fail at c18c605a, where the stream's creation time is not read: a start within the read is kept,
-// and a durable that delivered nothing starts after the stream's last message.
-//
-// Each row whose durable and stream set no creation time has a stream created a day before the
-// durable, so the creation times show nothing there and the row keeps the answer the floor rule
-// alone gives.
+// A take-over starts at the next sequence after the floor, at the tip for a durable that has
+// delivered nothing and has no start, or at the saved start for a durable that is gone.
+// A start past the end of the one stream read moves to its first retained sequence.
 func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
 	deliveredAt := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	durableCreated := deliveredAt.Add(-24 * time.Hour)
-	streamCreated := durableCreated.Add(-24 * time.Hour)
 	for _, row := range []struct {
 		name     string
 		deployed *natsgo.ConsumerInfo
@@ -64,12 +54,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			name:     "a durable with no start of its own whose own counts are 0, on an empty stream, starts at 1",
 			deployed: &natsgo.ConsumerInfo{},
 			want:     startPlan{start: 1},
-		},
-		{
-			name:     "a durable with no start of its own whose own counts are 0, whose stream was created after it, starts at the first message the stream holds, not after its last",
-			deployed: &natsgo.ConsumerInfo{Created: durableCreated},
-			ends:     streamEnds{first: 1, last: 12, created: durableCreated.Add(time.Minute)},
-			want:     startPlan{start: 1, pastEnd: 13},
 		},
 		{
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
@@ -156,23 +140,21 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 500, pastEnd: 1001},
 		},
 		{
-			name: "a durable whose stream was created after it, read before the stream was created again, starts at the first message the stream holds, though the stream already holds the sequence after its floor",
+			name: "a stream that already holds the sequence after the floor starts after the floor",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				Created:  durableCreated,
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19, Last: &deliveredAt},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
 			},
-			ends: streamEnds{first: 2, last: 30, created: deliveredAt},
-			want: startPlan{start: 2, pastEnd: 21},
+			ends: streamEnds{first: 2, last: 30},
+			want: startPlan{start: 21},
 		},
 		{
-			name: "a durable whose stream was created after it and holds nothing below the sequence after its floor starts at that sequence, as the floor rule alone gives, though the stream's first message lies above it",
+			name: "a start below the stream's first retained sequence stays at the floor plus one",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				Created:  durableCreated,
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19, Last: &deliveredAt},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
 			},
-			ends: streamEnds{first: 25, last: 30, created: deliveredAt},
+			ends: streamEnds{first: 25, last: 30},
 			want: startPlan{start: 21},
 		},
 		{
@@ -196,28 +178,118 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var got startPlan
-			ends := row.ends
-			if ends.created.IsZero() {
-				ends.created = streamCreated
-			}
 			if row.deployed != nil {
-				deployed := *row.deployed
-				if deployed.Created.IsZero() {
-					deployed.Created = durableCreated
-				}
-				got = takeOverStart(&deployed, ends)
-				created := takeOverConfig(&deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
+				got = takeOverStart(row.deployed, row.ends)
+				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
 				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",
 						created.DeliverPolicy, created.OptStartSeq, got.start)
 				}
 			} else {
-				got = createStart(row.recorded, ends)
+				got = createStart(row.recorded, row.ends)
 			}
 			if got != row.want {
 				t.Fatalf("the take-over plans %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+func TestATakeOverDoesNotReadJobsBelowTheOldFloorAfterStreamReplacement(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedRunningDeployRun(t, ctx, pool)
+	publisher := intakeTestClient(t, bus.WithStreamSubjectsRefresh(time.Hour))
+	publish := func(run int64) {
+		publishGitHubEnvelope(t, publisher, fmt.Sprintf("notifications.github.acme.widgets.job.%d.completed", run), jobPayload("acme/widgets", run))
+	}
+	publish(500)
+	for range 11 {
+		publish(501)
+	}
+	stream := testwait.Until(t, "the replacement stream to hold sequences 1 through 12", func() (*natsgo.StreamInfo, bool) {
+		info, err := publisher.JS().StreamInfo(bus.Stream)
+		return info, err == nil && info.State.FirstSeq == 1 && info.State.LastSeq == 12
+	})
+
+	wanted := startingAt(jobConsumerConfig(tuningFor(t)), 1)
+	stale := struct {
+		natsgo.ConsumerInfo
+		Type string `json:"type"`
+	}{
+		ConsumerInfo: natsgo.ConsumerInfo{
+			Stream: bus.Stream, Name: wanted.Durable, Created: stream.Created.Add(-time.Minute), Config: wanted,
+			AckFloor: natsgo.SequenceInfo{Stream: 2, Consumer: 2}, Delivered: natsgo.SequenceInfo{Stream: 2, Consumer: 2},
+		},
+		Type: "io.nats.jetstream.api.v1.consumer_info_response",
+	}
+	answer, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+wanted.Durable)
+	responder := testnats.Connect(t, url)
+	t.Cleanup(responder.Close)
+	subject := responder.NewInbox()
+	testnats.RespondOn(t, responder, subject, string(answer))
+	relay.Misdirect(0, 1, subject)
+	reader := reconnectTestClient(t, relay.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	fake := newJobsFake(t)
+	jobClock := fakeIntakeClock()
+	jobs := newJobIntake(tuningFor(t), reader, pool, deliveryTestLeases(t, pool), fake.newTestClient(), jobClock, loadedSettingsCache(t, ctx, pool))
+	jobs.ctx = ctx
+	handled := make(chan uint64, 13)
+	jobs.heldDurable.handle = func(delivery *intakeDelivery, message intakeMessage) {
+		jobs.deliver(delivery, message)
+		meta, err := message.msg.Metadata()
+		if err == nil {
+			handled <- meta.Sequence.Stream
+		}
+	}
+	t.Cleanup(func() {
+		jobs.stopPending()
+		stopping, cancel := context.WithTimeout(context.Background(), intakeStopBudget)
+		defer cancel()
+		jobs.stop(stopping)
+	})
+	if jobs.takeHold(ctx); !jobs.holds() {
+		t.Fatal("control: the job intake did not take its hold")
+	}
+	jobs.takeOver(ctx)
+	created, err := publisher.JS().ConsumerInfo(bus.Stream, wanted.Durable)
+	if err != nil {
+		t.Fatalf("read the new durable: %v", err)
+	}
+	if relay.Sent() != 1 {
+		t.Fatalf("control: the stale consumer read was sent %d times, want once", relay.Sent())
+	}
+	if created.Config.OptStartSeq != 3 {
+		t.Errorf("the replacement starts at %d, want 3, the stale ack floor plus one", created.Config.OptStartSeq)
+	}
+	awaitJob := func(want uint64) {
+		t.Helper()
+		for {
+			if got := testwait.Receive(t, "the next handled job", handled); got >= want {
+				if got != want {
+					t.Fatalf("handled sequence %d before %d", got, want)
+				}
+				return
+			}
+		}
+	}
+	awaitJob(12)
+	jobClock.Advance(jobQuiet)
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("the take-over made %d jobs requests, want zero for the tracked job at sequence 1", got)
+	}
+	before := fake.calls.Load()
+	publish(500)
+	awaitJob(13)
+	jobClock.Advance(jobQuiet)
+	if got := fake.calls.Load(); got != before+1 {
+		t.Fatalf("control: publishing another job for the tracked run added %d requests, want one", got-before)
 	}
 }
 
@@ -699,7 +771,7 @@ func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMess
 	if calls := asked.Load(); calls != 0 {
 		t.Fatalf("control: %d GitHub requests before the take-over, want none", calls)
 	}
-	reads := streamStateReads(t, client)
+	reads := streamStateReads(t, client.Connection())
 	durable.takeOver(ctx)
 	if durable.subject == "" {
 		t.Fatalf("the take-over bound nothing: %v", logs())
@@ -768,40 +840,6 @@ func TestATakeOverWhoseFloorLiesPastTheOneReadOfTheStreamReplaysFromTheFirstMess
 	}
 }
 
-// streamStateReads counts the reads of the stream's state (STREAM.INFO) that client's connection
-// sends from now on: a watcher on the same account receives each request, and a marker the
-// connection sends after them reaches the watcher after each of them.
-func streamStateReads(t *testing.T, client *bus.Client) func() int {
-	t.Helper()
-	watcher := testnats.Connect(t, testnats.URL(t))
-	reads, err := watcher.SubscribeSync("$JS.API.STREAM.INFO." + bus.Stream)
-	if err != nil {
-		t.Fatalf("watch the reads of the stream's state: %v", err)
-	}
-	marker := natsgo.NewInbox()
-	markers, err := watcher.SubscribeSync(marker)
-	if err != nil {
-		t.Fatalf("subscribe the count's marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the watcher's subscriptions: %v", err)
-	}
-	return func() int {
-		t.Helper()
-		if err := client.Connection().Publish(marker, nil); err != nil {
-			t.Fatalf("send the count's marker on the take-over's connection: %v", err)
-		}
-		if _, err := markers.NextMsgWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("the count's marker at the watcher: %v", err)
-		}
-		counted, _, err := reads.Pending()
-		if err != nil {
-			t.Fatalf("count the reads of the stream's state: %v", err)
-		}
-		return counted
-	}
-}
-
 // A durable created at a start past the end of a stream that lost its first messages, which never
 // delivered a message: no read of the stream reaches its start, and nothing shows that the messages
 // the stream holds were handled. The take-over starts at the first message the stream holds, hands
@@ -844,7 +882,9 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 			old.Config.OptStartSeq, floor, future.OptStartSeq, last+1)
 	}
 
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	var requests atomic.Int64
+	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), gitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the durable over")
 	if taken.Config.OptStartSeq != stored[purged] {
 		t.Fatalf("the take-over created the durable at %d, want %d, the first message the stream holds", taken.Config.OptStartSeq, stored[purged])
@@ -856,6 +896,9 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 		})
 	}
 	awaitAcknowledged(t, natsClient)
+	if got := requests.Load(); got != 0 {
+		t.Errorf("replaying the retained pull request events made %d GitHub requests, want zero", got)
+	}
 	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil || info.Delivered.Consumer != published-purged {
 		t.Fatalf("the durable the take-over created made deliveries %+v (%v), want %d: one for each message the stream held", info, err, published-purged)
