@@ -162,8 +162,10 @@ export function MenuPopup({
   const placement = usePopupLayer(container);
   const { close, finalFocus, open } = useContext(MenuContext);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
-  const anchorOut = useAnchorWatch(positioner, open && staysInWindow, anchor, close);
+  const button = useAnchorWatch(positioner, open && staysInWindow, anchor, close);
   useHighlightAtFocus(positioner);
+  const palette = usePaletteMark();
+  if (staysInWindow && button.waits) return null;
   return (
     <BaseMenu.Portal container={placement.container}>
       <BaseMenu.Positioner
@@ -174,14 +176,14 @@ export function MenuPopup({
         anchor={anchor}
         positionMethod={staysInWindow ? "fixed" : "absolute"}
         ref={setPositioner}
-        sticky={staysInWindow && anchorOut}
+        sticky={staysInWindow && button.out}
         className={placement.layer}
         onKeyDownCapture={keepFromItems}
       >
         <BaseMenu.Popup
           {...props}
           {...PANEL_MARKER}
-          {...usePaletteMark()}
+          {...palette}
           finalFocus={finalFocus}
           onKeyDown={(event) => {
             onKeyDown?.(event);
