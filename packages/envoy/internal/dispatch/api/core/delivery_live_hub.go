@@ -332,7 +332,7 @@ func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			if view.spec.kind == legionIssueView {
 				code, message = apicode.NotFound, "not found"
 			}
-			if sub.told != code {
+			if sub.told == (apicode.Code{}) {
 				sub.conn.Send(LiveRefusal(sub.id, code, message))
 			}
 			h.dropLocked(sub.conn, sub.id)
