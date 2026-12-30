@@ -34,13 +34,14 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A request to GitHub ends after 10 seconds (`mergestate.QueryTimeout`), and the whole read within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckPulls`), so a record with another number cannot fail a valid pull request's query.
 
-- Two queries of one installation start at least 4 seconds apart (`mergestate.QuerySpacing`), and after each query the installation rests at least as long as that query took GitHub.
-  So an installation gets at most 901 queries in any hour, and at most 35 seconds of query time in any 60, however many pull requests have a subscriber and however often their bases move.
+- Two queries of one installation start at least 6 seconds apart (`mergestate.QuerySpacing`), and after each query the installation rests at least as long as that query took GitHub.
+  So an installation gets at most 601 queries in any hour, and at most 35 seconds of query time in any 60, however many pull requests have a subscriber and however often their bases move.
   When more reads are owed than fit, the pull request that was asked longest ago comes first, after those whose merge state GitHub is still computing.
   Those that are still computing lose this place once a pull request whose last query failed has been due for 30 seconds, so that it gets its turn too, unless the installation's last query failed.
   The limit holds only while every running Dispatch takes the hold.
 
-- An `UNKNOWN` answer, which means that GitHub is still computing, is read again 4, 8, 16 and then each 30 seconds later (`mergestate.SettleWait`, `mergestate.LadderWait`).
+- An `UNKNOWN` answer, which means that GitHub is still computing, is due again 4, 8, 16 and then each 30 seconds later (`mergestate.SettleWait`, `mergestate.LadderWait`).
+  It is read then, or once its installation's rest has ended.
   A new trigger starts these waits at 4 seconds again.
   There is no limit on the number of tries, for as long as the listener's scans renew the record's 90-second interest lease.
   Once the lease lapses, the retries stop.

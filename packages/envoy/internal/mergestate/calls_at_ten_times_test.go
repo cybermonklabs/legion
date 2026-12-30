@@ -13,7 +13,7 @@ const (
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateCallsAtTenTimes(t *testing.T) {
-	const push, end = time.Minute, 15 * time.Minute
+	const push, end = time.Minute, 20 * time.Minute
 	queries := map[int]int{}
 	for _, times := range []int{1, 10} {
 		watched := []loadRepo{{owner: loadMain.owner, name: loadMain.repo, branches: []loadBranch{{loadMain.name, times * watchedPulls}}}}

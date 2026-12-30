@@ -45,8 +45,8 @@ const (
 	loadHour         = time.Hour
 	loadHourlyLimit  = 1000
 	loadFiveMinutes  = 5 * time.Minute
-	loadFiveMinLimit = 76
-	loadLeastSpacing = 4 * time.Second
+	loadFiveMinLimit = 51
+	loadLeastSpacing = 6 * time.Second
 	loadMostBusy     = 35 * time.Second
 )
 
@@ -804,7 +804,7 @@ func tenTimesThePushes() loadRow {
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown(t *testing.T) {
 	row := loadRow{repos: watchedTenfold(), unknown: true, runs: time.Hour}
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 850)
+	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 566)
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
@@ -812,7 +812,7 @@ func TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes(t *testing.T) {
 	row := tenTimesThePushes()
 	row.quiet = 30 * time.Minute
 	result := runLoad(t, row)
-	checkHourlyLimit(t, row, result, loadMain.owner, 60)
+	checkHourlyLimit(t, row, result, loadMain.owner, 40)
 	checkOneNoticeEach(t, result)
 }
 
@@ -820,7 +820,7 @@ func TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes(t *testing.T) {
 func TestMergeStateReadsKeepTheirHourlyLimitAtTwentyTimesThePushes(t *testing.T) {
 	row := tenTimesThePushes()
 	row.pushes = pushesTo(loadMain, 2, randomSeconds(258, loadPushesTime)...)
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 60)
+	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 40)
 }
 
 func overManyRepositories(pushes int) loadRow {
@@ -844,13 +844,13 @@ func overManyRepositories(pushes int) loadRow {
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositories(t *testing.T) {
 	row := overManyRepositories(129)
-	checkHourlyLimit(t, row, runLoad(t, row), loadOther.owner, 60)
+	checkHourlyLimit(t, row, runLoad(t, row), loadOther.owner, 40)
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice(t *testing.T) {
 	row := overManyRepositories(258)
-	checkHourlyLimit(t, row, runLoad(t, row), loadOther.owner, 60)
+	checkHourlyLimit(t, row, runLoad(t, row), loadOther.owner, 40)
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
@@ -859,7 +859,7 @@ func TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails(t *t
 	bad := legionPull(57)
 	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.Contains(pulls, bad) }
 	result := runLoad(t, row)
-	checkHourlyLimit(t, row, result, loadMain.owner, 60)
+	checkHourlyLimit(t, row, result, loadMain.owner, 40)
 	if len(result.asked(bad)) == 0 {
 		t.Errorf("no query named #%s, which always fails", bad.Number)
 	}
@@ -885,14 +885,14 @@ func TestManyThatFailLeaveTheOthersTheirTurn(t *testing.T) {
 func TestMergeStateReadsKeepTheirHourlyLimitWhenEveryQueryFails(t *testing.T) {
 	row := tenTimesThePushes()
 	row.fails = func(_ []PullRequest, since time.Duration) bool { return since >= time.Minute && since < 4*time.Minute }
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 55)
+	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 36)
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitAtAListenerStart(t *testing.T) {
 	row := tenTimesThePushes()
 	row.repos[0].closed, row.refresh = 7430, 2*time.Minute
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 60)
+	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 40)
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
@@ -900,7 +900,7 @@ func TestMergeStateReadsKeepTheirHourlyLimitWhenTheReaderStops(t *testing.T) {
 	row := tenTimesThePushes()
 	row.dies, row.quiet = 2*time.Minute, 30*time.Minute
 	result := runLoad(t, row)
-	checkHourlyLimit(t, row, result, loadMain.owner, 50)
+	checkHourlyLimit(t, row, result, loadMain.owner, 33)
 	checkOneNoticeEach(t, result)
 	requests := result.requests[loadMain.owner]
 	after := slices.IndexFunc(requests, func(r loadRequest) bool { return r.start >= row.dies })

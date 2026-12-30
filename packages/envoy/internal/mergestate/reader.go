@@ -15,8 +15,8 @@ const (
 	// PassInterval is how old a listing of the records may be, and the longest wait between passes.
 	PassInterval = 5 * time.Second
 	// QuerySpacing is the least time between the starts of two queries of one installation: at most
-	// 901 in any hour.
-	QuerySpacing = 4 * time.Second
+	// 601 in any hour.
+	QuerySpacing = 6 * time.Second
 	// QueryTimeout bounds one request to GitHub, which ends each query itself after 10 seconds. With
 	// a rest as long as the query, one installation's queries take at most 35 seconds of any 60.
 	QueryTimeout = 10 * time.Second

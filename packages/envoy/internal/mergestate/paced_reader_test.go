@@ -165,8 +165,8 @@ func TestAnInstallationRestsAsLongAsItsQueryTook(t *testing.T) {
 		want       []string
 	}{
 		{"a query of 6 s", 0, 6 * time.Second, []string{"acme 0s", "other 6s", "acme 12s"}},
-		{"a query of no time", 0, 0, []string{"acme 0s", "other 0s", "acme 4s"}},
-		{"a query of 1 s after 8 s for the slot", 8 * time.Second, time.Second, []string{"acme 0s", "other 9s", "acme 12s"}},
+		{"a query of no time", 0, 0, []string{"acme 0s", "other 0s", "acme 6s"}},
+		{"a query of 1 s after 8 s for the slot", 8 * time.Second, time.Second, []string{"acme 0s", "other 9s", "acme 14s"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPacedRig(t, append(pullsOf("acme", QueryChunk+1), pullsOf("other", 1)...)...)
@@ -208,7 +208,7 @@ func TestAnUnknownAnswerIsAskedAgainFirst(t *testing.T) {
 	alone := newPacedRig(t, pullsOf("acme", 1)...)
 	alone.answer = func(pulls []PullRequest) (Read, error) { return alone.all(pulls, Unknown), nil }
 	last := alone.query().at
-	for _, wait := range []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait} {
+	for _, wait := range []time.Duration{QuerySpacing, 8 * time.Second, 16 * time.Second, LadderWait, LadderWait} {
 		next := alone.query().at
 		requireBetween(t, "the ask after an UNKNOWN answer", next-last, wait, wait+lookLate)
 		last = next
@@ -407,8 +407,8 @@ func TestAnOutageLeavesTheSetsWhole(t *testing.T) {
 			t.Fatalf("query %d of the outage asks for %d pull requests, want one from the third failure on", i+1, len(q.pulls))
 		}
 	}
-	if len(r.queries) < 100 {
-		t.Fatalf("%d queries in the outage, want one each 4 s", len(r.queries))
+	if len(r.queries) < 66 {
+		t.Fatalf("%d queries in the outage, want one each 6 s", len(r.queries))
 	}
 	for sinceAnswer < 20 && len(left) > 0 {
 		r.query()

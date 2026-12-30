@@ -498,7 +498,7 @@ stored publication and do not attribute a publication after record expiry to an 
 ## GraphQL budget
 
 One Dispatch process reads at a time, and two of its queries of one App installation start at least
-`mergestate.QuerySpacing` (4 seconds) apart. So one installation gets at most 3,600 / 4 + 1 = 901
+`mergestate.QuerySpacing` (6 seconds) apart. So one installation gets at most 3,600 / 6 + 1 = 601
 queries in any hour, however many pull requests have a subscriber, however often their bases move,
 and however often a listener starts and owes each of its records a fresh read. The reads that do
 not fit wait.
@@ -516,7 +516,7 @@ stops. `TestMergeStateNoticesComeInTime…` hold the limit on query time in a re
 soon a session hears of a conflict.
 
 A query has no connections, so it costs one point: GitHub answered a `rateLimit.cost` of 1 for a
-query of 400 pull requests and for one over 14 repositories. 901 points an hour are 18% of the
+query of 400 pull requests and for one over 14 repositories. 601 points an hour are 12% of the
 baseline of 5,000 points per hour that an installation has at least.
 
 ## Commands

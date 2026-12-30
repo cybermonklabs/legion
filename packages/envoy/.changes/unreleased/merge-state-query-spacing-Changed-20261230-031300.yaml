@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Two of the queries that find merge conflicts for subscribers now start at least 6 seconds apart for one App installation, where it was 4.
+  So they cost an installation at most 601 GraphQL points an hour, where it was 901.
+time: 2026-12-30T03:13:00Z
+custom:
+  Issue: merge-state-query-spacing
