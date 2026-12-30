@@ -144,7 +144,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	}
 	run := decodeBody[askedRun](t, asked).ID
 	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
-	runWindowAhead(t, database, run)
+	runLeaseAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
 	written := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "The comment alice's token wrote for its run.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},

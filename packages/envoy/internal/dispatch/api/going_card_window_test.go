@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,35 +65,67 @@ func TestShortCardAcceptsAnAnswerAfterThirtyOneSeconds(t *testing.T) {
 	if err := call.ctx.Err(); err != nil {
 		t.Fatalf("card stopped before the model answered at 31 seconds: %v", err)
 	}
-	if got := run.EndsAt.Sub(run.CreatedAt); got != 20*time.Minute {
-		t.Errorf("recorded window = %v, want 20 minutes", got)
+	if got := run.EndsAt.Sub(run.CreatedAt); got != goingRunLease {
+		t.Errorf("the card's recorded lease = %v, want %v, which its server renews while it works", got, goingRunLease)
 	}
 	call.reply <- struct{}{}
 	requireWindowFrame(t, rig, run.ID, "The ferry left.")
 }
 
-func TestShortCardStopsANonReplyingModelAtTwentyMinutes(t *testing.T) {
+func TestAShortCardHasNoTimeLimit(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
 	h, db, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: model, clock: clock})
 	rig := goingRoutesRig{handler: h, database: db, server: directServer(deps)}
-	run := startWindowCard(t, h, "alice", "What is the unresponsive model doing?")
+	run := startWindowCard(t, h, "alice", "What is the slow model doing?")
 	call := testwait.Receive(t, "the held model call", model.entered)
 	defer close(call.reply)
-	if got := run.EndsAt.Sub(run.CreatedAt); got != 20*time.Minute {
-		t.Fatalf("recorded window = %v, want 20 minutes", got)
+	if deadline, bounded := call.ctx.Deadline(); bounded {
+		t.Fatalf("the card's answer works under the deadline %v, %v after it was asked; want no time limit on it",
+			deadline, deadline.Sub(run.CreatedAt))
 	}
-	clock.Advance(run.EndsAt.Add(-time.Millisecond).Sub(clock.Now()))
+	clock.Advance(2 * time.Hour)
 	if err := call.ctx.Err(); err != nil {
-		t.Fatalf("model stopped before its window ended: %v", err)
+		t.Fatalf("the card's answer stopped within %v of its ask: %v; want no time limit on it", 2*time.Hour, err)
 	}
-	clock.Advance(time.Millisecond)
-	testwait.Receive(t, "the model window to close", call.ctx.Done())
-	if !errors.Is(call.ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("model context ended with %v, want deadline", call.ctx.Err())
+	call.reply <- struct{}{}
+	requireWindowFrame(t, rig, run.ID, "The ferry left.")
+}
+
+func TestAShortCardKeepsItsLeaseWhileItWorks(t *testing.T) {
+	t.Parallel()
+	const lease = time.Second
+	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	h, db, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: model, goingRunLease: lease})
+	rig := goingRoutesRig{handler: h, database: db, server: directServer(deps)}
+	run := startWindowCard(t, h, "alice", "When did the late ferry leave?")
+	call := testwait.Receive(t, "the card's model call", model.entered)
+	defer close(call.reply)
+	if got := run.EndsAt.Sub(run.CreatedAt); got != lease {
+		t.Fatalf("the card's recorded lease = %v, want %v", got, lease)
 	}
-	requireWindowFrame(t, rig, run.ID, "ANSWER_DID_NOT_ARRIVE")
+	held := time.Now().Add(3*lease + lease/2)
+	testwait.Eventually(t, "the card held for three and a half terms of its lease", func() bool { return time.Now().After(held) })
+	if err := sweepGoingRequests(t.Context(), db.Pool, nil); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	var live, leased bool
+	var ending int
+	if err := db.Pool.QueryRow(t.Context(), `
+		select r.ends_at > now(), r.ends_at <= now() + make_interval(secs => $2), coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
+		from going_requests r where r.id = $1::uuid`, run.ID, lease.Seconds()).Scan(&live, &leased, &ending); err != nil {
+		t.Fatalf("read the card's lease: %v", err)
+	}
+	if !live || !leased || ending != 0 {
+		t.Fatalf("after %v of work under a %v lease the card's lease is live %t, at most one term ahead %t, its ending frame %d; want a live lease its server renews, and no ending",
+			3*lease+lease/2, lease, live, leased, ending)
+	}
+	call.reply <- struct{}{}
+	frames := strings.Join(rig.awaitTerminal(t, run.ID), "\n")
+	if !strings.Contains(frames, "The ferry left.") || strings.Contains(frames, "ANSWER_DID_NOT_ARRIVE") {
+		t.Fatalf("the card's frames are %q; want its answer, and no ending for a lapsed lease", frames)
+	}
 }
 
 func TestShortCardSupersedesTheSamePersonsEarlierQuestion(t *testing.T) {

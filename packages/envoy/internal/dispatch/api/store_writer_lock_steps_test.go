@@ -602,7 +602,7 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the PATCH is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.issue},
@@ -640,7 +640,7 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the ask's edit is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
@@ -683,7 +683,7 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's edit is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
@@ -721,7 +721,7 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the message's edit is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			body := r.fresh("The words the message's edit holds")
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
@@ -764,7 +764,7 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's delete is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
 				write: func() error {
@@ -800,7 +800,7 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the message's delete is made for: %v", err)
 			}
-			runWindowAhead(t, r.database, run.ID)
+			runLeaseAhead(t, r.database, run.ID)
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
 				write: func() error {

@@ -1,5 +1,7 @@
 package api
 
+import "time"
+
 type goingDeps struct {
 	// Answerer answers one question from what Dispatch holds, for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
@@ -21,6 +23,10 @@ type goingDeps struct {
 	// is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
 	GoingRunEvents    *GoingRunEventSignal
+	// GoingRunLease replaces how far ahead the server answering a run renews the run's lease
+	// while the run works (goingRunLease, going.go). Zero keeps thirty seconds; only a test sets
+	// a shorter one, so a row that holds a run past several terms of its lease runs in seconds.
+	GoingRunLease time.Duration
 }
 
 type GoingDepsInput struct {
@@ -36,4 +42,6 @@ type GoingDepsInput struct {
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch
 	GoingRunEvents    *GoingRunEventSignal
+	// GoingRunLease replaces the thirty-second lease of a run; see Deps.GoingRunLease.
+	GoingRunLease time.Duration
 }

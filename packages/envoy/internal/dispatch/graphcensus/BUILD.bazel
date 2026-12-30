@@ -146,6 +146,7 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/going",
         "//packages/envoy/going/eval",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
