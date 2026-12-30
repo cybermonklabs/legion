@@ -96,11 +96,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 3, 81},
 		{roles.Of(roles.Rooms), 0, 71},
-		{roles.Of(roles.Worker), 45, 136},
+		{roles.Of(roles.Worker), 49, 140},
 		{roles.Of(roles.API, roles.Rooms), 3, 81},
-		{roles.Of(roles.API, roles.Worker), 48, 140},
-		{roles.Of(roles.Rooms, roles.Worker), 45, 136},
-		{roles.All, 48, 140},
+		{roles.Of(roles.API, roles.Worker), 52, 144},
+		{roles.Of(roles.Rooms, roles.Worker), 49, 140},
+		{roles.All, 52, 144},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {

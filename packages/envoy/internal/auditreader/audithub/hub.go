@@ -542,7 +542,7 @@ func (h *Hub) decide(ctx context.Context, deps natscallout.Deps, services []conf
 		decision.Grant = grant
 	}
 	if h.settings.UserLife > 0 {
-		if end := time.Now().Add(h.settings.UserLife); end.Before(decision.Expires) {
+		if end := req.Received.Add(h.settings.UserLife); end.Before(decision.Expires) {
 			decision.Expires = end
 		}
 	}
