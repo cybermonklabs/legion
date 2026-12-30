@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table|truncate)\b`)
+var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table|truncate|explain|prepare|do)\b`)
 
 // previousSQL visits each statement of each SQL string constant in the previous release's Go
 // source, with the file:line:column of the constant.
@@ -92,7 +92,9 @@ func previousReads(sources map[string]string, targets []columnChange) (map[colum
 
 // previousWrite is a change the previous release's SQL makes to a table: a DELETE, TRUNCATE or
 // MERGE, or an UPDATE of one column. Unqualified says the statement names the table without a
-// schema. Unknown, when set, names SQL whose writes the check cannot read.
+// schema, so it reaches a table of that name in whichever schema the search path finds first.
+// Unknown, when set, names SQL whose writes the check cannot read, such as dynamic SQL, which can
+// write any table. Catalog says the write is in a function or rule of the previous schema.
 type previousWrite struct {
 	Schema      string
 	Table       string
@@ -100,6 +102,7 @@ type previousWrite struct {
 	Column      string
 	Unqualified bool
 	Unknown     string
+	Catalog     bool
 	At          string
 }
 
@@ -118,6 +121,12 @@ func (name previousName) String() string {
 	return name.Schema + "." + name.Table
 }
 
+// reaches says whether the name can mean target: a qualified name means its own table, and an
+// unqualified one a table of its name in any schema.
+func (name previousName) reaches(target relation) bool {
+	return name.Table == target.table && (name.Schema == "" || name.Schema == target.schema)
+}
+
 // sqlUse is what the previous release's SQL writes and which tables it names.
 type sqlUse struct {
 	Writes []previousWrite
@@ -129,54 +138,146 @@ func (write previousWrite) relation() relation {
 }
 
 func (write previousWrite) description() string {
+	if write.Unknown != "" {
+		return write.Unknown
+	}
 	if write.Kind == "UPDATE" {
 		return fmt.Sprintf("UPDATE of %s", column{relation: write.relation(), name: write.Column})
 	}
 	return fmt.Sprintf("%s on %s", write.Kind, column{relation: write.relation()})
 }
 
-// previousUse lists each distinct write in the previous release's SQL, at its first place.
-func previousUse(sources map[string]string) (sqlUse, error) {
-	var writes []previousWrite
-	seen := map[previousWrite]bool{}
-	err := previousSQL(sources, func(statement *pgquery.Node, at string) {
-		add := func(table *pgquery.RangeVar, kind, name string) {
-			if table == nil {
-				return
-			}
-			target := tableOf(table)
-			write := previousWrite{Schema: target.schema, Table: target.table, Kind: kind, Column: name}
-			if !seen[write] {
-				seen[write] = true
-				write.At = at
-				writes = append(writes, write)
-			}
+// reaches says whether the write can change target: a qualified write changes its own table, and
+// an unqualified one a table of its name in any schema, since the check cannot know the previous
+// daemon's search path.
+func (write previousWrite) reaches(target relation) bool {
+	if write.Unknown != "" {
+		return false
+	}
+	if write.Unqualified {
+		return write.Table == target.table
+	}
+	return write.relation() == target
+}
+
+// place is the write and where the previous release runs it, naming the table it reaches when
+// that table is not the one its unqualified name means under the default search path.
+func (write previousWrite) place(target relation) string {
+	text := fmt.Sprintf("%s at %s", write.description(), write.At)
+	if write.relation() != target {
+		text += fmt.Sprintf(", whose unqualified name can reach %s", column{relation: target})
+	}
+	return text
+}
+
+// dynamicSQL is the write the check records for SQL it cannot read before the previous release
+// runs it.
+const dynamicSQL = "dynamic SQL (EXECUTE)"
+
+// sqlReader collects each distinct write in the statements it reads, at its first place, and each
+// table they name. Catalog marks the writes as those of the previous schema's functions and rules.
+type sqlReader struct {
+	use     sqlUse
+	catalog bool
+	writes  map[previousWrite]bool
+	names   map[previousName]bool
+}
+
+func newSQLReader(catalog bool) *sqlReader {
+	return &sqlReader{catalog: catalog, writes: map[previousWrite]bool{}, names: map[previousName]bool{}}
+}
+
+func (reader *sqlReader) write(write previousWrite, at string) {
+	write.Catalog = reader.catalog
+	if reader.writes[write] {
+		return
+	}
+	reader.writes[write] = true
+	write.At = at
+	reader.use.Writes = append(reader.use.Writes, write)
+}
+
+// unknown records SQL whose writes the check cannot read.
+func (reader *sqlReader) unknown(what, at string) {
+	reader.write(previousWrite{Unknown: what}, at)
+}
+
+// statement reads one parsed statement: its writes, the tables it names, and the statements of a
+// DO block in it.
+func (reader *sqlReader) statement(statement protoreflect.Message, at string) {
+	add := func(table *pgquery.RangeVar, kind, name string) {
+		if table == nil {
+			return
 		}
-		walkSQL(statement.ProtoReflect(), func(message protoreflect.ProtoMessage) {
-			switch item := message.(type) {
-			case *pgquery.DeleteStmt:
-				add(item.GetRelation(), "DELETE", "")
-			case *pgquery.TruncateStmt:
-				for _, table := range item.GetRelations() {
-					add(table.GetRangeVar(), "TRUNCATE", "")
-				}
-			case *pgquery.MergeStmt:
-				add(item.GetRelation(), "MERGE", "")
-			case *pgquery.UpdateStmt:
-				for _, target := range item.GetTargetList() {
-					add(item.GetRelation(), "UPDATE", target.GetResTarget().GetName())
-				}
-			case *pgquery.InsertStmt:
-				for _, target := range item.GetOnConflictClause().GetTargetList() {
-					add(item.GetRelation(), "UPDATE", target.GetResTarget().GetName())
-				}
+		target := tableOf(table)
+		reader.write(previousWrite{Schema: target.schema, Table: target.table, Kind: kind, Column: name, Unqualified: table.GetSchemaname() == ""}, at)
+	}
+	walkSQL(statement, func(message protoreflect.ProtoMessage) {
+		switch item := message.(type) {
+		case *pgquery.RangeVar:
+			name := previousName{Schema: item.GetSchemaname(), Table: item.GetRelname()}
+			if !reader.names[name] {
+				reader.names[name] = true
+				name.At = at
+				reader.use.Names = append(reader.use.Names, name)
 			}
-		})
+		case *pgquery.DeleteStmt:
+			add(item.GetRelation(), "DELETE", "")
+		case *pgquery.TruncateStmt:
+			for _, table := range item.GetRelations() {
+				add(table.GetRangeVar(), "TRUNCATE", "")
+			}
+		case *pgquery.MergeStmt:
+			add(item.GetRelation(), "MERGE", "")
+		case *pgquery.UpdateStmt:
+			for _, target := range item.GetTargetList() {
+				add(item.GetRelation(), "UPDATE", target.GetResTarget().GetName())
+			}
+		case *pgquery.InsertStmt:
+			for _, target := range item.GetOnConflictClause().GetTargetList() {
+				add(item.GetRelation(), "UPDATE", target.GetResTarget().GetName())
+			}
+		case *pgquery.DoStmt:
+			reader.doBlock(item, at)
+		}
+	})
+}
+
+// doBlock reads the statements of a DO block, which runs as PL/pgSQL unless it names another
+// language.
+func (reader *sqlReader) doBlock(block *pgquery.DoStmt, at string) {
+	language, body := "plpgsql", ""
+	for _, arg := range block.GetArgs() {
+		option := arg.GetDefElem()
+		switch option.GetDefname() {
+		case "language":
+			language = option.GetArg().GetString_().GetSval()
+		case "as":
+			body = option.GetArg().GetString_().GetSval()
+		}
+	}
+	if !strings.EqualFold(language, "plpgsql") {
+		reader.unknown(fmt.Sprintf("a DO block in language %s", language), at)
+		return
+	}
+	tag := "$rollback_check$"
+	for strings.Contains(body, tag) {
+		tag = "$rollback_check" + strconv.Itoa(len(tag)) + "$"
+	}
+	reader.plpgsql("do "+tag+body+tag, at)
+}
+
+// previousUse lists each distinct write in the previous release's Go SQL, at its first place, and
+// each table that SQL names.
+func previousUse(sources map[string]string) (sqlUse, error) {
+	reader := newSQLReader(false)
+	err := previousSQL(sources, func(statement *pgquery.Node, at string) {
+		reader.statement(statement.ProtoReflect(), at)
 	})
 	if err != nil {
 		return sqlUse{}, err
 	}
-	return sqlUse{Writes: writes}, nil
+	return reader.use, nil
 }
 
 func staticString(expr ast.Expr, info *types.Info) string {

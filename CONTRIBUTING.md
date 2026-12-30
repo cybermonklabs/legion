@@ -131,11 +131,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
-  A new table may carry triggers and foreign keys.
-  Replay accepts them only when the previous catalog lacks the table.
-  A foreign key to a table the previous daemon has passes only when the previous build's SQL runs no DELETE, TRUNCATE, or MERGE on that table or on a table whose deletes or key updates cascade into it, and no UPDATE of the referenced columns, so nothing the previous daemon writes reaches the new table or its triggers.
+  A new table may carry triggers and foreign keys, which only replay can accept; without it the check refuses each one.
+  Replay accepts them only when the previous release cannot reach the new table: the previous catalog has no relation of its name in any schema, and neither the previous build's Go SQL nor the previous catalog's functions and rules name it or run dynamic SQL.
+  A foreign key to a table the previous daemon has passes only when that Go SQL and those functions and rules run no DELETE, TRUNCATE, or MERGE on that table or on a table whose deletes or key updates cascade into it, no TRUNCATE on any table it references, and no UPDATE of a referenced or cascading key.
+  An older statement that names a table without its schema counts against every table of that name.
+  Replay also refuses such a foreign key when a BEFORE UPDATE trigger on the referenced table or a cascading table can change one of those keys, or when a view, rule, partition, or inheritance reaches those tables' rows under another name.
   Replay refuses a trigger on a table the previous daemon has, and the check refuses a trigger function unless it is a plain `CREATE FUNCTION ... RETURNS trigger`.
-  The job log names each accepted trigger and foreign key with the evidence, and each refusal names the statement, the referenced table, and the previous build's file and line that writes it.
+  The job log names each accepted trigger and foreign key with the evidence: what it read, the BEFORE UPDATE triggers it judged harmless, and the catalog writes there that change only other columns.
+  A refusal names the statement and the referenced table, then the older write it found, at the previous build's file and line or at the function or rule that runs it, or else the catalog object that reaches the table.
   Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.

@@ -8,6 +8,7 @@ go_library(
         "catalog.go",
         "main.go",
         "main_nocgo.go",
+        "plpgsql.go",
         "reads.go",
         "replay.go",
         "sql.go",
