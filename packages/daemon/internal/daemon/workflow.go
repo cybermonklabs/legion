@@ -496,7 +496,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
+						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
 						if change.Parks {
 							fact.StatusMoveSeq = change.Seq
 						}
