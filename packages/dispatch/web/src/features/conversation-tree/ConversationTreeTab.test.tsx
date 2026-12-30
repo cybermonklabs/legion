@@ -1,0 +1,565 @@
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http } from "msw";
+
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api } from "../../api/client";
+import type { IssueAskRow } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import ConversationTreeTab from "./ConversationTreeTab";
+import type {
+  ConversationPage,
+  NodeOperation,
+  NodeOperationResult,
+  NodeOperationsAnswer,
+} from "./conversation-wire";
+import { AGENT, askReadOf, IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
+import { TREE_WORDS } from "./tree-words";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+afterEach(() => {
+  window.localStorage.clear();
+});
+
+const R1 = `requirement/${IDS.r1}`;
+const C1 = `check/${IDS.c1}`;
+const R3 = `requirement/${IDS.r3}`;
+const R1_ADDRESS = `dispatch://requirement/${IDS.r1}`;
+const C1_ADDRESS = `dispatch://check/${IDS.c1}`;
+
+const ANSWER_STATE: Record<NodeOperation["op"], NodeOperationResult["state"]> = {
+  delete: "gone",
+  restore: "proposed",
+  settle: "settled",
+  text: "proposed",
+  unsettle: "proposed",
+};
+
+const REJECTED_AT = "2026-12-22T09:00:00Z";
+
+interface Server {
+  page: ConversationPage;
+  reads: number;
+  sent: NodeOperation[][];
+  refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
+  asks?: IssueAskRow[];
+}
+
+function server(page: ConversationPage = samplePage()): Server {
+  return { page, reads: 0, sent: [] };
+}
+
+function applyOps(given: Server, ops: readonly NodeOperation[]): NodeOperationsAnswer {
+  const at = given.sent.length;
+  const results = ops.map((op, index) => ({
+    address: op.node,
+    revision: String(1000 + at * 10 + index),
+    state: ANSWER_STATE[op.op],
+  }));
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) => {
+      const index = ops.findIndex((op) => op.node === `dispatch://${node.kind}/${node.id}`);
+      const op = ops[index];
+      const result = results[index];
+      if (op === undefined || result === undefined) return node;
+      if (op.op === "delete") {
+        return {
+          ...node,
+          rejected_at: REJECTED_AT,
+          rejected_by: READER,
+          revision: result.revision,
+          state: "rejected",
+        };
+      }
+      const { rejected_at: _at, rejected_by: _by, ...standing } = node;
+      return {
+        ...standing,
+        revision: result.revision,
+        state: result.state,
+        ...(op.op === "text" ? { text: op.text } : {}),
+      };
+    }),
+  };
+  return { nodes: results };
+}
+
+async function withTree(
+  given: Server,
+  body: (tree: {
+    readonly client: QueryClient;
+    readonly row: (id: string) => HTMLElement;
+    readonly user: ReturnType<typeof userEvent.setup>;
+  }) => Promise<void>,
+  { isClosed = false }: { readonly isClosed?: boolean } = {}
+): Promise<void> {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const asks = () => given.asks ?? sampleAsks(given.page.nodes);
+  answerRequests(
+    http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const read = askReadOf(asks(), String(params.id));
+      return read === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json(read);
+    })
+  );
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    given.reads += 1;
+    return given.page;
+  }) as never);
+  const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
+    const { ops } = request.body as { ops: NodeOperation[] };
+    given.sent.push(ops);
+    const refusal = given.refuse?.(ops);
+    if (refusal !== undefined) throw refusal;
+    return applyOps(given, ops);
+  }) as never);
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeymapProvider>
+        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  const row = (id: string): HTMLElement => {
+    const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
+    if (found === null) throw new Error(`the tree draws no row ${id}`);
+    return found;
+  };
+  try {
+    await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
+    await body({ client, row, user });
+  } finally {
+    view.unmount();
+    get.mockRestore();
+    send.mockRestore();
+  }
+}
+
+const stateOf = (row: HTMLElement) =>
+  row.querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
+const statusOf = (row: HTMLElement) => row.querySelector("[data-tree-state]")?.textContent ?? "";
+const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
+const byOf = (row: HTMLElement) => row.querySelector('[data-tree-field="by"]')?.textContent ?? "";
+const button = (row: HTMLElement, name: string) => within(row).getByRole("button", { name });
+const drawnRows = () =>
+  [...document.querySelectorAll("[data-tree-row]")].map((each) =>
+    each.getAttribute("data-tree-row")
+  );
+
+test("Accept settles the proposal at its revision, leaves the focus on its row, and Ctrl+Z sends one unsettle", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([{ node: R1_ADDRESS, op: "settle", revision: "41" }]);
+    expect(document.activeElement).toBe(row(R1));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([{ node: R1_ADDRESS, op: "unsettle", revision: "1010" }]);
+  });
+});
+
+test("Reject of a requirement is one batch with the check that serves only it, both rows stay drawn rejected, and Ctrl+Z restores both in one batch", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
+    await user.click(button(row(R1), TREE_WORDS.acts.reject));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      { node: R1_ADDRESS, op: "delete", revision: "41" },
+      { node: C1_ADDRESS, op: "delete", revision: "44" },
+    ]);
+    await waitFor(() => expect(given.reads).toBeGreaterThan(1));
+    const rejectedBy = new RegExp(
+      `^${TREE_WORDS.states.rejected} ${TREE_WORDS.by} ${READER.id} · `
+    );
+    await waitFor(() =>
+      expect([statusOf(row(R1)), statusOf(row(C1))]).toEqual([
+        expect.stringMatching(rejectedBy),
+        expect.stringMatching(rejectedBy),
+      ])
+    );
+    expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["rejected", "rejected"]);
+    expect(drawnRows()).toEqual(before);
+    for (const id of [R1, C1]) {
+      for (const act of Object.values(TREE_WORDS.acts)) {
+        expect(within(row(id)).queryByRole("button", { name: act })).toBeNull();
+      }
+    }
+    expect(document.activeElement).toBe(row(R1));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.map((op) => [op.node, op.op])).toEqual([
+      [R1_ADDRESS, "restore"],
+      [C1_ADDRESS, "restore"],
+    ]);
+    await waitFor(() =>
+      expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["proposed", "proposed"])
+    );
+  });
+});
+
+test("a requirement that is gone reads rejected on its status line, as the server's word for it says", async () => {
+  const page = samplePage();
+  const nodes = page.nodes.map((node) =>
+    node.id === IDS.r1 ? { ...node, state: "gone" as const } : node
+  );
+  await withTree(server({ ...page, nodes }), async ({ row }) => {
+    await waitFor(() => expect(stateOf(row(R1))).toBe("gone"));
+    expect(statusOf(row(R1))).toStartWith(TREE_WORDS.rejected);
+  });
+});
+
+test("an agent's row is named by the title the issue's asks carry for its session, as the Inbox names it, though its own node carries none", async () => {
+  const given = server();
+  const titled = { ...AGENT, origin: { session_title: "Architect of the log" } };
+  given.asks = sampleAsks(given.page.nodes).map((ask) => ({ ...ask, author: titled }));
+  expect(given.page.nodes.find((node) => node.id === IDS.reply2)?.author).toEqual([AGENT]);
+  await withTree(given, async ({ row }) => {
+    await waitFor(() =>
+      expect(byOf(row(`comment/${IDS.reply2}`))).toMatch(/^Architect of the log · /)
+    );
+  });
+});
+
+test("a question closed with no answer draws closed: Declined by who and when in its Status, the reason under it, no options, no unanswered mark, and Enter opens no answer", async () => {
+  const page = samplePage();
+  const reason = "The map keeps its width for now; we look again after the first week.";
+  const closedAt = "2026-12-22T10:00:00Z";
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.q2
+        ? { ...node, resolution: { at: closedAt, by: READER, kind: "declined" as const, reason } }
+        : node
+    ),
+  });
+  await withTree(given, async ({ row, user }) => {
+    await waitFor(() =>
+      expect(row(`ask/${IDS.q1}`).querySelector("[data-ask-option-label]")).not.toBeNull()
+    );
+    const q2 = row(`ask/${IDS.q2}`);
+    expect(q2.querySelector("[data-tree-closed]")?.textContent).toMatch(
+      new RegExp(`^${TREE_WORDS.closed.declined} ${TREE_WORDS.by} ${READER.id} · `)
+    );
+    expect(q2.querySelector("[data-tree-reason]")?.textContent).toBe(reason);
+    expect(q2.querySelector("[data-ask-option-label]")).toBeNull();
+    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
+    await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    expect(q2.querySelector("[data-tree-answering]")).toBeNull();
+  });
+});
+
+test("an open question the person asked back on says asked back in its by-line, not unanswered, and its card draws no turn line", async () => {
+  const waiting = server();
+  await withTree(waiting, async ({ row }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await waitFor(() => expect(byOf(q2)).toContain(TREE_WORDS.unanswered));
+    expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
+      "unanswered"
+    );
+  });
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
+  );
+  await withTree(given, async ({ row }) => {
+    const q2 = row(`ask/${IDS.q2}`);
+    await waitFor(() =>
+      expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
+        "asked-back"
+      )
+    );
+    expect(byOf(q2)).toContain(TREE_WORDS.askedBack);
+    expect(byOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
+  });
+});
+
+const EDIT_PAUSE_MS = 1100;
+
+test("Edit saves the words when the writer leaves the row, never after a pause, and Ctrl+Z puts the old words back", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const before = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+    await user.type(field, " Always.");
+    await act(() => Bun.sleep(EDIT_PAUSE_MS));
+    expect(given.sent, "a pause mid-sentence stored half a requirement").toHaveLength(0);
+    await user.type(field, " Twice.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      { node: R1_ADDRESS, op: "text", revision: "41", text: `${before} Always. Twice.` },
+    ]);
+    expect(within(row(R1)).queryByRole("textbox")).toBeNull();
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "text", text: before });
+  });
+});
+
+test("an edit refused as NODE_CHANGED keeps the field and its words open, with the note on the action line", async () => {
+  const given = server();
+  given.refuse = () =>
+    new ApiError(409, {
+      code: "NODE_CHANGED",
+      error: "The node changed.",
+      ...({ current_revision: "52", node: R1_ADDRESS } as object),
+    });
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.edit));
+    const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
+    await user.type(field, " Mine.");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+    const kept = within(row(R1)).getByRole("textbox", {
+      name: TREE_WORDS.editLabel,
+    }) as HTMLTextAreaElement;
+    expect(kept.value.endsWith(" Mine."), "the refused edit lost the writer's words").toBe(true);
+  });
+});
+
+test("a refused reject notes the row acted on, not the check it carried, keeps both rows, and the note goes when the next act on that row succeeds", async () => {
+  const given = server();
+  let refusing = true;
+  given.refuse = () =>
+    refusing
+      ? new ApiError(403, { code: "FORBIDDEN", error: "Only the owners may reject." })
+      : undefined;
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.reject));
+    await waitFor(() => expect(noteOf(row(R1))).toBe("Only the owners may reject."));
+    expect(noteOf(row(C1))).toBe("");
+    expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["proposed", "proposed"]);
+    refusing = false;
+    await user.click(button(row(R1), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(noteOf(row(R1))).toBe(""));
+  });
+});
+
+test("REQUIREMENT_HAS_CHECKS shows its note and reads the tree again, without sending again", async () => {
+  const given = server();
+  given.refuse = () =>
+    new ApiError(409, {
+      code: "REQUIREMENT_HAS_CHECKS",
+      error: "The requirement has checks.",
+      ...({ checks: [C1_ADDRESS] } as object),
+    });
+  await withTree(given, async ({ row, user }) => {
+    const readsBefore = given.reads;
+    await user.click(button(row(R3), TREE_WORDS.acts.reject));
+    await waitFor(() => expect(noteOf(row(R3))).toBe(TREE_WORDS.notes.hasChecks));
+    await waitFor(() => expect(given.reads).toBeGreaterThan(readsBefore));
+    expect(given.sent).toHaveLength(1);
+  });
+});
+
+test("an undo refused as NODE_CHANGED says it was not undone", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    given.refuse = () => new ApiError(409, { code: "NODE_CHANGED", error: "The node changed." });
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.undoChanged));
+  });
+});
+
+test("keys alone answer a question as in the Inbox: a digit picks that option and focuses it, the arrows move the choice, Enter puts the caret in the answer field, and Ctrl+Enter sends", async () => {
+  const given = server();
+  const three = ["The first way", "The second way", "The third way"];
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: three.map((label) => ({ label })) } : ask
+  );
+  const answers: unknown[][] = [];
+  const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
+    answers.push(call);
+    const ask = given.asks?.find((each) => each.id === IDS.q2);
+    return { ...ask, state: "answered" };
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      const radio = (name: string) => within(q2).getByRole("radio", { name });
+      await waitFor(() =>
+        expect(within(q2).queryAllByRole("radio", { name: three[2] })).toHaveLength(1)
+      );
+      await user.click(
+        within(q2).getByText(given.page.nodes.find((n) => n.id === IDS.q2)?.text ?? "")
+      );
+      await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("2");
+      await waitFor(() => expect(document.activeElement).toBe(radio("The second way")));
+      expect((radio("The second way") as HTMLInputElement).checked).toBe(true);
+      await user.keyboard("{ArrowDown}");
+      expect(document.activeElement).toBe(radio("The third way"));
+      expect((radio("The third way") as HTMLInputElement).checked).toBe(true);
+      await user.keyboard("{ArrowUp}");
+      expect(document.activeElement).toBe(radio("The second way"));
+      expect(q2.getAttribute("aria-selected")).toBe("true");
+      await user.keyboard("{Enter}");
+      const field = q2.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      expect(answers).toHaveLength(0);
+      await user.keyboard("Because it reads well.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(answers).toHaveLength(1));
+      expect(answers[0]?.[0]).toBe(IDS.q2);
+      expect(answers[0]?.[1]).toMatchObject({ selected: ["The second way"] });
+      expect(JSON.stringify(answers[0]?.[1])).toContain("Because it reads well.");
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
+test("a read again keeps the selection, the folds, the open field with its words, and the focus", async () => {
+  const given = server();
+  await withTree(given, async ({ client, row, user }) => {
+    const answer = `ask/${IDS.q1}/answer`;
+    const mark = row(answer).querySelector<HTMLElement>("[data-fold-mark]");
+    if (mark === null) throw new Error("the answer row has no fold mark");
+    await user.click(mark);
+    expect(row(answer).getAttribute("aria-expanded")).toBe("false");
+    await user.click(button(row(R3), TREE_WORDS.acts.edit));
+    const field = within(row(R3)).getByRole("textbox");
+    await user.type(field, " Kept.");
+    const readsBefore = given.reads;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["conversation-tree", KEY] });
+    });
+    await waitFor(() => expect(given.reads).toBeGreaterThan(readsBefore));
+    expect(row(R3).getAttribute("aria-selected")).toBe("true");
+    expect(row(answer).getAttribute("aria-expanded")).toBe("false");
+    expect(within(row(R3)).getByRole("textbox")).toBe(field);
+    expect((field as HTMLTextAreaElement).value.endsWith(" Kept.")).toBe(true);
+    expect(document.activeElement).toBe(field);
+  });
+});
+
+test("j and k move the selection, a accepts and r rejects the selected proposal", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(row(R1).querySelector<HTMLElement>(":scope > div") ?? row(R1));
+    expect(row(R1).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("j");
+    expect(row(C1).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("k");
+    expect(row(R1).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("a");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "settle" });
+    await user.keyboard("j");
+    await user.keyboard("r");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([{ node: C1_ADDRESS, op: "delete", revision: "44" }]);
+  });
+});
+
+test("on a narrow touch screen the first tap on a row only selects it and moves no row, and a second tap opens a line under it", async () => {
+  const testWindow = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: 800 });
+  try {
+    const given = server();
+    await withTree(given, async ({ row, user }) => {
+      const before = drawnRows();
+      const words = row(R1).querySelector<HTMLElement>(":scope > div") ?? row(R1);
+      await user.pointer({ keys: "[TouchA]", target: words });
+      expect(row(R1).getAttribute("aria-selected")).toBe("true");
+      expect(drawnRows()).toEqual(before);
+      await user.pointer({ keys: "[TouchA]", target: words });
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(
+          `[data-tree-line][data-tree-parent="${R1}"]`
+        );
+        if (found === null) throw new Error(`the tree draws no line under ${R1}`);
+        return found;
+      });
+      expect(document.activeElement).toBe(
+        within(line).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+      );
+      expect(line.getAttribute("aria-level")).toBe(
+        String(Number(row(R1).getAttribute("aria-level")) + 1)
+      );
+      expect(drawnRows().filter((id) => id !== line.getAttribute("data-tree-row"))).toEqual(before);
+    });
+  } finally {
+    testWindow.happyDOM.setViewport({ width: was });
+  }
+});
+
+test("a reader who may not settle sees the proposals and their state, and no action", async () => {
+  const given = server(samplePage({ may_settle: false, may_write: false }));
+  await withTree(given, async ({ row }) => {
+    expect(row(R1).querySelectorAll("button")).toHaveLength(0);
+    expect(stateOf(row(R1))).toBe("proposed");
+  });
+});
+
+test("an issue with no question or post opens one empty row at the root, with the caret in it", async () => {
+  const given = server(samplePage({ nodes: [] }));
+  await withTree(given, async () => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(tree).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+      )
+    );
+    const rows = tree.querySelectorAll("[data-tree-row]");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.hasAttribute("data-tree-line")).toBe(true);
+    expect(rows[0]?.getAttribute("aria-level")).toBe("1");
+    expect(within(tree).queryAllByRole("button")).toHaveLength(0);
+    expect(given.reads).toBe(1);
+  });
+});
+
+test("a comment on a document's text shows the quoted words on one line above its own, with a link to the document", async () => {
+  const page = samplePage();
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.post
+        ? {
+            ...node,
+            on: {
+              document: `dispatch://${KEY}/artifact/notes-md`,
+              quote: "The map stays quiet.",
+              slug: "notes-md",
+            },
+          }
+        : node
+    ),
+  });
+  await withTree(given, async ({ row }) => {
+    const post = row(`${page.nodes.find((node) => node.id === IDS.post)?.kind}/${IDS.post}`);
+    const quotes = document.querySelectorAll("[data-tree-quote]");
+    expect(quotes).toHaveLength(1);
+    const quote = within(post).getByText("The map stays quiet.");
+    expect(quote.closest("[data-tree-quote]")).not.toBeNull();
+    expect(within(post).getByRole("link", { name: "notes-md" }).getAttribute("href")).toBe(
+      `/issues/${KEY}/artifacts/notes-md`
+    );
+  });
+});

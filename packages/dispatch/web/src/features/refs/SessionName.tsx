@@ -229,17 +229,15 @@ export function SessionAgentName({
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
       {named}
-      {variant.kind === "control" && attribution !== "" ? (
+      {attribution === "" ? null : (
+        /* The space before the part stands inside it: a flex line drops a text node that holds
+           only a space, and a line too narrow for the whole name drops the space with the part. */
         <span
           data-agent-attribution=""
           {...(fallbackMark === undefined ? undefined : page?.authorText)}
         >
           {attribution}
         </span>
-      ) : fallbackMark === undefined || attribution === "" ? (
-        attribution
-      ) : (
-        <span {...page?.authorText}>{attribution}</span>
       )}
       {liveLink}
     </span>

@@ -1,5 +1,10 @@
 import type { Actor, DisplayTree } from "../../api/types";
-import { type ConversationNode, type NodeState, nodeAddress } from "./conversation-wire";
+import {
+  type ConversationNode,
+  type NodeResolution,
+  type NodeState,
+  nodeAddress,
+} from "./conversation-wire";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -21,7 +26,7 @@ export interface TreeRow {
 }
 
 export function isRemoved(state: NodeState): boolean {
-  return state === "gone";
+  return state === "gone" || state === "rejected" || state === "withdrawn" || state === "deleted";
 }
 
 export interface MapEntry {
@@ -331,8 +336,17 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   return row?.id;
 }
 
+export function closedOf(row: TreeRow): NodeResolution | undefined {
+  return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
+}
+
 export function isOpenQuestion(row: TreeRow): boolean {
-  return row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state);
+  return (
+    row.kind === "question" &&
+    row.node.answer === undefined &&
+    closedOf(row) === undefined &&
+    !isRemoved(row.state)
+  );
 }
 
 export function askedBy(row: TreeRow, reader: string | undefined): boolean {

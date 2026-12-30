@@ -479,6 +479,7 @@ export function AskBody({
               labelHidden={menu.asksBack || !reasonRequired}
               look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
+              pickerFloats={outline}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
@@ -851,6 +852,7 @@ export function AskBody({
           ask={displayedAsk}
           handOn={menu.handOn}
           marks={marks}
+          quiet={outline}
           turnHolder={turnHolder}
           viewer={viewer}
         />

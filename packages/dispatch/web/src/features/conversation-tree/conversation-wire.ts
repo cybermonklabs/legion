@@ -11,6 +11,15 @@ export interface NodeAnswer {
   readonly text_tree?: DisplayTree;
 }
 
+export type ResolutionKind = "resolved" | "retracted" | "declined";
+
+export interface NodeResolution {
+  readonly kind: ResolutionKind;
+  readonly reason: string;
+  readonly by: Actor;
+  readonly at: string;
+}
+
 export interface NodePlace {
   readonly document: string;
   readonly slug: string;
@@ -19,10 +28,11 @@ export interface NodePlace {
 
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "revision" | "serves"
+  "text_tree" | "answer" | "resolution" | "revision" | "serves"
 > & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
+  readonly resolution?: NodeResolution;
   readonly revision?: string;
   readonly serves?: readonly string[];
   readonly on?: NodePlace;
@@ -58,6 +68,9 @@ export interface CreateOperation {
   readonly under: string;
   readonly after?: string;
   readonly serves?: readonly string[];
+  /** A check's own attributes: negative_control, how the check could fail, is the one a check run
+   *  before a merge must carry. */
+  readonly fields?: Readonly<Record<string, string>>;
 }
 export interface NodeOperationResult {
   readonly address: string;

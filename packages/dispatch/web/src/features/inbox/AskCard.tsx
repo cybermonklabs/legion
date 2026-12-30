@@ -232,7 +232,9 @@ export const AskCard = memo(function AskCard({
       renderText={markdownText}
       rewrite={rewriteAsk}
       showHighUrgency={showHighUrgency}
-      thread={completed === null ? threadNode : undefined}
+      /** In the outline the rows under the question are the thread, so the card draws none of it:
+          open or answered, the words of a reply stand once, in their own row. */
+      thread={completed === null && !outline ? threadNode : undefined}
     />
   );
   const readNotice =

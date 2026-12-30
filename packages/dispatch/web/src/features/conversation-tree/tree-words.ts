@@ -3,6 +3,7 @@ import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
   editLabel: "Row words",
@@ -30,20 +31,28 @@ export const TREE_WORDS = {
     unknown: "Dispatch did not answer; the tree is read again.",
     unsaved: "Not saved yet; trying again.",
   },
+  failsWhen: "Fails when",
+  needsFailsWhen: "needs Fails when",
+  noFailsWhen: "not written yet: e adds it",
   here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   rejected: "rejected",
   states: {
+    deleted: "deleted",
     gone: "deleted",
     live: "",
     overtaken: "overtaken",
     proposed: "proposed",
+    rejected: "rejected",
     settled: "accepted",
+    withdrawn: "withdrawn",
   } satisfies Record<NodeState, string>,
   takenBack: "Taken back by its writer.",
   by: "by",
   treeLabel: "Conversation tree",
   unanswered: "unanswered",
+  /** An open question the person asked back on: it waits on the agent, not on the reader. */
+  askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {
     accept: "Accept the proposal",

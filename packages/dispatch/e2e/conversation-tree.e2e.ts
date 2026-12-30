@@ -1,0 +1,602 @@
+/** @stack real every row seeds an issue's conversation through the API - an ask a session asked
+ *  and a person answered, a person's post, a thread only a session wrote, and a session's
+ *  proposals written through the node-operations route - and the Conversation in tree mode draws the server's
+ *  conversation read of it; Accept, Edit, Reject and their undo are node-operations writes the
+ *  server stores, and the next read and a reload show what it stored */
+
+import {
+  answerAsk,
+  baseUrl,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  userHeaders,
+} from "./api";
+import { openBearerContext } from "./bearer-browser";
+import { sessionIds } from "./session-ids";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+interface RowMove {
+  readonly id: string;
+  readonly from: number;
+  readonly to: number | null;
+}
+
+interface RowWatch {
+  readonly base: Record<string, number>;
+  frames: number;
+  readonly moved: RowMove[];
+  stopped: boolean;
+}
+
+declare global {
+  interface Window {
+    __treeWatch?: RowWatch;
+  }
+}
+
+const PROJECT = "TREE";
+
+const SESSION = { id: sessionIds.planner, kind: "session" as const };
+
+const asSession = { actor: SESSION, as: "agent" as const };
+
+const WORDS = {
+  agentThread: "I read the log module before I asked.",
+  answer: "Keep the order of the writes.",
+  first: "Writes keep their order.",
+  late: "A crash loses no acknowledged write.",
+  only: "Two writes read back in the order they were made.",
+  post: "A reader must never see a later write before an earlier one.",
+  question: "Which order should the log keep?",
+  second: "A read sees every earlier write.",
+  shared: "A read after two writes sees both of them.",
+} as const;
+
+interface Written {
+  readonly address: string;
+  readonly state: string;
+  readonly revision: string;
+}
+
+interface ReadNode {
+  readonly kind: string;
+  readonly id: string;
+  readonly parent: { readonly kind: string; readonly id: string } | null;
+  readonly state: string;
+  readonly text: string;
+}
+
+interface ReadPage {
+  readonly nodes: readonly ReadNode[];
+  readonly may_write: boolean;
+  readonly may_settle: boolean;
+}
+
+interface Seeded {
+  readonly key: string;
+  readonly ask: string;
+  readonly source: string;
+  readonly first: Written;
+  readonly second: Written;
+  readonly only: Written;
+  readonly shared: Written;
+}
+
+const ALL_ROWS = 7;
+
+const DESK = { height: 1400, width: 1280 };
+
+function rowIdOf(address: string): string {
+  return address.replace(/^dispatch:\/\//, "");
+}
+
+async function nodeOperations(key: string, ops: readonly object[]): Promise<readonly Written[]> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({ actor: SESSION, ops }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `a session's node operations: ${await response.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly Written[] } = await response.json();
+  return answer.nodes;
+}
+
+async function readTree(key: string, headers?: Record<string, string>): Promise<ReadPage> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {
+    headers: headers ?? (await userHeaders("alice")),
+  });
+  expect(response.status, `the conversation read: ${await response.clone().text()}`).toBe(200);
+  const page: ReadPage = await response.json();
+  return page;
+}
+
+function storedOf(page: ReadPage, written: Written): ReadNode | undefined {
+  return page.nodes.find((node) => `${node.kind}/${node.id}` === rowIdOf(written.address));
+}
+
+async function seedTree(): Promise<Seeded> {
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Keep the log in order" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Write order" }, { label: "Clock order" }], question: WORDS.question },
+    asSession
+  );
+  await answerAsk(ask.id, {
+    expected_edited_at: null,
+    selected: ["Write order"],
+    text: WORDS.answer,
+  });
+  const posted = await fetch(new URL(`/api/v2/issues/${issue.key}/comments`, baseUrl), {
+    body: JSON.stringify({ body: WORDS.post, under: `dispatch://${issue.key}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the person's post: ${await posted.clone().text()}`).toBe(true);
+  await createComment(issue.key, { body: WORDS.agentThread }, asSession);
+  const source = `dispatch://${issue.key}/ask/${ask.id}`;
+  const [first, second] = await nodeOperations(issue.key, [
+    { kind: "requirement", op: "create", text: WORDS.first, under: source },
+    { kind: "requirement", op: "create", text: WORDS.second, under: source },
+  ]);
+  const [only, shared] = await nodeOperations(issue.key, [
+    {
+      fields: { negative_control: "Swap the two writes." },
+      kind: "check",
+      op: "create",
+      serves: [first.address],
+      text: WORDS.only,
+      under: first.address,
+    },
+    {
+      fields: { negative_control: "Drop the second write." },
+      kind: "check",
+      op: "create",
+      serves: [first.address, second.address],
+      text: WORDS.shared,
+      under: first.address,
+    },
+  ]);
+  for (const written of [first, second, only, shared]) {
+    expect(written.state, `a session's ${rowIdOf(written.address)} waits for a person`).toBe(
+      "proposed"
+    );
+  }
+  const stored = (await readTree(issue.key)).nodes.map((node) => `${node.kind}/${node.id}`);
+  expect(
+    stored.indexOf(rowIdOf(only.address)),
+    `the read holds one batch's checks in the order of its ops: ${stored.join(" ")}`
+  ).toBeLessThan(stored.indexOf(rowIdOf(shared.address)));
+  return { ask: ask.id, first, key: issue.key, only, second, shared, source };
+}
+
+function treeOf(page: Page): Locator {
+  return page.getByRole("tree", { name: "Conversation tree" });
+}
+
+function rowOf(page: Page, written: Written | string): Locator {
+  const id = typeof written === "string" ? written : rowIdOf(written.address);
+  return page.locator(`[data-tree-row="${id}"]`);
+}
+
+function act(row: Locator, name: "Accept" | "Edit" | "Reject"): Locator {
+  return row.getByRole("button", { exact: true, name });
+}
+
+function trafficOf(page: Page): string[] {
+  const seen: string[] = [];
+  page.on("requestfinished", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/node-operations")) seen.push("write");
+    if (url.pathname.endsWith("/tree") && url.searchParams.get("view") === "conversation") {
+      seen.push("read");
+    }
+  });
+  return seen;
+}
+
+async function wroteThenRead(seen: readonly string[], from: number): Promise<void> {
+  await expect
+    .poll(() => {
+      const after = seen.slice(from);
+      const wrote = after.indexOf("write");
+      return wrote !== -1 && after.indexOf("read", wrote) !== -1;
+    })
+    .toBe(true);
+}
+
+function drawnOrder(page: Page): Promise<string[]> {
+  return page
+    .locator("[data-tree-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-tree-row") ?? ""));
+}
+
+function seededOrder(seeded: Seeded, post: string): string[] {
+  return [
+    `ask/${seeded.ask}`,
+    `ask/${seeded.ask}/answer`,
+    rowIdOf(seeded.first.address),
+    rowIdOf(seeded.only.address),
+    rowIdOf(seeded.shared.address),
+    rowIdOf(seeded.second.address),
+    post,
+  ];
+}
+
+async function openTree(page: Page, seeded: Seeded): Promise<void> {
+  await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  const post = await treeOf(page)
+    .locator('[data-tree-row][data-tree-kind="post"]')
+    .getAttribute("data-tree-row");
+  expect(
+    await drawnOrder(page),
+    "the rows in the read's order, each batch's proposals in the order of its ops"
+  ).toEqual(seededOrder(seeded, post ?? ""));
+}
+
+async function watchRows(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const tops = (): Record<string, number> => {
+      const read: Record<string, number> = {};
+      for (const row of document.querySelectorAll<HTMLElement>("[data-tree-row]")) {
+        read[row.dataset.treeRow ?? ""] = row.getBoundingClientRect().top;
+      }
+      return read;
+    };
+    const watch: RowWatch = { base: tops(), frames: 0, moved: [], stopped: false };
+    const frame = () => {
+      if (watch.stopped) return;
+      watch.frames += 1;
+      const now = tops();
+      for (const [id, from] of Object.entries(watch.base)) {
+        const to = now[id];
+        if ((to === undefined || Math.abs(to - from) > 0.5) && watch.moved.length < 20) {
+          watch.moved.push({ from, id, to: to ?? null });
+        }
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    window.__treeWatch = watch;
+  });
+}
+
+async function expectNothingMoved(page: Page, what: string): Promise<void> {
+  const watch = await page.evaluate(() => {
+    const held = window.__treeWatch;
+    if (held === undefined) return undefined;
+    held.stopped = true;
+    return { frames: held.frames, moved: held.moved, rows: Object.keys(held.base).length };
+  });
+  expect(watch, `the row watch of ${what} ran`).toBeDefined();
+  expect(watch?.rows, `the rows the watch of ${what} measured`).toBe(ALL_ROWS);
+  expect(watch?.frames ?? 0, `the frames the watch of ${what} read`).toBeGreaterThan(2);
+  expect(watch?.moved, `rows that moved on ${what}`).toEqual([]);
+}
+
+async function undo(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+z");
+}
+
+function wordsOf(row: Locator): Locator {
+  return row.locator(":scope > div").first();
+}
+
+// SLOW(>=2s): a seeded issue with an ask, its answer, two threads and four proposals, two
+// stored acts and their reads, an undo, and a reload.
+test("tree-accept: Accept settles a session's proposal in place, Ctrl+Z puts it back, and a reload shows what the server stored", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const seen = trafficOf(page);
+  await openTree(page, seeded);
+  await expect(treeOf(page).getByText(WORDS.post)).toBeVisible();
+  await expect(treeOf(page).getByText(WORDS.answer)).toBeVisible();
+  await expect(page.getByText(WORDS.agentThread)).toHaveCount(0);
+
+  const first = rowOf(page, seeded.first);
+  await watchRows(page);
+  await first.getByText(WORDS.first).click();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  const before = seen.length;
+  await act(first, "Accept").click();
+  await expect(first).toHaveAttribute("data-tree-state", "settled");
+  await wroteThenRead(seen, before);
+  await expectNothingMoved(page, "select and Accept");
+  expect(storedOf(await readTree(seeded.key), seeded.first)?.state).toBe("settled");
+
+  await undo(page);
+  await expect(first).toHaveAttribute("data-tree-state", "proposed");
+  await expect(act(first, "Accept")).toBeVisible();
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.first)?.state)
+    .toBe("proposed");
+
+  const second = rowOf(page, seeded.second);
+  await act(second, "Accept").click();
+  await expect(second).toHaveAttribute("data-tree-state", "settled");
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.state)
+    .toBe("settled");
+  await page.reload();
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  await expect(second).toHaveAttribute("data-tree-state", "settled");
+  await expect(act(second, "Accept")).toHaveCount(0);
+  await expect(first).toHaveAttribute("data-tree-state", "proposed");
+  await expect(act(first, "Accept")).toBeVisible();
+});
+
+// SLOW(>=2s): a seeded issue, two stored edits and their reads, an undo, and a reload.
+test("tree-edit: Edit changes a proposal's words in place, Ctrl+Z puts the old words back, and a reload shows the stored words", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+
+  const second = rowOf(page, seeded.second);
+  const changed = "A read sees every write acknowledged before it.";
+  await act(second, "Edit").click();
+  const editor = page.locator(`[data-tree-editor="${rowIdOf(seeded.second.address)}"]`);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue(WORDS.second);
+  await editor.fill(changed);
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(wordsOf(second)).toHaveText(changed);
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.text)
+    .toBe(changed);
+
+  await undo(page);
+  await expect(wordsOf(second)).toHaveText(WORDS.second);
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.second)?.text)
+    .toBe(WORDS.second);
+
+  const first = rowOf(page, seeded.first);
+  const kept = "Writes keep the order they were acknowledged in.";
+  await act(first, "Edit").click();
+  const firstEditor = page.locator(`[data-tree-editor="${rowIdOf(seeded.first.address)}"]`);
+  await firstEditor.fill(kept);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => storedOf(await readTree(seeded.key), seeded.first)?.text)
+    .toBe(kept);
+  await page.reload();
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  await expect(wordsOf(first)).toHaveText(kept);
+  await expect(wordsOf(second)).toHaveText(WORDS.second);
+  await expect(first).toHaveAttribute("data-tree-state", "proposed");
+});
+
+// SLOW(>=2s): a seeded issue, a stored reject of three nodes, its read, a stored restore and its
+// read, and a reload.
+test("tree-reject: Reject takes a requirement with the check that serves only it, keeps the check that serves another in place through the next read, and Ctrl+Z restores both under it", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const seen = trafficOf(page);
+  await openTree(page, seeded);
+
+  const first = rowOf(page, seeded.first);
+  const only = rowOf(page, seeded.only);
+  const shared = rowOf(page, seeded.shared);
+  const level = Number(await first.getAttribute("aria-level"));
+  await expect(shared).toHaveAttribute("aria-level", String(level + 1));
+
+  await watchRows(page);
+  await first.getByText(WORDS.first).click();
+  const before = seen.length;
+  await act(first, "Reject").click();
+  await expect(first).toHaveAttribute("data-tree-state", "rejected");
+  await expect(only).toHaveAttribute("data-tree-state", "rejected");
+  await expect(shared).toHaveAttribute("data-tree-state", "proposed");
+  await wroteThenRead(seen, before);
+  await expect(shared).toHaveAttribute("aria-level", String(level + 1));
+  await expect(first).toHaveAttribute("data-tree-state", "rejected");
+  await expectNothingMoved(page, "select, Reject and the read after it");
+
+  const rejected = await readTree(seeded.key);
+  expect(storedOf(rejected, seeded.first)?.state, "the rejected requirement stands, rejected").toBe(
+    "rejected"
+  );
+  expect(storedOf(rejected, seeded.only)?.state, "the check that served only it").toBe("rejected");
+  expect(
+    storedOf(rejected, seeded.shared)?.parent,
+    "the check that serves another requirement stays under the rejected one"
+  ).toMatchObject({ id: rowIdOf(seeded.first.address).split("/")[1], kind: "requirement" });
+
+  await watchRows(page);
+  const restoring = seen.length;
+  await undo(page);
+  await expect(first).toHaveAttribute("data-tree-state", "proposed");
+  await expect(only).toHaveAttribute("data-tree-state", "proposed");
+  await wroteThenRead(seen, restoring);
+  await expectNothingMoved(page, "Ctrl+Z of Reject and the read after it");
+  const restored = await readTree(seeded.key);
+  expect(storedOf(restored, seeded.only)?.state).toBe("proposed");
+  expect(storedOf(restored, seeded.shared)?.parent).toMatchObject({
+    id: rowIdOf(seeded.first.address).split("/")[1],
+    kind: "requirement",
+  });
+
+  await page.reload();
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  await expect(shared).toHaveAttribute("aria-level", String(level + 1));
+  await expect(act(first, "Reject")).toBeVisible();
+});
+
+async function withBearerPage(
+  browser: Browser,
+  scopes: readonly string[],
+  use: (page: Page, bearer: string) => Promise<void>
+): Promise<void> {
+  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+    body: JSON.stringify({ name: "A reader that may not settle", scopes }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `the mint of the token: ${await response.clone().text()}`).toBe(201);
+  const minted: { readonly token: string } = await response.json();
+  const { token } = minted;
+  const context = await openBearerContext(browser, { bearer: token, origin: baseUrl });
+  try {
+    await use(await context.newPage(), token);
+  } finally {
+    await context.close();
+  }
+}
+
+// SLOW(>=2s): a seeded issue, a minted token, and a page in a context of its own.
+test("tree-no-settle: a reader whose credential may write but not settle sees each proposal and no Accept, Edit or Reject", async ({
+  browser,
+}) => {
+  const seeded = await seedTree();
+  await withBearerPage(browser, ["person"], async (page, bearer) => {
+    const read = await readTree(seeded.key, { Authorization: `Bearer ${bearer}` });
+    expect(read.may_write, "the reader may write").toBe(true);
+    expect(read.may_settle, "the reader may not settle").toBe(false);
+    await page.setViewportSize(DESK);
+    await page.goto(new URL(`/issues/${seeded.key}/conversation?conversation=tree`, baseUrl).href);
+    await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+    await expect(page.locator('[data-tree-row][data-tree-state="proposed"]')).toHaveCount(4);
+    for (const name of ["Accept", "Edit", "Reject"]) {
+      await expect(page.getByRole("button", { exact: true, name })).toHaveCount(0);
+    }
+    await expect(rowOf(page, seeded.first).getByText("proposed", { exact: true })).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): a seeded issue, a later proposal, and the read a comment's event starts.
+test("tree-live: a proposal a session makes after the page loaded shows without a reload", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  await openTree(page, seeded);
+  await expect(page.getByText(WORDS.late)).toHaveCount(0);
+  const [late] = await nodeOperations(seeded.key, [
+    { kind: "requirement", op: "create", text: WORDS.late, under: seeded.source },
+  ]);
+  await createComment(seeded.key, { body: "One more rule is proposed." });
+  await expect(rowOf(page, late)).toBeVisible();
+  await expect(act(rowOf(page, late), "Accept")).toBeVisible();
+});
+
+// SLOW(>=2s): a seeded issue and a stored act at a phone width.
+test("tree-phone: at a phone width Accept, Edit and Reject stand on one line inside the page, and a tap on Accept moves no row @phone @phone-only", async ({
+  page,
+}) => {
+  const seeded = await seedTree();
+  const seen = trafficOf(page);
+  await openTree(page, seeded);
+  const first = rowOf(page, seeded.first);
+  const width = page.viewportSize()?.width ?? 0;
+  expect(width, "the phone's width").toBeLessThan(400);
+  const boxes = await Promise.all(
+    (["Accept", "Edit", "Reject"] as const).map((name) => act(first, name).boundingBox())
+  );
+  for (const box of boxes) {
+    expect(box, "a button's box").not.toBeNull();
+    expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+    expect(box?.y, "the buttons share one line").toBe(boxes[0]?.y);
+  }
+
+  await act(first, "Accept").scrollIntoViewIfNeeded();
+  await watchRows(page);
+  const before = seen.length;
+  await act(first, "Accept").tap();
+  await expect(first).toHaveAttribute("data-tree-state", "settled");
+  await wroteThenRead(seen, before);
+  await expectNothingMoved(page, "a tap on Accept");
+});
+
+const UNWRITTEN_CURSOR = "a-cursor-the-server-never-wrote";
+
+interface PlantedCursors {
+  readonly cursors: string[];
+  readonly refusals: number[];
+  unwritten: number;
+}
+
+async function plantCursors(page: Page, key: string): Promise<PlantedCursors> {
+  const planted: PlantedCursors = { cursors: [], refusals: [], unwritten: 0 };
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v2/issues/${key}/tree` &&
+      url.searchParams.get("view") === "conversation",
+    async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      planted.cursors.push(cursor ?? "first");
+      if (cursor !== null || planted.unwritten === 0) {
+        await route.continue();
+        return;
+      }
+      planted.unwritten -= 1;
+      const response = await route.fetch();
+      const answer = await response.json();
+      await route.fulfill({ json: { ...answer, cursor: UNWRITTEN_CURSOR }, response });
+    }
+  );
+  page.on("response", (response) => {
+    if (new URL(response.url()).searchParams.get("cursor") === UNWRITTEN_CURSOR) {
+      planted.refusals.push(response.status());
+    }
+  });
+  return planted;
+}
+
+// SLOW(>=2s): a seeded issue, reads whose first page names a cursor the server refuses, and a Retry.
+test("tree-cursor: a cursor the server refuses reads the tree again from the first page, with no error shown and no row moved; refusals past the limit show the error with Retry", async ({
+  browser,
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  const seeded = await seedTree();
+  const held = await plantCursors(page, seeded.key);
+  await openTree(page, seeded);
+
+  await watchRows(page);
+  const before = held.cursors.length;
+  held.unwritten = 1;
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+  );
+  await expect.poll(() => held.cursors.slice(before)).toEqual(["first", UNWRITTEN_CURSOR, "first"]);
+  expect(held.refusals, "the server refuses the cursor").toEqual([400]);
+  await expect(page.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+  await expectNothingMoved(page, "a read whose cursor the server refused");
+  await expect(page.getByText("The tree could not be read.")).toHaveCount(0);
+
+  const context = await asUser(browser, "alice");
+  try {
+    const fresh = await context.newPage();
+    await fresh.setViewportSize(DESK);
+    const empty = await plantCursors(fresh, seeded.key);
+    empty.unwritten = 4;
+    await fresh.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+    const failed = fresh.getByText("The tree could not be read.");
+    await expect(failed).toBeVisible();
+    expect(empty.cursors, "four reads, each refused at its cursor, and no read after them").toEqual(
+      Array.from({ length: 4 }, () => ["first", UNWRITTEN_CURSOR]).flat()
+    );
+    expect(empty.refusals).toEqual([400, 400, 400, 400]);
+    await expect(fresh.locator("[data-tree-row]")).toHaveCount(0);
+    await fresh.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(fresh.locator("[data-tree-row]")).toHaveCount(ALL_ROWS);
+    await expect(failed).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
