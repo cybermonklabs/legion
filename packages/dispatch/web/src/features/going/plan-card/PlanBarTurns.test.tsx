@@ -128,6 +128,30 @@ test("Making the changes holds until a read says the run ended, and the run is r
   }
 });
 
+test("an end that comes while the first read is out is read again once that read is back", async () => {
+  const bar = openBar();
+  const first = Promise.withResolvers<void>();
+  try {
+    bar.readHold.current = first.promise;
+    await startRun(bar);
+    expect(bar.reads).toEqual(["run-1"]);
+    expect(stopButton()).not.toBeNull();
+    void first.promise.then(() => {
+      bar.readHold.current = undefined;
+      bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await act(async () => first.resolve());
+    await flush();
+    await tick(300, 50);
+    expect(bar.reads).toEqual(["run-1", "run-1"]);
+    expect(stopButton()).toBeNull();
+  } finally {
+    first.resolve();
+    bar.restore();
+  }
+});
+
 test("after an approval the plan cannot be approved again while the run is read", async () => {
   const bar = openBar();
   try {

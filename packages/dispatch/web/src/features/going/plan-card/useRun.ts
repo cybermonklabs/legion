@@ -294,7 +294,19 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     if (id === undefined) return;
     const controller = new AbortController();
     const key = ["going-run", id];
-    const reread = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const invalidate = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const reread = () => {
+      const joins =
+        queryClient.getQueryData(key) === undefined &&
+        queryClient.isFetching({ exact: true, queryKey: key }) > 0;
+      if (!joins) {
+        invalidate();
+        return;
+      }
+      void queryClient
+        .refetchQueries({ exact: true, queryKey: key }, { cancelRefetch: false })
+        .then(invalidate);
+    };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
     void followChangeRun(
