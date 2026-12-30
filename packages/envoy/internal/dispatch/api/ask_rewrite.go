@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -414,7 +415,7 @@ type handlerRefusal struct {
 func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
 	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK, CallerLogs: r != nil}
 	s.WriteHandlerError(answer, r, err)
-	var body core.ErrorBody
+	var body routing.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
 		code, _ := core.RefusalPair(r, apicode.InternalError)
 		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}

@@ -129,7 +129,7 @@ type Deps struct {
 	// mounts the API with no router leaves it, wraps nothing.
 	ReferenceReadGate func(http.Handler) http.Handler
 	Routes            []Route
-	Reads             func(name string) Read
+	Reads             func(name string) routing.Read
 	BoundHandlers     map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
@@ -1071,7 +1071,7 @@ func MissingScopeError(scope, message string) *apicode.Refused {
 	return &apicode.Refused{Code: apicode.OAuthScopeRequired, Message: message, Scope: scope}
 }
 
-func RouteScopeRefusal(credential *model.Credential, scopes RouteScopeSet) error {
+func RouteScopeRefusal(credential *model.Credential, scopes routing.Scopes) error {
 	for _, scope := range scopes {
 		if !credential.Holds(scope) {
 			return MissingScopeError(scope, fmt.Sprintf(
@@ -1139,7 +1139,7 @@ const LegionPublisherService = "legion-full-suite-publisher"
 
 type limitedTokenFacts struct {
 	name                                                        string
-	judge                                                       *JudgeAdmission
+	judge                                                       *routing.JudgeAdmission
 	read, refusesACut, refuseReadOnly, publisherReads           bool
 	resultsScope, approveOnly, createsCredential, introspection bool
 	delegationAdmitted, deploysScope                            bool
@@ -1152,8 +1152,8 @@ func LimitedTokenFactsOf(route *ApiRoute) limitedTokenFacts {
 	return facts
 }
 
-func PolicyTokenFacts(p Policy, method string) limitedTokenFacts {
-	read := p.Read.Writes == ReadWritesNothingForAPI
+func PolicyTokenFacts(p routing.Policy, method string) limitedTokenFacts {
+	read := p.Read.Writes == routing.ReadWritesNothing
 	return limitedTokenFacts{
 		judge: p.Judge, publisherReads: p.PublisherReads,
 		read: read, refuseReadOnly: p.Read.RefuseReadOnly,
@@ -1161,7 +1161,7 @@ func PolicyTokenFacts(p Policy, method string) limitedTokenFacts {
 		// history (asOfNoHistory). whoami and GET /api/v2/me (asOfCaller) name the cut, and a row of
 		// kind answers answers at it. The reads of several records (asOfMemberReads) leave each single
 		// read to answer that token.
-		refusesACut:  p.RefusesCut || (read && p.Read.AsOf == AsOfNoHistoryForAPI),
+		refusesACut:  p.RefusesCut || (read && p.Read.AsOf == routing.AsOfNoHistory),
 		resultsScope: p.ResultsScope, approveOnly: p.ApproveOnly, deploysScope: p.DeploysScope,
 		createsCredential: p.CreatesCredential, introspection: p.CallerIntrospection,
 		delegationAdmitted: AdmitsDelegation(p, method),
@@ -1332,7 +1332,7 @@ func (s *Server) personOf(r *http.Request) (model.Actor, error) {
 	if !ok {
 		return model.Actor{}, ErrNoAdmittedCaller
 	}
-	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
+	if err := RouteScopeRefusal(actor.Credential, routing.Scopes{model.ScopePerson}); err != nil {
 		return model.Actor{}, err
 	}
 	return s.actingPersonFrom(r, actor)
@@ -1415,18 +1415,6 @@ func BlockBoundError(err error) *apicode.Refused {
 	}
 	return Errorf(apicode.CapExceeded, "%s", err)
 }
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	AskExemption = "an ask's question and options are held by asking.RefuseLongWording, and an ask block in an ask is left alone, as an ask's own wording is"
-)
 
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
 	err := apiform.CapExceeded(field, length, limit)
@@ -1572,25 +1560,6 @@ func InvalidJSONBody(err error) error {
 	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
-// WriteJSON writes body as the JSON response with the given status.
-func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ WriteJSON(status int, body any) }); ok {
-		writer.WriteJSON(status, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
-}
-
-// errorBody is the body of every refusal writeError answers, on every route.
-type ErrorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
-
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
 // /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
@@ -1616,7 +1585,7 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 // the call's status for a code that takes one, and 0 for every other.
 func WriteVersionedError(w http.ResponseWriter, version ApiVersion, code apicode.Code, status int, message string) {
 	name, answered := RenderCode(version, code, status)
-	WriteJSON(w, answered, ErrorBody{Code: name, Error: message})
+	routing.WriteJSON(w, answered, routing.ErrorBody{Code: name, Error: message})
 }
 
 // refusalPair is the name and status the request's version answers code with, for a refusal

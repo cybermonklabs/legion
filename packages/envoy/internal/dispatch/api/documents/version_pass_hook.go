@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -47,7 +48,7 @@ func (s *Server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if report.OwedLeft == 0 && swept {
-			core.WriteJSON(w, http.StatusOK, answer)
+			routing.WriteJSON(w, http.StatusOK, answer)
 			return
 		}
 		if report.Changed == 0 && report.Documents == 0 && report.SweepMarked == 0 {

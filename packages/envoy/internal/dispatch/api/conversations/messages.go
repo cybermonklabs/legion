@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +86,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
+	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
 		ShapedMessage: core.NewShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
 }
@@ -145,7 +146,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func noteAgentSend(ctx context.Context, message *model.Message) {
@@ -170,7 +171,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func (s *Server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, stored []byte) {
@@ -295,7 +296,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, trees)
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +305,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
@@ -455,7 +456,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, result)
+		routing.WriteJSON(w, http.StatusOK, result)
 		return
 	}
 	roots, err := s.issueRootMessages(r.Context(), r.PathValue("key"))
@@ -469,7 +470,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Message, error) {
@@ -550,7 +551,7 @@ func (s *Server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 var agentConversationWindow = agentConversationRootsCTE + `,

@@ -24,8 +24,6 @@ const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
-const AsOfUnsetForTest = asOfUnset
-
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer
@@ -41,11 +39,7 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
-
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
-
-const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -89,8 +83,6 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
@@ -98,8 +90,6 @@ var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = routeIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 

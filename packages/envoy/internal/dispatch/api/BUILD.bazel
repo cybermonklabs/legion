@@ -108,6 +108,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/threadpage",

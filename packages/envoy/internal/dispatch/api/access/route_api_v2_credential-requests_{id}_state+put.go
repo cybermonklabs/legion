@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
@@ -53,24 +54,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"refused. An approve-only token (the secrets broker's proxy for a person's approvals) may decide, and " +
 			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + core.BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).putCredentialRequestStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
+		Resource: "state", Kind: routing.KindState,
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]any{
 			"approved": credentialRequestStateV2Input{}, "denied": credentialRequestStateV2Input{},
 			"dismissed": credentialRequestDismissV2Input{},
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: wire.RecordResponse{},
-			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
+			Also:     []routing.StatusBody{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
 			Refusals: core.BrokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 		},
-		Authorities: []core.AuthorityRuleForAPI{
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "approved", Scopes: core.V2SettlesScope},
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "denied", Scopes: core.V2SettlesScope},
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "dismissed", Scopes: core.V2PersonScope},
+		Authorities: []routing.AuthorityRule{
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "approved", Scopes: core.V2SettlesScope},
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "denied", Scopes: core.V2SettlesScope},
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "dismissed", Scopes: core.V2PersonScope},
 		},
 		CreatesCredentialStates: []string{"approved", "denied"},
-		Scope:                   core.ScopeDeploymentForAPI,
-		IDs:                     &core.IdRoute{Reason: "a credential request id"},
+		Scope:                   routing.ScopeDeployment,
+		IDs:                     &routing.IDRoute{Reason: "a credential request id"},
 		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 	}
 })

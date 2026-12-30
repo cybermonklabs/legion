@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type WriteBatch struct {
@@ -15,7 +17,7 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 
-	ownerRules []OwnerRule
+	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
 	asOwner    bool
 }

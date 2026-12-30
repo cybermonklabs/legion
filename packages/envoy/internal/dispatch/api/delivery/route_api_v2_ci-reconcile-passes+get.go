@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/ci-reconcile/passes"),
 		Description: "The CI reconcile passes that started within from and to, RFC3339, from inclusive and to " +
 			"exclusive, newest first; from defaults to 24 hours before to, or before now where to is absent, and an " +
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reads running only while its process is live, the lease is held and it is the newest pass of all, " +
 			"inside the window or not. limit 1 to 200 (default 50) and offset.",
 		Handler:  (&Server{Server: s}).listCIReconcilePassesV2,
-		Resource: "ci-reconcile-passes", Kind: core.KindCollectionForAPI, TimeFields: []string{"started_at"},
+		Resource: "ci-reconcile-passes", Kind: routing.KindCollection, TimeFields: []string{"started_at"},
 		Query:    ciReconcilePassesV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
 		Refusals: core.ListRefusals(),

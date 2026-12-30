@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -26,7 +27,7 @@ func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, who model.Actor, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) (displaymodel.IssueTreeRead, error) {
@@ -108,8 +109,8 @@ func conversationProjection(ctx context.Context) issuetree.ConversationProjectio
 
 func conversationWriteRoute() core.ApiRoute {
 	return core.ApiRoute{RouteRow: core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/tree", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 	}}
 }
 

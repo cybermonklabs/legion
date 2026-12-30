@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names revokes " +
@@ -30,10 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +
 			core.BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).revokeMachineLoginV2,
-		Resource: "machine-logins", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource: "machine-logins", Kind: routing.KindItem, Key: "{id}",
 		Shape:    core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeMachineLoginCall)},
-		Scope:    core.ScopeDeploymentForAPI,
-		IDs:      &core.IdRoute{Reason: "a machine login id"},
+		Scope:    routing.ScopeDeployment,
+		IDs:      &routing.IDRoute{Reason: "a machine login id"},
 		Refusals: core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 	}
 })

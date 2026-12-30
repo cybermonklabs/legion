@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (string, error) {
@@ -72,7 +73,7 @@ func (s *Server) WriteRoundTrip(w http.ResponseWriter, r *http.Request, stored s
 		s.WriteTextRefusal(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
+	routing.WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
 }
 
 const TextRefusalMark = "text"

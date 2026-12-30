@@ -192,7 +192,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		requireAnswer(t, recorder, 409, plainBody("ISSUE_CYCLE", "m"))
 	})
 
-	t.Run("the body escapes and ends as api.WriteJSON's encoder writes it", func(t *testing.T) {
+	t.Run("the body escapes and ends as routing.WriteJSON's encoder writes it", func(t *testing.T) {
 		message := "a <b> & \"c\" é\u2028\n"
 		var want strings.Builder
 		if err := json.NewEncoder(&want).Encode(apirefusal.ErrorBody{Code: "ACCEPT_FAILED", Error: message}); err != nil {

@@ -75,7 +75,7 @@ func dropKeyedAnswer(ctx context.Context) {
 
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := core.PatternWildcards(pattern)
+	wildcards := routing.PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	run := s.slowed(handler)
 	base := mounted.Keyed()
@@ -856,13 +856,13 @@ type recoveryReplayAnswer struct {
 }
 
 func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
-	if refusal, ok := body.(core.ErrorBody); ok {
+	if refusal, ok := body.(routing.ErrorBody); ok {
 		if name, _, _ := core.CodePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
 			a.Header().Del(contracts.IdempotencyReplayedHeader)
 			a.Header().Set("Connection", "close")
 		}
 	}
-	core.WriteJSON(a.ResponseWriter, status, body)
+	routing.WriteJSON(a.ResponseWriter, status, body)
 }
 
 // Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.

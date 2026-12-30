@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -85,7 +86,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 					changed["cancellations"] = cancellations
 				}
 				answer := put(changed)
-				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code != apicode.PlanInput.Name() {
+				if answer.Code != http.StatusBadRequest || apitest.DecodeBody[routing.ErrorBody](t, answer).Code != apicode.PlanInput.Name() {
 					t.Errorf("a replay with cancellations %v answered %d %s, want 400 PLAN_INPUT", cancellations, answer.Code, answer.Body.String())
 				}
 			}

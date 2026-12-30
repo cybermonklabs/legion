@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/_test/read-check/{kind}/{id}",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: "Test hook: answer whether the read check of the write routes of a message, comment, ask or result admits the caller to the row {id} of {kind} (message, comment, ask or result): {admitted: true|false}. " +
 		"It resolves the caller as those routes resolve it and reads the sight rule of that kind for it, as they do; it writes nothing and answers nothing of the row. " +
 		"An id no row holds answers admitted false. Any other {kind} answers 404 NOT_FOUND. An approve-only token may call it.",
@@ -21,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).getReadCheck(arg0, arg1)
 	},
 	TestHook:    true,
-	ID:          &core.IdRoute{Reason: "a test hook's row id, which the read check reads whole"},
+	ID:          &routing.IDRoute{Reason: "a test hook's row id, which the read check reads whole"},
 	Read:        core.ReadNoHistory,
 	ApproveOnly: true,
 	Shape:       core.RouteShape{Status: http.StatusOK, Response: readCheckAnswer{}},
@@ -31,8 +32,8 @@ type readCheckAnswer struct {
 	Admitted bool `json:"admitted"`
 }
 
-var readCheckRows = map[string]core.ProjectPathForAPI{
-	"ask": core.ProjectPathAskForAPI, "comment": core.ProjectPathCommentForAPI, "message": core.ProjectPathMessageForAPI, "result": core.ProjectPathResultForAPI,
+var readCheckRows = map[string]routing.ProjectPath{
+	"ask": routing.ProjectPathAsk, "comment": routing.ProjectPathComment, "message": routing.ProjectPathMessage, "result": routing.ProjectPathResult,
 }
 
 func (s *server) getReadCheck(w http.ResponseWriter, r *http.Request) {
@@ -50,5 +51,5 @@ func (s *server) getReadCheck(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, readCheckAnswer{Admitted: admitted})
+	routing.WriteJSON(w, http.StatusOK, readCheckAnswer{Admitted: admitted})
 }

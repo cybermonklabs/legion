@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
@@ -44,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
-		Resource: "threads", Kind: core.KindLogForAPI, Position: dismissedPosition,
+		Resource: "threads", Kind: routing.KindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: myThreadsV2{},

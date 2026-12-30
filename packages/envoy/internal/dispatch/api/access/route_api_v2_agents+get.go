@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/agents", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
 			"session the caller may read. " + core.AgentRosterScope + " Each session as the listener describes it " +
@@ -19,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills " +
 			"its list, and 503 for as long as the listener has not answered.",
 		Handler:  (&Server{Server: s}).listAgentsV2,
-		Resource: "agents", Kind: core.KindCollectionForAPI, Key: "{session_id}",
+		Resource: "agents", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:    agentsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AgentResponse]{}},
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals()...),

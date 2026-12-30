@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
@@ -12,5 +13,5 @@ func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.IssueRefResolved{Key: key})
+	routing.WriteJSON(w, http.StatusOK, core.IssueRefResolved{Key: key})
 }

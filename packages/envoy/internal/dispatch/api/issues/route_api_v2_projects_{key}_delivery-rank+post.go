@@ -16,22 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:    core.SightPathForAPI,
-		Resource: "delivery-rank", Kind: core.KindComputationForAPI, DelegationRead: true,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:    routing.SightPath,
+		Resource: "delivery-rank", Kind: routing.KindComputation, DelegationRead: true,
 		NoRequestKey: true,
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+core.DeliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      (&Server{Server: s}).postDeliveryRank,
 		GoingExempt:  core.GoingWriteReadAsPost,
-		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deliveryRankRequest{}},
+		Body:         routing.RequestBody{Kind: routing.BodyJSON, Type: deliveryRankRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: deliveryRankDecision{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, OwnProjectOnly: true,
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
@@ -137,7 +138,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := deliveryrank.BuildAnswer(key, request.Returned, request.Starting, request.Holding, request.Waiting, loaded)
 	if answer.Unread != nil {
-		core.WriteJSON(w, http.StatusOK, deliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
+		routing.WriteJSON(w, http.StatusOK, deliveryRankUnread{Project: answer.Project, Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return
 	}
 	decision := deliveryRankDecision{
@@ -147,7 +148,7 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	if answer.First != "" {
 		decision.First = &answer.First
 	}
-	core.WriteJSON(w, http.StatusOK, decision)
+	routing.WriteJSON(w, http.StatusOK, decision)
 }
 
 func (request deliveryRankRequest) validate() error {

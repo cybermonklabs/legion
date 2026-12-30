@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -3371,7 +3372,7 @@ func finishMainsAnswer(t *testing.T, served *api.ServerForTest, issues []display
 		})
 	}
 	api.ServerShapeComponentsReasonsForTest(served, request, issues)
-	core.WriteJSON(answer, http.StatusOK, issues)
+	routing.WriteJSON(answer, http.StatusOK, issues)
 	return answer
 }
 

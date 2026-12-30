@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -30,13 +31,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
 		Handler:  (&Server{Server: s}).createDeployV2,
-		Resource: "deploys", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: DeployInput{}},
+		Resource: "deploys", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: DeployInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope:        core.ScopeDeploymentForAPI,
+		Scope:        routing.ScopeDeployment,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,

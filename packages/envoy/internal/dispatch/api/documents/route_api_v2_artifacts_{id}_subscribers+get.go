@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/subscribers"),
 		Description: "The sessions subscribed to a project document's topics, and each session with an open unsubscribe " +
 			"request on the document that Envoy still knows, newest heartbeat first, for every " +
@@ -22,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ENVOY_UNAVAILABLE or ENVOY_REFILLING when the listener cannot answer; 404 ARTIFACT_NOT_FOUND for a " +
 			"document that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listArtifactSubscribersV2,
-		Resource: "subscribers", Kind: core.KindCollectionForAPI, Key: "{session_id}",
+		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
 		Query:    artifactSubscribersV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.Subscriber]{}},
 		IDs:      core.V2DocumentIDs(),

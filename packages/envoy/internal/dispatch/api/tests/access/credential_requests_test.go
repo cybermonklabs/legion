@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -35,7 +35,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	var brokerCalls atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		brokerCalls.Add(1)
-		core.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		routing.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 	testcleanup.Add(t, broker.Close)
 	configured := testserver.NewCredentialTestHandler(t, broker.URL)
@@ -89,8 +89,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 
 			off := apitest.AgentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
 			if route.withoutBroker == "" {
-				want := core.ErrorBodyForTest{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
-				if off.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, off) != want {
+				want := routing.ErrorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || apitest.DecodeBody[routing.ErrorBody](t, off) != want {
 					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
 				}
 			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
@@ -308,7 +308,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				decoder := json.NewDecoder(r.Body)
 				decoder.DisallowUnknownFields()
 				if err := decoder.Decode(input); err != nil {
-					core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
+					routing.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
 					return
 				}
 				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
@@ -318,7 +318,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				if dispatchSignIn {
 					answer["dispatch_scopes"] = []string{"person"}
 				}
-				core.WriteJSON(w, http.StatusOK, answer)
+				routing.WriteJSON(w, http.StatusOK, answer)
 			}))
 			testcleanup.Add(t, broker.Close)
 			handler := testserver.NewCredentialTestHandler(t, broker.URL)

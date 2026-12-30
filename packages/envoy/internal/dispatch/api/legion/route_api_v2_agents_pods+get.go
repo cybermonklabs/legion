@@ -6,18 +6,19 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:       core.SightUntilPrivateForAPI,
-		Read:        core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
+		Method: http.MethodGet, Pattern: "/agents/pods", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:       routing.SightUntilPrivate,
+		Read:        routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
 		Description: agentPodsDescription,
 		Handler:     (&Server{Server: s}).listAgentPods,
-		Resource:    "pods", Kind: core.KindCollectionForAPI,
+		Resource:    "pods", Kind: routing.KindCollection,
 		Query: agentPodsQuery{},
-		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		List:  routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.Page[agentPodRow]{},
 			NoETag: "Each read answers the pods' series as Cloud Monitoring holds them within the last minute, which move " +

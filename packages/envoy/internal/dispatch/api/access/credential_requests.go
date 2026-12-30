@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor) (string, bool) {
@@ -68,7 +69,7 @@ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.AgentSecrets == nil {
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
 	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)

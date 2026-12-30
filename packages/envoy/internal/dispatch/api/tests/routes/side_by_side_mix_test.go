@@ -17,8 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -141,7 +141,7 @@ func (w *callerWorld) mixedTarget(t *testing.T, mount callerMount, target string
 	t.Helper()
 	path, query, asks := strings.Cut(target, "?")
 	named := mount.pathValues(path)
-	for _, hole := range core.PatternWildcards(mount.pattern) {
+	for _, hole := range routing.PatternWildcards(mount.pattern) {
 		if rank, ranked := ranks[hole]; ranked {
 			items, _ := w.itemsOf(t, mount.pattern, hole, named)
 			named[hole] = items[rank%len(items)]

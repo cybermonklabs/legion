@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
-		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfMemberReadsForAPI,
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},
 		Description: fmt.Sprintf("The single reads of many records in one request, each answered as its own route "+
@@ -32,9 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), referenceReadsAtOnce,
 			core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
-		Resource: "reference-reads", Kind: core.KindCollectionForAPI,
+		Resource: "reference-reads", Kind: routing.KindCollection,
 		Query: referenceReadsQuery{},
-		List:  core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		List:  routing.ListBounds{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[ReferenceRead]{}},
 		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},

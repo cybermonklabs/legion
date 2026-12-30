@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -211,7 +212,7 @@ func readCollaboratorsParityBodies(t *testing.T, handler http.Handler, key strin
 	t.Helper()
 	bodies := readGoldenBodies(t, handler, map[string]string{
 		collaboratorsParityV1Route: "/api/v1/issues/" + key + "/collaborators",
-		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(core.MaxListLimitForTest),
+		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(routing.MaxListLimit),
 	})
 	var page struct {
 		Items []json.RawMessage `json:"items"`

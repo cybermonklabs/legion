@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
 	answer.Changed = s.projectStatusChange(r.Context(), &answer.Issue, answer.Changed)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) projectStatusChange(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
@@ -71,18 +72,18 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if errors.As(err, &conflict) {
 		code, status := core.RefusalPair(r, apicode.ParentStatusConflict)
 		body := conflict.Body(code)
-		core.WriteJSON(w, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		routing.WriteJSON(w, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
 	s.WriteHandlerError(refused, r, err)
-	var body core.ErrorBody
+	var body routing.ErrorBody
 	if decodeErr := json.Unmarshal(refused.Body.Bytes(), &body); decodeErr != nil {
 		s.WriteStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
-	core.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	routing.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

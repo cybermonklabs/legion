@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -603,7 +604,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			request.Header.Set("X-Dispatch-User", "alice")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
+			if got := apitest.DecodeBody[routing.ErrorBody](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
 				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}
@@ -642,7 +643,7 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 				if row.want == nil {
 					want := "invalid JSON body: " + stringListErr.Error()
 					apitest.RequireRefusal(t, row.name, response, "INVALID_JSON", want)
-					if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); got.Error != want {
+					if got := apitest.DecodeBody[routing.ErrorBody](t, response); got.Error != want {
 						t.Fatalf("refusal text = %q, want the []string decoder's %q", got.Error, want)
 					}
 					requireDependencyIssueUnchanged(t, handler, row.name, before)

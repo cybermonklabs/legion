@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/messages/{id}/history"),
 		Description: "The bodies an edit or a delete of this message replaced, each with the actor that replaced it " +
 			"and the time, beside the message's own deleted_at and deleted_by, null on " +
@@ -20,9 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. " + postCorrectionsText + " 404 MESSAGE_NOT_FOUND for an id no " +
 			"message has.",
 		Handler:  (&Server{Server: s}).listMessageCorrectionsV2,
-		Resource: "corrections", Kind: core.KindLogForAPI, Position: correctionPosition,
+		Resource: "corrections", Kind: routing.KindLog, Position: correctionPosition,
 		Query:    postCorrectionsV2Query{},
-		List:     core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		List:     routing.ListBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:      v2MessageIDs(),
 		Refusals: core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal),

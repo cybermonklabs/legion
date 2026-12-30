@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -607,7 +608,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	routing.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 type whoamiAnswer struct {
@@ -654,7 +655,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
@@ -1055,7 +1056,7 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
-	core.WriteJSON(w, status, map[string]string{
+	routing.WriteJSON(w, status, map[string]string{
 		"code":  code,
 		"error": "no route for " + req.Method + " " + req.URL.Path,
 		"hint":  hint,
@@ -1177,7 +1178,7 @@ func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 }
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
-	core.WriteJSON(w, status, map[string]string{"error": message, "code": code})
+	routing.WriteJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
@@ -1253,7 +1254,7 @@ func (r *router) apiV1Ended() bool {
 }
 
 func (r *router) answerAPIV1Ended(w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
+	routing.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
 }
 
 func endedRoute(mux *http.ServeMux, req *http.Request) string {

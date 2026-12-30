@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -217,7 +218,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 			if request.As.Token != own.Token {
 				bound, scoped := request, row
 				bound.As, scoped.status, scoped.code = own, http.StatusForbidden, "PROJECT_SCOPE"
-				if route.Scope == core.ScopeNoWriteForAPI {
+				if route.Scope == routing.ScopeNoWrite {
 					scoped.status, scoped.code = http.StatusNotFound, "ISSUE_NOT_FOUND"
 				}
 				issues.Run(t, issues.tour.Served, scoped, route, bound, unborn)

@@ -21,7 +21,6 @@ var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
@@ -65,7 +64,5 @@ var ServerWriteMeInboxForTest = func(apiMoveServer *server, arg0 http.ResponseWr
 }
 
 var SightClassRefusalsForTest = sightClassRefusals
-
-const SightUnsetForTest = sightUnset
 
 const StoredFilePickerUploadForTest = storedFilePickerUpload

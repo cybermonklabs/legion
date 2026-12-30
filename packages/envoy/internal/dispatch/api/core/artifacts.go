@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -157,7 +158,7 @@ func (s *Server) ReplayUpload(read func(context.Context, *http.Request, uploadRe
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusCreated, body)
+		routing.WriteJSON(w, http.StatusCreated, body)
 	}
 }
 
@@ -440,7 +441,7 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 			return
 		}
 		body, status := uploadPreconditionBody(r, stale, version)
-		WriteJSON(w, status, body)
+		routing.WriteJSON(w, status, body)
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
@@ -857,13 +858,13 @@ func (s *Server) storeArtifact(
 		advice.MovedApprovalRequest = moved
 	}
 	if target.IssueKey != nil && advice != nil {
-		WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(responsePayload, advice))
+		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(responsePayload, advice))
 	} else if blocks != nil || superseded != nil || moved != nil {
-		WriteJSON(w, http.StatusCreated, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+		routing.WriteJSON(w, http.StatusCreated, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
 			DocumentBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 	} else {
-		WriteJSON(w, http.StatusCreated, responsePayload)
+		routing.WriteJSON(w, http.StatusCreated, responsePayload)
 	}
 }
 
@@ -970,7 +971,7 @@ func (s *Server) GetArtifact(w http.ResponseWriter, r *http.Request) {
 	if artifact.Retired {
 		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
 	}
-	WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type ArtifactText struct {
@@ -1028,7 +1029,7 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 		shapeTextAsks(reader, answer.Asks)
 		reader.Resolve()
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, artifactID string, outside *docs.OutsideSchemaError, notFound func(error) error) {
@@ -1038,7 +1039,7 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	code, status := RefusalPair(r, apicode.DocSchema)
-	WriteJSON(w, status, OutsideSchemaText{Code: code, DeleteCount: deletes, Error: outside.Error()})
+	routing.WriteJSON(w, status, OutsideSchemaText{Code: code, DeleteCount: deletes, Error: outside.Error()})
 	s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
 }
 
@@ -1220,7 +1221,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, blocks)
+		routing.WriteJSON(w, http.StatusOK, blocks)
 		return
 	}
 	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
@@ -1228,7 +1229,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, blocks)
+	routing.WriteJSON(w, http.StatusOK, blocks)
 }
 
 func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
@@ -1733,7 +1734,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.Text(&answer.MarkdownTree, markdown)
 		reader.Resolve()
-		WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	var content []byte
@@ -1877,7 +1878,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	s.Publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	routing.WriteJSON(w, http.StatusCreated, version)
 }
 
 type EditArtifactInput struct {
@@ -2151,7 +2152,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+		routing.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
 			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
@@ -2159,7 +2160,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
@@ -2231,7 +2232,7 @@ func (s *Server) WriteArtifactList(w http.ResponseWriter, r *http.Request, query
 	reads := ArtifactReads(r.Context(), artifacts, reader)
 	reader.Resolve()
 	ApprovalsAtTheCut(r.Context(), artifacts)
-	WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 func CollectArtifacts(rows pgx.Rows) ([]model.Artifact, error) {
@@ -2465,14 +2466,14 @@ func (s *Server) artifactForRequest(
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
-	var owner documentOwnerKind
+	var owner routing.DocumentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
 	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
 }
 
-func (s *Server) loadDocumentOfPath(ctx context.Context, q Queryer, path PathValues, owner documentOwnerKind, pattern string) (model.Artifact, error) {
+func (s *Server) loadDocumentOfPath(ctx context.Context, q Queryer, path PathValues, owner routing.DocumentOwnerKind, pattern string) (model.Artifact, error) {
 	return s.documentOfPath(ctx, q, path, owner, pattern, s.LoadArtifactAtSlug, s.LoadArtifact,
 		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
 }
@@ -2481,7 +2482,7 @@ func (s *Server) documentOfPath(
 	ctx context.Context,
 	q Queryer,
 	path PathValues,
-	owner documentOwnerKind,
+	owner routing.DocumentOwnerKind,
 	pattern string,
 	bySlug artifactSlugLookup,
 	byID artifactLookup,
@@ -2493,9 +2494,9 @@ func (s *Server) documentOfPath(
 	}
 	var target ArtifactTarget
 	switch owner {
-	case DocumentOwnerIssueForAPI:
+	case routing.DocumentOwnerIssue:
 		target = ArtifactTarget{IssueKey: &key}
-	case DocumentOwnerProjectForAPI:
+	case routing.DocumentOwnerProject:
 		target = ArtifactTarget{Project: key}
 	default:
 		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)

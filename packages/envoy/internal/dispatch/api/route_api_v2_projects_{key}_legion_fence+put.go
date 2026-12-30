@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerFenceRaiserForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Caller: routing.Caller{Kind: routing.CallerFenceRaiser},
+		Sight: routing.SightPath,
 		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
 			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +
 			"its first write. Only that daemon raises it, with a credential that proves the session " +
@@ -30,10 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"another project.",
 		Handler:     (&server{Server: s}).putLegionFence,
 		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
-		Resource:    "fence", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putLegionFenceInput{}},
+		Resource:    "fence", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: putLegionFenceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},

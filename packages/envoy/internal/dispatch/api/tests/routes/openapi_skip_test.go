@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestLegionAdmissionPublicSchemaMatchesItsMarshaler(t *testing.T) {
@@ -37,7 +38,7 @@ func TestLegionAdmissionPublicSchemaMatchesItsMarshaler(t *testing.T) {
 	if !ok {
 		t.Fatalf("admission schema has no reference: %v", root)
 	}
-	name = strings.TrimPrefix(name, api.SchemaPrefix)
+	name = strings.TrimPrefix(name, routing.SchemaPrefix)
 	declared := components[name]
 	properties, ok := declared["properties"].(map[string]any)
 	if !ok {

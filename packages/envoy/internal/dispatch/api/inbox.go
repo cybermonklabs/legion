@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -57,7 +58,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	accesslog.NoteInboxGated(ctx, gated)
 	accesslog.NoteInboxQuoted(ctx, 0)
-	core.WriteJSON(w, http.StatusOK, asks)
+	routing.WriteJSON(w, http.StatusOK, asks)
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {

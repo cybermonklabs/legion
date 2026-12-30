@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
@@ -24,9 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not " +
 			"exist or that the caller does not see.",
 		Handler:  (&Server{Server: s}).getProjectRankOrder,
-		Resource: "rank-order", Kind: core.KindSingletonForAPI,
+		Resource: "rank-order", Kind: routing.KindSingleton,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectRankOrderAnswer{},
-			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
+			Also: []routing.StatusBody{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
@@ -71,8 +72,8 @@ func (s *Server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if order.Unread != nil {
-		core.WriteJSON(w, http.StatusOK, projectRankOrderUnread{Project: key, Revision: order.Revision, Unread: *order.Unread})
+		routing.WriteJSON(w, http.StatusOK, projectRankOrderUnread{Project: key, Revision: order.Revision, Unread: *order.Unread})
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projectRankOrderAnswer{Project: key, Revision: order.Revision, Keys: order.Keys})
+	routing.WriteJSON(w, http.StatusOK, projectRankOrderAnswer{Project: key, Revision: order.Revision, Keys: order.Keys})
 }

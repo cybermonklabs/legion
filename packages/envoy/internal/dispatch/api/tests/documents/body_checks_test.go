@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -89,7 +88,7 @@ func TestWriteJSONLeavesTheAnswerToAWriterThatWritesIt(t *testing.T) {
 	t.Parallel()
 	under := httptest.NewRecorder()
 	writer := &answeringWriter{ResponseWriter: under}
-	core.WriteJSON(writer, http.StatusCreated, "made")
+	routing.WriteJSON(writer, http.StatusCreated, "made")
 	if writer.status != http.StatusCreated || writer.body != "made" || under.Body.Len() > 0 {
 		t.Errorf("the writer was given %d %v and %q was written past it, want 201 made and nothing", writer.status, writer.body, under.Body.String())
 	}

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,10 +28,10 @@ type readyzResponse struct {
 
 func writeReadyz(w http.ResponseWriter, missing []string) {
 	if len(missing) == 0 {
-		core.WriteJSON(w, http.StatusOK, readyzResponse{Ready: true, Missing: []string{}})
+		routing.WriteJSON(w, http.StatusOK, readyzResponse{Ready: true, Missing: []string{}})
 		return
 	}
-	core.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
+	routing.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
 func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus) http.HandlerFunc {
