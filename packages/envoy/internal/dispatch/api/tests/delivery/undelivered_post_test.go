@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -305,6 +306,28 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATryThatStoppedBeforeItsRecordIsJudgedByWhatItFound(t *testing.T) {
+	t.Parallel()
+	const nobody = "no holder for role " + servedRole
+	for _, row := range []struct{ name, session, failure, want string }{
+		{name: "nobody", failure: nobody, want: nobody},
+		{name: "a session that has gone since", session: "s-gone", want: rolesend.UnconfirmedCause},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPostRig(t)
+			post := rig.Seed(t, listenerwire.DispatchPostComment)
+			rig.Exec(t, `update comment_deliveries set session_id = nullif($2, ''), resolve_error = nullif($3, '') where comment_id = $1`,
+				post.ID, row.session, row.failure)
+			rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
+			requireRelayed(t, rig.server, post.ID)
+			if got := cmp.Or(core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError), attemptOfPost(t, rig.database, post, 1).failure); got != row.want {
+				t.Errorf("the mention reads %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 
