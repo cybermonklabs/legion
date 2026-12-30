@@ -55,6 +55,15 @@ def told(rows, reads):
         for n in moved: print(f"UNSTEADY {server} row {n}, {rows[n]['mode']} {rows[n]['project']} {rows[n]['kinds']}: " + ', '.join(f"pass {x['turn']} {x['sha']} total {x.get('total')} {x['ms']} ms" for x in every if x['n'] == n))
         lost = [(x['n'], x['turn'], x['status'], x['ms']) for x in held if x['status'] != 200]; print(f'FAILED {server}: {lost or "none"}'); short = {t: sum(x['turn'] == t for x in held) for t in turns}
         if len(set(short.values())) != 1 or min(short.values(), default=0) != sum(real(row) for row in rows.values()): bad = 1; print(f'PROVES NOTHING: {server} was not asked every row in every pass: {short}')
+    names = list(dict.fromkeys(x['server'] for x in reads))
+    if len(names) == 2:
+        each = collections.defaultdict(lambda: collections.defaultdict(list))
+        for x in reads:
+            if x['turn'] and real(rows[x['n']]): each[x['n']][x['server']].append(took(x))
+        a, b = names; pairs = sorted(((n, at(v[a], .5), at(v[b], .5)) for n, v in each.items() if v[a] and v[b]), key=lambda p: -max(p[1:]))
+        for n, x, y in pairs:
+            if max(x, y) > 1000: print(f"BESIDE row {n}, {rows[n]['mode']} {rows[n]['project']} {rows[n]['kinds']}: {a} {x} ms, {b} {y} ms by their medians, embedding {rows[n]['embedding_ms']} | {a} {each[n][a]}, {b} {each[n][b]}")
+        print(f"BESIDE {b} is faster by over 10 in 100 in {sum(y < .9 * x for _, x, y in pairs)} of {len(pairs)} rows, slower by over 10 in 100 in {sum(y > 1.1 * x for _, x, y in pairs)}; slower by over 100 ms: {[(n, x, y) for n, x, y in pairs if y > x + 100] or 'none'}")
     return bad
 def nodes(plan):
     yield plan
