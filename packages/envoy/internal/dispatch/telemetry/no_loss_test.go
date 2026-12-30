@@ -115,21 +115,39 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 }
 
 // requireCleanStart fails the case unless each replica, read on its own before the reader starts,
-// holds no row in events.bus or in a typed table, the tables the two-replica cases read. A case
-// that keeps the pair empties it through one server, so the other replica's rows are counted on
-// that replica, once, with nothing that waits for them to go.
+// holds no control database and no row in any table of events but the migration ledger, other than
+// the empty snapshot a refresh writes of an empty store (one row of snapshot_rows 1, with no project
+// and no issue). A case that keeps the pair empties it table by table on each server, so a row that
+// emptying missed is counted on the replica that holds it, once, with nothing that waits for it to
+// go. A deleted row that no merge has removed yet counts as a row.
 func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	tables := append(slices.Collect(maps.Keys(telemetrytest.TypedTables)), "bus")
-	slices.Sort(tables)
-	counts := make([]string, len(tables))
-	for i, table := range tables {
-		counts[i] = "SELECT '" + table + "', count() FROM events." + table
-	}
-	query := strings.Join(counts, " UNION ALL ")
+	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
+		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
+		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
+	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
 	for _, server := range store.Servers() {
+		if control := store.QueryOn(t, server, telemetrytest.Admin, "SELECT count() FROM system.databases WHERE name = 'control'"); control != "0" {
+			t.Fatalf("%s starts with a control database (%s), which an earlier case of this process left", server, control)
+		}
+		var tables, counts []string
+		snapshots := 0
+		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, listed)) {
+			table, snapshot, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			rows := "count()"
+			if snapshot == "1" {
+				snapshots++
+				rows = "countIf(NOT (snapshot_rows = 1 AND toString(project) = '' AND toString(issue_key) = ''))"
+			}
+			tables = append(tables, table)
+			counts = append(counts, "SELECT '"+table+"', "+rows+" FROM events.`"+table+"`"+physical)
+		}
+		if !slices.Contains(tables, "bus") {
+			t.Fatalf("control: %s lists the tables of events as %v, which lacks events.bus, so the rows it holds are unknown", server, tables)
+		}
+		slices.Sort(tables)
 		var read, held []string
-		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, query)) {
+		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, strings.Join(counts, " UNION ALL "))) {
 			table, rows, _ := strings.Cut(strings.TrimSpace(line), "\t")
 			read = append(read, table)
 			if rows != "0" {
@@ -141,9 +159,9 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 			t.Fatalf("control: %s answered the row counts of %v, want those of %v", server, read, tables)
 		}
 		if len(held) > 0 {
-			t.Fatalf("%s starts with rows in tables the case reads (table, rows): %s", server, strings.Join(held, "; "))
+			t.Fatalf("%s starts with rows in tables of events (table, rows that are no empty refresh snapshot): %s", server, strings.Join(held, "; "))
 		}
-		t.Logf("%s starts with no row in events.bus or in any of the %d typed tables", server, len(tables)-1)
+		t.Logf("%s starts with no control database and no row in the %d tables of events but the migration ledger, other than empty refresh snapshots in %d of them", server, len(tables), snapshots)
 	}
 }
 
@@ -767,13 +785,6 @@ func TestNoLossCICases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shipped := window
-	t.Cleanup(func() {
-		cfg.Duplicates = shipped
-		if _, err := store.JS.UpdateStream(&cfg); err != nil {
-			t.Errorf("give the CI stream %s its duplicate window of %s again, so a later case of this process can provision it: %v", testnatsstream.CIStream, shipped, err)
-		}
-	})
 	window = stream.Config.Duplicates
 	jobID := time.Now().UnixNano() % 1_000_000_000
 	job := func(delivery string, installation int) telemetrytest.Publish {

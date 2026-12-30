@@ -87,6 +87,9 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	// reset holds whether Start dropped the store, so that a migration that succeeds on it applies
+	// every migration.
+	reset bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -142,6 +145,7 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
+	reset := false
 	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -151,15 +155,18 @@ func Start(t testing.TB, options Options) *Store {
 			return fmt.Sprint(ready), ready
 		})
 	} else if options.KeepSchema && (options.prebuilt || replicated && liveMigrated.Load()) {
-		if err := emptyStore(ctx, admin); err != nil {
+		if err := emptyStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
-	} else if err := ResetStore(ctx, admin, servers); err != nil {
-		t.Fatal(err)
+	} else {
+		if err := ResetStore(ctx, admin, servers); err != nil {
+			t.Fatal(err)
+		}
+		reset = true
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, reset: reset}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -168,9 +175,10 @@ func Start(t testing.TB, options Options) *Store {
 
 var prebuiltLeased atomic.Bool
 
-// liveMigrated holds whether, since this process last reset a store, every migration has been
-// applied to its two replicas while both ran. A later Start of the two replicas with KeepSchema
-// then keeps that schema, emptied of rows, rather than reset it.
+// liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
+// and every migration was then applied to them while both ran: Replicated database DDL returns only
+// once both replicas applied it. A later Start of the two replicas with KeepSchema then keeps that
+// schema, emptied of rows, rather than reset it.
 var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
@@ -189,16 +197,22 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 	return true, nil
 }
 
-func emptyStore(ctx context.Context, admin *telemetry.Client) error {
-	for _, statement := range []string{
-		"DROP DATABASE IF EXISTS control SYNC",
-		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User,
-	} {
-		if err := admin.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("empty the store: %s: %w", statement, err)
+func emptyStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+Reader.User+", "+DispatchReader.User); err != nil {
+		return fmt.Errorf("empty the store: drop the readers: %w", err)
+	}
+	// Each server lists the tables that hold rows on it, so a row one replica has not yet sent the
+	// other is found where it is.
+	for _, server := range servers {
+		client := telemetry.NewClient(server.URL, Admin)
+		if err := client.Exec(ctx, "DROP DATABASE IF EXISTS control SYNC"); err != nil {
+			return fmt.Errorf("empty the store on %s: drop control: %w", server.Name, err)
+		}
+		if err := EmptyTables(ctx, client); err != nil {
+			return fmt.Errorf("empty the store on %s: %w", server.Name, err)
 		}
 	}
-	return EmptyTables(ctx, admin)
+	return nil
 }
 
 // EmptyTables removes every row of the events database but the versions of the migrations it has applied.
@@ -456,7 +470,7 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
-	if s.managedReplicas && len(s.down) == 0 {
+	if s.reset && s.managedReplicas && len(s.down) == 0 {
 		liveMigrated.Store(true)
 	}
 	return applied
