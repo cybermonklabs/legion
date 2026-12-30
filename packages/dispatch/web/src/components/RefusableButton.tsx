@@ -17,6 +17,7 @@ import {
   primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  secondaryButtonDisabledText,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { dsControlBox } from "./design-controls";
@@ -25,7 +26,7 @@ import { useTooltips } from "./tooltips";
 
 const LOOKS = {
   card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
-  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
+  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${secondaryButtonDisabledText}`,
   "chip-remove": chipRemoveButton,
   "page-send": pageSend,
   primary: primaryButton,
