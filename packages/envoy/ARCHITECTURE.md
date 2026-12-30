@@ -952,6 +952,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
   A GitHub id that is no number reads `not-a-number`, never empty, because a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
   `TestNoLineOfTheListenersLogHoldsTheTextOfAMessage` (`cmd/listener/log_text_test.go`) sends marked messages through the listener and reads every log.
+  `TestNoLineOfASourceRefusalHoldsTheTextOfAMessage` does the same with the messages that the source check refuses.
   `TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer` does the same with the answers of a CI repair.
   A new way to handle a message that writes a line of its own needs a marked message there.
 
