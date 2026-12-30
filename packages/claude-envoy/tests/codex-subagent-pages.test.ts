@@ -117,7 +117,9 @@ function keyOf(frame: RowFrame): string {
 }
 
 function shown(frame: RowFrame): unknown {
-  return frame.kind === "message" ? frame.message : frame.result
+  if (frame.kind === "message") return frame.message
+  const { view, ...withoutJoinedChildren } = frame.result
+  return view?.kind === "subagent" ? withoutJoinedChildren : frame.result
 }
 
 function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
