@@ -1010,7 +1010,7 @@ func TestReversalRefusesASuppliedBodyBeforeAnyKeyRead(t *testing.T) {
 	path := apitest.CommandBarRuns + "/" + plan.Run + "/reversal"
 	headerRun := func(author, words string) string {
 		t.Helper()
-		run, err := api.ServerRecordGoingRequestForTest(f.Server, t.Context(), model.Actor{Kind: "user", ID: author}, "", words)
+		run, err := api.ServerRecordGoingRequestForTest(f.Server, store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: author}, "", words)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1120,7 +1120,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	gate, reads := storetest.NewStatementGate(), &apitest.AccessCaseReads{}
 	f := testserver.SeedCommandDocument(t, testserver.NewCookieCommandWitness(t, storetest.TracedStore(t, storetest.Open(t), multitracer.New(gate, reads)), false))
 	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
-	header, err := api.ServerRecordGoingRequestForTest(f.Server, t.Context(), model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, "", "A live header run.")
+	header, err := api.ServerRecordGoingRequestForTest(f.Server, store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, "", "A live header run.")
 	if err != nil {
 		t.Fatal(err)
 	}
