@@ -322,7 +322,7 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 
 func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	if spec.reader != nil {
-		ctx = WithHeldViewer(ctx, *spec.reader.Viewer)
+		_ = WithHeldViewer(ctx, *spec.reader.Viewer)
 	}
 	answer, err := h.Server.ReadLegionIssue(ctx, spec.issue, nil)
 	if err != nil {
