@@ -263,8 +263,9 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 		published    bool
 	}{
 		{"with the function's owner's rights", "", true},
-		{"with the writer's rights", `alter function delivery_rank_commit_inputs() security invoker;
-			grant execute on function delivery_rank_raise_orders(text[], text[], text[]), delivery_rank_lock_set(text[], text[]),
+		{"with the writer's rights", `alter function delivery_rank_queue_inputs() security invoker;
+			alter function delivery_rank_commit_inputs() security invoker;
+			grant execute on function delivery_rank_stage_inputs(text[]), delivery_rank_raise_orders(text[], text[], text[]), delivery_rank_lock_set(text[], text[]),
 				delivery_rank_border_issues(text[]), delivery_rank_linked_projects(text[]), delivery_rank_order_projects(text[], text[]),
 				delivery_rank_read_committed(text), delivery_rank_lock_revisions(text[]), delivery_rank_advance_project(text) to dispatch_app`, false},
 	} {

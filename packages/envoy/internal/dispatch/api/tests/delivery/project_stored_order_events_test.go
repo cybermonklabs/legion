@@ -211,15 +211,18 @@ func storedOrderReadCountsWhatItsReaderSees(t *testing.T) {
 	requests := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Request(t, r.Database)}})
 	revision := r.order(t, "QUEUE", apitest.AccessOwner).Revision
 	for _, reader := range []struct {
-		name string
-		ctx  context.Context
-		keys []string
+		name   string
+		ctx    context.Context
+		viewer model.Viewer
+		keys   []string
 	}{
-		{"a limited member", limitedToQueue(t.Context(), "GET /projects/{key}/rank-order"), q},
+		{"a limited member", limitedToQueue(t.Context(), "GET /projects/{key}/rank-order"),
+			model.Viewer{Person: apitest.AccessRestricted, Sees: []string{"QUEUE"}, Restricted: true}, q},
 		{"a full member", store.WithOwnerRules(store.WithViewer(t.Context(),
-			store.Viewer{Person: apitest.AccessOwner, Sees: []string{"OPEN", "QUEUE"}, Open: true}), "GET /projects/{key}/rank-order", nil), stored},
+			store.Viewer{Person: apitest.AccessOwner, Sees: []string{"OPEN", "QUEUE"}, Open: true}), "GET /projects/{key}/rank-order", nil),
+			model.Viewer{Person: apitest.AccessOwner, Sees: []string{"OPEN", "QUEUE"}, Open: true}, stored},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/projects/QUEUE/rank-order", nil).WithContext(reader.ctx)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/projects/QUEUE/rank-order", nil).WithContext(core.WithHeldViewerForTest(reader.ctx, reader.viewer))
 		request.SetPathValue("key", "QUEUE")
 		response := httptest.NewRecorder()
 		api.ServerGetProjectRankOrderForTest(requests, response, request)
