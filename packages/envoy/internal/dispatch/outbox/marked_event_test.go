@@ -36,20 +36,22 @@ import (
 func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	t.Parallel()
 	for _, recorded := range []struct {
-		name string
-		mark func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow)
+		name       string
+		mark       func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow)
+		unreadable bool
 	}{
-		{"its write recorded its rows", storetest.MarkWithRows},
-		{"an outbox recorded its rows after the commit", storetest.SettleWithRows},
+		{name: "its write recorded its rows", mark: storetest.MarkWithRows},
+		{name: "its write recorded its rows and its payload cannot be read", mark: storetest.MarkWithRows, unreadable: true},
+		{name: "an outbox recorded its rows after the commit", mark: storetest.SettleWithRows},
 	} {
 		t.Run(recorded.name, func(t *testing.T) {
 			t.Parallel()
-			requireNoRecipientLookup(t, recorded.mark)
+			requireNoRecipientLookup(t, recorded.mark, recorded.unreadable)
 		})
 	}
 }
 
-func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow)) {
+func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, int64, string, []storetest.RecipientRow), unreadable bool) {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -63,6 +65,9 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		})
 		rows := listedRowsOf(eventType)
 		mark(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
+		if unreadable {
+			makePayloadUnreadable(t, database, event.ID)
+		}
 		recorded[event.ID] = rows
 		ids = append(ids, event.ID)
 	}
@@ -100,6 +105,9 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		}
 	}
 
+	if unreadable {
+		return
+	}
 	answers, err := SelectWriteDestinations(ctx, t.Context, deps, ids)
 	if err != nil {
 		t.Fatalf("the write's recipients answer of the marked events: %v", err)
@@ -122,6 +130,16 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		if !slices.Equal(got, want) {
 			t.Errorf("the answer for marked %s event %d names %v, want its rows, %v", answer.Event.Type, answer.Event.ID, got, want)
 		}
+	}
+}
+
+// makePayloadUnreadable adds a number no float64 holds to the event's payload, and leaves its other
+// members as they are.
+func makePayloadUnreadable(t *testing.T, database *store.Store, eventID int64) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, eventID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the payload of event %d unreadable: %d rows, %v", eventID, tag.RowsAffected(), err)
 	}
 }
 
