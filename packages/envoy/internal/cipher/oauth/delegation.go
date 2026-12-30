@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 )
 
@@ -246,7 +247,8 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 	if token == "" || p.strategy.Enigma.Validate(ctx, token) != nil {
 		return nil, nil
 	}
-	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, oauthstore.NewExchangeSession())
+	session := oauthstore.NewExchangeSession()
+	kind, request, err := p.oauth.IntrospectToken(ctx, token, oauth2.AccessToken, session)
 	if err != nil {
 		if notLive(err) {
 			return nil, nil
@@ -256,6 +258,7 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 	if kind != oauth2.AccessToken {
 		return nil, nil
 	}
+	openanswer.State(ctx, session.Origin.Platform())
 	return request, nil
 }
 

@@ -1,6 +1,6 @@
-# service-end-token-login-unasked: a pod's token login does not ask whether the pod has ended.
+# service-end-token-login-unasked: a pod's token login is refused by its transaction alone, after it spent the ceiling of its account.
 # package: ./internal/cipher/api/
-# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/a_token_login
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute/the_other_pods_keep_their_accounts_ceiling
 --- a/packages/envoy/internal/cipher/api/handlers_launcher.go
 +++ b/packages/envoy/internal/cipher/api/handlers_launcher.go
 @@ -97,8 +97,7 @@
