@@ -3504,10 +3504,10 @@ describe("readComparison", () => {
       beforeAfter,
       met
     );
-    for (const window of answer.selections.flatMap((selection) => [
-      selection,
-      ...selection.periods,
-    ])) {
+    const windows = answer.selections.flatMap((selection) => [selection, ...selection.periods]);
+    // Two selections of 4 periods each, so the checks below cannot pass on no window.
+    expect(windows).toHaveLength(10);
+    for (const window of windows) {
       expect([window.tools.length > 0, window.roles.length > 0]).toEqual([true, true]);
       const shown = [
         window.work_ms,
