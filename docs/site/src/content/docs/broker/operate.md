@@ -378,7 +378,8 @@ outside the deployment's network, calls one route with the same kind of identity
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
 `BROKER_API_ACCOUNTS`:
 `edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]`, which
-lists the projects it serves, at most 16, each once. The account is written as
+lists the projects it serves, at most 16, each once. A machine id stands in one such entry: a
+second one refuses the start, naming both. The account is written as
 `BROKER_API_ACCOUNTS` writes one and needs the same issuer: a Kubernetes service account needs
 `BROKER_K8S_OIDC_ISSUER`, one URL or named entries, and a `google:` account needs
 `BROKER_GOOGLE_OIDC_AUDIENCE`, for which it counts as a Google caller. An entry whose issuer
