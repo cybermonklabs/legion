@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -353,7 +352,7 @@ func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		join pg_index x on x.indrelid = c.oid and x.indisprimary
 		join pg_class i on i.oid = x.indexrelid
-		where c.relkind = 'r' and `+dbcompare.UserSchema("n.nspname")+`
+		where c.relkind = 'r' and `+userSchema("n.nspname")+`
 			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
 			and `+noExtensionMember("'pg_class'::regclass", "c.oid")+`
 		order by 1`)
@@ -412,11 +411,18 @@ func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, er
 // madeObjects is the condition, over the object of the catalog class, an oid expression, and the
 // oid object, in the schema schema names, that picks an object the replay made and pg_dump writes:
 // an oid of at least 16384 (FirstNormalObjectId: the built-in objects, schema public among them,
-// carry their own comments and privileges), in a schema dbcompare.UserSchema admits, which leaves
+// carry their own comments and privileges), in a schema userSchema admits, which leaves
 // out those only Postgres makes (the temporary schemas among them), and no extension's member,
 // whose comments and privileges its extension's script writes.
 func madeObjects(class, object, schema string) string {
-	return object + " >= 16384 and " + dbcompare.UserSchema(schema) + " and " + noExtensionMember(class, object)
+	return object + " >= 16384 and " + userSchema(schema) + " and " + noExtensionMember(class, object)
+}
+
+// userSchema is the condition that schema, an SQL expression of a schema's name, names a schema
+// that is no system schema: every schema but information_schema and those named pg_*, which
+// Postgres reserves for its own (pg_catalog, pg_toast and the temporary schemas).
+func userSchema(schema string) string {
+	return schema + " <> 'information_schema' and " + schema + " !~ '^pg_'"
 }
 
 func noExtensionMember(class, object string) string {
@@ -509,13 +515,13 @@ func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publ
 var heldObjects = `select 'extension ' || quote_ident(extname) from pg_extension where extname <> 'plpgsql'
 	union all
 	select pg_describe_object('pg_class'::regclass, c.oid, 0) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_class'::regclass", "c.oid") + `
+		where ` + userSchema("n.nspname") + ` and ` + noExtensionMember("'pg_class'::regclass", "c.oid") + `
 	union all
 	select pg_describe_object('pg_proc'::regclass, p.oid, 0) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_proc'::regclass", "p.oid") + `
+		where ` + userSchema("n.nspname") + ` and ` + noExtensionMember("'pg_proc'::regclass", "p.oid") + `
 	union all
 	select pg_describe_object('pg_type'::regclass, t.oid, 0) from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		where ` + dbcompare.UserSchema("n.nspname") + ` and ` + noExtensionMember("'pg_type'::regclass", "t.oid") + `
+		where ` + userSchema("n.nspname") + ` and ` + noExtensionMember("'pg_type'::regclass", "t.oid") + `
 			and t.typrelid = 0 and not exists (select from pg_type e where e.typarray = t.oid)
 	order by 1`
 

@@ -1,7 +1,14 @@
 ---
 title: Dispatch asks
 parent: dispatch-server
-depends_on: {dispatch-documents: build, dispatch-issues: build, dispatch-graph: build, dispatch-refs: build, dispatch-projects: build, dispatch-lib: build, dispatch-platform: build}
+depends_on:
+  dispatch-documents: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-projects: build
+  dispatch-refs: build
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow

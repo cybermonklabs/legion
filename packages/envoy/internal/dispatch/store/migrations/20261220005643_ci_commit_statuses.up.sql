@@ -1,30 +1,4 @@
--- 20261220005643_ci_commit_statuses.up.sql
---
--- Dispatch's CI record of commit statuses.
--- Only the CI-lane intake writes these tables (internal/dispatch/cievents), from the status
--- deliveries of the listener's App webhook it copies onto the CI lane and the repair and backfill
--- answers Dispatch publishes there, which carry statuses from the commit's status list.
---
--- ci_commit_statuses: the newest status of each context at a commit, in any state, pending included,
---   one row per (lower(repo), head_sha, context).
---   repo, repository_id, head_sha   as in ci_check_runs.
---   context              the status context.
---   status_id, state, created_at
---                        the status held: GitHub's id, state and created_at. All three are null only
---                        on a marker row of a context with no status held yet.
---   target_url, description
---                        the status's fields.
---   body_omitted         the lane carried a delivery of the context as a marker, its body left out, and
---                        no later delivery or answer of the context since has carried its status.
---   read_at, read_status, read_phase, first_stored_at, last_delivery_at, last_message_at,
---   stream_seq, stream_epoch, delivery
---                        as in ci_check_runs; the stream position is where the status held was last
---                        observed. last_message_at is the time D5's rule for a status older than a
---                        lane gap reads.
---
--- New tables: nothing existing is read, locked or rewritten, and the release before this one neither
--- reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md, "Database migrations").
--- Rolling back past it is an image rollback alone: an earlier build ignores them.
+-- replaces: 20261220005643_ci_commit_statuses.up.sql sha256:0f4de7ec00a5d19c02668b4c6bf1fd72c2612fcc2f134fd3e1f5ace6f3bdb93d
 create table ci_commit_statuses (
     repo text not null,
     repository_id bigint not null,

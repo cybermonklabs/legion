@@ -219,8 +219,9 @@ test("each thread type's mark draws in a browser that has no font installed", as
   const seeded = await seedEveryThreadType();
   const fonts = testInfo.outputPath("no-fonts");
   mkdirSync(join(fonts, "none"), { recursive: true });
+  const conf = join(fonts, "fonts.conf");
   writeFileSync(
-    join(fonts, "fonts.conf"),
+    conf,
     `<?xml version="1.0"?><fontconfig><dir>${join(fonts, "none")}</dir><cachedir>${join(fonts, "cache")}</cachedir></fontconfig>`
   );
   const {
@@ -231,7 +232,7 @@ test("each thread type's mark draws in a browser that has no font installed", as
   const fontless = await playwright[browserName].launch({
     ...launchOptions,
     channel,
-    env: { ...env, FONTCONFIG_FILE: join(fonts, "fonts.conf") },
+    env: { ...env, FONTCONFIG_FILE: conf, LEGION_BROWSER_FONTCONFIG_FILE: conf },
     headless,
   });
   try {

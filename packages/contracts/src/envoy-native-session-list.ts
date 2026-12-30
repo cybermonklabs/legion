@@ -12,9 +12,11 @@ import {
   readAnswer,
   type SessionCallAnswer,
   storeId,
+  takenOff,
   texts,
   textsText,
   word,
+  words,
 } from "./envoy-native-session-call";
 import { isContextId, isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
@@ -286,7 +288,6 @@ export function encodeSessionListRequest(request: SessionListRequest): string {
 }
 
 function readList(reader: RecordReader): SessionList {
-  const takenOff = reader.object("taken_off");
   const leftOut = reader.has("left_out") ? count(reader, "left_out", 0) : 0n;
   return {
     ...readBase(reader),
@@ -294,21 +295,24 @@ function readList(reader: RecordReader): SessionList {
     topics: texts(reader, "topics"),
     leaves_out: reader.array("leaves_out").map((value, i) => {
       const gap = RecordReader.of(`${reader.what} leaves_out ${i}`, value);
-      return { topic: gap.string("topic"), what: texts(gap, "what") };
+      return { topic: gap.string("topic"), what: words(gap, "what") };
     }),
-    taken_off: new Map(takenOff.names().map((reason) => [reason, texts(takenOff, reason)])),
+    taken_off: takenOff(reader),
     ...(leftOut === 0n
       ? {}
       : { left_out: leftOut, left_out_since: milliseconds(reader, "left_out_since") }),
   };
 }
 
+function lacksNothing({ projects, others }: SessionListLacks): boolean {
+  return projects.length === 0 && !others;
+}
+
 function readLacks(reader: RecordReader): { readonly lacks?: SessionListLacks } {
   if (!reader.has("lacks")) return {};
   const left = reader.object("lacks");
-  const projects = texts(left, "projects");
-  const others = left.boolean("others");
-  return projects.length === 0 && !others ? {} : { lacks: { projects, others } };
+  const lacks = { projects: texts(left, "projects"), others: left.boolean("others") };
+  return lacksNothing(lacks) ? {} : { lacks };
 }
 
 function listText(value: SessionList): string {
@@ -346,10 +350,6 @@ function readResult(reader: RecordReader): SessionListResult {
     const context_id = reader.matching("context_id", isContextId, "a context id");
     return { status, list: current, context_id, ...readLacks(reader) };
   }
-  const later = () => {
-    const wait = reader.object("later");
-    return { topics: texts(wait, "topics"), retry_after_ms: milliseconds(wait, "retry_after_ms") };
-  };
   return {
     status,
     list: current,
@@ -363,7 +363,7 @@ function readResult(reader: RecordReader): SessionListResult {
         ...(topic.has("instead") ? { instead: topic.string("instead") } : {}),
       };
     }),
-    ...(reader.has("later") ? { later: later() } : {}),
+    ...readLater(reader),
     ...(reader.has("replaced")
       ? {
           replaced: mailboxes(reader, "replaced", (replaced, session) =>
@@ -373,6 +373,16 @@ function readResult(reader: RecordReader): SessionListResult {
       : {}),
     ...readPathChangeSaved(reader),
   };
+}
+
+function readLater(reader: RecordReader): { readonly later?: SessionTopicsLater } {
+  if (!reader.has("later")) return {};
+  const wait = reader.object("later");
+  const later = {
+    topics: texts(wait, "topics"),
+    retry_after_ms: milliseconds(wait, "retry_after_ms"),
+  };
+  return later.topics.length === 0 ? {} : { later };
 }
 
 function readReplacedStatus(reader: RecordReader): SessionReplaced {
@@ -399,11 +409,32 @@ function replacedText({ status, by, retry_after_ms: retry }: SessionReplaced): s
   ]);
 }
 
-function lacksText({ projects, others }: SessionListLacks): string {
-  return objectText([
-    ["projects", textsText(projects)],
-    ["others", String(others)],
-  ]);
+function lacksTexts(lacks: SessionListLacks | undefined): Field[] {
+  if (lacks === undefined || lacksNothing(lacks)) return [];
+  const { projects, others } = lacks;
+  return [
+    [
+      "lacks",
+      objectText([
+        ["projects", textsText(projects)],
+        ["others", String(others)],
+      ]),
+    ],
+  ];
+}
+
+function laterTexts(later: SessionTopicsLater | undefined): Field[] {
+  if (later === undefined || later.topics.length === 0) return [];
+  const { topics, retry_after_ms } = later;
+  return [
+    [
+      "later",
+      objectText([
+        ["topics", textsText(topics)],
+        ["retry_after_ms", number(retry_after_ms)],
+      ]),
+    ],
+  ];
 }
 
 function resultText(result: SessionListResult): string {
@@ -411,7 +442,7 @@ function resultText(result: SessionListResult): string {
     ["status", quoted(result.status)],
     ...("list" in result ? ([["list", listText(result.list)]] as const) : []),
     ...(result.status === "changed" ? ([["context_id", quoted(result.context_id)]] as const) : []),
-    ...("lacks" in result ? present("lacks", result.lacks, lacksText) : []),
+    ...("lacks" in result ? lacksTexts(result.lacks) : []),
     ...(result.status === "stored"
       ? ([
           ["added", textsText(result.added)],
@@ -427,12 +458,7 @@ function resultText(result: SessionListResult): string {
               )
             ),
           ],
-          ...present("later", result.later, ({ topics, retry_after_ms }) =>
-            objectText([
-              ["topics", textsText(topics)],
-              ["retry_after_ms", number(retry_after_ms)],
-            ])
-          ),
+          ...laterTexts(result.later),
           ...present("replaced", result.replaced, (replaced) => mapText(replaced, replacedText)),
           ...present("path_change_saved", result.path_change_saved, quoted),
         ] as const)

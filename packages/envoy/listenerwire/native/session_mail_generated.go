@@ -52,7 +52,7 @@ const (
 	SessionMailPageMaxCopies     = 100
 	SessionMailPageMaxGaps       = 32
 	SessionMailPageMaxGivenAgain = 16
-	SessionMailPageMaxMailboxes  = 64
+	SessionMailPageMaxMailboxes  = 65
 	SessionStoreIDMaxBytes       = 97
 )
 

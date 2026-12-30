@@ -28,7 +28,7 @@ import (
 )
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
+// c-lock-order. graphstoretest.StoreWriteCallSites is the register of the call sites of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
 // them live here, and this test drives them all:
 //
@@ -321,7 +321,7 @@ func (r *storeWriterRig) relayIntentSettle() storeWriter {
 				on conflict (post_kind, post_id, target, attempt)
 				do update set state = 'pending', settled_at = null, last_error = null, claimed_at = excluded.claimed_at
 				returning id::text
-			`, r.mentioned, "issue:"+r.issue, mode, model.CommentMentionIdempotencyKey(r.mentioned, "session:s1", mode), claimed).Scan(&intentID); err != nil {
+			`, r.mentioned, "issue:"+r.issue, mode, model.CommentMentionIdempotencyKey(r.mentioned, "session:s1", mode, 1), claimed).Scan(&intentID); err != nil {
 				t.Fatalf("leave the mention's delivery intent pending: %v", err)
 			}
 			comment, err := r.direct.loadComment(ctx, r.database.Pool, r.mentioned)

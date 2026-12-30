@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The issue lists now fetch at most 200 historical step records per issue, keep their previous
+  order, and return their exact historical count in `step_count`.
+  This applies to `include=steps` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`.
+  Migration `20261228222140_workflow_step_order` installs the indexes and triggers. Readiness
+  waits for the `workflow-step-order-fill` release pass to index earlier runs.
+time: 2026-12-28T19:40:51Z
+custom:
+    Issue: INFRA-9398

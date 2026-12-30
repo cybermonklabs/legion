@@ -308,9 +308,9 @@ test("IssuePage keeps the document and a route draft across a save response", as
     await user.clear(route);
 
     await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Save route" }) as HTMLButtonElement).disabled
-      ).toBe(false)
+      expect(screen.getByRole("button", { name: "Save route" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
     );
     expect(
       screen.queryByText("Could not load this issue's primary document.")

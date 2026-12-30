@@ -419,18 +419,35 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 	return read, nil
 }
 
-func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
-	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
+type firstStepRecords struct {
+	records []model.StepRecord
+	runs    int
+}
+
+func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int) (map[string]firstStepRecords, error) {
 	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	read := make(map[string]model.IssueSteps, len(keys))
+	planned := make(map[string][]string, len(plans))
+	for key, held := range plans {
+		if len(held.Versions) == 0 {
+			continue
+		}
+		tasks := held.Versions[len(held.Versions)-1].Plan.Tasks
+		planned[key] = make([]string, len(tasks))
+		for index, task := range tasks {
+			planned[key][index] = task.ID
+		}
+	}
+	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]firstStepRecords, len(keys))
 	for _, key := range keys {
-		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
+		tasks := issueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		read[key] = firstStepRecords{records: stepRecordsOf(tasks), runs: runs[key].Runs}
 	}
 	return read, nil
 }

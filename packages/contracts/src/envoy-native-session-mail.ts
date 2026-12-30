@@ -103,7 +103,7 @@ export const REFUSE_KINDS = [
 export const SESSION_MAIL_PAGE_MAX_COPIES = 100;
 export const SESSION_MAIL_PAGE_MAX_GAPS = 32;
 export const SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN = 16;
-export const SESSION_MAIL_PAGE_MAX_MAILBOXES = 64;
+export const SESSION_MAIL_PAGE_MAX_MAILBOXES = 65;
 /**
  * How far a mailbox is read or handled. Both numbers are 0 before its first copy. `log_seq` alone is 0 behind a gap
  * that names no message of the log, where no copy came before it.

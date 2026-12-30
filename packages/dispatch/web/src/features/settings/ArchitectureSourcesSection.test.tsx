@@ -324,6 +324,8 @@ test.each([
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
+      const writer = role === "button" ? label : "Add source";
+      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
       cleanup();
@@ -334,6 +336,44 @@ test.each([
     }
   }
 );
+
+test("Add source, held while a delete is out, asks for the missing repository and sends nothing", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const stubs = [
+    spyOn(api, "listArchitectureSources").mockResolvedValue([architectureSource]),
+    spyOn(api, "listProjects").mockResolvedValue([core]),
+    spyOn(api, "deleteArchitectureSource").mockReturnValue(answer.promise),
+  ];
+  const put = spyOn(api, "putArchitectureSource");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ArchitectureSourcesSection />
+      </QueryClientProvider>
+    );
+    const section = within(await screen.findByRole("region", { name: "Architecture sources" }));
+    await user.click(
+      await section.findByRole("button", {
+        name: "Delete architecture source legion/arch for CORE",
+      })
+    );
+    const add = section.getByRole("button", { name: "Add source" });
+    expect(add).toHaveAttribute("aria-busy", "true");
+    const asked = jest.fn();
+    section.getByLabelText("Source repository").addEventListener("invalid", asked);
+    await user.click(add);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    put.mockRestore();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
 
 function renderSourceForm() {
   const server = sourceServer([]);

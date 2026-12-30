@@ -435,3 +435,54 @@ for (const width of [1440, 390]) {
     }
   });
 }
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [1440, 1024, 390]) {
+    test(`at ${width} px each row of a Menu, a Select and a Combobox is 44 px high`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const heights = (rows: Locator) =>
+        rows.evaluateAll((all) =>
+          all.map((row) => (row instanceof HTMLElement ? row.offsetHeight : 0))
+        );
+      const expectTall = async (rows: Locator, surface: string) => {
+        await expect(rows.first(), surface).toBeVisible();
+        const read = await heights(rows);
+        expect(read, surface).toEqual(read.map(() => 44));
+        await page.keyboard.press("Escape");
+        await expect(rows, surface).toHaveCount(0);
+      };
+      await activate(button(page, "Actions"));
+      await expectTall(page.getByRole("menuitem"), "Menu");
+      await activate(page.getByRole("combobox", { name: "Priority" }));
+      await expectTall(page.getByRole("option"), "Select");
+      await page.getByRole("combobox", { name: "Search labels" }).press("ArrowDown");
+      await expectTall(page.getByRole("option"), "Combobox");
+    });
+  }
+
+  test("a menu row whose words take several lines keeps its height in a low window", async ({
+    page,
+  }) => {
+    await open(page, 390);
+    await activate(button(page, "Actions"));
+    const menu = page.getByRole("menu", { name: "Actions" });
+    const row = menu.getByRole("menuitem").first();
+    await row.evaluate((entry) => {
+      entry.textContent = "Assign this issue ".repeat(12);
+    });
+    const height = () => row.evaluate((entry) => entry.getBoundingClientRect().height);
+    const whole = await height();
+    expect(whole, "the words fit in one row of 44 px").toBeGreaterThan(44);
+    await page.setViewportSize({ height: 140, width: 390 });
+    await expect
+      .poll(() => menu.evaluate((list) => list.scrollHeight > list.clientHeight), {
+        message: "the menu does not scroll",
+      })
+      .toBe(true);
+    expect(await height(), "the row lost height to the low window").toBe(whole);
+  });
+});

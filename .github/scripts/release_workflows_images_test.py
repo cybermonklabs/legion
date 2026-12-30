@@ -47,7 +47,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
-                world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
+                world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))

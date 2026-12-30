@@ -8,7 +8,6 @@ go_library(
         "doc.go",
         "edits.go",
         "identity.go",
-        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",

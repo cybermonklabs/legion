@@ -135,6 +135,28 @@ func (r *recordReader) texts(key string) []string {
 	return texts
 }
 
+func (r *recordReader) words(key string) []string {
+	words := r.texts(key)
+	for i, word := range words {
+		if !sessionWordPattern.MatchString(word) {
+			r.fail("%s %d is not %s", key, i, sessionWordForm)
+		}
+	}
+	return words
+}
+
+func (r *recordReader) takenOff() map[string][]string {
+	topics := r.object("taken_off", r.fields["taken_off"])
+	takenOff := make(map[string][]string, len(topics.fields))
+	for _, reason := range slices.Sorted(maps.Keys(topics.fields)) {
+		if !sessionWordPattern.MatchString(reason) {
+			topics.fail("a reason is not %s", sessionWordForm)
+		}
+		takenOff[reason] = topics.texts(reason)
+	}
+	return takenOff
+}
+
 func (o *markObject) texts(name string, values []string) *markObject {
 	return o.raw(name, markList(values, func(value string) []byte { return appendJSONString(nil, value) }))
 }
@@ -252,14 +274,10 @@ func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 }
 
 func (r *recordReader) sessionList() *SessionList {
-	l := &SessionList{SessionListBase: r.listBase(), ListID: r.storeID("list_id"), Topics: r.texts("topics"), TakenOff: map[string][]string{}}
+	l := &SessionList{SessionListBase: r.listBase(), ListID: r.storeID("list_id"), Topics: r.texts("topics"), TakenOff: r.takenOff()}
 	for i, value := range r.array("leaves_out") {
 		gap := r.object("leaves_out "+strconv.Itoa(i), value)
-		l.LeavesOut = append(l.LeavesOut, SessionTopicGap{Topic: gap.anyText("topic"), What: gap.texts("what")})
-	}
-	takenOff := r.object("taken_off", r.fields["taken_off"])
-	for _, reason := range slices.Sorted(maps.Keys(takenOff.fields)) {
-		l.TakenOff[reason] = takenOff.texts(reason)
+		l.LeavesOut = append(l.LeavesOut, SessionTopicGap{Topic: gap.anyText("topic"), What: gap.words("what")})
 	}
 	if r.has("left_out") {
 		l.LeftOut = r.integer("left_out", JSONSequenceMax)
@@ -275,11 +293,21 @@ func (r *recordReader) lacks() *SessionListLacks {
 		return nil
 	}
 	left := r.object("lacks", r.fields["lacks"])
-	lacks := &SessionListLacks{Projects: left.texts("projects"), Others: left.boolean("others")}
-	if len(lacks.Projects) == 0 && !lacks.Others {
+	return (&SessionListLacks{Projects: left.texts("projects"), Others: left.boolean("others")}).orNil()
+}
+
+func (l *SessionListLacks) orNil() *SessionListLacks {
+	if l == nil || len(l.Projects) == 0 && !l.Others {
 		return nil
 	}
-	return lacks
+	return l
+}
+
+func (l *SessionTopicsLater) orNil() *SessionTopicsLater {
+	if l == nil || len(l.Topics) == 0 {
+		return nil
+	}
+	return l
 }
 
 func (r *recordReader) anyText(key string) string {
@@ -327,7 +355,7 @@ func (r *recordReader) listResult() SessionListResult {
 	}
 	if r.has("later") {
 		later := r.object("later", r.fields["later"])
-		result.Later = &SessionTopicsLater{Topics: later.texts("topics"), RetryAfterMs: later.integerWithin("retry_after_ms", 1, JSONSequenceMax)}
+		result.Later = (&SessionTopicsLater{Topics: later.texts("topics"), RetryAfterMs: later.integerWithin("retry_after_ms", 1, JSONSequenceMax)}).orNil()
 	}
 	if r.has("replaced") {
 		result.Replaced = mailboxesOf(r, "replaced", func(replaced *recordReader, session string) SessionReplaced {
@@ -368,8 +396,8 @@ func (s SessionListResult) object() *markObject {
 	if s.Status == SessionListStatusChanged {
 		o.text("context_id", s.ContextID)
 	}
-	if s.Lacks != nil {
-		o.object("lacks", newMarkObject().texts("projects", s.Lacks.Projects).boolean("others", s.Lacks.Others))
+	if lacks := s.Lacks.orNil(); lacks != nil {
+		o.object("lacks", newMarkObject().texts("projects", lacks.Projects).boolean("others", lacks.Others))
 	}
 	if s.Status != SessionListStatusStored {
 		return o
@@ -381,8 +409,8 @@ func (s SessionListResult) object() *markObject {
 		}
 		return refusal.bytes()
 	}))
-	if s.Later != nil {
-		o.object("later", newMarkObject().texts("topics", s.Later.Topics).number("retry_after_ms", s.Later.RetryAfterMs))
+	if later := s.Later.orNil(); later != nil {
+		o.object("later", newMarkObject().texts("topics", later.Topics).number("retry_after_ms", later.RetryAfterMs))
 	}
 	if s.Replaced != nil {
 		o.object("replaced", mapObject(s.Replaced, func(o *markObject, session string, r SessionReplaced) { o.object(session, r.object()) }))

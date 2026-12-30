@@ -449,7 +449,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 
 		r.apply("child-reenter", intake.DispatchIssue{
 			Key: lookEndsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: "child", Parent: lookEndsRoot, Rank: "V",
+			Status: "todo", StatusChanged: true, Title: "child", Parent: lookEndsRoot, Rank: "V",
 		})
 		r.drain()
 		if got := readProductionCheck(t, r.pool, r.records, lookEndsChild); !got.Open() {
@@ -470,7 +470,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 
 		r.apply("root-readmit", intake.DispatchIssue{
 			Key: lookEndsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: "root", Rank: "A", HandedOver: true,
+			Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: true,
 		})
 		r.drain()
 		if got := readProductionCheck(t, r.pool, r.records, lookEndsRoot); !got.Open() {

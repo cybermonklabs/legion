@@ -52,6 +52,7 @@ go_stdlib_cache(
     packages = [
         "encoding/json",
         "testing",
+        "testing/internal/testdeps",
     ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = [

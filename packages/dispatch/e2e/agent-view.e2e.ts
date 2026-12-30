@@ -2157,6 +2157,7 @@ test("on a phone the live view's Jump to latest covers none of the composer and 
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/agents/${phone.session_id}/live`);
     await expect(page.getByText("Turn 39:")).toBeVisible();
+    await expect(page.getByText("Turn 0:")).toHaveCount(1);
     for (const viewport of [
       { height: 844, width: 390 },
       { height: 800, width: 1280 },
