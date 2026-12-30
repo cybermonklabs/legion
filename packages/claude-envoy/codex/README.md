@@ -100,11 +100,12 @@ A card has a mark of its own, and its row takes the card with that mark. A card 
 A person's words have no mark, so before each `codex queue` run of them the server records the message with a digest of the exact input.
 A row takes the newest run of the same input that began at most 40 seconds before the time in the row's version-7 client id.
 An entry of Codex's queue is known in the same way, so the same words that somebody else queues in those seconds can be taken for the message.
-Words typed at the terminal have a version-4 client id and take nothing.
-Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse.
-In that one case, the same words typed at the terminal also count as the message.
+Words typed at the terminal have a version-4 client id and take nothing, except in two cases.
+Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse, and the same words typed at the terminal count as the message.
+An entry in Codex's queue whose client id tells no time is known by its words alone, whoever wrote them.
 Every rollout of the thread counts, with the rows that going back or `/compact` took out of the conversation. A fork also counts what its source showed up to the fork.
 While a rollout behind the thread is missing or unreadable, or the rollouts have lost a row that the records name, the session registers nothing and takes no messages.
+Outside a pod, a fork waits so for a minute at most, and a source that it read before gets a minute of its own. It then goes on without that source, and a message in it can show a second time.
 A row that is put right in the file counts again at the next read, without a restart.
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
 A deleted one of the running thread no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
@@ -112,6 +113,7 @@ In a registered pod the record names each thread that ran the session, and the r
 Codex answers nothing about the queue of an archived thread, so that queue counts as empty: a message that waits there shows in the running thread, and once more if a person takes the old thread out of the archive.
 An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
+One that is damaged from its first row does not: the session goes on without what lies behind it, and the log names the rollout.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.
 Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
 A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
@@ -120,7 +122,7 @@ counts after its final reply posts.
 A `!` line is plain input, not a shell command.
 An earlier release kept takes as empty files in `turns/<encoded-session>.taken/` and queue runs in the inbox's `sent/`; the hook still reads those marker files.
 The first start with host records imports the messages that the rollouts show, the old queue runs, and each marked take whose attempt the old `turns/<encoded-session>.json` names.
-A managed Legion worker writes a marker only when no host-record file exists for the thread. New `sent/` entries only let the live view name a queued input's message.
+A managed Legion worker writes a marker only when no host-record file exists for the thread. This version still writes a `sent/` entry for each queue run: the live view names a queued input's message by it, and each opening of the records imports the runs that they lack.
 Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.
 The server also derives the installed plugin's data directory when both values are unset or blank.
 The hook reads no handled attempt or old inbox rename as proof.
