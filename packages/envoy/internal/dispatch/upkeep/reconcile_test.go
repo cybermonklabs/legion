@@ -236,7 +236,7 @@ func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
 	var met atomic.Bool
-	w.MetHeldPage(func() { met.Store(true) })
+	w.MetHeldOwner(func() { met.Store(true) })
 	activated := make(chan error, 1)
 	go func() { activated <- w.Activate(ctx) }()
 	testwait.Until(t, "the reconcile to reach "+held+"'s held owner lock (the owner-lock waiters counted last)", func() (int, bool) {
@@ -309,7 +309,7 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
 			var left atomic.Bool
-			w.MetHeldPage(func() { left.Store(true) })
+			w.MetHeldOwner(func() { left.Store(true) })
 			ran := async(func() error {
 				defer left.Store(true)
 				if step == "reconcile" {
