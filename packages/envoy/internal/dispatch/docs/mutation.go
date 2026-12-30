@@ -1635,7 +1635,7 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	}
 	document, err := s.preloaded(ctx, write)
 	if err != nil {
-		return nil, err
+		return nil, editLoadError(err)
 	}
 	if document != nil {
 		return treeOf(document.Doc)

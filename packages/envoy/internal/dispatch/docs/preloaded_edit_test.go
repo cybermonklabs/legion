@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -630,6 +631,62 @@ func TestAFailedColdEditLoadLogsItsCause(t *testing.T) {
 			want := fmt.Sprintf("level=WARN msg=%q room=%s error=%s", row.message, artifactID, row.logged)
 			if failures := loggedLines(logs.String()[before:], fmt.Sprintf("msg=%q", row.message)); !slices.Equal(failures, []string{want}) {
 				t.Fatalf("the failed load logged\n%s\nwant, after its time, the one line\n%s", strings.Join(failures, "\n"), want)
+			}
+		})
+	}
+}
+
+type catchUpFaultTx struct {
+	pgx.Tx
+	fault error
+}
+
+func (tx catchUpFaultTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
+	if statement == catchUpStatement {
+		return nil, tx.fault
+	}
+	return tx.Tx.Query(ctx, statement, args...)
+}
+
+func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
+	t.Parallel()
+	timeout := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	for _, row := range []struct {
+		name  string
+		ops   func(tree *pmdoc.Node) []model.EditOp
+		fails int
+	}{
+		{name: "a text edit", fails: 1, ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
+		{name: "a table row delete", ops: func(tree *pmdoc.Node) []model.EditOp {
+			return []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			logs, logger := testLogger(slog.LevelWarn)
+			service := newPreloadServiceOn(t, database, NewPgVersioned(database), logger)
+			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nAlpha paragraph.\n")
+			closeDocumentRoom(t, service, artifactID)
+			ops := row.ops(persistedProofTree(t, database, artifactID))
+			loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+			if err != nil {
+				t.Fatalf("the load before the lock: %v", err)
+			}
+			defer release()
+			tx, err := database.Pool.Begin(loaded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			joined, ledger := service.Join(loaded, catchUpFaultTx{Tx: tx, fault: timeout})
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, nil); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
+				t.Fatalf("the edit whose catch-up query failed answered %v, want ErrServiceUnavailable (503 DOC_SERVICE_UNAVAILABLE) with the query's own error", err)
+			}
+			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != row.fails {
+				t.Fatalf("the failed query failed the room %d times, want %d:\n%s", len(failed), row.fails, strings.Join(failed, "\n"))
 			}
 		})
 	}
