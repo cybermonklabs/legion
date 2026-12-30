@@ -187,7 +187,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	told := new([]Message)
 	_, hub := testnats.Start(t)
 	l := &link{
-		forks: func() bool { return false },
+		forks:    func() bool { return false },
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession, instance: "instance-1",
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
 		put: func(m Message, _ func(string)) { *told = append(*told, m) }, mail: NewMail(MailConfig{}),
