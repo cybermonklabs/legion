@@ -161,12 +161,44 @@ func (s *Sender) confirm(ctx context.Context, login string) error {
 	return err
 }
 
-var errWaitEnded = errors.New("the push delivery's ask no longer waits on its recipient")
-
 func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPerson) error {
-	return pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		var p256dh, auth, origin string
-		var generation, current int64
+	c, err := s.claim(ctx, d, person)
+	if err != nil || c == nil {
+		return err
+	}
+	startedAt := s.cfg.Clock.Now()
+	if !startedAt.Before(c.until.Add(requestTimeout - claimLapse)) {
+		return nil
+	}
+	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)
+	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
+	cancel()
+	s.logDelivery(d, status)
+	return s.record(ctx, d, c, startedAt, status)
+}
+
+type claimed struct {
+	until                time.Time
+	registration         registration
+	created              time.Time
+	lastSuccess          *time.Time
+	body                 []byte
+	authorization, topic string
+}
+
+type registration struct {
+	generation int64
+	keys       deviceKeys
+}
+
+type deviceKeys struct{ p256dh, auth string }
+
+func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson) (*claimed, error) {
+	var c *claimed
+	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var registered registration
+		var origin string
+		var current int64
 		var lastRequest, lastSuccess *time.Time
 		var created time.Time
 		var attempts int
@@ -175,7 +207,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 			from push_subscriptions s join people p on p.email = s.login
 			where s.endpoint = $1 and s.login = $2
 			for no key update of s
-		`, d.endpoint, d.login).Scan(&p256dh, &auth, &origin, &generation, &created, &lastSuccess, &lastRequest)
+		`, d.endpoint, d.login).Scan(&registered.keys.p256dh, &registered.keys.auth, &origin, &registered.generation, &created, &lastSuccess, &lastRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -185,6 +217,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		err = tx.QueryRow(ctx, `
 			select attempts from push_deliveries
 			where `+oneDelivery+` and sent_at is null and next_attempt_at <= $5
+			for no key update
 		`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now()).Scan(&attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -196,15 +229,14 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the push recipient's session generation: %w", err)
 		}
-		if generation < current {
+		if registered.generation < current {
 			_, err := pushstore.Delete(ctx, tx, d.login, d.endpoint)
 			return err
 		}
 		now := s.cfg.Clock.Now()
 		pair, ok := person.pairs[d.ask]
 		if d.found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
-			_, err := deleteDelivery(ctx, tx, d)
-			return err
+			return deleteDelivery(ctx, tx, d)
 		}
 		if !ok {
 			return deferDelivery(ctx, tx, d, now)
@@ -212,28 +244,94 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
-		startedAt := s.cfg.Clock.Now()
-		status, err := s.post(ctx, tx, d, pair, person, origin, p256dh, auth)
-		if errors.Is(err, errWaitEnded) {
+		prepared := s.prepare(d, pair, person, origin, registered.keys)
+		if prepared == nil {
+			return s.failed(ctx, tx, d, attempts, false)
+		}
+		stillWaiting, err := s.cfg.AskWaitsOn(ctx, tx, d.ask, d.login, s.cfg.Clock.Now())
+		if err != nil {
+			return fmt.Errorf("recheck the push delivery's waiting ask: %w", err)
+		}
+		if !stillWaiting {
 			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
 		}
+		err = tx.QueryRow(ctx, `
+			update push_deliveries set next_attempt_at = $5
+			where `+oneDelivery+`
+			returning next_attempt_at
+		`, d.ask, d.login, d.endpoint, d.found, s.cfg.Clock.Now().Add(claimLapse)).Scan(&prepared.until)
 		if err != nil {
-			return err
+			return fmt.Errorf("claim the push delivery: %w", err)
+		}
+		prepared.registration, prepared.created, prepared.lastSuccess = registered, created, lastSuccess
+		c = prepared
+		return nil
+	})
+	return c, err
+}
+
+func (s *Sender) prepare(d delivery, pair WaitingPair, person *waitingForPerson, origin string, keys deviceKeys) *claimed {
+	refused := func() *claimed {
+		s.logDelivery(d, http.StatusBadRequest)
+		return nil
+	}
+	if err := pushstore.AllowedEndpoint(d.endpoint, s.cfg.EndpointOrigins); err != nil {
+		return refused()
+	}
+	key, keyErr := base64.RawURLEncoding.DecodeString(keys.p256dh)
+	secret, authErr := base64.RawURLEncoding.DecodeString(keys.auth)
+	id, idErr := uuid.Parse(d.ask)
+	payload, payloadErr := s.payload(pair, person, origin, d.found)
+	if keyErr != nil || authErr != nil || idErr != nil || payloadErr != nil {
+		return refused()
+	}
+	body, err := webpush.Encrypt(payload, key, secret, rand.Reader)
+	if err != nil {
+		return refused()
+	}
+	authorization, err := webpush.Authorization(d.endpoint, s.cfg.Key, s.cfg.CanonicalOrigin, s.cfg.Clock.Now())
+	if err != nil {
+		return refused()
+	}
+	return &claimed{body: body, authorization: authorization, topic: base64.RawURLEncoding.EncodeToString(id[:])}
+}
+
+func (s *Sender) record(ctx context.Context, d delivery, c *claimed, startedAt time.Time, status int) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	return pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var current registration
+		var attempts int
+		err := tx.QueryRow(ctx, `select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update`, d.endpoint, d.login).
+			Scan(&current.generation, &current.keys.p256dh, &current.keys.auth)
+		if err == nil {
+			err = tx.QueryRow(ctx, `
+				select attempts from push_deliveries
+				where `+oneDelivery+` and sent_at is null and next_attempt_at = $5
+				for no key update
+			`, d.ask, d.login, d.endpoint, d.found, c.until).Scan(&attempts)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the push delivery's claim: %w", err)
+		}
+		registeredAgain := current != c.registration
+		if registeredAgain && (status != http.StatusCreated || current.keys != c.registration.keys) {
+			return nil
 		}
 		switch status {
 		case http.StatusCreated:
 			stamp := s.cfg.Clock.Now()
-			if _, err := tx.Exec(ctx, `update push_deliveries set sent_at = $5 where `+oneDelivery, d.ask, d.login, d.endpoint, d.found, stamp); err != nil {
+			if _, err := tx.Exec(ctx, `update push_deliveries set sent_at = $5 where `+oneDelivery, d.ask, d.login, d.endpoint, d.found, stamp); err != nil || registeredAgain {
 				return err
 			}
 			_, err := tx.Exec(ctx, `update push_subscriptions set last_success_at = $3 where endpoint = $1 and login = $2`, d.endpoint, d.login, stamp)
 			return err
 		case http.StatusNotFound, http.StatusGone:
-			if lastSuccess == nil && startedAt.Before(created.Add(freshSubscriptionGrace)) {
+			if c.lastSuccess == nil && startedAt.Before(c.created.Add(freshSubscriptionGrace)) {
 				return s.failed(ctx, tx, d, attempts, true)
-			}
-			if deleted, err := deleteDelivery(ctx, tx, d); err != nil || !deleted {
-				return err
 			}
 			_, err := pushstore.Delete(ctx, tx, d.login, d.endpoint)
 			return err
@@ -243,46 +341,14 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	})
 }
 
-func (s *Sender) post(ctx context.Context, tx pgx.Tx, d delivery, pair WaitingPair, person *waitingForPerson, origin, p256dh, auth string) (int, error) {
-	loggedResult := func(status int) (int, error) {
-		host := ""
-		if u, err := url.Parse(d.endpoint); err == nil {
-			host = u.Hostname()
-		}
-		digest := sha256.Sum256([]byte(d.endpoint))
-		subscription := base64.RawURLEncoding.EncodeToString(digest[:])
-		s.cfg.Logger.Info("dispatch: push delivery", "subscription", subscription, "host", host, "status", status)
-		return status, nil
+func (s *Sender) logDelivery(d delivery, status int) {
+	host := ""
+	if u, err := url.Parse(d.endpoint); err == nil {
+		host = u.Hostname()
 	}
-	if err := pushstore.AllowedEndpoint(d.endpoint, s.cfg.EndpointOrigins); err != nil {
-		return loggedResult(http.StatusBadRequest)
-	}
-	key, keyErr := base64.RawURLEncoding.DecodeString(p256dh)
-	secret, authErr := base64.RawURLEncoding.DecodeString(auth)
-	id, idErr := uuid.Parse(d.ask)
-	payload, payloadErr := s.payload(pair, person, origin, d.found)
-	if keyErr != nil || authErr != nil || idErr != nil || payloadErr != nil {
-		return loggedResult(http.StatusBadRequest)
-	}
-	body, err := webpush.Encrypt(payload, key, secret, rand.Reader)
-	if err != nil {
-		return loggedResult(http.StatusBadRequest)
-	}
-	authorization, err := webpush.Authorization(d.endpoint, s.cfg.Key, s.cfg.CanonicalOrigin, s.cfg.Clock.Now())
-	if err != nil {
-		return loggedResult(http.StatusBadRequest)
-	}
-	stillWaiting, err := s.cfg.AskWaitsOn(ctx, tx, d.ask, d.login, s.cfg.Clock.Now())
-	if err != nil {
-		return 0, fmt.Errorf("recheck the push delivery's waiting ask: %w", err)
-	}
-	if !stillWaiting {
-		return 0, errWaitEnded
-	}
-	bounded, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, body, authorization, base64.RawURLEncoding.EncodeToString(id[:]))
-	return loggedResult(status)
+	digest := sha256.Sum256([]byte(d.endpoint))
+	subscription := base64.RawURLEncoding.EncodeToString(digest[:])
+	s.cfg.Logger.Info("dispatch: push delivery", "subscription", subscription, "host", host, "status", status)
 }
 
 func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int, again bool) error {
@@ -291,8 +357,7 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int
 		return err
 	}
 	if !again {
-		_, err := deleteDelivery(ctx, tx, d)
-		return err
+		return deleteDelivery(ctx, tx, d)
 	}
 	return scheduleRetry(ctx, tx, d, attempts, now)
 }
@@ -307,7 +372,7 @@ func deferDelivery(ctx context.Context, tx pgx.Tx, d delivery, now time.Time) er
 	return err
 }
 
-func deleteDelivery(ctx context.Context, tx pgx.Tx, d delivery) (bool, error) {
-	tag, err := tx.Exec(ctx, `delete from push_deliveries where `+oneDelivery, d.ask, d.login, d.endpoint, d.found)
-	return tag.RowsAffected() != 0, err
+func deleteDelivery(ctx context.Context, tx pgx.Tx, d delivery) error {
+	_, err := tx.Exec(ctx, `delete from push_deliveries where `+oneDelivery, d.ask, d.login, d.endpoint, d.found)
+	return err
 }
