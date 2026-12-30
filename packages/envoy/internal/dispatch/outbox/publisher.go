@@ -2397,7 +2397,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
 
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
 		if _, held := fields[name]; !held {
 			continue
@@ -2411,12 +2411,6 @@ func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed 
 }
 
 func topicPayload(payload any) (any, error) {
-	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
-		}
-		return payload, nil
-	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
 		raw, encoded = stored.StoredJSON(), true
@@ -2701,25 +2695,4 @@ func textOf(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-func payloadString(payload any, key string) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return value
-}
-
-func payloadStrings(payload any, key string) []string {
-	values, _ := payload.(map[string]any)
-	items, _ := values[key].([]any)
-	found := make([]string, 0, len(items))
-	for _, item := range items {
-		if value, ok := item.(string); ok {
-			found = append(found, value)
-		}
-	}
-	return found
 }

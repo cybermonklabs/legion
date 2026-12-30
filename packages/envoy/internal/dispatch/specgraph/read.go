@@ -203,7 +203,7 @@ func readDocuments(name string, data []byte) (documents []document, problems []P
 			problems = append(problems, yamlProblem(name, yamlDocument, err.Error(), d.line))
 		default:
 			js, err := json.Marshal(value)
-			if err != nil || !stringKeys(value) {
+			if err != nil || !stringKeys(&doc, false) {
 				problems = append(problems, readerProblem(Position{File: name, Line: d.line}, "", noJSONForm))
 				break
 			}
@@ -272,22 +272,23 @@ func cutYAMLValues(msg string) string {
 	return msg
 }
 
-func stringKeys(value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for _, item := range v {
-			if !stringKeys(item) {
+func stringKeys(node *yaml.Node, merged bool) bool {
+	if node.Kind == yaml.AliasNode {
+		return stringKeys(node.Alias, merged)
+	}
+	for i, child := range node.Content {
+		switch {
+		case node.Kind != yaml.MappingNode:
+			if !stringKeys(child, merged) {
 				return false
 			}
-		}
-	case []any:
-		for _, item := range v {
-			if !stringKeys(item) {
+		case i%2 == 0:
+			if tag := child.ShortTag(); !merged && tag != "!!str" && tag != "!!merge" {
 				return false
 			}
+		case !stringKeys(child, node.Content[i-1].ShortTag() == "!!merge"):
+			return false
 		}
-	case map[any]any:
-		return false
 	}
 	return true
 }

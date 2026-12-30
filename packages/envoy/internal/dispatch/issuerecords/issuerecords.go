@@ -255,12 +255,7 @@ func readVisibleProjects(ctx context.Context, q store.Queryer, read []string) (v
 func (v visibleProjects) sees(project string) bool { return slices.Contains(v.keys, project) }
 
 func (v visibleProjects) seesChild(payload json.RawMessage) bool {
-	var fields map[string]any
-	if json.Unmarshal(payload, &fields) != nil {
-		return false
-	}
-	key, _ := fields[contracts.DispatchChildKeyField].(string)
-	project, named := contracts.IssueProject(key)
+	project, named := contracts.IssueProject(model.StoredPayloadString(payload, contracts.DispatchChildKeyField))
 	return named && v.sees(project)
 }
 

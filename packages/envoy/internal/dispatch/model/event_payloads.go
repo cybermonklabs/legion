@@ -63,30 +63,37 @@ func (declaration EventPayload[T]) Payload(event Event) (T, error) {
 	return payload, nil
 }
 
-// CheckEventPayload refuses the old payload form for an event family that has moved.
+// CheckEventPayload refuses an event of a type with no declared payload, and a payload in any form but
+// the declared one.
 func CheckEventPayload(kind string, payload any) error {
-	if declaration, exists := payloadDeclarations[kind]; exists && !declaration.accepts(payload) {
+	declaration, exists := payloadDeclarations[kind]
+	if !exists {
+		return undeclaredPayload(kind)
+	}
+	if !declaration.accepts(payload) {
 		return fmt.Errorf("%s payload must have its declared Go type, got %T", kind, payload)
 	}
 	return nil
 }
 
-// DecodeEventPayload decodes declared families without replacing their stored JSON.
-// Families not yet moved retain their existing map-shaped decode.
+func undeclaredPayload(kind string) error {
+	return fmt.Errorf("event type %q has no declared payload", kind)
+}
+
+// DecodeEventPayload decodes a stored payload into the type declared for its event, and keeps the
+// stored JSON beside it. An event of a type that this build does not declare, as a later build can store,
+// is refused like a payload that does not decode.
 func DecodeEventPayload(kind string, raw []byte) (any, error) {
-	if declaration, exists := payloadDeclarations[kind]; exists {
-		return declaration.decode(raw)
+	declaration, exists := payloadDeclarations[kind]
+	if !exists {
+		return nil, undeclaredPayload(kind)
 	}
-	var payload any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	return payload, nil
+	return declaration.decode(raw)
 }
 
 // DecodedEventPayload is the Go value of an event's payload, whether just written or read back, for a
 // reader that serves several event types and switches on the value's type. A payload that did not decode
-// is an UndecodedEventPayload, and one of a type with no declaration is the value json.Unmarshal gives.
+// is an UndecodedEventPayload.
 func DecodedEventPayload(event Event) any {
 	if stored, ok := event.Payload.(storedEventPayload); ok {
 		return stored.value
@@ -96,10 +103,6 @@ func DecodedEventPayload(event Event) any {
 
 // StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
 func StoredPayloadString(payload any, key string) string {
-	if values, ok := payload.(map[string]any); ok {
-		value, _ := values[key].(string)
-		return value
-	}
 	var value string
 	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
 	return value

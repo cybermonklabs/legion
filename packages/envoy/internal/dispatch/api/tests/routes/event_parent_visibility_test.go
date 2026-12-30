@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,20 +16,19 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
-	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
-	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
+func liveSocketsOf(t *testing.T, rig *testserver.PrivateProjectRig) func(t *testing.T, authorized bool) *testserver.SocketClient {
+	t.Helper()
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
-	dial := func(t *testing.T, authorized bool) *testserver.SocketClient {
+	return func(t *testing.T, authorized bool) *testserver.SocketClient {
 		t.Helper()
 		header := apitest.AsUser(apitest.BrokerTestPerson)
 		if !authorized {
@@ -37,6 +37,137 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 		return testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
 			ServedBy(rig.Database).Read()
 	}
+}
+
+func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
+	private := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
+	public := rig.Issue(t, apitest.BrokerTestProject, "Public issue", nil)
+	dial := liveSocketsOf(t, rig)
+	after := apitest.EventHead(t, rig.Database)
+	inside, outside := dial(t, true), dial(t, false)
+	testserver.SubscribeEvents(t, inside, "events", nil)
+	testserver.SubscribeEvents(t, outside, "events", nil)
+	rig.MakePrivate(t)
+
+	references := fmt.Sprintf(`[{"kind":"issue","id":%q,"project":%q}]`, private, apitest.PrivateTestProject)
+	broken := map[int64]string{}
+	for _, stored := range []struct{ kind, member, payload string }{
+		{"issue.updated", "title", fmt.Sprintf(`{"key":%q,"title":7,"parent":%q,"ancestors":[%[2]q],"blocked_by":[%[2]q],"needs":[%[2]q],"references_changed":%s}`, public, private, references)},
+		{"comment.created", "body", fmt.Sprintf(`{"id":"7f9d2c1e-0b1a-4c3d-8e5f-6a7b8c9d0e1f","issue_key":%q,"author":{"kind":"system","id":%q},"body":7,"references_changed":%s}`, public, contracts.DispatchStatusCommentActor, references)},
+	} {
+		if _, err := model.DecodeEventPayload(stored.kind, []byte(stored.payload)); err == nil {
+			t.Fatalf("the payload of %s decodes: %s", stored.kind, stored.payload)
+		}
+		tx, err := rig.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		written, err := events.NewBroker().Append(t.Context(), tx, model.IssueUpdated.New(
+			model.Event{IssueKey: &public}, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, model.IssueEventPayload{}))
+		if err == nil {
+			_, err = tx.Exec(t.Context(), `update events set type = $2, payload = $3 where id = $1`, written.ID, stored.kind, stored.payload)
+		}
+		if err == nil {
+			err = tx.Commit(t.Context())
+		}
+		if err != nil {
+			_ = tx.Rollback(context.WithoutCancel(t.Context()))
+			t.Fatal(err)
+		}
+		broken[written.ID] = stored.member
+	}
+
+	assert := func(t *testing.T, id int64, payload any, answered string, authorized bool) {
+		t.Helper()
+		members := model.StoredPayloadMembers(payload)
+		if string(members[broken[id]]) != "7" {
+			t.Errorf("event %d lost the member that does not decode: %s", id, answered)
+		}
+		if named := strings.Contains(answered, private); named != authorized {
+			t.Errorf("event %d names the private issue: %t, want %t: %s", id, named, authorized, answered)
+		}
+	}
+	readSocket := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
+		t.Helper()
+		for seen := 0; seen < len(broken); {
+			frame, event := testserver.NextEvent(t, client, "events")
+			if _, wanted := broken[event.ID]; wanted {
+				seen++
+				assert(t, event.ID, event.Payload, string(frame.Event), authorized)
+			}
+		}
+	}
+	for _, authorized := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the live socket, authorized=%t", authorized), func(t *testing.T) {
+			client := inside
+			if !authorized {
+				client = outside
+			}
+			readSocket(t, client, authorized)
+			replayed := dial(t, authorized)
+			testserver.SubscribeEventsStart(t, replayed, "events", &after)
+			readSocket(t, replayed, authorized)
+		})
+		for _, path := range []string{"/api/v1/issues/{key}/events", "/api/v2/issues/{key}/events", "/api/v1/events/log", "/api/v2/events"} {
+			t.Run(fmt.Sprintf("%s, authorized=%t", path, authorized), func(t *testing.T) {
+				target := strings.Replace(path, "{key}", public, 1)
+				if !strings.Contains(path, "{key}") {
+					target = fmt.Sprintf("%s?after=%d", path, after)
+				}
+				answer := apitest.AwaitHorizonRead(t, rig.Database, target, func() *httptest.ResponseRecorder {
+					if authorized {
+						return rig.AsPerson(t, http.MethodGet, target, nil)
+					}
+					return rig.Send(t, apitest.ScopedToken, http.MethodGet, target, nil)
+				}, func(answer *httptest.ResponseRecorder) bool {
+					return answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), "comment.created")
+				}, func(answer *httptest.ResponseRecorder) string { return answer.Body.String() })
+				apitest.RequireTaken(t, target, answer, http.StatusOK)
+				var read []model.Event
+				switch path {
+				case "/api/v1/issues/{key}/events":
+					for _, row := range apitest.DecodeBody[[]core.ScopedEvent](t, answer) {
+						read = append(read, row.Event)
+					}
+				case "/api/v2/issues/{key}/events":
+					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+path), answer)
+					for _, row := range apitest.DecodeBody[core.Page[core.ScopedEvent]](t, answer).Items {
+						read = append(read, row.Event)
+					}
+				case "/api/v1/events/log":
+					read = apitest.DecodeBody[[]model.Event](t, answer)
+				default:
+					testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET "+path), answer)
+					read = apitest.DecodeBody[core.LogPage[model.Event]](t, answer).Items
+				}
+				seen := 0
+				for _, event := range read {
+					if _, wanted := broken[event.ID]; !wanted {
+						continue
+					}
+					seen++
+					payload, err := json.Marshal(event.Payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					assert(t, event.ID, event.Payload, string(payload), authorized)
+				}
+				if seen != len(broken) {
+					t.Errorf("%d of the %d events that do not decode are in the answer: %s", seen, len(broken), answer.Body)
+				}
+			})
+		}
+	}
+}
+
+func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Lifetime: t.Context()})
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "Public child", map[string]any{"parent": parent})
+	dial := liveSocketsOf(t, rig)
 	after := apitest.EventHead(t, rig.Database)
 	inside, outside := dial(t, true), dial(t, false)
 	testserver.SubscribeEvents(t, inside, "events", nil)

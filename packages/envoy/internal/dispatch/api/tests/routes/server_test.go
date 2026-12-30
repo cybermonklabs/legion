@@ -802,12 +802,8 @@ func TestListIssueEventsSupportsNewestCursorAndIDLookup(t *testing.T) {
 	broker := events.NewBroker()
 	eventIDs := make(map[int]int64, 249)
 	for wantSeq := 2; wantSeq <= 250; wantSeq++ {
-		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(issue.Key),
-			Type:     "test.seeded",
-			Actor:    model.Actor{Kind: "session", ID: "seed-session-0123456789"},
-			Payload:  map[string]any{"seq": wantSeq},
-		})
+		event, err := broker.Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: new(issue.Key)}, model.Actor{Kind: "session", ID: "seed-session-0123456789"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			t.Fatalf("append event %d: %v", wantSeq, err)
 		}

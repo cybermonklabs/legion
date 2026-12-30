@@ -38,13 +38,13 @@ func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	planned := []model.Event{
-		{IssueKey: new("DV-1"), Type: "test.first", Actor: alice, Payload: map[string]any{}},
-		{ArtifactID: new(artifactID), Type: "test.document", Actor: alice, Payload: map[string]any{}},
-		{IssueKey: new("DV-1"), Type: "test.second", Actor: alice, Payload: map[string]any{}},
-		{ProjectKey: new("DV"), Type: "test.project", Actor: alice, Payload: map[string]any{}},
-		{IssueKey: new("DV-2"), Type: "test.future", Actor: alice, Payload: map[string]any{}},
-		{ArtifactID: new(artifactID), Type: "test.document.again", Actor: alice, Payload: map[string]any{}},
-		{IssueKey: new("DV-1"), Type: "test.third", Actor: alice, Payload: map[string]any{}},
+		model.PlanRecorded.New(model.Event{IssueKey: new("DV-1")}, alice, model.PlanRecordedEventPayload{}),
+		model.ArtifactRenamed.New(model.Event{ArtifactID: new(artifactID)}, alice, model.ArtifactRenamedEventPayload{}),
+		model.StepRecorded.New(model.Event{IssueKey: new("DV-1")}, alice, model.StepRecordedEventPayload{}),
+		model.ProjectUpdated.New(model.Event{ProjectKey: new("DV")}, alice, model.ProjectUpdatedEventPayload{}),
+		model.IssueDeployed.New(model.Event{IssueKey: new("DV-2")}, alice, model.IssueDeployedEventPayload{}),
+		model.ArtifactRemoved.New(model.Event{ArtifactID: new(artifactID)}, alice, model.ArtifactRemovalEventPayload{}),
+		model.HandoffRecorded.New(model.Event{IssueKey: new("DV-1")}, alice, model.HandoffRecordedEventPayload{}),
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -149,7 +149,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.opened", Actor: alice, Payload: opened}, func(written model.Event) { event = written }); err != nil {
 			return err
 		}
-		return broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "test.after", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { after = written })
+		return broker.QueueAppend(b, model.PlanRecorded.New(model.Event{IssueKey: new("DA-1")}, alice, model.PlanRecordedEventPayload{}), func(written model.Event) { after = written })
 	}); err != nil {
 		t.Fatalf("append the ask's event: %v", err)
 	}

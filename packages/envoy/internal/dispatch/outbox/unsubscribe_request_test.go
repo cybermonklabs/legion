@@ -123,9 +123,9 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 					t.Fatalf("decode the message on %s: %v", item.Topic, err)
 				}
 				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
-					payloadString(sent.Payload, "session_id") != "planner" {
+					model.StoredPayloadString(sent.Payload, "session_id") != "planner" {
 					t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
-						item.Topic, item.EventID, sent.Type, payloadString(sent.Payload, "session_id"), event.ID)
+						item.Topic, item.EventID, sent.Type, model.StoredPayloadString(sent.Payload, "session_id"), event.ID)
 				}
 			}
 			slices.Sort(topics)

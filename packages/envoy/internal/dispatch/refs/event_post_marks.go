@@ -120,9 +120,15 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 	if err != nil {
 		return nil, fmt.Errorf("decode %s payload: %w", eventType, err)
 	}
-	marked := map[string]any{}
+	set := func(name string, value any) {
+		member, failed := json.Marshal(value)
+		if failed != nil && err == nil {
+			err = fmt.Errorf("encode %s of a %s payload: %w", name, eventType, failed)
+		}
+		members[name] = member
+	}
 	if marks.editedAt != nil {
-		marked["edited_at"] = marks.editedAt
+		set("edited_at", marks.editedAt)
 	}
 	if marks.deletedAt != nil {
 		delete(members, "body")
@@ -131,17 +137,13 @@ func MarkEventPayload(eventType string, payload []byte, marks EventPostMarks) ([
 		var anchor map[string]json.RawMessage
 		if err := json.Unmarshal(members["anchor"], &anchor); err == nil && anchor != nil && marks.quoteCleared {
 			anchor["quote"] = json.RawMessage(`""`)
-			marked["anchor"] = anchor
+			set("anchor", anchor)
 		}
-		marked["deleted_at"] = marks.deletedAt
-		marked["deleted_by"] = marks.deletedBy
+		set("deleted_at", marks.deletedAt)
+		set("deleted_by", marks.deletedBy)
 	}
-	for name, value := range marked {
-		member, err := json.Marshal(value)
-		if err != nil {
-			return nil, fmt.Errorf("encode %s of a %s payload: %w", name, eventType, err)
-		}
-		members[name] = member
+	if err != nil {
+		return nil, err
 	}
 	encoded, err := json.Marshal(members)
 	if err != nil {

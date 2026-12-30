@@ -70,7 +70,7 @@ func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.
 	issue := apitest.CreateInteractionIssue(t, handler, "EXCL", "Excluded types", "A spec")
 	var seeded []string
 	for _, kind := range postWriteEventTypes {
-		seeded = append(seeded, kind, "test.seeded")
+		seeded = append(seeded, kind, model.PlanRecorded.Type())
 	}
 	appendFeedEvents(t, database, model.Event{IssueKey: new(issue.Key)}, seeded...)
 	feed := "/api/v1/issues/" + issue.Key + "/events"
@@ -119,7 +119,7 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	}
 
 	seeded := appendFeedEvents(t, database, model.Event{IssueKey: new(key)},
-		"test.seeded", "comment.created", "test.seeded", "comment.created", "test.seeded",
+		model.PlanRecorded.Type(), "comment.created", model.PlanRecorded.Type(), "comment.created", model.PlanRecorded.Type(),
 		"comment.created", "comment.created", "comment.created", "comment.created", "comment.created",
 		"comment.created", "comment.created", "comment.created", "comment.created", "comment.created")
 	first, second, third := seeded[0], seeded[2], seeded[4]
@@ -161,7 +161,7 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	apitest.CreateAdviceProject(t, handler, "EXCLA")
 	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLA", "notes.md", "# Notes\n\nOne.\n")
 	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)},
-		"comment.created", "test.seeded", "comment.edited", "comment.created", "test.seeded",
+		"comment.created", model.PlanRecorded.Type(), "comment.edited", "comment.created", model.PlanRecorded.Type(),
 		"comment.created", "comment.created", "comment.created")
 	feed := "/api/v1/artifacts/" + document.Artifact.ID + "/events"
 
