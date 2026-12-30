@@ -1378,6 +1378,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		err = s.searchReadFailed(ctx, err)
 		trace.settle(ctx, response, err)
 	}()
+	if parameters.namesProjects() && len(parameters.readableProjects()) == 0 {
+		return parameters.findNothing(ctx), nil
+	}
 	if parameters.Versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.searchRead(ctx, reads)
@@ -1417,29 +1420,15 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		if nodes == 0 {
-			parameters.noteShape(ctx, searchShapeNone)
-			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
+			return parameters.findNothing(ctx), nil
 		}
 	}
-	response, err = s.runSearchPath(ctx, trace, parameters)
-	var shown *searchProjectShown
-	if errors.As(err, &shown) {
-		parameters.Viewer = shown.viewer
-		return s.runSearchPath(ctx, trace, parameters)
-	}
-	return response, err
-}
-
-func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	run := s.runKeywordOnlyDegraded
 	busy := false
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
 	case parameters.wordsAloneAtACut():
-		run = s.runKeywordsOnly
-	case parameters.namesProjects() && len(parameters.readableProjects()) == 0:
-		parameters.hiddenProjects = true
 		run = s.runKeywordsOnly
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -1481,7 +1470,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 		}
 	}
 	trace.startStatement(searchStepStatement)
-	response, err := run(ctx, parameters)
+	response, err = run(ctx, parameters)
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1645,12 +1634,6 @@ func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameter
 	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 }
 
-type searchProjectShown struct{ viewer model.Viewer }
-
-func (*searchProjectShown) Error() string {
-	return "api: a project the search names became readable while the search ran"
-}
-
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1663,9 +1646,6 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-	}
-	if parameters.hiddenProjects && len(parameters.readableProjects()) > 0 {
-		return displaymodel.SearchResponse{}, &searchProjectShown{viewer: parameters.Viewer}
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)

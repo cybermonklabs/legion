@@ -7,8 +7,9 @@ body: |-
   could not keep the list of the texts that hold them, and tested every text on the same pages again.
   An issue that nobody changed since the asked time gives its title, status and last change from its
   own row. Before, the search rebuilt each of them from its events.
-  A search that names only projects its reader may not see compares no text and embeds nothing.
-  Before, that held for one project, and not for several.
+  A search that names only projects its reader may not see answers at once, as for a project that
+  does not exist, at the present too. Before, its time grew with the number of texts there that hold
+  its words.
   The record of a search by meaning at a past time has a step `words_read`, the ranking of its words,
   where the search names no status, author or start time and holds a word to rank by.
 time: 2026-12-30T12:45:00Z
