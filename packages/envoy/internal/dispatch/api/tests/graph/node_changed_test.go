@@ -464,7 +464,8 @@ func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
 
 // An open page's stream carries a node.changed with each node's address and act alone: the words,
 // the check fields and the authors stay in what reaches the sessions, and a page reads them again
-// through the conversation read, which checks who may read the issue.
+// through the conversation read, which checks who may read the issue. One that does not decode names
+// no node, and still reaches the page, so it holds back no later event of the stream.
 func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 	t.Parallel()
 	full := model.NodeChangedEventPayload{ByPerson: true, Nodes: []model.ChangedNode{{
@@ -478,8 +479,18 @@ func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 		t.Fatalf("encode the payload: %v", err)
 	}
 	issue := "TREE-1"
-	for name, payload := range map[string]any{"as written": full, "as read back": json.RawMessage(stored)} {
-		encoded, err := core.EncodeLiveEventForTest(model.Event{ID: 7, IssueKey: &issue, Type: model.NodeChangedEventType, Actor: model.BrowserActor("alice"), Payload: payload})
+	const named = `{"nodes":[{"address":"dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d","act":"edited"}]}`
+	for name, frame := range map[string]struct {
+		payload any
+		want    string
+	}{
+		"as written":   {payload: full, want: named},
+		"as read back": {payload: json.RawMessage(stored), want: named},
+		"as read back, with a member that does not decode": {
+			payload: json.RawMessage(`{"nodes":[{"address":7,"text":"PRIVATE_NODE_WORDS"}],"by_person":true}`), want: `{"nodes":[]}`,
+		},
+	} {
+		encoded, err := core.EncodeLiveEventForTest(model.Event{ID: 7, IssueKey: &issue, Type: model.NodeChangedEventType, Actor: model.BrowserActor("alice"), Payload: frame.payload})
 		if err != nil {
 			t.Fatalf("%s: encode the page's event: %v", name, err)
 		}
@@ -489,8 +500,8 @@ func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 		if err := json.Unmarshal(encoded, &page); err != nil {
 			t.Fatalf("%s: decode %s: %v", name, encoded, err)
 		}
-		if want := `{"nodes":[{"address":"dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d","act":"edited"}]}`; string(page.Payload) != want {
-			t.Errorf("%s: the page's payload is %s, want %s", name, page.Payload, want)
+		if string(page.Payload) != frame.want {
+			t.Errorf("%s: the page's payload is %s, want %s", name, page.Payload, frame.want)
 		}
 		for _, secret := range []string{"PRIVATE_NODE_WORDS", "PRIVATE_FIELD_VALUE", "ses_private_author"} {
 			if strings.Contains(string(encoded), secret) {

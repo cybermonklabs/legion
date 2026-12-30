@@ -2,8 +2,7 @@ package core
 
 import (
 	"encoding/json"
-	"fmt"
-
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,26 +22,23 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 	}
 	event.Payload = payload
 	if event.Type == model.NodeChangedEventType {
-		page, err := nodeChangedOnPage(event)
-		if err != nil {
-			return nil, err
-		}
-		event.Payload = page
+		event.Payload = nodeChangedOnPage(event)
 	}
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)
 }
 
-func nodeChangedOnPage(event model.Event) (model.NodeChangedPagePayload, error) {
+func nodeChangedOnPage(event model.Event) model.NodeChangedPagePayload {
+	var changed model.NodeChangedEventPayload
+	var err error
 	if stored, raw := event.Payload.(json.RawMessage); raw {
-		var err error
-		if event.Payload, err = model.DecodeEventPayload(event.Type, stored); err != nil {
-			return model.NodeChangedPagePayload{}, fmt.Errorf("decode a node.changed payload: %w", err)
-		}
+		event.Payload, err = model.DecodeEventPayload(event.Type, stored)
 	}
-	changed, err := model.NodeChanged.Payload(event)
+	if err == nil {
+		changed, err = model.NodeChanged.Payload(event)
+	}
 	if err != nil {
-		return model.NodeChangedPagePayload{}, err
+		slog.Warn("dispatch: a page's node.changed names no node", "event_id", event.ID, "event_type", event.Type, "error", err)
 	}
-	return changed.Page(), nil
+	return changed.Page()
 }
