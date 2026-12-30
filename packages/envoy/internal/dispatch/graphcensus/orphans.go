@@ -48,59 +48,62 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 	if !found {
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var isIssue bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
-			return fmt.Errorf("read the issue of %s: %w", ref, err)
-		}
-		if !isIssue {
-			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
-		}
-		owners := events.OwnerRows{}
-		owners.Add(issue, "")
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
-			return err
-		}
-		var state string
-		switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindArtifact, ref).Scan(&state); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
-		case err != nil:
-			return fmt.Errorf("lock the node of %s: %w", ref, err)
-		case state == graphstore.StateGone:
-			return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref)
-		}
-		if stands, err := ObjectRowStands(ctx, tx, graphstore.KindArtifact, ref); err != nil {
-			return err
-		} else if stands {
-			return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
-		}
-		node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, ref)
-		if err != nil {
-			return err
-		}
-		removal := graphstore.NoEvent
-		if err := tx.QueryRow(ctx, `
-			select coalesce(max(id), $3) from events
-			where issue_key = $1 and type = 'artifact.removed' and payload->'artifact'->>'ref_key' = $2
-		`, issue, ref, graphstore.NoEvent).Scan(&removal); err != nil {
-			return fmt.Errorf("read the removal event of %s: %w", ref, err)
-		}
-		removedAt, err := graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, ref)
-		if err != nil {
-			return err
-		}
-		gone := graphstore.ArtifactNode(ref, node.Project, sessionParty(node.Parties), SweepActor, removedAt)
-		gone.State = graphstore.StateGone
-		uncaused := graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
-		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, uncaused)
-			return nil
-		}); err != nil {
-			return fmt.Errorf("state the orphaned node of %s gone: %w", ref, err)
-		}
-		return graphstore.Caused(ctx, tx, uncaused, removal)
+	return database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "block-index", Subject: ref,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			var isIssue bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
+				return fmt.Errorf("read the issue of %s: %w", ref, err)
+			}
+			if !isIssue {
+				return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
+			}
+			owners := events.OwnerRows{}
+			owners.Add(issue, "")
+			return events.LockOwnerRows(ctx, tx, owners)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			var state string
+			switch err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2 for update`,
+				graphstore.KindArtifact, ref).Scan(&state); {
+			case errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("%w: the store holds no node %s", ErrNotOrphaned, ref)
+			case err != nil:
+				return fmt.Errorf("lock the node of %s: %w", ref, err)
+			case state == graphstore.StateGone:
+				return fmt.Errorf("%w: the node of %s is gone", ErrNotOrphaned, ref)
+			}
+			if stands, err := ObjectRowStands(ctx, tx, graphstore.KindArtifact, ref); err != nil {
+				return err
+			} else if stands {
+				return fmt.Errorf("%w: a row stands at %s", ErrNotOrphaned, ref)
+			}
+			node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, ref)
+			if err != nil {
+				return err
+			}
+			removal := graphstore.NoEvent
+			if err := tx.QueryRow(ctx, `
+				select coalesce(max(id), $3) from events
+				where issue_key = $1 and type = 'artifact.removed' and payload->'artifact'->>'ref_key' = $2
+			`, issue, ref, graphstore.NoEvent).Scan(&removal); err != nil {
+				return fmt.Errorf("read the removal event of %s: %w", ref, err)
+			}
+			removedAt, err := graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, ref)
+			if err != nil {
+				return err
+			}
+			gone := graphstore.ArtifactNode(ref, node.Project, sessionParty(node.Parties), SweepActor, removedAt)
+			gone.State = graphstore.StateGone
+			uncaused := graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				graphstore.QueueNodes(b, uncaused)
+				return nil
+			}); err != nil {
+				return fmt.Errorf("state the orphaned node of %s gone: %w", ref, err)
+			}
+			return graphstore.Caused(ctx, tx, uncaused, removal)
+		},
 	})
 }
 
