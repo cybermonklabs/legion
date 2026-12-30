@@ -128,7 +128,13 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 func messagesAlone(t *testing.T, database *Store) {
 	t.Helper()
 	changeRow(t, database, `alter table messages disable trigger write_comment_of_message;
+		alter table post_body_history disable trigger write_comment_history_of_message;
+		alter table item_person_mentions disable trigger write_comment_person_of_message;
+		alter table message_deliveries disable trigger write_comment_attempt_of_message;
+		alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message;
+		alter table message_send_request_keys disable trigger write_comment_send_key_of_message;
 		alter table going_request_posts disable trigger write_comment_source_of_message;
+		alter table ask_rewrites disable trigger name_question_comment_of_message;
 		alter table search_items disable trigger search_items_no_message`)
 }
 
