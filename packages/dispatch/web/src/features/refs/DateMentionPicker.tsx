@@ -10,6 +10,8 @@ export interface OpenDateMention {
   readonly focus: HTMLElement | null;
   readonly keepFocus?: boolean;
   readonly restoreFocus?: () => void;
+  readonly popupRef?: ComponentProps<typeof PopoverPopup>["ref"];
+  readonly onDismiss?: (event: Event | undefined) => void;
   readonly saved?: DateMention;
   readonly onPick: (date: DateMention) => boolean;
 }
@@ -41,7 +43,10 @@ export function DateMentionPicker({
     <Popover
       open
       onOpenChange={(open, detail) => {
-        if (!open) close(detail.reason === "escape-key");
+        if (open) return;
+        const restore = detail.reason === "escape-key";
+        close(restore);
+        if (!restore) request.onDismiss?.(detail.event);
       }}
     >
       <PopoverPopup
@@ -51,6 +56,7 @@ export function DateMentionPicker({
         className="w-64 p-3"
         initialFocus={input}
         keepFocus={request.keepFocus ?? false}
+        ref={request.popupRef}
         role="dialog"
         side="bottom"
         staysInWindow

@@ -14,6 +14,8 @@ import type { TextSource } from "./text-references";
 export const REF_PICKER_KINDS = [
   "issue",
   "document",
+  "requirement",
+  "check",
   "document-block",
   "ask",
   "ask-part",
@@ -55,6 +57,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   agent: "Agent",
   ask: "Ask",
   "ask-part": "Ask part",
+  check: "Check",
   comment: "Comment",
   "comment-block": "Comment block",
   component: "Component",
@@ -64,6 +67,7 @@ export const REF_PICKER_KIND_NAMES: Record<RefPickerKind, string> = {
   message: "Message",
   "message-block": "Message block",
   person: "Person",
+  requirement: "Requirement",
   role: "Role",
 };
 

@@ -2,6 +2,8 @@ import type { DispatchWritingBoxRow } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
+  type ComponentPropsWithRef,
+  type ComponentType,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -16,11 +18,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { popPlace } from "../../lib/pop-place";
 import {
   focusBorder,
   pageHairBorder,
@@ -43,6 +47,7 @@ import {
   REF_PICKER_DEFAULT_WORDS,
   type RefPickerDoor,
   type RefPickerInsertion,
+  type RefPickerRow,
   type RefPickerWords,
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -175,6 +180,45 @@ function onlyAdded(before: string, after: string): boolean {
   return true;
 }
 
+function FloatingList({
+  anchor,
+  children,
+}: {
+  readonly anchor: HTMLElement | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (box === null || anchor === null) return;
+    const place = () => {
+      const { left, top } = popPlace(anchor.getBoundingClientRect(), box);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+    };
+    place();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    sizes?.observe(box);
+    sizes?.observe(anchor);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("scroll", place, { capture: true });
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor, box]);
+  return createPortal(
+    <div
+      className="absolute top-0 left-2 z-(--layer-popup) w-80 max-w-[calc(100vw-1rem)] rounded-lg shadow-[0_12px_30px_var(--color-menu-shadow)]"
+      data-ref-picker-float=""
+      ref={setBox}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
+
 export interface SharedDraft {
   readonly askId: string;
   readonly store: "answer" | "reply";
@@ -201,6 +245,7 @@ export function MentionField({
   className,
   describedBy,
   doors,
+  extraRows,
   fieldClassName,
   fieldRef,
   held = false,
@@ -209,23 +254,27 @@ export function MentionField({
   label,
   labelClassName,
   labelHidden = false,
+  listKeys = true,
   look,
   maxLength,
   newlineKey = "Enter",
   onBlur,
   onChange,
+  onDatePickerOpenChange,
   onDrop,
   onFocus,
   onKeyDown,
   onPaste,
   onPickerOpenChange,
   pickerWords,
+  pickerFloats = false,
   placeholder,
   project,
   readOnly = false,
   rows = 1,
   sharedDraft,
   targets,
+  textarea: Textarea = "textarea",
   writing,
 }: {
   readonly askAnswer?: boolean;
@@ -233,6 +282,7 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
+  readonly extraRows?: readonly RefPickerRow[];
   readonly fieldClassName?: string;
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -241,17 +291,20 @@ export function MentionField({
   readonly label: string;
   readonly labelClassName?: string;
   readonly labelHidden?: boolean;
+  readonly listKeys?: boolean;
   readonly look?: string;
   readonly maxLength?: number;
   readonly newlineKey?: NewlineKey;
   readonly onBlur?: () => void;
   readonly onChange: (change: MentionFieldChange) => void;
+  readonly onDatePickerOpenChange?: (open: boolean) => void;
   readonly onDrop?: (event: DragEvent<HTMLTextAreaElement>) => void;
   readonly onFocus?: () => void;
   readonly onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onPickerOpenChange?: (open: boolean) => void;
   readonly pickerWords?: RefPickerWords;
+  readonly pickerFloats?: boolean;
   readonly placeholder?: string;
   readonly project?: string;
   readonly readOnly?: boolean;
@@ -261,6 +314,7 @@ export function MentionField({
     readonly label: string;
     readonly nameOf: (target: string) => string;
   };
+  readonly textarea?: "textarea" | ComponentType<ComponentPropsWithRef<"textarea">>;
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -271,6 +325,7 @@ export function MentionField({
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
   const [dateRequest, setDateRequest] = useState<OpenDateMention>();
+  const datePopup = useRef<HTMLDivElement>(null);
   const [inlineHeight, setInlineHeight] = useState(0);
   const inlineFit = useRef({ minimum: 0, text: "", width: 0 });
   const fitInline = useCallback((node: HTMLTextAreaElement) => {
@@ -286,12 +341,18 @@ export function MentionField({
     undefined
   );
   const listboxId = useId();
+  const fieldId = `${listboxId}-field`;
   const delivered = writing.delivers;
   const words = pickerWordsFor(pickerWords ?? REF_PICKER_DEFAULT_WORDS, writing);
+  const closeDatePicker = () => {
+    setDateRequest(undefined);
+    onDatePickerOpenChange?.(false);
+  };
   const picker = useRefPicker({
     caret,
     delivers: delivered,
     doors,
+    extraRows,
     enabled: !readOnly && !held && (focused || dateRequest !== undefined),
     issueKey,
     onDatePick: (range) => {
@@ -301,12 +362,18 @@ export function MentionField({
       setDateRequest({
         anchor: field,
         focus: field,
+        popupRef: datePopup,
+        onDismiss: (event) => {
+          const next = event instanceof FocusEvent ? event.relatedTarget : event?.target;
+          if (next !== field && field !== field.ownerDocument.activeElement) onBlur?.();
+        },
         onPick: (date) => {
           if (!field.isConnected || field.value !== before || refusesTyping(field)) return false;
           takePick(dateInsertion(date, range));
           return true;
         },
       });
+      onDatePickerOpenChange?.(true);
       return true;
     },
     project,
@@ -365,7 +432,7 @@ export function MentionField({
     if (inputMethodKey(event)) return;
     if (!pickerNow.current.open) {
       const node = element.current;
-      if (node !== null) textareaListKey(event, node);
+      if (node !== null && listKeys) textareaListKey(event, node);
       return;
     }
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
@@ -419,11 +486,11 @@ export function MentionField({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the look's line to the box, which the effect reads from the box itself, as the commit left it
   useLayoutEffect(() => {
     const node = element.current;
-    if (look === undefined || node === null) return;
+    if (look === undefined || node === null || Textarea !== "textarea") return;
     const grown = onlyAdded(lookLineText.current, node.value);
     lookLineText.current = node.value;
     lookLineMinimum.current = fitToText(node, lookLineMinimum.current, LOOK_LINE_MAX, grown);
-  }, [body, look]);
+  }, [body, look, Textarea]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `body` is the trigger: each commit of another text fits the inline box again, and the effect reads the text from the box itself, as the commit left it
   useLayoutEffect(() => {
@@ -439,9 +506,10 @@ export function MentionField({
           labelClassName ??
           (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
         }
+        htmlFor={fieldId}
       >
         {labelHidden ? null : label}
-        <textarea
+        <Textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
           aria-describedby={describedBy?.join(" ") || undefined}
@@ -452,6 +520,7 @@ export function MentionField({
               ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
+          id={fieldId}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
           onDrop={onDrop}
@@ -460,8 +529,10 @@ export function MentionField({
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => fitInline(event.currentTarget)
               : undefined
           }
-          onBlur={() => {
+          onBlur={(event) => {
             setFocused(false);
+            if (datePopup.current?.contains(event.relatedTarget)) return;
+            if (dateRequest !== undefined) closeDatePicker();
             onBlur?.();
           }}
           onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
@@ -471,7 +542,7 @@ export function MentionField({
           }}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
             onKeyDown?.(event);
-            textareaListNewline(event, event.currentTarget, newlineKey);
+            if (listKeys) textareaListNewline(event, event.currentTarget, newlineKey);
           }}
           onPaste={onPaste}
           onSelect={(event: SyntheticEvent<HTMLTextAreaElement>) =>
@@ -512,13 +583,17 @@ export function MentionField({
           picker={picker}
           words={words}
         />
-      ) : open ? (
+      ) : !open ? null : pickerFloats ? (
+        <FloatingList anchor={element.current}>
+          <RefPickerList id={listboxId} onTake={takePick} pageStill picker={picker} words={words} />
+        </FloatingList>
+      ) : (
         <div className="order-last min-w-0 basis-full">
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={words} />
         </div>
-      ) : null}
+      )}
       {dateRequest === undefined ? null : (
-        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+        <LazyDateMentionPicker request={dateRequest} onClose={closeDatePicker} />
       )}
     </>
   );

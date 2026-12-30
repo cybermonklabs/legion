@@ -90,6 +90,7 @@ import {
   type TextSource,
   textSourceOf,
 } from "./text-references";
+import { useTreeRowWords } from "./tree-row-words";
 
 const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
   query.state.status === "error" ? "always" : false;
@@ -592,6 +593,9 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     case "component":
       void queryClient.prefetchQuery(architectureQuery(route.project));
       return;
+    case "requirement":
+    case "check":
+      return;
     default: {
       const query = issueQuery(route.key);
       void queryClient
@@ -972,6 +976,11 @@ export function useReferenceTarget(
     sessionTitle,
   } = useReferenceData(route, options);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
+  const treeWords = useTreeRowWords(
+    route === undefined || (route.kind !== "requirement" && route.kind !== "check")
+      ? undefined
+      : buildDispatchReference(route)
+  );
   let authored: string | undefined;
   let authoredTree: DisplayTree | undefined;
   switch (kind) {
@@ -1050,6 +1059,13 @@ export function useReferenceTarget(
       title: headline?.text,
       description: headline?.cut === true ? authored : undefined,
       descriptionTree: headline?.cut === true ? authoredTree : undefined,
+      picture: undefined,
+    };
+  } else if (kind === "requirement" || kind === "check") {
+    shown = {
+      title: treeWords,
+      description: undefined,
+      descriptionTree: undefined,
       picture: undefined,
     };
   } else if (route?.kind === "role") {

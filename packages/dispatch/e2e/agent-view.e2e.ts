@@ -21,6 +21,7 @@ import {
 import {
   acceptAgentDelivery,
   createAgentMessage,
+  createComment,
   createIssue,
   createMessage,
   createProject,
@@ -32,6 +33,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, asSession, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
@@ -482,7 +484,7 @@ test("the conversation view replays what the session held, streams its next turn
       "There are two."
     );
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     await page.getByTestId("agent-composer").locator("textarea").fill("try the other branch");
     await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
     await page.getByRole("button", { name: "Send" }).click();
@@ -524,6 +526,13 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "The deployment window" });
   const stored = await createMessage(issue.key, { body: writtenSchedule }, asSession(planner));
+  const under = `dispatch://${issue.key}`;
+  const treeAgent = await createComment(
+    issue.key,
+    { body: writtenSchedule, under },
+    asSession(planner)
+  );
+  const treeHuman = await createComment(issue.key, { body: humanWords, under });
   await publishAgentStreamFrame(
     planner.session_id,
     {
@@ -661,6 +670,14 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       const saved = conversationTurn(page, "message", stored.id).locator(".dispatch-markdown");
       await expect(saved).toHaveText(localSchedule, { useInnerText: true });
       expect((await getMessage(issue.key, stored.id)).message.body).toBe(writtenSchedule);
+
+      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+      const treePost = (id: string) =>
+        page.locator(`[data-tree-row="comment/${id}"] [data-tree-words] .dispatch-markdown`);
+      await expect(treePost(treeAgent.id)).toHaveText(localSchedule, { useInnerText: true });
+      await expect(treePost(treeAgent.id).locator("time")).toHaveText([...local]);
+      await expect(treePost(treeHuman.id)).toHaveText(humanWords);
+      await expect(treePost(treeHuman.id).locator("time")).toHaveCount(0);
     } finally {
       await context.close();
     }
@@ -747,7 +764,7 @@ test("Send stays pressable while the session is mid-turn: a click sends as Send 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     const composer = page.getByTestId("agent-composer");
     await composer.locator("textarea").fill("stop after this file");
     const send = composer.getByRole("button", { exact: true, name: "Send" });
@@ -792,7 +809,7 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await pickFromList(page.getByRole("combobox", { name: "Delivery mode" }), "Aside");
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -1241,7 +1258,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     const composer = page.getByTestId("agent-composer");
     const input = composer.locator("textarea");
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -1256,7 +1273,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
     await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     expect(await getSentMessages()).toEqual([]);
@@ -1847,8 +1864,8 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.selectOption("aside");
-    await expect(mode).toHaveValue("aside");
+    await pickFromList(mode, "Aside");
+    await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
     const hint = box.locator("..").locator('span[aria-hidden="true"]');
