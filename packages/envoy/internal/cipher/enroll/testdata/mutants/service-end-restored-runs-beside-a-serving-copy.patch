@@ -3,13 +3,13 @@
 # must fail: TestARestoredBackupGivesNoRight/beside_a_serving_copy_it_changes_nothing
 --- a/packages/envoy/internal/cipher/enroll/restored_rights.go
 +++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -81,9 +81,6 @@
- // No copy may start before it, so no migration has run on the backup: it reads nothing that is younger than
- // migration 0065, but for the tables that AbsentRights looks for.
- func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey) (RestoredRights, error) {
--	if err := refuseBesideServing(ctx, tx); err != nil {
+@@ -75,9 +75,6 @@
+ //
+ // An end of since takes no right by itself, since every right of the backup ends beside it.
+ func (s *Service) EndRestoredRights(ctx context.Context, tx pgx.Tx, revoked []RevokedKey, since []serviceends.End) (RestoredRights, error) {
+-	if err := RefuseBesideServing(ctx, tx); err != nil {
 -		return RestoredRights{}, err
 -	}
- 	absent, err := oauthstore.AbsentRights(ctx, tx)
- 	if err != nil {
- 		return RestoredRights{}, err
+ 	var ended RestoredRights
+ 	var err error
+ 	if ended.Ends, err = serviceends.StoreEnds(ctx, tx, since); err != nil {

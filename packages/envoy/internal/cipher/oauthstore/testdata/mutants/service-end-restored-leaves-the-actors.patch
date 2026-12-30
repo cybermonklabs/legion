@@ -4,11 +4,11 @@
 # must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
 --- a/packages/envoy/internal/cipher/oauthstore/restored.go
 +++ b/packages/envoy/internal/cipher/oauthstore/restored.go
-@@ -56,7 +56,6 @@
- 		{"begun machine logins", "oauth_device_codes", s.endAllDeviceCodes, &ended.DeviceCodes},
- 		{"pod registrations", "oauth_pod_sessions", endAllPodSessions, &ended.PodSessions},
- 		{"pane registrations", paneSessionsTable, s.endAllPaneSessions, &ended.PaneSessions},
--		{"actor bindings", actorBindingsTable, endAllActorBindings, &ended.ActorBindings},
- 		{"result grants", "result_grants", deleteAllResultGrants, &ended.ResultGrants},
+@@ -34,7 +34,6 @@
+ 		{"begun machine logins", s.endAllDeviceCodes, &ended.DeviceCodes},
+ 		{"pod registrations", endAllPodSessions, &ended.PodSessions},
+ 		{"pane registrations", s.endAllPaneSessions, &ended.PaneSessions},
+-		{"actor bindings", endAllActorBindings, &ended.ActorBindings},
+ 		{"result grants", deleteAllResultGrants, &ended.ResultGrants},
  	} {
- 		if slices.Contains(absent, step.table) {
+ 		if *step.into, err = step.end(ctx, tx.tx); err != nil {

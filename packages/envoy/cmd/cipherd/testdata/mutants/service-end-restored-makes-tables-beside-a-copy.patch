@@ -1,0 +1,15 @@
+# service-end-restored-makes-tables-beside-a-copy: the command changes the tables of a database that a copy of an older release serves on.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/beside_a_serving_copy_it_makes_no_table
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -101,9 +101,6 @@
+ 	if err != nil || !due {
+ 		return false, err
+ 	}
+-	if err := enroll.RefuseBesideServing(ctx, st.Pool); err != nil {
+-		return false, err
+-	}
+ 	return true, st.Migrate(ctx)
+ }
+ 

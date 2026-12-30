@@ -176,7 +176,7 @@ type endRouteStand struct {
 
 // newEndRouteStand gives its broker no time at which a test gives up: with one, the limits of the route would not
 // end a call whose database stalls.
-func newEndRouteStand(t *testing.T, onTwo bool) *endRouteStand {
+func newEndRouteStand(t *testing.T, onTwo bool, own ...string) *endRouteStand {
 	t.Helper()
 	brokerURL := storetest.URL(t)
 	broker := newEndSide(t, brokerURL, "service_ends", "service_ends")
@@ -188,15 +188,15 @@ func newEndRouteStand(t *testing.T, onTwo bool) *endRouteStand {
 		s.login = newEndSide(t, brokerURL, "nats_ended", "nats_cuts")
 	}
 	s.env = slices.DeleteFunc(s.env, func(setting string) bool { return strings.HasPrefix(setting, "BROKER_TEST_GIVE_UP=") })
-	s.start(t, []string{
-		"BROKER_NATS_SERVICES=operator/-/*=google:" + endOperator + " jsread/-/*=" + podAccount + " connection-cut/-/*=" + cutBroker,
-		"BROKER_NATS_GOOGLE_AUDIENCE=" + cutGoogle, config.NATSServerNamesVariable + "=example-hub-0",
-		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
-	})
+	s.start(t, append(own,
+		"BROKER_NATS_SERVICES=operator/-/*=google:"+endOperator+" jsread/-/*="+podAccount+" connection-cut/-/*="+cutBroker,
+		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, config.NATSServerNamesVariable+"=example-hub-0",
+		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
+	))
 	return s
 }
 
-func (s *endRouteStand) operatorAt(t *testing.T, issued time.Time) string {
+func (s *endsStand) operatorAt(t *testing.T, issued time.Time) string {
 	t.Helper()
 	claims := s.google.Claims("1234567890", cutGoogle)
 	claims["email"], claims["email_verified"] = endOperator, true
@@ -357,6 +357,64 @@ func TestTheEndRouteAcrossTwoDatabases(t *testing.T) {
 			}
 			t.Run("an-operator-ends-its-own-account", s.anOperatorEndsItsOwnAccount)
 			t.Run("a-caller-that-never-reads-its-answer", s.aCallerThatNeverReadsItsAnswer)
+		})
+	}
+}
+
+// The ends for a restored database are read from the log of each copy that stopped. The line says that they are all there.
+func TestACopyLogsThatItStoppedAfterItsLastEnd(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		own   []string
+		until string
+		whole bool
+	}{
+		"an end that ends within the shutdown": {nil, "broker shutting down", true},
+		"an end that outlasts the shutdown":    {[]string{"BROKER_TEST_SECOND=20ms"}, "broker: shutdown", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newEndRouteStand(t, true, row.own...)
+			stopping, pod := s.brokers[0], uuid.NewString()
+			request := s.request(t, t.Context(), s.operator(t), podOf(pod, "example"))
+			holder, goOn := s.broker.stalled(t)
+			answered := make(chan int, 1)
+			go func() {
+				response, err := brokerHTTP.Do(request)
+				if err != nil {
+					answered <- 0
+					return
+				}
+				_ = response.Body.Close()
+				answered <- response.StatusCode
+			}()
+			storetest.AwaitLockWaiters(t, s.broker.db, holder, 1)
+			stopping.Terminate(t)
+			stopping.AwaitRecord(t, row.until, nil)
+			goOn()
+			status := testwait.Receive(t, "the answer to the end", answered)
+			if err := stopping.AwaitExit(t); err != nil {
+				t.Fatalf("the copy that stopped: %v\n%s", err, stopping.Log())
+			}
+			if !row.whole {
+				if said := recordsWith(stopping.Log(), "broker stopped", nil); len(said) != 0 {
+					t.Errorf("a copy that stopped over a running end logged %v, want no such line", said)
+				}
+				return
+			}
+			if status != http.StatusOK {
+				t.Errorf("the end that the stop met = %d, want 200", status)
+			}
+			s.requireActs(t, "the end that the stop met", pod, true)
+			var last map[string]any
+			for line := range strings.Lines(stopping.Log()) {
+				if record, ok := logRecord(line); ok {
+					last = record
+				}
+			}
+			if last["message"] != "broker stopped" || len(recordsWith(stopping.Log(), "broker stopped", nil)) != 1 {
+				t.Errorf("the copy's last line is %v, want \"broker stopped\", once:\n%s", last, stopping.Log())
+			}
 		})
 	}
 }

@@ -1,0 +1,17 @@
+# service-end-restored-stores-no-end: the command takes the ends from the log and stores none, so an ended pod is served after a restore.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/an_older_one_gets_the_tables_and_the_ends
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-older-backup
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -80,7 +80,7 @@
+ 	}
+ 	var ended RestoredRights
+ 	var err error
+-	if ended.Ends, err = serviceends.StoreEnds(ctx, tx, since); err != nil {
++	if ended.Ends, err = serviceends.StoreEnds(ctx, tx, since[:0]); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: store the ends since the backup: %w", err)
+ 	}
+ 	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {

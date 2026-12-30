@@ -1,0 +1,13 @@
+# service-end-stop-forgets-the-edge: a copy whose shutdown ran out over a request at the edge logs that it stopped.
+# package: ./cmd/cipherd/
+# must fail: TestStopTellsWhetherEachRequestEnded/one_at_the_edge_runs_on
+--- a/packages/envoy/cmd/cipherd/boot.go
++++ b/packages/envoy/cmd/cipherd/boot.go
+@@ -184,7 +184,6 @@
+ 	}
+ 	if err := <-edgeDrained; err != nil {
+ 		s.Log.Warn("broker: edge shutdown", "error", err)
+-		ended = false
+ 	}
+ 	if err := <-metricsDrained; err != nil {
+ 		s.Log.Warn("broker: metrics shutdown", "error", err)

@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -184,7 +185,16 @@ func main() {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 	}
 	flag.Parse()
+	if serve() {
+		slog.Info("broker stopped")
+	}
+}
 
+// serve runs the broker until it is told to stop, and reports whether its log then holds the line of each end of a right
+// that it stored. The caller says that in the log's last line, so what serve starts, and each close that it defers, ends
+// before serve returns.
+func serve() bool {
+	var loops sync.WaitGroup
 	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopNotify()
 	again := make(chan os.Signal, 2)
@@ -265,7 +275,7 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
-	fatal(login.start(ctx))
+	fatal(login.start(ctx, &loops))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
@@ -322,12 +332,13 @@ func main() {
 			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
-			go (&reread.Listener{
+			listener := &reread.Listener{
 				Sender:      senderID,
 				Dial:        st.Listener,
 				OnConnected: onConnected,
 				Refresh:     peerReread(current, dropAirlockName),
-			}).Run(serving)
+			}
+			loops.Go(func() { listener.Run(serving) })
 		},
 		Listen:           listenTCP(cfg.ListenAddr),
 		ListenAirlock:    airlockListen(cfg, proxied),
@@ -340,7 +351,8 @@ func main() {
 	})
 	fatal(err)
 	if started.Serving == nil {
-		return
+		loops.Wait()
+		return true
 	}
 	serving, current, listener := started.Serving, started.Policy, started.Listener
 	if publicURLPortZero(cfg.PublicURL) {
@@ -498,7 +510,7 @@ func main() {
 	reqMachine.Wakes = wakes
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore)
 	if page != nil {
-		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
+		loops.Go(func() { runClientChecks(ctx, cfg.SignIn, giveUp, st) })
 	}
 
 	rereadRate := api.NewRereadRate(storeBackend.RereadBudget(), slog.Default())
@@ -593,7 +605,7 @@ func main() {
 		edgeServer = newEdgeServer(edgeMux, answers, slog.Default(), srv)
 		deps.OpenAnswers.Watch(edgeServer)
 	}
-	go deps.OpenAnswers.Run(serving)
+	loops.Go(func() { deps.OpenAnswers.Run(serving) })
 	metricsServer := &http.Server{
 		Handler:           metricsHandler(registry, &callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
@@ -644,7 +656,7 @@ func main() {
 		}, deps)
 		fatal(err)
 		callout.Store(service)
-		go func() {
+		loops.Go(func() {
 			level, err := service.Answering(ctx)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -657,7 +669,7 @@ func main() {
 			if cut != nil {
 				cut.run(ctx)
 			}
-		}()
+		})
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
@@ -680,16 +692,17 @@ func main() {
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
+			loops.Wait()
 			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
-			return
+			return true
 		}
 		fatal(err)
 	}
-	go sweeper.Run(ctx)
-	go paths.sweep(ctx, sweeper.Interval)
+	loops.Go(func() { sweeper.Run(ctx) })
+	loops.Go(func() { paths.sweep(ctx, sweeper.Interval) })
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
-	go clock.Run(serving)
+	loops.Go(func() { clock.Run(serving) })
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
@@ -697,10 +710,15 @@ func main() {
 		}
 	}()
 	if cfg.JudgeDispatchCheck != nil {
-		go checkJudgeDispatchAtStart(ctx, dispatch, *cfg.JudgeDispatchCheck, cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
+		loops.Go(func() {
+			checkJudgeDispatchAtStart(ctx, dispatch, *cfg.JudgeDispatchCheck, cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
+		})
 	}
-	go replica.HandOver(ctx, listener.Addr().String())
-	context.AfterFunc(ctx, func() { replica.Draining(serving) })
+	loops.Go(func() { replica.HandOver(ctx, listener.Addr().String()) })
+	loops.Go(func() {
+		<-ctx.Done()
+		replica.Draining(serving)
+	})
 	if proxyServer != nil {
 		serves := []func() error{func() error { return proxyServer.Serve(started.AirlockListener) }}
 		if started.AirlockTLSListener != nil {
@@ -735,11 +753,11 @@ func main() {
 	if edgeServer != nil {
 		edgeShutdown = edgeServer.Shutdown
 	}
-	stop(context.Background(), brokerStop{
+	return stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
-		Log: slog.Default(),
+		EndServing: func() { started.EndServing(); replica.Ended(); loops.Wait() }, CloseStore: st.Close,
+		TestSecond: cfg.TestSecond, Log: slog.Default(),
 	})
 }
 
@@ -848,10 +866,10 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head, policy-addresses and end-restored-rights subcommands must not. All nine open the
-// store here, so each subcommand reaches the same database and signs in to it the same way as the
-// server.
+// this, end-restored-rights does where a restored backup needs it (tablesDue), and the
+// end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys, policy-head and
+// policy-addresses subcommands must not. Each opens the store here, so each subcommand reaches
+// the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {

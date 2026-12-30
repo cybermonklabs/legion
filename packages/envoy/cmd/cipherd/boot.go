@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -143,10 +144,14 @@ type brokerStop struct {
 	ShutdownMetrics func(ctx context.Context) error
 	EndServing      func()
 	CloseStore      func()
-	Log             *slog.Logger
+	// TestSecond is how long a second of the shutdown lasts in a test. Zero is a second.
+	TestSecond time.Duration
+	Log        *slog.Logger
 }
 
-func stop(ctx context.Context, s brokerStop) {
+// stop reports whether each request to the API and to the edge had ended when their servers did: a request still running
+// may have stored the end of a right whose line is not in the log. What goes through the airlock ends no right.
+func stop(ctx context.Context, s brokerStop) (ended bool) {
 	s.Log.Info("broker draining", "drain", wholeSeconds(s.Drain))
 	s.Draining(true)
 	if s.Drain > 0 {
@@ -159,13 +164,15 @@ func stop(ctx context.Context, s brokerStop) {
 		}
 	}
 	s.Log.Info("broker shutting down")
-	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout/time.Second*cmp.Or(s.TestSecond, time.Second))
 	defer cancel()
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
+	ended = true
 	if err := s.Shutdown(shutdownCtx); err != nil {
 		s.Log.Warn("broker: shutdown", "error", err)
+		ended = false
 	}
 	if s.WaitDetached != nil {
 		if err := s.WaitDetached(shutdownCtx); err != nil {
@@ -177,12 +184,14 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	if err := <-edgeDrained; err != nil {
 		s.Log.Warn("broker: edge shutdown", "error", err)
+		ended = false
 	}
 	if err := <-metricsDrained; err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)
 	}
 	s.EndServing()
 	s.CloseStore()
+	return ended
 }
 
 func drainBeside(ctx context.Context, shutdown func(context.Context) error) <-chan error {
