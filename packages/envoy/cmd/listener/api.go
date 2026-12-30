@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -149,6 +151,7 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
+	noteRegistrationAnswer(w, value)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
@@ -168,6 +171,7 @@ func writeToldAnswer(w http.ResponseWriter, r *http.Request, answer listenerwire
 	if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return
 	}
+	recordRegistrationAnswer(w)
 	if r.Context().Err() == nil {
 		told()
 	}
@@ -691,6 +695,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
+				class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
+				eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
@@ -912,17 +918,19 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		answer := &deregistrationWriter{ResponseWriter: w, request: r, caller: eventline.DeregistrationBySession, result: eventline.DeregistrationDeleted}
+		w = answer
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/sessions/")
 		if sessionID == "" {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
 		moment, named, valid := notRegisteredAfter(r)
-		if !daemonCleanStop(r, moment, valid, time.Now()) {
-			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
-				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
-				return
-			}
+		if daemonCleanStop(r, moment, valid, time.Now()) {
+			answer.caller = eventline.DeregistrationByDaemonCleanStop
+		} else if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
+			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+			return
 		}
 		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(r.URL.Query().Get("client_instance_id"))}
 		if named {
@@ -990,16 +998,19 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			d.consumers.deleteAfterAnswer(deleting, d, sessionID)
 		case session.EntryKeptForAnotherInstance:
 			stopPresence()
+			answer.result = eventline.DeregistrationKeptAnotherInstance
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration belongs to another client instance",
 			})
 		case session.EntryKeptForALaterRegistration:
+			answer.result = eventline.DeregistrationKeptLaterRegistration
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration was written after the moment the delete belongs to",
 			})
 		default:
+			answer.result = eventline.DeregistrationKeptLostRace
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration changed while it was being removed",
@@ -1007,6 +1018,41 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 	}
 }
+
+type deregistrationWriter struct {
+	http.ResponseWriter
+	request   *http.Request
+	caller    eventline.DeregistrationCaller
+	result    eventline.DeregistrationResult
+	committed bool
+}
+
+func (w *deregistrationWriter) commit(status int) {
+	if w.committed || status < http.StatusOK {
+		return
+	}
+	w.committed = true
+	result := w.result
+	switch {
+	case status >= 400 && status < 500:
+		result = eventline.DeregistrationRefused
+	case status >= 500:
+		result = eventline.DeregistrationUnavailable
+	}
+	eventline.NewDeregistration(result, w.caller, callerContext(w.request).Err() != nil).Write()
+}
+
+func (w *deregistrationWriter) WriteHeader(status int) {
+	w.commit(status)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *deregistrationWriter) Write(body []byte) (int, error) {
+	w.commit(http.StatusOK)
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *deregistrationWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 const dispatchPostField = "dispatch_post"
 
@@ -1059,6 +1105,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if status, message := readAPIBody(w, r, &request); status != 0 {
 			record.refuseBody(w, status, message)
 			return
+		}
+		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
+			record.enterRoleSend(r, d.dispatchPrincipal, eventline.ViaPublish, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
 		}
 		publishMessage(w, r, d, logger, record, request, arrived, nil)
 	}
@@ -2561,6 +2610,7 @@ func streamInfoWithin(ctx context.Context, inspector streamInfoLookup, streamNam
 			&nats.StreamInfoRequest{SubjectsFilter: subjectsFilter},
 			nats.Context(ctx),
 		)
+		eventline.APIError("streamInfoWithin", "STREAM.INFO", err)
 		resultCh <- result{info: info, err: err}
 	}()
 	select {
@@ -3212,6 +3262,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			trimmed = strings.Clone(trimmed)
 		}
 		body.SessionID = trimmed
+		noteRegistrationBody(w, body)
+		d.records.testHooks().registrationDecoded()
 		if body.SessionID == "" {
 			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -3747,12 +3799,13 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeToldAnswer(w, r, answer, told)
+	d.records.testHooks().registrationAnswered()
 	stored = err == nil && d.known != nil
 	return stored, landed || stored
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
-	v1.HandleFunc(subscribeRoute, subscribeHandler(d, machineID, logger))
+	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
