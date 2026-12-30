@@ -1863,7 +1863,7 @@ nats-server could reload, rolls them as well. Each pod the roll restarts starts 
 `nats.conf`, by the same depends-on order as the session user's roll: a pod restarted on the old
 file would keep the old limit, and the reload that later lowers it would be refused, with every
 reload after it. A disk growth whose limit follows `diskSizeGb` therefore rolls the pods too,
-unless `maxFileStoreGb` holds the limit the hub runs with (see [Growing a clustered hub's disks](../../deploy/README.md#growing-a-clustered-hubs-disks)).
+unless `maxFileStoreGb` holds the limit the hub runs with ([Growing a clustered hub's disks](#growing-a-clustered-hubs-disks)).
 
 The callout is the third exception. nats-server 2.15.4 refuses a whole reload that adds, removes or
 changes `auth_callout`, logging `config reload not supported for AuthCallout` (`server/reload.go:2680-2689`)
@@ -1926,6 +1926,63 @@ digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
 (`gcp/natshub.go:807`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
 `RECREATE`: `gcp/natshub.go:834-840`), so any configuration change restarts its server already.
+
+### Growing a clustered hub's disks
+
+A running pod's volume does not follow `diskSizeGb`, and Kubernetes refuses a change of the volume claim template of a StatefulSet that exists.
+So a changed `diskSizeGb` makes Pulumi plan to replace the StatefulSet, and the update fails, since the component protects it.
+Expand the volume claims first, and then have Pulumi create the StatefulSet again around the running pods.
+In these commands `<n>` is the hub's name.
+A volume claim can grow and can never shrink.
+
+1. Read the storage class of the claims, and check that it can expand a volume: the second command must print `true`.
+
+   ```sh
+   kubectl -n <namespace> get pvc <n>-js-<n>-0 -o jsonpath='{.spec.storageClassName}'
+   kubectl get storageclass <class> -o jsonpath='{.allowVolumeExpansion}'
+   ```
+
+2. Expand the three claims, and wait until each one shows the new capacity.
+
+   ```sh
+   for i in 0 1 2; do
+     kubectl -n <namespace> patch pvc <n>-js-<n>-$i --type merge \
+       -p '{"spec":{"resources":{"requests":{"storage":"<size>Gi"}}}}'
+   done
+   kubectl -n <namespace> get pvc <n>-js-<n>-0 <n>-js-<n>-1 <n>-js-<n>-2
+   ```
+
+3. Delete the StatefulSet alone.
+   `--cascade=orphan` keeps its pods and claims, and without it the three servers stop.
+
+   ```sh
+   kubectl -n <namespace> delete statefulset <n> --cascade=orphan
+   ```
+
+   Until step 5 has created the StatefulSet again, no pod that is lost comes back, so take steps 3 to 5 without a pause.
+
+4. Take the StatefulSet out of the stack's state.
+   Its URN is the one of type `kubernetes:apps/v1:StatefulSet` that ends in `<namespace>/<n>`.
+
+   ```sh
+   pulumi stack --show-urns
+   pulumi state unprotect '<urn>'
+   pulumi state delete '<urn>'
+   ```
+
+5. Set `diskSizeGb` to the new size and `maxFileStoreGb` to the limit that the pods run with, which this command prints.
+   Change nothing else, since another limit changes the pod template and restarts the pods in this step.
+
+   ```sh
+   kubectl -n <namespace> get pod <n>-0 \
+     -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'
+   ```
+
+   `pulumi preview` must plan to create the StatefulSet `<n>` and to change nothing else.
+   Then run `pulumi up`: the new StatefulSet is protected again, and it takes over the running pods and their claims.
+
+6. In a later update raise `maxFileStoreGb`, which must stay below `diskSizeGb`, and leave `diskSizeGb` set.
+   This update restarts the pods one at a time.
 
 ### The account layout
 

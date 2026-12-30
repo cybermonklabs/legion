@@ -235,7 +235,7 @@ Before you deploy a listener of this release, take these steps in this order:
 2. Make room on three servers, then create the store.
    `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
    The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
-   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
+   Where the disks are too small for that limit, [grow them](../infra/docs/nats-hub.md#growing-a-clustered-hubs-disks) first: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
    Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
    Then `envoy-infra topology check` must report no difference.
 
