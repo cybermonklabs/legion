@@ -378,6 +378,10 @@ function heldText(row: ThreadsRow): string {
   return row.kind === "thread" ? row.thread.subject : "";
 }
 
+function drawnRow(list: HTMLElement | null, id: string): Element | null | undefined {
+  return list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
+}
+
 const ThreadsListRow = memo(function ThreadsListRow({
   age,
   always,
@@ -410,24 +414,23 @@ const ThreadsListRow = memo(function ThreadsListRow({
   readonly watch: DwellRef | undefined;
 }): ReactNode {
   const id = threadsRowId(row);
-  const rowElement = () => list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
   const near = useCardNear(cards, id, first, undefined, () => {
-    const drawn = rowElement();
+    const drawn = drawnRow(list, id);
     if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
   });
   const held = !near && !always;
   const heightOf = held ? use(HeldHeightOf) : undefined;
   useLayoutEffect(() => {
-    const drawn = rowElement();
+    const drawn = drawnRow(list, id);
     if (drawn == null) return;
     const box = drawn.getBoundingClientRect();
     if (!held) heights.set(id, box.height);
     else if (onScreen(list, box)) cards.keep(id);
-  }, [held, list]);
+  }, [cards, heights, held, id, list]);
   useLayoutEffect(() => {
-    const drawn = rowElement();
+    const drawn = drawnRow(list, id);
     return watch === undefined || drawn == null ? undefined : watch(drawn);
-  }, [list, watch]);
+  }, [id, list, watch]);
   const content = held ? (
     <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
   ) : row.kind === "handoff" ? (
