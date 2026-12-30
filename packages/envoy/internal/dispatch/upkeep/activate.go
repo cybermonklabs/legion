@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -154,10 +155,10 @@ select kind, id from (
 
 func (r *runner) reconcile(ctx context.Context) error {
 	pending := pendingKey{at: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
-	var held []item
+	held := heldItems{}
 	for {
 		var last pendingKey
-		found, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcilePending, pending.at, pending.kind, pending.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -175,10 +176,11 @@ func (r *runner) reconcile(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !found {
+		if len(page) == 0 {
 			break
 		}
-		pending, held = last, append(held, left...)
+		pending = last
+		held.settle(page, left)
 		if r.afterPendingBatch != nil {
 			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
 				return err
@@ -187,7 +189,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 	}
 	for cursor := (item{}); ; {
 		var last item
-		found, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
+		page, left, err := r.reconcileBatch(ctx, func(tx pgx.Tx) ([]item, error) {
 			rows, err := tx.Query(ctx, reconcileItems, cursor.kind, cursor.id, r.reconcileLimit())
 			if err != nil {
 				return nil, err
@@ -201,10 +203,11 @@ func (r *runner) reconcile(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !found {
+		if len(page) == 0 {
 			return r.reconcileHeld(ctx, held)
 		}
-		cursor, held = last, append(held, left...)
+		cursor = last
+		held.settle(page, left)
 	}
 }
 
@@ -212,28 +215,41 @@ func compareItems(a, b item) int {
 	return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
 }
 
-func (r *runner) reconcileHeld(ctx context.Context, held []item) error {
-	slices.SortFunc(held, compareItems)
-	held = slices.Compact(held)
+type heldItems map[item]struct{}
+
+func (h heldItems) settle(page, left []item) {
+	for _, item := range page {
+		delete(h, item)
+	}
+	for _, item := range left {
+		h[item] = struct{}{}
+	}
+}
+
+func (r *runner) reconcileHeld(ctx context.Context, held heldItems) error {
 	for logged := false; len(held) != 0; {
-		var still []item
-		for page := range slices.Chunk(held, r.reconcileLimit()) {
-			found, left, err := r.reconcileBatch(ctx, func(pgx.Tx) ([]item, error) { return page, nil })
-			if err != nil || !found {
+		before := len(held)
+		for tried := range slices.Chunk(slices.SortedFunc(maps.Keys(held), compareItems), r.reconcileLimit()) {
+			page, left, err := r.reconcileBatch(ctx, func(pgx.Tx) ([]item, error) { return tried, nil })
+			if err != nil {
 				return err
 			}
-			still = append(still, left...)
-		}
-		if len(still) == len(held) {
-			if !logged {
-				logged = true
-				r.Logger.Info("dispatch upkeep: other writers hold the last items of the reconcile; it tries them again each second until it has done each one", "items", len(held))
+			if len(page) == 0 {
+				r.Logger.Warn("dispatch upkeep: the kept triggers are gone; the reconcile ends with items that other writers held", "items", len(held))
+				return nil
 			}
-			if err := r.waitForHeld(ctx); err != nil {
-				return err
-			}
+			held.settle(page, left)
 		}
-		held = still
+		if len(held) < before {
+			continue
+		}
+		if !logged {
+			logged = true
+			r.Logger.Info("dispatch upkeep: other writers hold the last items of the reconcile; it tries them again each second until it has done each one", "items", len(held))
+		}
+		if err := r.waitForHeld(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -256,7 +272,7 @@ func (r *runner) waitForHeld(ctx context.Context) error {
 	}
 }
 
-func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (found bool, left []item, err error) {
+func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
@@ -271,20 +287,19 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err != nil || !kept {
 			return err
 		}
-		items, err := read(tx)
-		if err != nil || len(items) == 0 {
+		page, err = read(tx)
+		if err != nil || len(page) == 0 {
 			return err
 		}
-		found = true
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
 		}
-		kinds, ids := itemInputs(items)
+		kinds, ids := itemInputs(page)
 		taken, err := TakeItems(ctx, tx, kinds, ids)
 		if err != nil {
 			return err
 		}
-		left = without(items, taken)
+		left = without(page, taken)
 		if len(taken) == 0 {
 			return nil
 		}
@@ -303,17 +318,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		_, err = tx.Exec(ctx, reconcileQueue, kinds, ids, OwnSources)
 		return err
 	})
-	return found, left, err
-}
-
-func without(items []item, taken []int) []item {
-	var left []item
-	for i, item := range items {
-		if _, ok := slices.BinarySearch(taken, i); !ok {
-			left = append(left, item)
-		}
-	}
-	return left
+	return page, left, err
 }
 
 func lockReconcileIssues(ctx context.Context, tx pgx.Tx) error {

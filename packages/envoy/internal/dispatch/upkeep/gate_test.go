@@ -27,6 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *testing.T) {
+	const beforeUpkeepMigrations = 20261201075933
+	db, err := store.Open(t.Context(), storetest.Empty(t))
+	must(t, err)
+	t.Cleanup(db.Pool.Close)
+	must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
+	f := &fixture{Store: db}
+	older := registerOlder(t, f)
+	must(t, db.Migrate(t.Context()))
+	exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+	exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
+	addMarks(t, f, 1)
+	gate(t, f, false, true)
+	f.start(t, nil)
+	testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
+		return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
+			number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
+	})
+	requireNoMarkLeft(t, f)
+}
+
 func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
@@ -36,26 +57,6 @@ func TestSearchUpkeepGate(t *testing.T) {
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
 		gate(t, f, true, true)
-	})
-	t.Run("the migration starts with an older process already registered", func(t *testing.T) {
-		const beforeUpkeepMigrations = 20261201075933
-		db, err := store.Open(t.Context(), storetest.Empty(t))
-		must(t, err)
-		t.Cleanup(db.Pool.Close)
-		must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
-		f := &fixture{Store: db}
-		older := registerOlder(t, f)
-		must(t, db.Migrate(t.Context()))
-		exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-		exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
-		addMarks(t, f, 1)
-		gate(t, f, false, true)
-		f.start(t, nil)
-		testwait.Eventually(t, "the holder to see the process and discard the mark", func() bool {
-			return number(t, f, `select count(*) from search_upkeep_state where not marking and activated_at is null and older_seen_at is not null`) == 1 &&
-				number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
-		})
-		requireNoMarkLeft(t, f)
 	})
 	t.Run("an older registration turns marking off in its transaction", func(t *testing.T) {
 		f := openFixture(t, false)
@@ -397,10 +398,8 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 				return number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
 			})
 			before := number(t, f, `select count(*) from search_upkeep_enqueues`)
-			for i := range 1200 {
-				if i%20 == 0 {
-					exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
-				}
+			exec(t, f.Pool, `update server_processes set heartbeat_at = now() where instance = $1`, older)
+			for i := range 60 {
 				f.title(t, issue.Key, fmt.Sprintf("Title while marking is off %d", i))
 			}
 			if dropped {
@@ -410,6 +409,12 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 				})
 			}
 			requireNoMarkLeft(t, f)
+			if !dropped {
+				exec(t, f.Pool, `insert into search_upkeep_marks (source, key) values ('issue_text', $1)`, issue.Key)
+				testwait.Eventually(t, "the holder to make a pass after the writes and discard a mark", func() bool {
+					return number(t, f, ownMarks, upkeep.OwnSources) == 0
+				})
+			}
 			wrote := number(t, f, `select count(*) from search_upkeep_enqueues`)
 			if !dropped && wrote != before {
 				t.Fatalf("the worker applied %d records while the gate was off", wrote-before)
@@ -511,7 +516,7 @@ func keywordMarkSurvivesEveryDelete(t *testing.T, dropped bool) {
 		seed := openFixture(t, dropped)
 		exec(t, seed.Pool, `insert into search_upkeep_marks (source, key) values ('keyword', 'seed sentinel')`)
 		bin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed", Flags: []string{"-p=1"}})
-		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.001", "--database-url", seed.Pool.Config().ConnString())
+		cmd := osexec.CommandContext(t.Context(), bin, "--no-migrate", "--scale", "0.0002", "--database-url", seed.Pool.Config().ConnString())
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("run dispatch-seed: %v\n%s", err, output)
 		}

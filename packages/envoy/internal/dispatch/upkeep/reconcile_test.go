@@ -211,6 +211,7 @@ func writeBehindTheReconcilesCursor(t *testing.T, control bool) {
 // meets an issue whose owner another transaction holds. It does the page's other issue, holds no
 // owner while it waits, so a write to that other issue never queues behind it, and ends once the
 // held issue is free. A reconcile that is cut while it waits loses nothing: the next one does it.
+// Both passes meet an issue that is due and queued as well, and the reconcile keeps it once.
 func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -244,25 +245,14 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 			w, _ := f.worker(t)
 			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
-			waits := make(chan struct{}, 1)
-			w.BeforeHeldRetry(func() {
-				select {
-				case waits <- struct{}{}:
-				default:
-				}
-			})
 			reachHeld := func(ctx context.Context) <-chan error {
 				t.Helper()
+				var waits atomic.Bool
+				w.BeforeHeldRetry(func() { waits.Store(true) })
 				ran := async(func() error { return w.Activate(ctx) })
-				testwait.Until(t, "the reconcile to come to wait for "+held, func() (string, bool) {
-					select {
-					case <-waits:
-						return "", true
-					case err := <-ran:
-						t.Fatalf("the activation ended with %v while %s's owner was held", err, held)
-					default:
-					}
-					return "the activation still runs", false
+				testwait.UntilBeforeAnswer(t, "the reconcile came to wait for "+held, "the activation", ran, func() (bool, bool) {
+					reached := waits.Load()
+					return reached, reached
 				})
 				if !done(other) || done(held) {
 					t.Fatalf("while %s is held the reconcile has done it: %t, and has done %s: %t; want only the second", held, done(held), other, done(other))
@@ -293,6 +283,62 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 			}
 		})
 	}
+}
+
+// A save holds an issue in the reconcile's first pass and is over before the second pass does the
+// issue. Another save that takes the issue right after that pass does not keep the reconcile open.
+func TestTheReconcileDoesNotWaitForAnIssueThatItsSecondPassHasDone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	older := registerOlder(t, f)
+	key := f.create(t, "An issue that is due and queued", "").Key
+	exec(t, f.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, pending_since)
+		select kind, id, 'An older text', 'an older hash', now() from embeddings where kind = 'issue' and id = $1`, key)
+	olderGone(t, f, older)
+	first := begin(t, f, pgx.ReadCommitted)
+	must(t, store.LockOwners(ctx, first, store.IssueOwner(key)))
+
+	w, _ := f.worker(t)
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, first)))
+	released := false
+	w.AfterPendingBatch(func(ctx context.Context, _ pgtype.Timestamptz, _, _ string) error {
+		if released {
+			return nil
+		}
+		released = true
+		return first.Rollback(ctx)
+	})
+	var next pgx.Tx
+	var took <-chan error
+	w.BeforeReconcileWrite(func(ctx context.Context) error {
+		if !released || next != nil {
+			return nil
+		}
+		next = begin(t, f, pgx.ReadCommitted)
+		took = async(func() error { return store.LockOwners(ctx, next, store.IssueOwner(key)) })
+		testwait.UntilBeforeAnswer(t, "the next save waited for the reconcile's owner lock", "the next save", took, func() (int, bool) {
+			waiting, _ := storetest.OwnerLockWaiters(t, f.Store)
+			return waiting, waiting == 1
+		})
+		return nil
+	})
+	waited := false
+	w.BeforeHeldRetry(func() {
+		waited = true
+		must(t, testwait.Receive(t, "the next save to take the issue's owner", took))
+		must(t, next.Rollback(ctx))
+	})
+	must(t, w.Activate(ctx))
+	if next == nil {
+		t.Fatal("no save took the issue after the second pass, so the test shows nothing")
+	}
+	if waited {
+		t.Fatalf("the reconcile waited for %s, which its second pass had done", key)
+	}
+	requireQueue(t, f, key, currentText(t, f, key))
 }
 
 // A write that changes two issues takes a slot for each, one after the other. Each step of the
