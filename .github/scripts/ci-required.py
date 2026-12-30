@@ -114,6 +114,28 @@ def is_design_source(path, package):
                                   not stem.endswith(('.test', '.spec', '.e2e')))
 
 
+def is_broker_input(path):
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+        '.bazelversion', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
+        'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
+        'bazel/postgres/pg_server_in_memory.sh',
+        'packages/daemon/internal/daemon/dispatch_broker_live_test.go',
+        'packages/daemon/internal/daemon/daemon_credentials.go',
+        'packages/daemon/internal/fixturegit/jj_rows.yaml',
+        'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
+        'packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json',
+        'packages/envoy/internal/cipher/ciphertest/rig.go',
+        'packages/envoy/internal/contracts/generated.go',
+        'packages/envoy/scripts/lib/exec-env.sh', 'packages/envoy/scripts/lib/nats-host.sh',
+        'packages/envoy/scripts/lib/pg-url.sh', 'packages/envoy/scripts/lib/rig-banner.sh',
+        'packages/envoy/testcheckout/testcheckout.go', 'packages/pi-envoy/src/dispatch-session.ts',
+        'scripts/e2e/dispatch-broker.sh', 'scripts/e2e/dispatch-broker-clients.ts',
+        'scripts/e2e/lib/go-tests-passed.sh', 'scripts/e2e/lib/live-daemon-proof.sh',
+        'scripts/e2e/lib/loopback-dsn.py', 'scripts/e2e/lib/loopback-dsn.sh', 'scripts/e2e/lib/nats-server.sh',
+        'scripts/e2e/lib/run-verdict.sh', 'scripts/e2e/lib/transcript.sh',
+    }
+
+
 def has_design_source(paths):
     if not paths:
         return False
@@ -147,6 +169,8 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if is_broker_input(path):
+            script_tests.add('dispatch_broker_role_test')
         if (path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
                      'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
@@ -162,10 +186,6 @@ def changed_inputs(base, head):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
             if tree is after and path in paths and is_design_source(path, package):
                 design_sources.add(path)
-            if (path == 'packages/daemon/internal/daemon/dispatch_broker_live_test.go' or
-                    (package == parents[0] == 'packages/daemon/internal/dispatch' and
-                     path.endswith('.go') and not path.endswith('_test.go'))):
-                script_tests.add('dispatch_broker_role_test')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):

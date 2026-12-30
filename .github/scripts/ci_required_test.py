@@ -320,6 +320,30 @@ class RequiredTest(RequiredFixture):
         self.git('checkout', '-q', '--detach', changed)
         self.assertEqual('', self.select(changed, 'source file //:BUILD.bazel', mode=('larger',)).stdout)
 
+    def test_broker_check_follows_each_runtime_input(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        paths = (
+            'scripts/e2e/lib/go-tests-passed.sh',
+            'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
+            'packages/envoy/internal/cipher/ciphertest/rig.go',
+            'packages/envoy/dispatchwire/report/report.go',
+            'packages/envoy/internal/contracts/generated.go',
+            'packages/daemon/internal/dispatch/BUILD.bazel',
+            'packages/daemon/internal/dispatch/blockref/blockref.go',
+            'packages/daemon/internal/daemon/daemon_credentials.go',
+        )
+        for path in paths:
+            self.write(str(Path(path).parent / 'BUILD.bazel'))
+            self.write(path)
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path in paths:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
+                    base = head
+
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'
         self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
@@ -342,8 +366,7 @@ class RequiredTest(RequiredFixture):
         (self.root / client / 'new.go').unlink()
         fixture = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
-        for path in ('/client_test.go', '/child/client.go', '/readme.txt', '-old/client.go'):
-            self.write(client + path)
+        self.write(client + '-old/client.go')
         self.write(daemon + '/other_test.go')
         unrelated = self.commit()
         dispatch_rows = f'source file //{client}:BUILD.bazel\n'
@@ -356,7 +379,7 @@ class RequiredTest(RequiredFixture):
             (added, dispatch_rows, [broker]),
             (fixture, daemon_rows, [broker]),
             (both, dispatch_rows + daemon_rows, [broker]),
-            (unrelated, dispatch_rows + daemon_rows + 'source file //:BUILD.bazel\n', []),
+            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
         ):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)
