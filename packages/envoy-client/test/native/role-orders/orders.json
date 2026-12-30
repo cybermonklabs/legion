@@ -1778,6 +1778,85 @@
         "claim served",
         "release"
       ]
+    },
+    {
+      "name": "K13, 19: a look that went out after the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "claim arrives",
+        "other releases",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, 19: a look that went out before the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "ask",
+        "want",
+        "time",
+        "claim arrives",
+        "other releases",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lease back after the looks are over, while the rights refuse the role",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a released lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over, and the host wants the role again",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back",
+        "want"
+      ]
     }
   ],
   "endings": [
