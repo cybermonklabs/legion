@@ -9,9 +9,3 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
   const host = useContext(StripMarkHost);
   return host === null ? null : createPortal(children, host);
 }
-
-export function PaneHead({ children }: { children: ReactNode }): ReactNode {
-  return (
-    <header className="relative flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>
-  );
-}

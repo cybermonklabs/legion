@@ -973,6 +973,33 @@ function openedHandoff(page: Page, id: string): Locator {
   return pane(page).locator(`[data-issue-threads-handoff="${id}"]`);
 }
 
+async function expectHandoffScrolls(page: Page, id: string, where: string): Promise<void> {
+  const size = page.viewportSize();
+  if (size === null) throw new Error("the page has no viewport to shorten");
+  await page.setViewportSize({ ...size, height: 420 });
+  const opened = openedHandoff(page, id);
+  const scroller = pane(page).getByTestId("inbox-pane-scroller");
+  await expect(scroller, `one scroller holds the handoff ${where}`).toHaveCount(1);
+  await expect(scroller.locator(`[data-issue-threads-handoff="${id}"]`)).toHaveCount(1);
+  const strip = page.locator("[data-inbox-reading-bar]");
+  if ((await strip.count()) > 0) {
+    const [bar, heading] = await Promise.all([
+      strip.boundingBox(),
+      opened.getByRole("heading").first().boundingBox(),
+    ]);
+    expect(
+      heading?.y ?? 0,
+      `the handoff's title stands under the strip ${where}`
+    ).toBeGreaterThanOrEqual((bar?.y ?? 0) + (bar?.height ?? 0));
+  }
+  const last = opened.locator("[data-handoff-field]").last();
+  await expect(last, `the last field starts below the fold ${where}`).not.toBeInViewport();
+  await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: box.scrollHeight }));
+  await expect(last, `the last field scrolls into view ${where}`).toBeInViewport();
+  await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 0 }));
+  await page.setViewportSize(size);
+}
+
 async function expectRecord(page: Page, key: string, record: string | undefined): Promise<void> {
   await expect
     .poll(() => new URL(page.url()).pathname, `the address of ${record ?? "the list"}`)
@@ -1021,6 +1048,7 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
     );
     await picture(page, testInfo, "threads-handoff-1440.png");
     expect((await fit(page)).sideways, "sideways scroll at 1440 px").toBe(false);
+    await expectHandoffScrolls(page, seeded.second, "at 1440 px");
 
     await page.reload();
     await expect(
@@ -1076,6 +1104,7 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
       await expectFillsWindow(page, width);
       expect((await fit(page)).sideways, `sideways scroll at ${width} px`).toBe(false);
       await picture(page, testInfo, `threads-handoff-${width}.png`);
+      await expectHandoffScrolls(page, seeded.second, `at ${width} px`);
 
       await page.getByRole("button", { name: "Next item" }).click();
       await expectRecord(page, seeded.key, seeded.agents);
