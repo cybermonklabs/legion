@@ -249,6 +249,9 @@ test("the header shows the session's reported model and thinking level before an
     await model.click();
     const models = listOf(model);
     await expect(models.getByRole("group")).toHaveCount(2);
+    await expect(models.getByRole("group").first()).toHaveAccessibleName("anthropic");
+    await expect(models.getByRole("group").last()).toHaveAccessibleName("openai");
+    await expect(models.getByRole("option")).toHaveText(MODELS);
     await expect(models.getByRole("group", { name: "anthropic" }).getByRole("option")).toHaveText(
       MODELS.slice(0, 2)
     );

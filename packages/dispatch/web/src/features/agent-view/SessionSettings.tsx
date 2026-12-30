@@ -13,7 +13,6 @@ import { type ReactNode, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -97,7 +96,7 @@ function Picker({
         data-testid={testId}
         onKeyDown={(event) => {
           if (open || event.key.length !== 1 || event.key === " ") return;
-          if (event.ctrlKey || event.metaKey || event.altKey || inputMethodKey(event)) return;
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
           flushSync(() => setOpen(true));
         }}
         sizing="content"

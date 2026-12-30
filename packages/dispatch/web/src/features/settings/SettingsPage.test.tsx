@@ -4,7 +4,9 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -254,6 +256,52 @@ test("a letter typed over a member's closed kind picks the kind that starts with
     for (const spy of Object.values(unrelated)) spy.mockRestore();
   }
 });
+
+test.each(COMPOSITION_MARKS)(
+  "a letter that an input method takes, marked by %s, writes nothing over a member's closed kind; the same letter alone does",
+  async (_mark, form) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const email = "member@example.com";
+    let memberKind = "full";
+    const writes: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/members", () =>
+        Response.json({
+          items: [{ email, member_kind: memberKind }],
+          limit: 100,
+          offset: 0,
+          total: 1,
+        })
+      ),
+      http.put("/api/v2/members/:email", async ({ request }) => {
+        const input = (await request.json()) as { member_kind: string };
+        writes.push(input);
+        memberKind = input.member_kind;
+        return Response.json({ email, member_kind: memberKind });
+      })
+    );
+    try {
+      renderPage();
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
+      act(() => kind.focus());
+      await afterFrameAndTasks();
+      pressInputMethodKey(kind, "l", form);
+      expect(kind, "a change of the kind is on its way").not.toHaveAttribute("aria-disabled");
+      await afterFrameAndTasks();
+      expect(writes).toEqual([]);
+
+      await user.keyboard("l");
+      await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
+      await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
 
 test("the Members pager keeps focus while loading an unread page", async () => {
   const user = userEvent.setup();

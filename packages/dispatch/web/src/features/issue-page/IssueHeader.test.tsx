@@ -7,7 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import {
@@ -1056,6 +1056,35 @@ test("the header lets a human move a Todo issue to In progress", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  ["Triage", "triage"],
+  ["Icebox", "icebox"],
+  ["Backlog", "backlog"],
+  ["Todo", "todo"],
+  ["In progress", "in_progress"],
+  ["Testing", "testing"],
+  ["Needs review", "needs_review"],
+  ["Retro", "retro"],
+] as const)("the row %s of Status writes %s", async (row, value) => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, status: value === "todo" ? "backlog" : "todo" });
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: value });
+  const view = renderHeader();
+
+  try {
+    await screen.findByRole("combobox", { name: "Status" });
+    await pickIn(user, () => screen.getByRole("combobox", { name: "Status" }), row);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: value }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -2993,6 +3022,56 @@ test("a letter typed over the closed Status picks the status that starts with it
     expect(patchIssue).toHaveBeenCalledTimes(1);
     expect(status).toHaveAttribute("aria-expanded", "false");
     expect(status).toHaveFocus();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each(COMPOSITION_MARKS)(
+  "a letter that an input method takes, marked by %s, writes nothing over the closed Status; the same letter alone does",
+  async (_mark, form) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "backlog" });
+    const view = renderHeader();
+
+    try {
+      const status = await screen.findByRole("combobox", { name: "Status" });
+      act(() => status.focus());
+      await afterFrameAndTasks();
+      pressInputMethodKey(status, "b", form);
+      await afterFrameAndTasks();
+      expect(status).toHaveTextContent(/^Todo$/);
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      await user.keyboard("b");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("a letter held down over the closed Status writes one status", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, status: "backlog" });
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "todo" });
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    act(() => status.focus());
+    await afterFrameAndTasks();
+    await user.keyboard("{t>4/}");
+    await afterFrameAndTasks();
+    expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([{ status: "todo" }]);
   } finally {
     view.unmount();
     patchIssue.mockRestore();

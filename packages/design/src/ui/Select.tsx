@@ -62,6 +62,7 @@ export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
 };
 export function SelectTrigger({
   className,
+  onKeyDown,
   sizing = "fill",
   render,
   ...props
@@ -70,6 +71,14 @@ export function SelectTrigger({
   return (
     <BaseSelect.Trigger
       {...props}
+      onKeyDown={(event) => {
+        const heldLetter = event.repeat && event.key.length === 1 && event.key !== " ";
+        if (heldLetter || isInputMethodKey(event.nativeEvent)) {
+          event.preventBaseUIHandler();
+          return;
+        }
+        onKeyDown?.(event);
+      }}
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
@@ -139,7 +148,7 @@ export function SelectItem({ children, className, ...props }: SelectItemProps) {
       {...props}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer select-none any-pointer-coarse:min-h-11 ${className ?? ""}`}
+      className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseSelect.ItemIndicator>
