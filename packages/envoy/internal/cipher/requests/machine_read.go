@@ -2419,9 +2419,9 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // Create is exempt from the age bound alone). It then takes the request's locks: the names'
 // (lockPendingNames), then the live enrollment's (lockLiveEnrollment). For a successor request it
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
-// own (ErrReplacedGrantUnknown where it is not). For every request it then looks for a grant of
-// the same session that the earlier reuse read missed, such as an approval while a profile check
-// was running. It releases its locks before checking the candidate's chain.
+// own (ErrReplacedGrantUnknown where it is not). For a request that can reuse a grant it then
+// looks for a grant of the same session that the earlier reuse read missed, such as an approval
+// while a profile check was running. It releases its locks before checking the candidate's chain.
 func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (*fencedTx, error) {
 	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
@@ -2450,6 +2450,9 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted 
 		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
 			return false, err
 		}
+	}
+	if scope.freshGrant {
+		return true, nil
 	}
 	query, args := scope.grantLookup(lifetime, named, replaces)
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
