@@ -9,6 +9,7 @@ REQUEST_ROLE_PARTS = [
     "issue_every_holder_test",
     "issue_every_order_test",
     "issue_every_stop_test",
+    "issue_every_wake_test",
     "issue_external_import_test",
     "issue_going_priority_test",
     "issue_hidden_owner_test",
