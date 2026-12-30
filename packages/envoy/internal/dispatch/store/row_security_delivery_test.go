@@ -1,0 +1,174 @@
+package store
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+)
+
+func TestDeliveryRowSecurityKeepsExistingLoginAccess(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	names := slices.DeleteFunc(slices.Clone(deliveryRowSecurityRelations), func(name string) bool { return RowSecurityClasses[name].View })
+	relationshipSeed(t, database, names)
+	parent := t
+	for _, limited := range []bool{false, true} {
+		name := "dump"
+		if limited {
+			name = "read"
+		}
+		t.Run(name, func(t *testing.T) {
+			role := "delivery_" + name + "_" + randomDatabaseSuffix(t)
+			quotedRole := pgx.Identifier{role}.Sanitize()
+			graphRelationshipExec(t, database.Pool, `create role `+quotedRole+` nologin nosuperuser nobypassrls`)
+			parent.Cleanup(func() { dropRoleAfterTestDatabase(parent, database, role) })
+			graphRelationshipExec(t, database.Pool, `grant `+quotedRole+` to current_user with set true;
+				grant usage on schema public to `+quotedRole+`; grant select on all tables in schema public to `+quotedRole)
+			if limited {
+				graphRelationshipExec(t, database.Pool, `grant `+LimitedReaderRole+` to `+quotedRole)
+			}
+			for _, relation := range names {
+				query := `select coalesce(array_agg(to_jsonb(t)::text order by to_jsonb(t)::text), '{}') from ` + pgx.Identifier{"public", relation}.Sanitize() + ` t`
+				var want, got []string
+				if err := database.Pool.QueryRow(t.Context(), query).Scan(&want); err != nil {
+					t.Fatal(err)
+				}
+				tx := relationshipProbeTransaction(t, database)
+				graphRelationshipExec(t, tx, `set local role `+quotedRole)
+				if err := tx.QueryRow(t.Context(), query).Scan(&got); err != nil || !slices.Equal(got, want) {
+					t.Errorf("%s rows = %v, want %v: %v", relation, got, want, err)
+				}
+				_ = tx.Rollback(t.Context())
+			}
+		})
+	}
+}
+
+func TestDeliveryViewsRequireTheirCallersSourcePrivileges(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	graphRelationshipExec(t, database.Pool, `
+		insert into pull_request_heads (repo, number, head_sha, state)
+		values ('acme/delivery-view', 951, 'delivery-view-head', 'open');
+		insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
+			check_suite_id, status, html_url, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (951, 951, 'acme/delivery-view', 'delivery-view-head', 'view-check', 1, 'view-app', 0,
+			'in_progress', 'https://example.com/check', now(), now(), 1, 1, 'delivery-view');
+		insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+			delivery_guid, stream_epoch, raw_seq, received_at)
+		values ('acme/delivery-view', 951, 'delivery-view-head', 'check_run', 951, '', 1, 'delivery-view', 1, 1, now());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/delivery-view', 951, 'delivery-view-head', 'main', '{view.go}', '', now());
+		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+		values ('acme/delivery-view', 951, 'delivery-view-head', '{}', '{}');
+	`)
+	role := "delivery_view_" + randomDatabaseSuffix(t)
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	graphRelationshipExec(t, database.Pool, `create role `+quotedRole+` nologin nosuperuser nobypassrls`)
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, role) })
+	graphRelationshipExec(t, database.Pool, `grant `+quotedRole+` to current_user with set true;
+		grant usage on schema public to `+quotedRole+`; grant select on all tables in schema public to `+quotedRole)
+	for _, view := range []struct{ name, source string }{
+		{"ci_receipt_uncovered", "ci_receipt_debts"},
+		{"ci_repair_needs", "ci_check_runs"},
+		{"merge_window_current_file_lists", "pull_request_window_files"},
+		{"pull_request_serving_window_checks", "pull_request_window_checks"},
+	} {
+		t.Run(view.name, func(t *testing.T) {
+			query := `select count(*) from ` + pgx.Identifier{"public", view.name}.Sanitize() + ` where repo = 'acme/delivery-view'`
+			var count int
+			if err := database.Pool.QueryRow(t.Context(), query).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("owner view control returned %d rows, want one: %v", count, err)
+			}
+			tx := relationshipProbeTransaction(t, database)
+			graphRelationshipExec(t, tx, `set local role `+quotedRole)
+			if err := tx.QueryRow(t.Context(), query).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("granted view caller returned %d rows, want one: %v", count, err)
+			}
+			graphRelationshipExec(t, tx, `reset role`)
+			graphRelationshipExec(t, tx, `revoke select on `+pgx.Identifier{"public", view.source}.Sanitize()+` from `+quotedRole)
+			graphRelationshipExec(t, tx, `set local role `+quotedRole)
+			if err := tx.QueryRow(t.Context(), query).Scan(&count); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Fatalf("view without source privilege answered %v, want SQLSTATE 42501", err)
+			}
+		})
+	}
+}
+
+func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	graphRelationshipExec(t, database.Pool, `
+		insert into people (email) values ('delivery-maintainer');
+		insert into projects (key, name, default_assignee) values ('SURFACE', 'Maintenance', 'delivery-maintainer');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SURFACE-951', 'SURFACE', 951, 'Maintained', '{"kind":"user","id":"delivery-maintainer"}', 'a');
+	`)
+	for _, test := range []struct {
+		name, function, destination, statement string
+	}{
+		{"facts", "issue_facts_changed", "delivery_changes_pending",
+			`insert into issue_facts (project_key, issue_key) values ('SURFACE', 'SURFACE-951')`},
+		{"filings", "issue_filings_changed", "delivery_changes_pending",
+			`insert into issue_filings (project_key, issue_key, filed_at, filer_role, class)
+			 values ('SURFACE', 'SURFACE-951', now(), 'controller', 'by_the_controller')`},
+		{"prefixes", "merge_bot_index_staging_prefixes", "merge_bot_staging_prefixes",
+			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, sha)
+			 values ('acme/maintenance', '00000000-0000-4000-8000-000000000955',
+			 '00000000-0000-4000-8000-000000000956', 'base',
+			 '[{"number":951,"head":"maintenance-head"}]', '[]', 'built')`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, control := range []bool{false, true} {
+				name := "owner-trigger"
+				if control {
+					name = "invoker-control"
+				}
+				t.Run(name, func(t *testing.T) {
+					tx := relationshipProbeTransaction(t, database)
+					if control {
+						graphRelationshipExec(t, tx, `alter function public.`+test.function+`() security invoker`)
+					}
+					var before int
+					if err := tx.QueryRow(t.Context(), `select count(*) from public.`+test.destination).Scan(&before); err != nil {
+						t.Fatal(err)
+					}
+					relationshipSetViewer(t, tx, relationshipPolicyCase{person: "delivery-maintainer", open: true})
+					if _, err := tx.Exec(t.Context(), test.statement); control {
+						if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+							t.Fatalf("invoker trigger write = %v, want SQLSTATE 42501", err)
+						}
+						return
+					} else if err != nil {
+						t.Fatalf("permitted source write failed: %v", err)
+					}
+					requireClosedToRequest(t, tx, test.destination)
+					graphRelationshipExec(t, tx, `reset role; grant select on public.`+test.destination+` to dispatch_app; set local role dispatch_app`)
+					var role string
+					var rows int
+					if err := tx.QueryRow(t.Context(), `select current_user::text, (select count(*) from public.`+
+						test.destination+`)`).Scan(&role, &rows); err != nil || role != RequestRole || rows != 0 {
+						t.Fatalf("request after maintenance, given the right: role=%q rows=%d error=%v", role, rows, err)
+					}
+					graphRelationshipExec(t, tx, `reset role`)
+					if err := tx.QueryRow(t.Context(), `select count(*) from public.`+test.destination).Scan(&rows); err != nil || rows != before+1 {
+						t.Fatalf("maintenance rows=%d, want %d: %v", rows, before+1, err)
+					}
+					for _, signature := range []string{
+						test.function + "()",
+						"delivery_change_log_pending(text,text,text,text,timestamptz,timestamptz)",
+					} {
+						var requestCanCall, readerCanCall bool
+						if err := tx.QueryRow(t.Context(), `select has_function_privilege('dispatch_app', $1, 'execute'),
+							has_function_privilege($2, $1, 'execute')`, "public."+signature, LimitedReaderRole).
+							Scan(&requestCanCall, &readerCanCall); err != nil || requestCanCall || readerCanCall {
+							t.Fatalf("%s executable by request=%t read-login=%t: %v", signature, requestCanCall, readerCanCall, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}

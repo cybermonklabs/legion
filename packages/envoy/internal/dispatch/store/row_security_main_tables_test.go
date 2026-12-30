@@ -78,3 +78,41 @@ func TestARequestReadsNoRowOfAHiddenIssueInTheListAndRunTables(t *testing.T) {
 		}
 	})
 }
+
+// TestTheCopiesOfAnIssueTakeItsProject has a writer name another project than the issue's, in each way that the server writes
+// the two tables.
+func TestTheCopiesOfAnIssueTakeItsProject(t *testing.T) {
+	t.Parallel()
+	database := openListedIssues(t)
+	for table, columns := range map[string][2]string{
+		"issue_folds":      {"key_folded, title_folded", "'priv-1', 'hidden parent'"},
+		"issue_last_event": {"last_event_id", "1"},
+	} {
+		t.Run(table, func(t *testing.T) {
+			insert := "insert into " + table + " (key, project_key, " + columns[0] + ") values ('PRIV-1', 'PUB', " + columns[1] + ")"
+			writes := []struct{ name, statement string }{
+				{"an insert that updates the stored row", insert + " on conflict (key) do update set project_key = excluded.project_key"},
+				{"an update", "update " + table + " set project_key = 'PUB' where key = 'PRIV-1'"},
+				{"an insert", "with gone as (delete from " + table + " where key = 'PRIV-1') select 1; " + insert},
+			}
+			stored := func() (project string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), "select project_key from "+table+" where key = 'PRIV-1'").Scan(&project); err != nil {
+					t.Fatal(err)
+				}
+				return project
+			}
+			for _, write := range writes {
+				changeRow(t, database, write.statement)
+				if project := stored(); project != "PRIV" {
+					t.Errorf("%s that names project PUB stores issue PRIV-1 under %s, so its readers see the hidden issue", write.name, project)
+				}
+			}
+			changeRow(t, database, "drop trigger zz_row_security_stamp on "+table)
+			changeRow(t, database, writes[1].statement)
+			if project := stored(); project != "PUB" {
+				t.Errorf("without its stamp the row is under %s, want PUB, or the writes above prove nothing", project)
+			}
+		})
+	}
+}
