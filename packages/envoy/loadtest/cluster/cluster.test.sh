@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly -a cluster_test_parts=(outage roll roll-runs daemons waits replicas open-docs refusals units render counts typing path module-archives help stored-order-overlays)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help outage roll roll-runs replicas counts)
 readonly cluster_test_part=${1-}
-if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
-  printf '%s\n' "${cluster_test_parts[@]}"
-  exit 0
-fi
 cluster_test_usage() {
-  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts | -h | --help\n'
-  printf '  <part>      run that part alone\n  --parts     print the parts, one a line\n  -h, --help  print this help\nParts:\n'
+  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts[=<part>,...] | --parts-but=<part>,... | -h | --help\n'
+  printf '  %-22s %s\n' '<part>' 'run that part alone' '--parts' 'print the parts, one a line' \
+    '--parts=<part>,...' 'print these parts alone' '--parts-but=<part>,...' 'print every part but these' '-h, --help' 'print this help'
+  printf 'Parts:\n'
   printf '%s\n' "${cluster_test_parts[@]}"
   printf '%s\n' 'Run all parts, each in its own process:' \
     'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
@@ -18,11 +16,33 @@ if [ "$#" -eq 1 ] && { [ "$cluster_test_part" = -h ] || [ "$cluster_test_part" =
   cluster_test_usage
   exit 0
 fi
-part_known=false
-for part_name in "${cluster_test_parts[@]}"; do
-  [ "$part_name" != "$cluster_test_part" ] || part_known=true
-done
-if [ "$#" -ne 1 ] || ! "$part_known"; then
+is_part() {
+  local part
+  for part in "${cluster_test_parts[@]}"; do
+    [ "$part" != "$1" ] || return 0
+  done
+  return 1
+}
+list_parts() {
+  local part listed=$1
+  local -a named
+  IFS=, read -ra named <<<"$2"
+  for part in "${named[@]}"; do
+    is_part "$part" || { printf 'cluster.test.sh: %s names no part: %s\n' "$cluster_test_part" "$part" >&2; return 2; }
+  done
+  for part in "${cluster_test_parts[@]}"; do
+    if [[ ",$2," == *",$part,"* ]]; then "$listed"; else ! "$listed"; fi || continue
+    printf '%s\n' "$part"
+  done
+}
+if [ "$#" -eq 1 ]; then
+  case $cluster_test_part in
+    --parts) list_parts false ''; exit ;;
+    --parts=?*) list_parts true "${cluster_test_part#*=}"; exit ;;
+    --parts-but=?*) list_parts false "${cluster_test_part#*=}"; exit ;;
+  esac
+fi
+if [ "$#" -ne 1 ] || ! is_part "$cluster_test_part"; then
   cluster_test_usage >&2
   exit 2
 fi

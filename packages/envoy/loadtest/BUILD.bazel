@@ -918,37 +918,66 @@ go_test(
     ],
 )
 
+_CLUSTER_DATA = glob(
+    ["cluster/**"],
+    exclude = ["cluster/*.test.sh"],
+) + [
+    "commit-trigger.sql",
+    "open-docs-2026-11-30.json",
+    "parser-flags.sh",
+    ":common_scripts",
+    "//scripts/e2e/lib:reads_envoy_loadtest",
+    "//scripts/e2e/lib:target_go",
+]
+
+_CLUSTER_TOOLS = [
+    "git",
+    "go_sdk",
+    "go_stdlib",
+    "helm",
+    "jq",
+    "tar",
+]
+
+# The parts of one shard share its deadline, so each of these long parts is a target of its own.
+_CLUSTER_PARTS_ALONE = [
+    "counts",
+    "outage",
+    "replicas",
+    "roll",
+    "roll-runs",
+]
+
 # If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "cluster_test",
     size = "small",
     src = "cluster/cluster.test.sh",
-    data = glob(
-        ["cluster/**"],
-        exclude = ["cluster/*.test.sh"],
-    ) + [
-        "commit-trigger.sql",
-        "open-docs-2026-11-30.json",
-        "parser-flags.sh",
-        ":common_scripts",
-        "//scripts/e2e/lib:reads_envoy_loadtest",
-        "//scripts/e2e/lib:target_go",
-    ],
+    data = _CLUSTER_DATA,
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts",
+    parts = "--parts-but=" + ",".join(_CLUSTER_PARTS_ALONE),
     shard_count = 7,
     tags = ["x86_64"],
-    tools = [
-        "git",
-        "go_sdk",
-        "go_stdlib",
-        "helm",
-        "jq",
-        "tar",
-    ],
+    tools = _CLUSTER_TOOLS,
 )
+
+# If one of these tests fails because it is brittle, delete it.
+[
+    tool_harness_test(
+        name = "cluster_%s_test" % part.replace("-", "_"),
+        size = "small",
+        src = "cluster/cluster.test.sh",
+        data = _CLUSTER_DATA,
+        deadline = 60,
+        deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        parts = "--parts=" + part,
+        tags = ["x86_64"],
+        tools = _CLUSTER_TOOLS,
+    )
+    for part in _CLUSTER_PARTS_ALONE
+]
 
 # gazelle:exclude xactsampler_test.go
 # keep
