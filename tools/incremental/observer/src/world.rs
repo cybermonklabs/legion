@@ -240,8 +240,9 @@ impl World {
     }
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|held| held.into_inner())
+    #[track_caller]
+    fn state(&self) -> crate::meter::Held<'_, State> {
+        crate::meter::Held::new(&self.st)
     }
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
@@ -585,7 +586,7 @@ impl World {
     }
 
     /// The same for whoever goes on with the state.
-    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
+    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (crate::meter::Held<'_, State>, Place) {
         let mut state = self.state();
         let to = state.owned.place(path, follow);
         if !to.by.is_empty() {

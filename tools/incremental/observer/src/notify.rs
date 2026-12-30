@@ -133,6 +133,8 @@ impl HandOver {
 
 /// Serves the stops of a filter.
 pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
+    crate::meter::starts();
+    let threads = crate::meter::threads(threads);
     let listener = keeper.listener.as_raw_fd();
     guard::can_wake();
     let done = AtomicBool::new(false);
@@ -148,6 +150,7 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
         let (say, said) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let _ = say.send(unsafe { gettid() });
+            crate::meter::samples();
             shared.serve();
         });
         (said.recv().unwrap_or(0), thread)
@@ -167,11 +170,16 @@ impl Shared {
     fn serve(&self) {
         while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
-            if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
+            let since = std::time::Instant::now();
+            let is_taken = unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0;
+            crate::meter::idle(since);
+            if is_taken {
                 self.hand_over.takes();
                 self.answer(&call);
             } else if Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(self.listener, Duration::ZERO) {
                 return; // Since Linux 6.11 each try fails so from now on.
+            } else {
+                crate::meter::none();
             }
             // Else EINTR, which is the end or nothing, or ENOENT for a call that a signal ended. The kernel makes that one again
             // ([`crate::guard`]).
@@ -179,9 +187,11 @@ impl Shared {
     }
 
     fn answer(&self, call: &Notif) {
+        let one = crate::meter::takes(call.id, call.nr);
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
+        one.seen();
         if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
             self.lets_go(guard, call, &mut answer);
             if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
@@ -198,6 +208,7 @@ impl Shared {
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        one.ends(is_made);
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }

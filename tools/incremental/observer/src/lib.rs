@@ -19,6 +19,7 @@ mod ends;
 mod filter;
 mod guard;
 mod mem;
+mod meter;
 mod name;
 mod net;
 mod notify;
