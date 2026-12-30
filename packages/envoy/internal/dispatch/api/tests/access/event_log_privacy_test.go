@@ -240,8 +240,8 @@ func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
 	id := testserver.CreatedID(t, rig.AsPerson(t, http.MethodPost, "/api/v1/agents/"+recipient+"/messages", map[string]any{
 		"body": words, "delivery": "btw",
 	}))
-	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "restricted", apitest.BrokerTestProject)
-	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "restricted", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "alice", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "bob", apitest.BrokerTestProject)
 	testserver.SettleServed(t, rig.Served)
 	for _, person := range []string{"alice", "bob", ""} {
 		ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: []string{apitest.BrokerTestProject}})
@@ -284,9 +284,7 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "the other person's agent", `insert into agent_sessions (id, person) values ($1, 'erin')`, othersAgent)
 	apitest.SeedExec(t, rig.Database, "for whom the other agent acts", `insert into session_owners (session_id, login) values ($1, 'erin')`, othersAgent)
 	rig.MakePrivate(t)
-	for _, reader := range []struct{ person, access, projects string }{
-		{"carol", "full", ""}, {"dave", "restricted", apitest.BrokerTestProject},
-	} {
+	for _, reader := range []struct{ person, access string }{{"carol", "full"}, {"dave", "restricted"}} {
 		t.Run(reader.access, func(t *testing.T) {
 			ownAgent := "agent-of-" + reader.person
 			apitest.SeedExec(t, rig.Database, "the reader's agent", `insert into agent_sessions (id, person) values ($1, $2)`, ownAgent, reader.person)
@@ -297,7 +295,9 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 				apitest.RequireTaken(t, "write to "+agent, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
 					map[string]any{"body": words, "delivery": "btw"}, reader.person), http.StatusCreated)
 			}
-			testserver.SeedMember(t, rig.Database, rig.Deps, reader.person, reader.access, reader.projects)
+			if reader.access == "restricted" {
+				limitMember(t, rig.Database, reader.person, apitest.BrokerTestProject)
+			}
 			testserver.SettleServed(t, rig.Served)
 			token := apitest.MintPersonalToken(t, rig.Handler, reader.person, "their agent", []string{}).Token
 			for _, path := range []string{"/api/v1/events/log?limit=1000", "/api/v2/events?limit=1000"} {
@@ -326,7 +326,7 @@ func TestEventRoutesRefuseAHiddenOwnerBeforeTheyReadTheLog(t *testing.T) {
 	sent := &testserver.RoundTrips{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Store: apitest.TracePublicSocketStore(t, storetest.Open(t), sent)})
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
-	testserver.SeedMember(t, rig.Database, rig.Deps, "dave", "restricted", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "dave", apitest.BrokerTestProject)
 	issue := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "A hidden document", "# Hidden\n").ID
 	rig.MakePrivate(t)

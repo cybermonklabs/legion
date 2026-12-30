@@ -368,7 +368,7 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 			t.Fatalf("full member references = %+v", named)
 		}
 	}
-	testserver.SeedMember(t, rig.Database, rig.Deps, "dave", "restricted", apitest.BrokerTestProject)
+	limitMember(t, rig.Database, "dave", apitest.BrokerTestProject)
 	for _, version := range []string{"v1", "v2"} {
 		named := read(version, "dave")
 		if !apitest.NamesReference(named, "ask", publicAsk) || !apitest.NamesReference(named, "artifact", ownFile) || apitest.NamesReference(named, "artifact", otherFile) || apitest.NamesReference(named, "artifact", hiddenFile) {

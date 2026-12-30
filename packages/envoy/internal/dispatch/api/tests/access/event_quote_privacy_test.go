@@ -45,7 +45,7 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	legacy, err := deps.Events.Append(t.Context(), tx, core.IssueOwnerForTest(visibleIssue).Event(
-		"comment.updated", model.Actor{Kind: "user", ID: apitest.AccessOwner}, payload))
+		"comment.edited", model.Actor{Kind: "user", ID: apitest.AccessOwner}, payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 		}
 		found := false
 		for _, event := range pages.Pages[0].Events {
-			found = found || event.Seq == legacy.Seq && event.Type == "comment.updated"
+			found = found || event.Seq == legacy.Seq && event.Type == "comment.edited"
 		}
 		if !found || strings.Contains(response.Body.String(), `"payload"`) || strings.Contains(response.Body.String(), `"reply_block"`) || strings.Contains(response.Body.String(), quote) || strings.Contains(response.Body.String(), "legacy-private-text-marker") {
 			t.Fatalf("event page omitted the legacy event or carried its quote: %s", response.Body)
