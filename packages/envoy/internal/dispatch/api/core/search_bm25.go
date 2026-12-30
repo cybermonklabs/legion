@@ -902,24 +902,19 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
-	arguments := append(searchBM25FilterArguments(parameters, engine), credential, string(access.VisibilityArgument(parameters.Viewer)))
+	arguments := append(append([]any{pgx.QueryExecModeExec}, searchBM25FilterArguments(parameters, engine)...),
+		credential, string(access.VisibilityArgument(parameters.Viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
 	return arguments
 }
 
-// searchBM25ReadText is statement with its arguments as literals: pg_textsearch plans its ranked top-k
-// path for a query that it finds in the text.
-func searchBM25ReadText(statement string, parameters SearchParameters, engine searchEngine, names bool) (string, error) {
-	return store.WithLiterals(statement, searchBM25ReadArguments(parameters, engine, names)...)
-}
-
 func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (searchBM25Read, error) {
-	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
-func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time) (searchBM25Read, error) {
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
 	if parameters.Engine != nil {
@@ -940,7 +935,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
@@ -988,11 +983,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, eng
 	if statement == "" {
 		return read, false, nil
 	}
-	text, err := searchBM25ReadText(statement, parameters, engine, names)
-	if err != nil {
-		return searchBM25Read{path: read.path}, false, err
-	}
-	rows, err := tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
+	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}
@@ -1091,6 +1082,7 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 	{"enable_bitmapscan", "off"},
 	{"enable_sort", "off"},
 	{"default_text_search_config", "'pg_catalog.english'"},
+	{"plan_cache_mode", "force_custom_plan"},
 }
 
 var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {

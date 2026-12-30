@@ -116,25 +116,26 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 	}
 }
 
-func numberedNewestRead(tb testing.TB, parameters core.SearchParametersForTest, engine core.SearchEngineForTest) string {
-	tb.Helper()
+func numberedNewestRead(parameters core.SearchParametersForTest, engine core.SearchEngineForTest) (string, []any) {
 	window := core.SearchSinceForTest
 	if (*core.SearchParametersUntilForTest(&parameters)) != nil {
 		window = core.SearchUntilForTest
 	}
 	params := core.SearchBM25ReadParamsForTest(window)
 	filters := core.SearchBM25FiltersForTest(core.SearchParametersProjectScopeForTest(parameters), core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters))), params)
-	return testserver.Bm25ReadText(tb, fmt.Sprintf(`select list, kind, id, written_at
+	arguments := core.SearchBM25ReadArgumentsForTest(parameters, engine, false)
+	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
           from search_items s
          where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(core.SearchListKeywordForTest), filters, contracts.SearchKindDepth), parameters, engine, false)
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(core.SearchListKeywordForTest), filters, contracts.SearchKindDepth),
+		arguments
 }
 
 func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest,
-	settings []string, use func(tx pgx.Tx, read string)) {
+	settings []string, use func(tx pgx.Tx, read string, arguments []any)) {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -151,15 +152,16 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	use(tx, numberedNewestRead(t, parameters, engine))
+	read, arguments := numberedNewestRead(parameters, engine)
+	use(tx, read, arguments)
 }
 
 func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, settings ...string) json.RawMessage {
 	t.Helper()
 	var plan json.RawMessage
-	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string) {
+	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string, arguments []any) {
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read, arguments...).Scan(&raw); err != nil {
 			t.Fatalf("explain the control for %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 		}
 		plan = explaintest.OnePlan(t, raw)
