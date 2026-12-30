@@ -86,13 +86,12 @@ var serverJobStarters = []string{"startJob", "startTrackedJob"}
 
 // serverJobLoops names the loop of a job that the server's table jobs calls by another name.
 var serverJobLoops = map[string]string{
-	"caller shares":             "database time shares",
-	"GitHub rate publisher":     "GitHub rate messages",
-	"private projects":          "private projects bucket",
-	"embedder keep-warm":        "embedding keep-warm",
-	"merge-state reads":         "merge-state reader",
-	"event store migrations":    "ClickHouse event store",
-	"deferred index migrations": "deferred index build",
+	"caller shares":          "database time shares",
+	"GitHub rate publisher":  "GitHub rate messages",
+	"private projects":       "private projects bucket",
+	"embedder keep-warm":     "embedding keep-warm",
+	"merge-state reads":      "merge-state reader",
+	"event store migrations": "ClickHouse event store",
 }
 
 var serverLeaseLoops = map[string]string{
