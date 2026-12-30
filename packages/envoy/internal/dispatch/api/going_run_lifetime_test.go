@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,11 +74,30 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	go func() { second <- decide(runA, 2) }()
 	testwait.Receive(t, "A's second model call to reach the model", held)
 	b := start("What changed on the harbour?")
+	type renewal struct {
+		answer agentwire.RenewAnswer
+		at     time.Time
+	}
+	renewed := make(chan renewal, 1)
+	go func() {
+		answer, refusal := planner.renew(ctx, agentwire.RenewRequest{Instance: "stream-witness",
+			Leases: []agentwire.Lease{{Run: a, LeaseToken: runA.LeaseToken}}})
+		if refusal != nil {
+			t.Errorf("the renewal of A's lease: %v", refusal)
+		}
+		renewed <- renewal{answer: answer, at: time.Now()}
+	}()
+	testwait.Quiet(t, "the renewal of A's lease", renewed, 500*time.Millisecond,
+		"a renewal with nothing to say waits, and only its silence over a span shows that it waits")
 	stopping := time.Now()
 	requireCommandStatus(t, "stop A by its run ID",
 		dispatchRequest(t, mux, http.MethodPut, commandBarRuns+"/"+a+"/state", map[string]string{"state": "stopped"}, "alice"), http.StatusOK)
 	if late := testwait.Receive(t, "A's model call to end", left).Sub(stopping); late > time.Second {
 		t.Fatalf("A's model call ended %s after the stop, want within 1 s", late.Round(time.Millisecond))
+	}
+	answered := testwait.Receive(t, "the renewal that waited", renewed)
+	if late := answered.at.Sub(stopping); late > time.Second || !slices.Equal(answered.answer.Stopped, []string{a}) {
+		t.Fatalf("the renewal that waited answered %+v %s after the stop, want A stopped within 1 s", answered.answer, late.Round(time.Millisecond))
 	}
 	if refusal := testwait.Receive(t, "A's held call to return", second); refusal == nil {
 		t.Fatal("A's held model call answered after the stop")
@@ -98,6 +118,18 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	}
 	if refusal := decide(runB, 7); refusal == nil || refusal.Code != agentwire.CodeCallBudget {
 		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, agentwire.CodeCallBudget)
+	}
+
+	follow := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
+	requireCommandStatus(t, "continue A's conversation after the stop", follow, http.StatusCreated)
+	runC := claim(decodeBody[struct{ ID string }](t, follow).ID)
+	for call := 1; call <= 6; call++ {
+		if refusal := decide(runC, call); refusal != nil {
+			t.Fatalf("the follow-up's model call %d of its six, after A was stopped mid-call: %v", call, refusal)
+		}
+	}
+	if refusal := decide(runC, 7); refusal == nil || refusal.Code != agentwire.CodeCallBudget {
+		t.Fatalf("the follow-up's seventh model call is answered %v, want %s", refusal, agentwire.CodeCallBudget)
 	}
 }
 

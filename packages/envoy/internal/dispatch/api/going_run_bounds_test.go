@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,18 +58,34 @@ func (h *heldProse) Write(ctx context.Context, _ changeplan.Bound, _, input stri
 }
 
 // heldDecisions stands in for the decision model. It takes each call and answers none of them,
-// and counts the calls it holds at once.
+// counts the calls it holds at once, and keeps the body of each call.
 type heldDecisions struct {
 	entered  chan struct{}
 	inFlight atomic.Int32
 	peak     atomic.Int32
+	mu       sync.Mutex
+	bodies   []string
+}
+
+func (h *heldDecisions) saw(words string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, body := range h.bodies {
+		if strings.Contains(body, words) {
+			return true
+		}
+	}
+	return false
 }
 
 func holdDecisions(t *testing.T, served ...*server) *heldDecisions {
 	t.Helper()
 	h := &heldDecisions{entered: make(chan struct{}, 128)}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		h.mu.Lock()
+		h.bodies = append(h.bodies, string(body))
+		h.mu.Unlock()
 		now := h.inFlight.Add(1)
 		defer h.inFlight.Add(-1)
 		for peak := h.peak.Load(); now > peak && !h.peak.CompareAndSwap(peak, now); peak = h.peak.Load() {
@@ -653,9 +670,14 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		model := holdDecisions(t, served)
 		w := commandWitness{db: db, server: served}
 		planner := runPlanner(t, served, func(a *AgentListener) { a.decisionTime = time.Hour; a.leaseSlots.Store(20) })
+		type begun struct{ id, login string }
+		byWords := map[string]begun{}
 		for _, login := range people {
-			for range 3 {
-				started(t, mux, login)
+			for part := range 3 {
+				words := fmt.Sprintf("tidy the ferry work of %s part %d", login, part)
+				res := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Line: "do"}, login)
+				requireCommandStatus(t, "start a run for "+login, res, http.StatusCreated)
+				byWords[words] = begun{id: decodeBody[struct{ ID string }](t, res).ID, login: login}
 			}
 		}
 		settle(t, model, []*server{served}, specCallSlots)
@@ -664,6 +686,56 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		}
 		if runs := working(t, w, "lease_owner"); len(runs) != 1 || sumOf(runs) != 20 {
 			t.Fatalf("the server works on %v runs, want 20 in its 20 places, 4 of them waiting for a call slot", runs)
+		}
+
+		var calling begun
+		for words, run := range byWords {
+			if model.saw(words) {
+				calling = run
+				break
+			}
+		}
+		if calling.id == "" {
+			t.Fatal("no held decision call names the words of a run, so no run can be stopped in its call")
+		}
+		requireCommandStatus(t, "stop a run in its decision call",
+			dispatchRequest(t, mux, http.MethodPut, commandBarRuns+"/"+calling.id+"/state", map[string]string{"state": "stopped"}, calling.login), http.StatusOK)
+		testwait.Receive(t, "the 17th decision call, once the stopped run gives its call slot back", model.entered)
+		served.goingRunEvents.Wake()
+		testwait.Quiet(t, "an 18th decision call", model.entered, 3*time.Second,
+			"a run that waits for a call slot makes no call, so only its absence over a span shows it waits")
+		if calls, slots := model.inFlight.Load(), len(planner.slots); calls != specCallSlots || slots != specCallSlots {
+			t.Fatalf("after one of %d calls stopped, %d decision calls run and %d call slots are in use, want %d", specCallSlots, calls, slots, specCallSlots)
+		}
+		if ended := runCount(t, w, `select count(*) from going_runs where state not in ('queued', 'working') and id <> $1::uuid`, calling.id); ended != 0 {
+			t.Fatalf("%d runs that waited for a call slot ended, want each to wait for its slot", ended)
+		}
+	})
+
+	t.Run("Continue after a bound", func(t *testing.T) {
+		t.Parallel()
+		const fastCalls = 6
+		w := newCommandWitness(t)
+		createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+		words, yes := w.childrenToRaise(t, 1)
+		var made atomic.Int64
+		scriptDecisions(t, w.server, &scriptedDecisions{yes: yes, seen: func([]byte) { made.Add(1) }})
+		w.server.deps.ChangeWriter = scriptedTitles("")
+		first := w.ask(t, goingRunInput{Words: words, Line: "do", Level: "fast"})
+		setRunCalls(t, w, runIDOf(first), fastCalls-1)
+		runPlanner(t, w.server)
+		requireStoppedAtBound(t, w, w.settled(t, first), "CALL_BUDGET")
+		if got := made.Load(); got != 1 {
+			t.Fatalf("a fast run with 1 of its %d calls left made %d decisions, want 1", fastCalls, got)
+		}
+		next := w.ask(t, goingRunInput{Words: words, Line: "do", Level: "fast", Continues: runIDOf(first)})
+		plan := w.reaches(t, next, "waiting").Plan
+		child := yes[len(yes)-1]
+		if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Item != child || !strings.Contains(string(plan.Rows[0].After), "2") {
+			t.Fatalf("the run that Continue started planned %+v, want %s raised to priority 2", plan, child)
+		}
+		if used := runUsedOf(t, w, runIDOf(next)); used.Calls == 0 || used.Calls >= fastCalls {
+			t.Fatalf("the run that Continue started holds %d model calls, want a budget of its own, not the %d the first run spent", used.Calls, fastCalls)
 		}
 	})
 }
