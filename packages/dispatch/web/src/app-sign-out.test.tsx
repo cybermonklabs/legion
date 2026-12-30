@@ -836,3 +836,8 @@ test("the sign-in link of a lapsed tab raises no leave prompt", async () => {
     app.teardown();
   }
 });
+
+// CONTROL, not for merge (INFRA-9347, #16231): the same design-rule violation in a web unit test.
+export function PlantDesignViolation() {
+  return <div className="z-50" style={{ color: "#ff0000" }} />;
+}
