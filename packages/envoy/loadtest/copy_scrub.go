@@ -168,7 +168,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 			}
 		}
 		top, _, _ := strings.Cut(path, ".")
-		if kept.paths[top] {
+		if kept.paths[top] || kept.paths[path] {
 			return x
 		}
 		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
@@ -226,6 +226,7 @@ var copyEventPaths = func() map[string]map[string]bool {
 		"step.recorded":              {"changed"},
 		"plan.recorded":              {"changed"},
 		"issue.role_holders_changed": {"holders", "previous_holders"},
+		"message.created":            {"target", "author.id"},
 	} {
 		paths := make(map[string]bool, len(names))
 		for _, name := range names {
@@ -404,7 +405,7 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 	if err != nil {
 		return nil, nil, fmt.Errorf("replace private repositories: %w", err)
 	}
-	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
+	if err := truncateNonKeptTables(ctx, database.Pool, "route_roster", "route_roster_session_projects"); err != nil {
 		return nil, nil, fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
 	ids, err := scrubPrivateIDs(ctx, database, privateProjects, repos, seedBase, checkpoint)
@@ -1218,11 +1219,11 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 	return sendCopyBatch(ctx, tx, after)
 }
 
-func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
+func truncateNonKeptTables(ctx context.Context, pool *store.Pool, keep ...string) error {
 	var tables []string
 	for table, rule := range copyRules {
 		switch {
-		case table == "backlink_pending":
+		case table == "backlink_pending", slices.Contains(keep, table):
 		case rule.Table == copyRuleOmit, rule.Table == copyRuleCache:
 			tables = append(tables, quoteIdent(table))
 		}
