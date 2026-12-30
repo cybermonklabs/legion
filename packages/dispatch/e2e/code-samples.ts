@@ -16,3 +16,4 @@ export const codeSamples = [
   ["markdown", "# Heading\n**strong** and `code`"],
   ["coq", "Definition answer : nat := 42. (* value *)"],
 ] as const;
+export const planted = (name: string) => import(name);
