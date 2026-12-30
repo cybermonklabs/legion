@@ -241,26 +241,30 @@ type PlanRating struct {
 // FinishedIssue is one issue of a project that is done and closed, as GET
 // /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its plan (that of its
 // newest run, null for an issue whose work started before Legion wrote plans or that Legion never
-// ran), the rating of each of its retros in the order they ran, the earliest start and the latest
-// end of its step records and the whole seconds between them (each null where no record holds one,
-// and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none), and its count of fixes,
-// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
-// against their set model.
+// ran), every plan selection its runs recorded (Plans, newest first: the selections of its newest
+// run's plan, then those of each older run's, each version as it was written, [] for none), the
+// rating of each of its retros in the order they ran, the earliest start and the latest end of its
+// runs and the whole seconds between them (each null where no run holds one, and the seconds null
+// too where that end is before that start), its count of step records of kind step that failed
+// (FailedSteps), its count of runs (Attempts: its step records and its task attempts, an attempt
+// that both hold counted once), its count of those runs of kind step that failed (Failures: a step
+// record whose result is failed, or a task attempt whose report Dispatch decided as fail), the
+// experiment a draw put it in and the variant it drew there, as the step records of its newest run
+// name them (each null where they name none), and its count of fixes, the runs that name a
+// fix_check. SetModelSteps counts its step records that name an agent against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
 	ClosedAt        time.Time     `json:"closed_at"`
 	Plan            *PlanRecord   `json:"plan"`
-	Plans           []PlanRecord  `json:"plans,omitempty"`
+	Plans           []PlanRecord  `json:"plans"`
 	Ratings         []PlanRating  `json:"ratings"`
 	StartedAt       *time.Time    `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	DurationSeconds *int64        `json:"duration_seconds"`
 	FailedSteps     int           `json:"failed_steps"`
-	Attempts        *int          `json:"attempts,omitempty"`
-	Failures        *int          `json:"failures,omitempty"`
+	Attempts        int           `json:"attempts"`
+	Failures        int           `json:"failures"`
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`

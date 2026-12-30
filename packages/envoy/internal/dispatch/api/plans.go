@@ -845,11 +845,18 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	if err != nil {
 		return finishedIssuesRead{}, err
 	}
+	// The answer lists the tasks of every recorded selection beside the plan's, so each of them
+	// conceals the issues the reader may not see.
 	var tasks []*workflowstore.PlanTask
 	for _, issue := range finished.Issues {
 		if issue.Plan != nil {
 			for i := range issue.Plan.Tasks {
 				tasks = append(tasks, &issue.Plan.Tasks[i])
+			}
+		}
+		for _, selection := range issue.Plans {
+			for i := range selection.Tasks {
+				tasks = append(tasks, &selection.Tasks[i])
 			}
 		}
 	}
@@ -864,19 +871,19 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	for index, issue := range finished.Issues {
 		listed := model.FinishedIssue{
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
+			Plans:     make([]model.PlanRecord, len(issue.Plans)),
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
+			Attempts: issue.Attempts, Failures: issue.Failures,
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
 			Fixes:         issue.Fixes,
-			Attempts:      new(issue.Attempts),
-			Failures:      new(issue.Failures),
 		}
 		if issue.Plan != nil {
 			plan := core.PlanRecord(*issue.Plan)
 			listed.Plan = &plan
 		}
-		for _, selection := range issue.Plans {
-			listed.Plans = append(listed.Plans, core.PlanRecord(selection))
+		for place, selection := range issue.Plans {
+			listed.Plans[place] = core.PlanRecord(selection)
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment
