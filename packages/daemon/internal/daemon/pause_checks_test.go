@@ -45,13 +45,19 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
-	r.seed(r.root(W, phase.Implementing), r.running(W, claim.RoleImplementer, supervise.StateReady))
+	r.seed(r.taskRoot(W), r.readyInIssueWorkspace(W, claim.RoleImplementer))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
 	q := "Q" + randomSuffix(t)
 	qRow := r.enqueue(q+"-1", record.SuperviseRequest{Op: "start", Tree: q + "-1", Role: claim.RoleImplementer, Generation: 1,
 		Task: "Q's own start.", WakeKind: pods.WakeRoleMessage})
+	// D's work comes by task launch: the task workflow owns a ready phase worker's step
+	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
+	// rule (workflow/resume.go).
+	work := r.taskWork()
+	work.give(W, claim.RoleImplementer)
 	trace := r.traced()
 	r.boot()
+	work.awaitGiven(claim.RoleImplementer, W)
 	if known, err := r.st.PutClaimActivity(r.ctx, A, 1, claim.SessionActivity{At: now,
 		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}}); err != nil || !known {
 		t.Fatalf("record A's report of background work = %v, %v", known, err)
@@ -59,16 +65,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	dShim := r.dialShim(pauseRigBootToken(D))
-	const resume = "Resume the existing phase work.\n\n" +
-		"If this repository skips CI on drafts, open the pull request as a draft with the first push. " +
-		"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
-		"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
-		"Stack only for code you need from another open issue in this repository. " +
-		"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
-		"In the pull request body's `Chain` line, record the base branch and starting commit. " +
-		"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	dPrompt := r.startTurn(dShim, resume+guidance)
+	given := r.claim(D).Pending.Task
+	dPrompt := r.startTurn(dShim, given)
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
@@ -171,8 +169,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.claim(D)
-	if d.Pending == nil || !strings.HasSuffix(d.Pending.Task, resume) {
-		t.Fatalf("D after its turn failed holds %+v, want its task", d.Pending)
+	if d.Pending == nil || d.Pending.TaskLaunch == nil || d.Pending.Task != given {
+		t.Fatalf("D after its turn failed holds %+v, want its task launch's brief", d.Pending)
 	}
 
 	r.advanceTicked(trace, 20*time.Minute, func() string {
