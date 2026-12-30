@@ -2,6 +2,8 @@
 title: Dispatch asks
 parent: dispatch-server
 depends_on:
+  clock: build
+  contracts: build
   dispatch-asks-rows: build
   dispatch-graph: build
   dispatch-issues: build
@@ -11,6 +13,7 @@ depends_on:
   dispatch-projects: build
   dispatch-refs: build
   dispatch-store: build
+  dispatch-text: build
 paths:
   - packages/envoy/internal/dispatch/asks
   - packages/envoy/internal/dispatch/answerswindow

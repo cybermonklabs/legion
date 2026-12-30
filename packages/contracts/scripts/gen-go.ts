@@ -148,6 +148,7 @@ import {
 } from "../src/dispatch-api";
 import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
+  ASK_COMPARISON_LIMIT_MS,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -809,6 +810,12 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // packages/contracts, so a Go program that runs the command reads the command's own bound from the
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
+
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take, from
+// its start to its result: the server stops a run then, and \`dispatch ask\` waits no longer for
+// one. Generated from ASK_COMPARISON_LIMIT_MS in packages/contracts so that the command does not
+// give up a result that the server still makes, or wait for one that it no longer does.
+const AskComparisonLimit = ${ASK_COMPARISON_LIMIT_MS} * time.Millisecond
 
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in
 // session_writes_since_human: the read stops at it and answers it for any count at or above it,
