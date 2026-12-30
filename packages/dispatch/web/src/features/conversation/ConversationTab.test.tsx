@@ -1980,6 +1980,8 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
   const decided = {
     ...root,
     resolved: true,
+    resolved_at: "2026-09-09T00:01:00Z",
+    resolved_by: { id: "bob", kind: "user" as const },
     suggestion: { accepted: true, replace_with: "Replacement words" },
   };
   const stub = stubLists({ comments: [root] });
@@ -2005,6 +2007,9 @@ test("Accept whose answer was lost and then stopped reads the thread again", asy
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
     );
+    expect(screen.getByText(/^Accepted by/)).toHaveTextContent("Accepted by bob");
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     view.unmount();
     client.clear();

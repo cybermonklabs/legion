@@ -25,6 +25,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -1709,6 +1710,57 @@ test("an Accept refused because the suggestion was already decided reads the com
     expect(screen.queryByRole("button", { name: CONTROL_LABELS.reject })).toBeNull();
     expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
     expect(acceptComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    acceptComment.mockRestore();
+  }
+});
+
+test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+  const suggested = bobsComment("comment-8", {
+    anchor: HELD_ANCHOR,
+    suggestion: { accepted: null, replace_with: "the drafts store" },
+  });
+  const listComments = spyOn(api, "listComments").mockResolvedValue([suggested]);
+  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+  );
+  const client = readsHeld();
+  client.setQueryData(["comments", KEY], [suggested]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={commentNode(suggested)} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const accept = await screen.findByRole("button", { name: CONTROL_LABELS.accept });
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(accept);
+      await stopTheLateWrite(client);
+    });
+    expect(screen.getByText(/may have been saved/)).toBeDefined();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBeDefined();
+
+    act(() =>
+      client.setQueryData(
+        ["comments", KEY],
+        [
+          {
+            ...suggested,
+            resolved: true,
+            suggestion: { accepted: false, replace_with: "the drafts store" },
+          },
+        ]
+      )
+    );
+    expect(screen.queryByText(/may have been saved/)).toBeNull();
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
   } finally {
     view.unmount();
     listComments.mockRestore();

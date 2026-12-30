@@ -48,7 +48,7 @@ import {
 import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { standingFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
 import { standsFailed } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -330,7 +330,11 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const { actionFailure } = commentActions;
+  const failedAction = commentActions.actionFailure;
+  const actionFailure = standingFailure(
+    failedAction,
+    commentRows.find((row) => row.id === failedAction?.id)
+  );
   const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
   const commentsFailure = commentsFailed ? (
     <QueryError
