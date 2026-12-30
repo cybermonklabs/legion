@@ -79,6 +79,8 @@ const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
 export const DETAILS_ATTRIBUTE = "data-details";
 
+export const DETAILS_OR_ITS_THREAD = `[${DETAILS_ATTRIBUTE}], [data-margin-sheet]`;
+
 export function MarginSlotProvider({
   children,
   drawer,
