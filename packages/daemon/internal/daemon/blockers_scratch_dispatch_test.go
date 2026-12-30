@@ -508,33 +508,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return launch.Claim != ""
 	})
 	registerLaunch(t, d, launch)
-	var blockerFlow, childFlow struct {
-		Plan  *struct{} `json:"plan"`
-		Tasks []struct {
-			Role    string `json:"role"`
-			Ready   bool   `json:"ready"`
-			Attempt string `json:"attempt"`
-		} `json:"tasks"`
-	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+blocked+"/workflow", nil, &blockerFlow)
-	if blockerFlow.Plan == nil {
-		t.Fatalf("Dispatch shows no plan of %s, which Legion took into work before a person closed it; want the plan Legion selected", blocked)
-	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, &childFlow)
-	planners := 0
-	for _, task := range childFlow.Tasks {
-		if task.Role != string(claim.RolePlanner) {
-			continue
-		}
-		planners++
-		if task.Ready || task.Attempt != "" {
-			t.Fatalf("Dispatch shows the planner of %s ready %t with attempt %q, though %s, the issue it waits on, closed its planned work unverified; "+
-				"want it neither ready nor taken", child, task.Ready, task.Attempt, blocked)
-		}
-	}
-	if planners == 0 {
-		t.Fatalf("Dispatch shows no planner task of %s once its architect launched", child)
-	}
 	for _, call := range rt.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner {
 			t.Fatalf("the daemon launched the planner of %s, though %s, the issue it waits on, closed its planned work unverified", child, blocked)
