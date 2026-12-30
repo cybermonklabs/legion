@@ -140,28 +140,6 @@ func TestCIFollowerLookupIncludesStoppedRowsAndFencesTheLatestWrite(t *testing.T
 	}
 }
 
-// The view a CI webhook asks without a read (Interested) decides whether a delivery's copy is
-// GitHub's whole body or only the fields Dispatch reads, so it answers that a follower may be
-// registered wherever it cannot rule one out, as while its copy does not follow the bucket.
-func TestTheRegistryViewNamesAPossibleCIFollowerWhileItsCopyDoesNotFollowTheBucket(t *testing.T) {
-	t.Parallel()
-	clock := &manualClock{at: registryClockStart}
-	reg, kv := clockedRegistry(t, clock)
-	const subject = "notifications.github.acme.widgets.ci.workflow_job.completed"
-	putInterest(t, kv, Interest{SessionID: "ses_wide", MachineID: "m1", UpdatedAt: clock.Now().UnixMilli(),
-		Topics: []string{"notifications.github.acme.widgets.>"}}, reg.now)
-	if got, err := reg.CaughtUpInterest(t.Context(), subject); err != nil || got || reg.Interested(subject) {
-		t.Fatalf("control: with no CI follower the caught-up registry answers %t (%v) and the view %t, want false from both", got, err, reg.Interested(subject))
-	}
-	reg.watcher.Disconnected()
-	if err := reg.Servable(); err != nil {
-		t.Fatalf("UNKNOWN: the registry stopped serving at the disconnect (%v), so the answer under test is not the view's own", err)
-	}
-	if !reg.Interested(subject) {
-		t.Fatal("the view ruled out a CI follower while its copy did not follow the bucket; want that one may be registered")
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing.T) {
 	t.Parallel()

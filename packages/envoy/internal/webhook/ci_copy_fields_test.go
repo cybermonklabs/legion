@@ -106,7 +106,7 @@ func TestTheStoredCICopyHoldsTheFieldsDispatchReads(t *testing.T) {
 				t.Fatalf("no members are listed for %s copies", row.event)
 			}
 			var epoch int64
-			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(nil))
+			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)))
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			delivery := uuid.NewString()
 			if rec := rig.postFrom(t, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
@@ -279,7 +279,7 @@ func TestAWorkflowJobWithoutItsStatusIsAnsweredAsOneWithIt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var epoch int64
-			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(nil))
+			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)))
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			delivery := uuid.NewString()
 			if rec := rig.postFrom(t, "workflow_job", delivery, raw, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {

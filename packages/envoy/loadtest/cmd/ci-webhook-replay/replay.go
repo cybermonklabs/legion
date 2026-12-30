@@ -526,8 +526,7 @@ func (r *replayer) post(ctx context.Context, class string, d delivery, due time.
 	id := uuid.NewString()
 	sum := sha256.Sum256(d.Body)
 	line := sentLine{GUID: id, SHA256: hex.EncodeToString(sum[:]), Event: d.Event, Action: d.Action, Class: class, Due: due.UTC()}
-	// The listener stores the fields of a CI body that Dispatch reads, or the whole body where a ci
-	// follower may match the delivery or a full stream refuses the fields.
+	// The listener stores the fields of a CI body that Dispatch reads, not the body.
 	if copied, err := githubbody.ProjectCICopy(d.Event, d.Body); err == nil {
 		sum = sha256.Sum256([]byte(copied))
 		line.CopySHA256 = hex.EncodeToString(sum[:])

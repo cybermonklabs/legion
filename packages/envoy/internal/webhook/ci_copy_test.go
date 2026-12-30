@@ -476,8 +476,8 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				}
 			}
 			if payload := envelopeOf(t, raw).Payload; !oversize {
-				if payload != string(body) {
-					t.Error("raw copy does not contain the signed webhook body")
+				if payload != projectedCopy(t, "workflow_job", body) {
+					t.Error("the copy does not hold the fields of the signed webhook body that Dispatch reads")
 				}
 			} else {
 				var marker contracts.GithubCIMarker
@@ -498,6 +498,117 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				}
 				t.Logf("%s: subject + JetStream headers + stored envelope = %d bytes", msg.Subject,
 					bus.MessageBytes(&nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: msg.Header}))
+			}
+		})
+	}
+}
+
+// TestAFullStreamIsSentOneCopyPublishPerDelivery holds the hub requests of a CI delivery in a full
+// copy stream to those of the whole body's copy before copies held only the fields: one publish,
+// of the whole body or, past the payload limit, of its marker, since the bus refuses a publish too
+// large without sending it. A body within the limit gets the 503 of the refused copy; a body past
+// it gets its marker, which fits where the fields do not. A core subscription on the copy subjects
+// counts what is sent, refused or not. Mutants: a publish of the whole body or its marker after the
+// stream refuses the fields (2 publishes), and the fields of a body past the limit (a 503 where its
+// marker fits).
+func TestAFullStreamIsSentOneCopyPublishPerDelivery(t *testing.T) {
+	t.Parallel()
+	const event, stream, payloadCap = "check_run", "ENVOY_CI_COPIES", 16 << 10
+	body := []byte(`{"action":"completed","repository":{"id":900,"full_name":"acme/widgets"},"check_run":{"id":123,"head_sha":"` +
+		strings.Repeat("a", 40) + `","status":"completed","conclusion":"success","output":{"summary":"` + strings.Repeat("<", 2001) +
+		`","text":"` + strings.Repeat("x", 8<<10) + `"}}}`)
+	for _, row := range []struct {
+		name    string
+		connect []bus.ConnectOption
+		code    int
+		marker  bool
+	}{
+		{"a whole body past the payload limit", []bus.ConnectOption{bus.WithMaxPayloadCap(payloadCap)}, http.StatusOK, true},
+		{"a whole body within the payload limit", nil, http.StatusServiceUnavailable, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			var epoch int64
+			rig := newCILaneRigWith(t, url, row.connect, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil))
+			info, err := rig.js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}, Discard: nats.DiscardNew,
+				Storage: nats.FileStorage, MaxBytes: 4 << 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			epoch = bus.StreamEpoch(info.Created)
+			watcher, err := nats.Connect(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(watcher.Close)
+			sub, err := watcher.SubscribeSync("envoy.ci.copies.>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := watcher.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			// settled counts the copy publishes sent since its last call. The hub routed each to the
+			// subscription before it answered the publish, so a flush puts them all in its queue.
+			settled := func() int {
+				t.Helper()
+				if err := watcher.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				queued, _, err := sub.Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range queued {
+					if _, err := sub.NextMsg(time.Second); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return queued
+			}
+
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: fields, EventID: uuid.NewString(), TraceID: uuid.NewString()}
+			whole, _ := contracts.GithubCICopy(input, body)
+			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
+			projected := whole
+			projected.Payload = projectedCopy(t, event, body)
+			if err := rig.client.TooLargeToPublish(whole); errors.Is(err, bus.ErrTooLarge) != row.marker {
+				t.Fatalf("control: the whole body's size check = %v, want too large %t", err, row.marker)
+			}
+			if _, err := rig.client.PublishStoredEachWithin(t.Context(), projected, stream, "control-fields", nil); !errors.Is(err, bus.ErrStreamFull) {
+				t.Fatalf("control: the stream must refuse the fields as full: %v", err)
+			}
+			if got := settled(); got != 1 {
+				t.Fatalf("control: the subscription counted %d publishes of the refused fields, want 1", got)
+			}
+
+			delivery := uuid.NewString()
+			rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp)
+			publishes := settled()
+			copies := rig.streamMessages(t, stream)
+			if rec.Code != row.code || publishes != 1 {
+				t.Fatalf("HTTP %d after %d copy publishes, with %d stored copies; want HTTP %d after 1, as the whole body's copy: %s",
+					rec.Code, publishes, len(copies), row.code, rec.Body.String())
+			}
+			if !row.marker {
+				if len(copies) != 0 {
+					t.Fatalf("a full stream holds %d copies, want none", len(copies))
+				}
+				return
+			}
+			var marker contracts.GithubCIMarker
+			if len(copies) != 1 {
+				t.Fatalf("stored %d copies, want the whole body's marker", len(copies))
+			}
+			item := envelopeOf(t, copies[0])
+			if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil || marker.BodyOmitted == "" || marker.BodyBytes != len(body) || item.SourceEventID != delivery {
+				t.Fatalf("stored %q for %q, want the marker of the %d-byte body of %q: %v", item.Payload, item.SourceEventID, len(body), delivery, err)
 			}
 		})
 	}
@@ -574,344 +685,6 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 				t.Fatalf("receipt %+v, %v; want the retained copy at sequence %d", receipt, err, copies[0].Sequence)
 			}
 			t.Logf("whole copy used %d stored bytes, cut copy used %d at a %d-byte limit", wholeInfo.State.Bytes, info.State.Bytes, limit)
-		})
-	}
-}
-
-// ciReferences is the session references to CI copies that the notification stream holds.
-func ciReferences(t *testing.T, rig *ciLaneRig) []*nats.RawStreamMsg {
-	t.Helper()
-	var references []*nats.RawStreamMsg
-	for _, msg := range rig.notificationMessages(t) {
-		if contracts.IsGithubCIKindSubject(msg.Subject) && !contracts.IsGitHubCIReceiptSubject(msg.Subject) {
-			references = append(references, msg)
-		}
-	}
-	return references
-}
-
-// ciSessionReceipts is the receipts of CI copies that the notification stream holds for sessions.
-func ciSessionReceipts(t *testing.T, rig *ciLaneRig) []*nats.RawStreamMsg {
-	t.Helper()
-	var receipts []*nats.RawStreamMsg
-	for _, msg := range rig.notificationMessages(t) {
-		if contracts.IsGitHubCIReceiptSubject(msg.Subject) {
-			receipts = append(receipts, msg)
-		}
-	}
-	return receipts
-}
-
-// rawSequenceOf is the copy's sequence that a receipt or a reference names.
-func rawSequenceOf(t *testing.T, msg *nats.RawStreamMsg) uint64 {
-	t.Helper()
-	var named struct {
-		RawSequence uint64 `json:"raw_sequence"`
-	}
-	if err := json.Unmarshal([]byte(envelopeOf(t, msg).Payload), &named); err != nil {
-		t.Fatal(err)
-	}
-	return named.RawSequence
-}
-
-// A session that follows a CI delivery reads GitHub's whole body, as before copies held only the
-// fields Dispatch reads; a delivery nobody follows is stored as those fields. An attempt answered
-// with a failure stores one copy, never both. Only where a follower registered before the listener's
-// registry view applied the registration, and the caught-up registry names it, is the whole body
-// stored beside the fields: the one delivery is answered 200, as before, and the follower is
-// referred only to the whole body.
-func TestACIFollowerReadsTheWholeMergeGroupBody(t *testing.T) {
-	t.Parallel()
-	const event, copyStream = "merge_group", "ENVOY_CI_COPIES"
-	body := githubFixtureBody(t, "recorded/legion-merge_group-checks_requested.json")
-	var sent struct {
-		MergeGroup struct {
-			HeadSHA string `json:"head_sha"`
-		} `json:"merge_group"`
-	}
-	if err := json.Unmarshal(body, &sent); err != nil || len(sent.MergeGroup.HeadSHA) != 40 {
-		t.Fatalf("the fixture names no merge_group.head_sha: %q, %v", sent.MergeGroup.HeadSHA, err)
-	}
-	for _, row := range []struct {
-		name                           string
-		view                           []bool // the view's answer; none where the listener has no view
-		followed, catching, epochFails bool   // the first lookup fails (the registry is behind); the first epoch read after a copy fails
-		whole                          []bool // each stored copy in order: whether it is GitHub's whole body
-		referenced                     int    // the stored copy the follower's reference names, or -1
-	}{
-		{"a follower the view holds", []bool{true}, true, false, false, []bool{true}, 0},
-		{"no follower", []bool{false}, false, false, false, []bool{false}, -1},
-		{"a follower the view missed", []bool{false}, true, false, false, []bool{false, true}, 1},
-		{"a follower and no view", nil, true, false, false, []bool{true}, 0},
-		{"a follower the view missed, redelivered after a 503", []bool{false}, true, true, false, []bool{false, true}, 1},
-		{"a follower the view missed, redelivered after the copy's own 503", []bool{false}, true, false, true, []bool{false, true}, 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var lookups atomic.Int32
-			follows := func(context.Context, string) (bool, error) {
-				if lookups.Add(1) == 1 && row.catching {
-					return false, errors.New("the interest registry has not caught up")
-				}
-				return row.followed, nil
-			}
-			var epoch int64
-			read := copyEpochRead(&epoch)
-			var reads atomic.Int32
-			readEpoch := func(ctx context.Context) (int64, error) {
-				if reads.Add(1) == 1 && row.epochFails {
-					return 0, errors.New("the copy stream's leader did not answer")
-				}
-				return read(ctx)
-			}
-			options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, readEpoch), WithCILane(nil, nil), WithCISessionFollowers(follows)}
-			if len(row.view) > 0 {
-				options = append(options, WithCIFollowerView(func(string) bool { return row.view[0] }))
-			}
-			rig := newCILaneRig(t, nil, options...)
-			epoch = addCopyStream(t, rig.js, 12*time.Hour)
-			delivery := uuid.NewString()
-			if row.catching || row.epochFails {
-				if rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp); rec.Code < http.StatusMultipleChoices {
-					t.Fatalf("control: the attempt before the registry caught up answered HTTP %d, want a failure", rec.Code)
-				}
-				if copies := rig.streamMessages(t, copyStream); len(copies) != 1 || envelopeOf(t, copies[0]).Payload != projectedCopy(t, event, body) {
-					t.Fatalf("after the failed attempt the stream holds %d copies, want only the fields: an attempt answered with a failure stores one copy", len(copies))
-				}
-			}
-			if rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
-				t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
-			}
-			copies := rig.streamMessages(t, copyStream)
-			if len(copies) != len(row.whole) {
-				t.Fatalf("stored %d copies, want %d", len(copies), len(row.whole))
-			}
-			for i, whole := range row.whole {
-				stored := envelopeOf(t, copies[i]).Payload
-				if whole && stored != string(body) {
-					t.Fatalf("copy %d holds %d bytes, want GitHub's whole %d-byte body with merge_group.head_sha %s", i, len(stored), len(body), sent.MergeGroup.HeadSHA)
-				}
-				if !whole && (stored != projectedCopy(t, event, body) || strings.Contains(stored, sent.MergeGroup.HeadSHA)) {
-					t.Fatalf("copy %d must hold only the fields Dispatch reads, got %s", i, stored)
-				}
-			}
-			references := ciReferences(t, rig)
-			if row.referenced < 0 {
-				if len(references) != 0 {
-					t.Fatalf("no follower, but the notification stream holds %d references", len(references))
-				}
-				return
-			}
-			if len(references) != 1 || rawSequenceOf(t, references[0]) != copies[row.referenced].Sequence {
-				t.Fatalf("the follower holds %d references, want one naming sequence %d, GitHub's whole body, and none naming the fields", len(references), copies[row.referenced].Sequence)
-			}
-			if receipts := ciSessionReceipts(t, rig); len(receipts) != 1 || rawSequenceOf(t, receipts[0]) != copies[row.referenced].Sequence {
-				t.Fatalf("the notification stream holds %d receipts for sessions, want one naming the copy the reference names, sequence %d", len(receipts), copies[row.referenced].Sequence)
-			}
-			// Dispatch's receipt names the first copy; the intake refuses a later one under the same
-			// dedupe key as a duplicate.
-			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-			if len(receipts) != 1 || rawSequenceOf(t, receipts[0]) != copies[0].Sequence {
-				t.Fatalf("the receipts stream holds %d receipts, want one naming the first copy, sequence %d", len(receipts), copies[0].Sequence)
-			}
-		})
-	}
-}
-
-// A full stream that refuses the fields of a copy is answered as it was when the listener stored
-// the whole body: the whole body is stored, or its marker where the whole body is past the payload
-// limit, and only a refusal of that is a 503, whose redelivery GitHub would be asked for. Where the
-// stream took the fields of a delivery whose follower registered before the listener's registry
-// view applied it, and then refuses the whole body, the answer is the 503 a refused copy got before,
-// with no reference to the fields: a host drops a second reference to the same delivery, so only
-// then can the redelivery refer the follower to the whole body.
-func TestAFullStreamStoresWhatTheWholeBodyWouldHaveStored(t *testing.T) {
-	t.Parallel()
-	const event, stream, payloadCap = "check_run", "ENVOY_CI_COPIES", 16 << 10
-	body := []byte(`{"action":"completed","repository":{"id":900,"full_name":"acme/widgets"},"check_run":{"id":123,"head_sha":"` +
-		strings.Repeat("a", 40) + `","status":"completed","conclusion":"success","output":{"summary":"` + strings.Repeat("<", 2001) +
-		`","text":"` + strings.Repeat("x", 8<<10) + `"}}}`)
-	for _, row := range []struct {
-		name     string
-		connect  []bus.ConnectOption
-		maxBytes int64
-		follower bool
-		code     int
-		stored   string
-	}{
-		{"a whole body past the payload limit", []bus.ConnectOption{bus.WithMaxPayloadCap(payloadCap)}, 4 << 10, false, http.StatusOK, "marker"},
-		{"a whole body within the payload limit", nil, 4 << 10, false, http.StatusServiceUnavailable, ""},
-		{"a follower the view missed, with room for the fields alone", nil, 16 << 10, true, http.StatusServiceUnavailable, "fields"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var epoch int64
-			options := []GitHubOption{WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil)}
-			if row.follower {
-				options = append(options, WithCISessionFollowers(alwaysFollowCI), WithCIFollowerView(func(string) bool { return false }))
-			}
-			rig := newCILaneRigWith(t, testnats.URL(t), row.connect, nil, options...)
-			info, err := rig.js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"envoy.ci.copies.>"}, Discard: nats.DiscardNew,
-				Storage: nats.FileStorage, MaxBytes: row.maxBytes})
-			if err != nil {
-				t.Fatal(err)
-			}
-			epoch = bus.StreamEpoch(info.Created)
-			var fields map[string]any
-			if err := json.Unmarshal(body, &fields); err != nil {
-				t.Fatal(err)
-			}
-			input := contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: fields, EventID: uuid.NewString(), TraceID: uuid.NewString()}
-			whole, _ := contracts.GithubCICopy(input, body)
-			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
-			projected := whole
-			projected.Payload = projectedCopy(t, event, body)
-			if err := rig.client.TooLargeToPublish(whole); errors.Is(err, bus.ErrTooLarge) != (row.stored == "marker") {
-				t.Fatalf("control: the whole body's size check = %v, want too large %t", err, row.stored == "marker")
-			}
-			if !row.follower {
-				if _, err := rig.client.PublishStoredEachWithin(t.Context(), projected, stream, "control-fields", nil); !errors.Is(err, bus.ErrStreamFull) {
-					t.Fatalf("control: the stream must refuse the fields as full: %v", err)
-				}
-			}
-
-			delivery := uuid.NewString()
-			rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp)
-			copies := rig.streamMessages(t, stream)
-			if rec.Code != row.code {
-				t.Fatalf("HTTP %d and %d stored copies, want %d: %s", rec.Code, len(copies), row.code, rec.Body.String())
-			}
-			switch row.stored {
-			case "":
-				if len(copies) != 0 {
-					t.Fatalf("a full stream refuses the whole body too, yet it holds %d copies", len(copies))
-				}
-			case "marker":
-				var marker contracts.GithubCIMarker
-				if len(copies) != 1 {
-					t.Fatalf("stored %d copies, want the whole body's marker", len(copies))
-				}
-				item := envelopeOf(t, copies[0])
-				if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil || marker.BodyOmitted == "" || marker.BodyBytes != len(body) || item.SourceEventID != delivery {
-					t.Fatalf("stored %q for %q, want the marker of the %d-byte body of %q: %v", item.Payload, item.SourceEventID, len(body), delivery, err)
-				}
-			case "fields":
-				if _, err := rig.client.PublishStoredEachWithin(t.Context(), whole, stream, "control-whole", nil); !errors.Is(err, bus.ErrStreamFull) {
-					t.Fatalf("control: the stream must have no room for the whole body beside the fields: %v", err)
-				}
-				if references := ciReferences(t, rig); len(copies) != 1 || envelopeOf(t, copies[0]).Payload != projected.Payload || len(references) != 0 {
-					t.Fatalf("the stream holds %d copies and the follower %d references, want the fields and no reference to them", len(copies), len(references))
-				}
-				// Room comes back, as when older copies age out; GitHub's redelivery then stores the
-				// whole body and refers the follower only to it.
-				info, err := rig.js.StreamInfo(stream)
-				if err != nil {
-					t.Fatal(err)
-				}
-				info.Config.MaxBytes = 64 << 10
-				if _, err := rig.js.UpdateStream(&info.Config); err != nil {
-					t.Fatal(err)
-				}
-				if rec := rig.postFrom(t, event, delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
-					t.Fatalf("the redelivery answered HTTP %d once the stream had room: %s", rec.Code, rec.Body.String())
-				}
-				copies = rig.streamMessages(t, stream)
-				references := ciReferences(t, rig)
-				if len(copies) != 2 || envelopeOf(t, copies[1]).Payload != string(body) || len(references) != 1 || rawSequenceOf(t, references[0]) != copies[1].Sequence {
-					t.Fatalf("after the redelivery the stream holds %d copies and the follower %d references, want the fields, the whole body, and one reference to the whole body", len(copies), len(references))
-				}
-			}
-		})
-	}
-}
-
-// unansweredFieldsPublisher stores the first CI copy it publishes but answers as a stream that did
-// not acknowledge it, and refuses the next one as a full stream where refuseWhole is set.
-type unansweredFieldsPublisher struct {
-	*bus.Client
-	copies      atomic.Int32
-	refuseWhole bool
-}
-
-func (p *unansweredFieldsPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
-	if stream != "ENVOY_CI_COPIES" {
-		return p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
-	}
-	switch p.copies.Add(1) {
-	case 1:
-		if _, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed); err != nil {
-			return 0, err
-		}
-		return 0, fmt.Errorf("publish %s: %w", item.Topic, bus.ErrUnacknowledged)
-	case 2:
-		if p.refuseWhole {
-			return 0, fmt.Errorf("publish %s: %w", item.Topic, bus.ErrStreamFull)
-		}
-	}
-	return p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
-}
-
-// A publish of the fields that the stream does not answer may have stored them. Before copies held
-// only the fields, such an attempt could store the whole body, which a redelivery found as a
-// duplicate even in a full stream. So where the view names a follower by then, the listener stores
-// the whole body before it answers the 503 an unanswered copy got before, and GitHub's redelivery
-// finds that copy and refers the follower to it, as before. Where the view still names no
-// follower, the attempt stores nothing more.
-func TestAnUnansweredFieldsCopyIsFollowedByTheWholeBodyWhereTheViewNowNamesAFollower(t *testing.T) {
-	t.Parallel()
-	const event, copyStream = "merge_group", "ENVOY_CI_COPIES"
-	body := githubFixtureBody(t, "recorded/legion-merge_group-checks_requested.json")
-	for _, row := range []struct {
-		name                  string
-		viewAfter, refuse     bool
-		codes                 []int  // the answer to each attempt
-		whole                 []bool // each stored copy in order: whether it is GitHub's whole body
-		referenced, receipted int    // the copy the follower's reference and Dispatch's receipt name, or -1
-	}{
-		{"the view names a follower after the fields went unanswered", true, false, []int{http.StatusServiceUnavailable, http.StatusOK}, []bool{false, true}, 1, 1},
-		{"the view names a follower, and the stream refuses the whole body", true, true, []int{http.StatusServiceUnavailable}, []bool{false}, -1, -1},
-		{"the view names no follower then either", false, false, []int{http.StatusServiceUnavailable, http.StatusOK}, []bool{false}, -1, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var views atomic.Int32
-			view := func(string) bool { return views.Add(1) > 1 && row.viewAfter }
-			follows := func(context.Context, string) (bool, error) { return row.viewAfter, nil }
-			var epoch int64
-			rig := newCILaneRig(t, nil)
-			epoch = addCopyStream(t, rig.js, 12*time.Hour)
-			publisher := &unansweredFieldsPublisher{Client: rig.client, refuseWhole: row.refuse}
-			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil),
-				WithCISessionFollowers(follows), WithCIFollowerView(view))
-			delivery := uuid.NewString()
-			var codes []int
-			for range row.codes {
-				codes = append(codes, serveSigned(handler, event, delivery, body, "", "").Code)
-				if n := len(rig.streamMessages(t, copyStream)); len(codes) == 1 && n != len(row.whole) {
-					t.Fatalf("after the unanswered attempt the stream holds %d copies, want %d", n, len(row.whole))
-				}
-			}
-			if !slices.Equal(codes, row.codes) {
-				t.Fatalf("the attempts answered %v, want %v", codes, row.codes)
-			}
-			copies := rig.streamMessages(t, copyStream)
-			if len(copies) != len(row.whole) {
-				t.Fatalf("stored %d copies, want %d", len(copies), len(row.whole))
-			}
-			for i, whole := range row.whole {
-				if stored := envelopeOf(t, copies[i]).Payload; whole != (stored == string(body)) || !whole && stored != projectedCopy(t, event, body) {
-					t.Fatalf("copy %d holds %d bytes, want GitHub's whole body %t", i, len(stored), whole)
-				}
-			}
-			references := ciReferences(t, rig)
-			if row.referenced < 0 && len(references) != 0 || row.referenced >= 0 && (len(references) != 1 || rawSequenceOf(t, references[0]) != copies[row.referenced].Sequence) {
-				t.Fatalf("the notification stream holds %d references, want one naming copy %d (-1: none)", len(references), row.referenced)
-			}
-			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-			if row.receipted < 0 && len(receipts) != 0 || row.receipted >= 0 && (len(receipts) != 1 || rawSequenceOf(t, receipts[0]) != copies[row.receipted].Sequence) {
-				t.Fatalf("the receipts stream holds %d receipts, want one naming copy %d (-1: none)", len(receipts), row.receipted)
-			}
 		})
 	}
 }
@@ -1095,7 +868,7 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				msg := held[0]
 				rawSequence = msg.Sequence
 				item := envelopeOf(t, msg)
-				if item.Payload != string(row.body) || item.Topic != topic || item.Source != "github" ||
+				if item.Payload != projectedCopy(t, row.event, row.body) || item.Topic != topic || item.Source != "github" ||
 					item.SourceEventID != delivery || item.DedupeKey != "github-ci."+delivery ||
 					!strings.HasPrefix(msg.Header.Get(nats.MsgIdHdr), "ci-webhook.") || msg.Header.Get("Nats-TTL") != "" {
 					t.Fatalf("invalid stored copy on %s: %s", msg.Subject, msg.Header)
@@ -1557,8 +1330,8 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 				if err := json.Unmarshal([]byte(rawPayload), &marker); err != nil || marker.BodyBytes != len(body) || marker.Delivery != delivery || marker.BodyOmitted == "" {
 					t.Fatalf("the copy is not the oversized stand-in: %#v, %v", marker, err)
 				}
-			} else if rawPayload != string(body) {
-				t.Fatal("raw copy no longer holds the signed body")
+			} else if rawPayload != projectedCopy(t, "workflow_job", body) {
+				t.Fatal("the copy no longer holds the fields of the signed body that Dispatch reads")
 			}
 			receiptPayload := envelopeOf(t, receipt).Payload
 			want := fmt.Sprintf(`{"repository":{"full_name":"acme/widgets","id":900},"head_sha":%q,"kind":"workflow_job","object_id":612,"attempt":3,"raw_stream":"ENVOY_CI_COPIES","raw_sequence":%d,"raw_epoch":%d}`, sha, raw.Sequence, epoch)

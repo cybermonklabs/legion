@@ -64,7 +64,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"a copy under another kind", "job-1", func(c *verifyCase) { c.copies[1].Kind = "workflow_run" }},
 		{"an invalid copy", "job-1", func(c *verifyCase) { c.copies[1].Invalid = "the envelope's dedupe key is github.job-1" }},
 		{"a copy of other bytes", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "other" }},
-		{"a copy of another body", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "sum-other" }},
+		{"a copy of the whole body", "wfr-1", func(c *verifyCase) { c.copies[2].SHA256 = "sum-wfr-1" }},
 		{"an answer that is not 2xx", "job-1", func(c *verifyCase) { c.sent[1].Status = 503 }},
 		{"a request with no answer", "job-1", func(c *verifyCase) { c.sent[1].Status, c.sent[1].Error = 0, "connection refused" }},
 		{"no claim", "run-1", func(c *verifyCase) { delete(c.facts, "run-1") }},
@@ -147,24 +147,5 @@ func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 		if bad.Invalid == "" {
 			t.Errorf("%s: the copy %+v reads as valid", name, bad)
 		}
-	}
-}
-
-// A follower's whole body stored beside the fields is a second copy of its delivery; a second copy
-// of the fields is not.
-func TestVerifyAcceptsAFollowersWholeBodyBesideTheFields(t *testing.T) {
-	c := goodRun()
-	whole := c.copies[0]
-	whole.SHA256, whole.Sequence = "sum-run-1", 20
-	c.copies = append(c.copies, whole)
-	if problems := judge(c.sent, c.copies, c.facts, c.runs); len(problems) != 0 {
-		t.Fatalf("the fields and a follower's whole body do not verify: %v", problems)
-	}
-	twice := goodRun()
-	again := twice.copies[0]
-	again.Sequence = 20
-	twice.copies = append(twice.copies, again)
-	if problems := judge(twice.sent, twice.copies, twice.facts, twice.runs); len(problems) != 1 || !strings.Contains(problems[0], "run-1") {
-		t.Errorf("two copies of the fields produced %v, want one mismatch for run-1", problems)
 	}
 }

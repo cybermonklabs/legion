@@ -99,6 +99,18 @@ func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
 
+// TooLargeToPublishAs answers the bus's own size check of item published under msgID, which reads
+// no hub, or nil where the bus has none.
+func (p *Publisher) TooLargeToPublishAs(item contracts.Envelope, msgID string) error {
+	sized, ok := p.bus.(interface {
+		TooLargeToPublishAs(contracts.Envelope, string) error
+	})
+	if !ok {
+		return nil
+	}
+	return sized.TooLargeToPublishAs(item, msgID)
+}
+
 func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	if err != nil || contracts.IsGitHubCIReceiptSubject(item.Topic) {

@@ -845,8 +845,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps these messages to that age.
-  `ENVOY_CI_COPIES` stores, for up to 12 hours, a copy of each GitHub continuous integration body: the fields Dispatch's CI intake reads (`githubbody.ProjectCICopy`); GitHub's whole body where a `ci` follower may match the delivery (the listener's registry view holds one or cannot rule one out) or a full stream refuses the fields; or an oversize marker.
-  A delivery can have both, the fields and then the whole body, under one dedupe key, which Dispatch applies once: where its follower registered before the listener's registry view applied the registration, or where a later attempt stores the whole body.
+  `ENVOY_CI_COPIES` stores, for up to 12 hours, a copy of each GitHub continuous integration body holding only the fields Dispatch's CI intake reads (`githubbody.ProjectCICopy`), or a marker where the whole body is past the hub's maximum payload.
   `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
   The webhook listener stores the copy, the receipt and the CI lane's message before it writes its own CI records, so a refused record write costs Dispatch nothing, also when GitHub never sends the delivery again.
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.

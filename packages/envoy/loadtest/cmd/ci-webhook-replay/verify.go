@@ -83,19 +83,12 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 			}
 			continue
 		}
-		// A copy holds the fields of the body sent (copy_sha256) or the whole body (sha256), which the
-		// listener stores where a ci follower may match the delivery or a full stream refuses the
-		// fields. Beside the fields it stores the whole body for a follower that registered before
-		// its registry view applied the registration, or on a later attempt, so a delivery can have
-		// two copies, one of them whole.
-		whole := 0
-		for _, c := range stored[id] {
-			if c.SHA256 == s.SHA256 {
-				whole++
-			}
+		if len(stored[id]) != 1 {
+			problems = append(problems, fmt.Sprintf("%s %d copies on the stream, want 1", prefix, len(stored[id])))
 		}
-		if n := len(stored[id]); n != 1 && (n != 2 || whole == 0) {
-			problems = append(problems, fmt.Sprintf("%s %d copies on the stream, want 1, or 2 where one is the whole body a follower reads", prefix, n))
+		wantDigest := s.CopySHA256
+		if wantDigest == "" {
+			wantDigest = s.SHA256
 		}
 		var c copyLine
 		for _, seq := range slices.Sorted(maps.Keys(stored[id])) {
@@ -105,7 +98,7 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d: %s", prefix, seq, c.Invalid))
 			case c.Kind != s.Event:
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d is under kind %s", prefix, seq, c.Kind))
-			case c.SHA256 != s.SHA256 && (s.CopySHA256 == "" || c.SHA256 != s.CopySHA256):
+			case c.SHA256 != wantDigest:
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds an unexpected payload digest", prefix, seq))
 			}
 		}

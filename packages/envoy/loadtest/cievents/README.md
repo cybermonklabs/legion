@@ -78,8 +78,7 @@ Every run starts with these.
 1. The 1x phase's four CI kinds, scaled to 60 deliveries in 60 seconds by largest remainder, with
    the background beside them. All 60 must be answered 2xx. `verify` of those 60 must pass
    (`minute-verify.log`): one copy each on the stream, holding the fields of the body sent (each
-   sent line's `copy_sha256`) or the whole body (`sha256`), and a second copy, the whole body, only
-   where a `ci` follower's whole body is stored beside the fields; each applied or parked once.
+   sent line's `copy_sha256`), and each applied or parked once.
 2. The control: 60 `check_run` deliveries in a minute, the first signed wrongly
    (`replay -bad-signature-at 1`). The listener must answer that one 401 and the other 59 2xx.
    `verify` of the control's deliveries must exit 1 with exactly one `MISMATCH` line, which names

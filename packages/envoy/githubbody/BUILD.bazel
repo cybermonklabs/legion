@@ -22,7 +22,6 @@ go_library(
 go_test(
     name = "githubbody_test",
     srcs = [
-        "ci_fallback_test.go",
         "ci_test.go",
         "githubbody_test.go",
         "kinds_test.go",
