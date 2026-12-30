@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -47,7 +48,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "document_checks", sizes.DocumentChecks, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
@@ -222,12 +223,8 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err
 		}
-		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			pause.Stop()
+		if clock.Real().Sleep(ctx, min(textTreePartitionBootPause, time.Until(deadline))) != nil {
 			return err
-		case <-pause.C:
 		}
 	}
 }
@@ -283,8 +280,8 @@ func explainMigrateError(err error) error {
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
-				"yet: dispatch_reader, dispatch_app or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
-				"master role, must make all three before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"yet: dispatch_reader, dispatch_app, dispatch_open or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
+				"master role, must make all four before Dispatch boots - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)

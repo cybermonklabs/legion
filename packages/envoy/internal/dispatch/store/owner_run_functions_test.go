@@ -18,12 +18,14 @@ var ownerRunFunctions = []string{
 	"check_scope_owe_head",
 	"check_scope_owe_link",
 	"check_scope_owe_window_repository",
+	"check_states_owe_former_head",
 	"check_states_owe_issue_tree",
 	"check_states_owe_merge_basis",
 	"check_states_owe_project",
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"ci_check_map_heads_owe",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",
@@ -132,7 +134,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		t.Fatal("no migration has a function run as its owner, so nothing is compared")
 	}
 	for _, name := range functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(given))) {
-		t.Errorf("%s has %s run as its owner, and a later migration replaces it without security definer: say it there, or security invoker", given[name], name)
+		t.Errorf("%s has %s run as its owner, and a later migration replaces it without those rights: end its new definition with security definer set search_path = pg_catalog, public, pg_temp, or say security invoker there", given[name], name)
 	}
 
 	control := []pgmigrate.Migration{

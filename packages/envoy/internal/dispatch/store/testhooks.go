@@ -141,3 +141,29 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 	}
 	return p.pool.AcquireAllIdle(ctx)
 }
+
+// EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
+func EventKeyFunctionsForTest() []string {
+	names := make([]string, len(eventKeyReads))
+	for index, read := range eventKeyReads {
+		names[index] = read.function
+	}
+	return names
+}
+
+// SendRequestStatementForTest runs sql with args on q from a production file of package store,
+// so the request index check sees it as a statement that the server sent.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
+// SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
+// transaction, the look for the session and the record. The session is the first argument of the last two.
+func SessionUseStatementsForTest() (limit, known, record string) {
+	return limitSessionUse, sessionKnown, recordSessionUse
+}

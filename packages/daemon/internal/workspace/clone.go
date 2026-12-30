@@ -457,7 +457,11 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		return 0, 0, nil, fmt.Errorf("GitHub names no default branch for %s", issue.repository)
 	}
 	defaultBranch := defaults[0]
-	configured := issuePodRefspecs(defaultBranch, issue.bookmark)
+	refsBefore, err := repositoryRefs(ctx, run, gitDir)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	configured := issuePodRefspecsFor(refsBefore, defaults, issue.bookmark)
 	fetchRefs := append([]string{}, configured...)
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
@@ -467,10 +471,6 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	refsBefore, err := repositoryRefs(ctx, run, gitDir)
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -577,6 +577,22 @@ func issueDefaults(repository ghrepo.Repository, head string, branches map[strin
 }
 
 func issuePodRefspecs(defaultBranch, bookmark string) []string {
+	return append(issuePodRefspecsBeforeKept(defaultBranch, bookmark), "^refs/heads/"+bookmark+"-kept-*")
+}
+
+func issuePodRefspecsFor(refs map[string]string, defaults []string, bookmark string) []string {
+	kept := bookmark + "-kept-"
+	keepsKept := slices.ContainsFunc(defaults, func(branch string) bool { return strings.HasPrefix(branch, kept) })
+	for ref := range refs {
+		keepsKept = keepsKept || strings.HasPrefix(ref, "refs/remotes/origin/"+kept)
+	}
+	if keepsKept {
+		return issuePodRefspecsBeforeKept(defaults[0], bookmark)
+	}
+	return issuePodRefspecs(defaults[0], bookmark)
+}
+
+func issuePodRefspecsBeforeKept(defaultBranch, bookmark string) []string {
 	branch := "refs/heads/" + bookmark
 	refspecs := []string{
 		"+refs/heads/" + defaultBranch + ":refs/remotes/origin/" + defaultBranch,

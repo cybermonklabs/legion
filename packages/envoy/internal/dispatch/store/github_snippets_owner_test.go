@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
 
 var gitHubSnippetTables = []string{
-	"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
+	"github_read_claims", "github_reader_proofs", "github_repository_generations",
 	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 }
 
@@ -25,9 +28,8 @@ func gitHubSnippetsClosedToRequests(t *testing.T) (*Store, GitHubSnippets, conte
 	t.Helper()
 	database := openTestStore(t)
 	_, reader := githubAuthorityConnection(t, database)
-	for _, table := range gitHubSnippetTables {
-		githubAuthorityExec(t, database, `alter table `+table+` enable row level security`)
-	}
+	githubAuthorityExec(t, database, `alter table github_connections enable row level security`)
+	turnRowSecurityOnForTest(t, database)
 	requests, err := OpenRequestPoolForTest(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -97,8 +99,10 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if rows, want := countGitHubSnippetRows(t, t.Context(), database.Pool), (gitHubSnippetRows{decisions: 1, proofs: 1, files: 1, refs: 1}); rows != want {
 		t.Errorf("the tables hold %+v, want %+v", rows, want)
 	}
-	if rows := countGitHubSnippetRows(t, ctx, cache.Pool); rows != (gitHubSnippetRows{}) {
-		t.Errorf("the request's own statement reads %+v, want no row", rows)
+	for _, table := range gitHubSnippetTables {
+		if _, err := cache.Pool.Exec(ctx, `select from `+table); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("the request's own statement on %s is answered %v, want SQLSTATE %s", table, err, pgerrcode.InsufficientPrivilege)
+		}
 	}
 }
 
@@ -165,6 +169,41 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 	if rows, want := countGitHubSnippetRows(t, t.Context(), database.Pool), (gitHubSnippetRows{claims: 1, files: 1}); rows != want {
 		t.Errorf("after the allowed steps the tables hold %+v, want %+v", rows, want)
 	}
+}
+
+func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
+	t.Parallel()
+	database, cache, ctx, reader := gitHubSnippetsClosedToRequests(t)
+	githubAuthorityExec(t, database, `alter table github_connections disable row level security`)
+	claim, won, err := cache.Claim(ctx, "acme/widgets", "file")
+	if err != nil || !won {
+		t.Fatalf("claim: %t %v", won, err)
+	}
+	if published, err := cache.Publish(ctx, claim, GitHubPublication{
+		Reader: &reader.Key, Proof: &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt},
+	}); err != nil || !published {
+		t.Fatalf("publish the proof: %t %v", published, err)
+	}
+	connections := NewGitHubConnections(cache.Pool, testSigningKey)
+	person := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
+	want := func(when string, state string, proofs int) {
+		t.Helper()
+		var stored string
+		if err := database.Pool.QueryRow(t.Context(), `select state from github_connections`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if rows := countGitHubSnippetRows(t, t.Context(), database.Pool); stored != state || rows.proofs != proofs {
+			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
+		}
+	}
+	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+		t.Errorf("a route without the rule disconnects the account: %v", err)
+	}
+	want("after the refused disconnect", "connected", 1)
+	if _, err := connections.Unlink(WithOwnerRules(ctx, "DELETE /me/github-account", []OwnerRule{OwnerEndsGitHubReaderProofs}), person, nil); err != nil {
+		t.Error(err)
+	}
+	want("after the disconnect", "unlinked", 0)
 }
 
 func TestAGitHubPublicationThatFailsStoresNoPartOfItself(t *testing.T) {

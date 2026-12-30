@@ -73,17 +73,12 @@ type Pool struct {
 	idleSessionEnded func(EndedSession)
 	// cancels counts, by the name each pool's configuration has (ConfigNamed), what a client's end and a foreign cancel did
 	// to the pool's statements. A pool that keeps pgx's close (closeWhenContextEnds) has no count.
-	cancels *poolCancels
-	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
-	// compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
-	// one's creation and this pool's close take one lock and a caller that loses the race is told
-	// the pool is closed rather than opening one nothing will ever close. It also guards
-	// leaseExit, closed, healthClosed and healthRetirements, and each healthRetirementsDone.Add,
-	// which releaseOrRetireHealthConn makes in the same hold of mu that counts the retirement.
-	mu          sync.Mutex
-	rooms       *pgxpool.Pool
-	roomAppends *pgxpool.Pool
-	health      *pgxpool.Pool
+	cancels        *poolCancels
+	mu             sync.Mutex
+	rooms          *pgxpool.Pool
+	documentChecks *pgxpool.Pool
+	roomAppends    *pgxpool.Pool
+	health         *pgxpool.Pool
 	// healthRetirements is how many failed health connections are finishing cleanup outside the
 	// health pool (finishHealthRetirement), never more than healthRetirementAllowance.
 	// healthRetirementsDone counts the same retirements: releaseOrRetireHealthConn adds each one
@@ -230,11 +225,11 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
-	tx, err := beginStatement(ctx, target.pool, options, settings, beginSQL(options))
+	tx, err := target.beginStatement(ctx, options, settings, beginSQL(options))
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	return &requestTx{Tx: tx}, nil
+	return &requestTx{Tx: tx, observer: target.request.observer(settings, nil)}, nil
 }
 
 func (c baseConn) CheckContext(_ context.Context, method string) error {
@@ -259,9 +254,9 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. The default is 51: 64, less the delivery
-// relay's pool, the GitHub GraphQL lanes' connections and the health retirement allowance, so that
-// ConnectionsPerProcess holds them without growing for them. A request takes a connection for
+// the DSN another repository's URL builder writes. The default is 48: 64, less the delivery
+// relay's pool, the document checks' pool, the GitHub GraphQL lanes' connections and the health
+// retirement allowance, so that ConnectionsPerProcess holds them without growing for them. A request takes a connection for
 // each statement in turn. At about 240 agent requests a minute, a pool of sixteen runs out of
 // connections and other requests wait seconds for one.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
@@ -273,7 +268,7 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // max_connections less PostgreSQL's 3 superuser-reserved slots, so raising a pool
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. The pool table counts every pool and every production listener.
-const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize
+const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - DocumentChecksPoolSize - 2*githubGraphQLLanePoolSize
 
 // defaultSystemPoolSize is what divideShared leaves the owner's pool of the shared pool's default
 // size, for what runs as the tables' owner: the background loops, the document service and the
@@ -320,6 +315,21 @@ const RoomsPoolSize = 4
 // roomsApplicationName is how a connection of the rooms pool (Pool.Rooms) names itself in
 // pg_stat_activity, so a reader of the database's sessions can tell a document load from a request.
 const roomsApplicationName = "dispatch-rooms"
+
+// DocumentChecksPoolSize bounds the connections on which a read of a document asks for the
+// document's stored head or stamp, and fetches the rows an open room lacks (Pool.DocumentChecks).
+// A load of a document can hold a connection for as long as it folds, so no load uses this pool,
+// and a short read never waits behind one.
+//
+// It cannot deadlock. Whoever holds one of these connections runs one statement, or one read-only
+// transaction of one batch (docs.PgVersioned.DocumentStamps), waits for no lock and takes no other
+// connection. The holder decodes nothing: the rows are decoded once the connection is back. Most
+// statements send a few bytes or the newest rows. Where an edit still waits for a missing one, a
+// fetch also sends the older rows that hold it, and after a compaction one such row is the whole
+// document.
+const DocumentChecksPoolSize = 3
+
+const documentChecksApplicationName = "dispatch-document-checks"
 
 // roomAppendsPoolSize bounds the connections the document rooms' browser updates are stored on
 // (Pool.RoomAppends). The docs package's appendRoomTx takes one for each transaction it runs, a
@@ -402,6 +412,12 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // per caller who wants to read a document.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 	return p.separate(&p.rooms, roomsPool, nil)
+}
+
+// DocumentChecks is where a read of a document asks for its stored head or stamp, and fetches the
+// rows an open room lacks. DocumentChecksPoolSize says what a caller may do with a connection of it.
+func (p *Pool) DocumentChecks() (*pgxpool.Pool, error) {
+	return p.separate(&p.documentChecks, documentChecksPool, nil)
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -696,7 +712,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -735,6 +751,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
 //     legion-state-events.
+//   - key-fill: the fill of the rows' keys (api.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill), in a process whose roles
 //     include api.
@@ -750,10 +767,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
-// progress row reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
-// back once its pass is done, so each fill is counted like any other caller.
+// The key, meaning vector and BM25 counts fills are not loops of a cadence: each runs until its
+// progress reads done. Each holds a connection for its pass and retries after a failed or skipped
+// pass; an operator can pause the key fill, and the meaning fill can pause while an operator takes a
+// backup. Each connection goes back once its pass is done, so each fill is counted like any other
+// caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -800,15 +818,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
-// one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more,
-// the push sender's hold and renewal two more, and the search coverage report one more. The search
-// upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers) hold one hold each
-// and renew it: four more, all of the worker role.
+// one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
+// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds and
+// renewals six more, the push sender's hold and renewal two more, and the search coverage report one
+// more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
+// hold one hold each and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 144 connections
+// A process running all roles at the default sizes opens at most 145 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -824,7 +842,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 52
+const LeasePoolSize = 53
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1148,8 +1166,8 @@ const HNSWFreezeConnections = 1
 const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
-// sizes, ConnectionsFor of all roles: every pool's size - the shared, rooms, room-appends, health,
-// lease, outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the
+// sizes, ConnectionsFor of all roles: every pool's size - the shared, rooms, document checks,
+// room-appends, health, lease, outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the
 // registry's own pool (processes.Register) and the event horizon's (Horizon) - the one-backend
 // health retirement allowance (healthRetirementAllowance) for a retiring health backend
 // overlapping a replacement, the listener connections it may hold at once (ListenerConnections),
@@ -1166,7 +1184,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // waits for, and closes it when the migration's statement returns. So the infra component's
 // connection budget counts the lock watch as a process kind of its own, of one connection, beside
 // the server's processes.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand (Pool.Sizes). Only a test process given a
@@ -1178,6 +1196,7 @@ const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSi
 type PoolLimits struct {
 	Shared                int32
 	Rooms                 int32
+	DocumentChecks        int32
 	RoomAppends           int32
 	Leases                int32
 	Outbox                int32
@@ -1192,7 +1211,7 @@ type PoolLimits struct {
 // productionPoolSizes is every pool at its default for all roles: what Open gives a process
 // running all roles with no pool-size setting, and the sizes ScaledPoolSizes scales down from.
 var productionPoolSizes = PoolLimits{
-	Shared: sharedPoolSize, Rooms: RoomsPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
+	Shared: sharedPoolSize, Rooms: RoomsPoolSize, DocumentChecks: DocumentChecksPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
 	Outbox: outboxPoolSize, Relay: relayPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize,
 	Horizon:           horizonPoolSize,
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
@@ -1210,6 +1229,7 @@ var productionPoolSizes = PoolLimits{
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound
 //     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
+//   - DocumentChecks, 1: a check or a fetch takes no lock and no other connection (DocumentChecksPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
 //   - Leases, 4: an intake's take-over holds its consumer lease's connection while its SetToken
@@ -1230,7 +1250,7 @@ var productionPoolSizes = PoolLimits{
 //     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
-var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
@@ -1298,11 +1318,11 @@ func ScaledPoolSizes(budget int) (PoolLimits, error) {
 }
 
 // limitKinds is the row of the pool table of each size fields gives, in the same order.
-var limitKinds = [...]poolKind{sharedPool, roomsPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
+var limitKinds = [...]poolKind{sharedPool, roomsPool, documentChecksPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
 
 // fields is every size in s, in the order PoolLimits declares them.
 func (s *PoolLimits) fields() []*int32 {
-	return []*int32{&s.Shared, &s.Rooms, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
+	return []*int32{&s.Shared, &s.Rooms, &s.DocumentChecks, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
 }
 
 // total is the connections the pools of s may hold together.
@@ -1830,7 +1850,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	for _, request := range p.requests {
 		separates = append(separates, request.pool)
 	}
@@ -1902,13 +1922,14 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 14), "requests"
+	entries, own := make([]entry, 0, 15), "requests"
 	for _, request := range p.requests {
 		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
 	}
 	entries = append(entries, []entry{
 		{own, poolTable[sharedPool].Name, p.pool},
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
+		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
 		{"health", poolTable[healthPool].Name, p.health},
 		{"listen", "", p.listen},
@@ -1932,8 +1953,8 @@ func (p *Pool) Stats() []PoolStats {
 	return stats
 }
 
-// ConnectionUse is how many connections of the shared, document-rooms and room-appends pools are
-// in use, and how many those pools have taken back since they opened, whether returned or
+// ConnectionUse is how many connections of the shared, document-rooms, document-checks and
+// room-appends pools are in use, and how many those pools have taken back since they opened, whether returned or
 // discarded. The health probe's pool is left out: it is how a caller asks whether the database
 // answers.
 type ConnectionUse struct {
@@ -1944,7 +1965,7 @@ type ConnectionUse struct {
 // Use reports connection use across this pool, its request pools and document pools.
 func (p *Pool) Use() ConnectionUse {
 	p.mu.Lock()
-	pools := []*pgxpool.Pool{p.pool, p.rooms, p.roomAppends}
+	pools := []*pgxpool.Pool{p.pool, p.rooms, p.documentChecks, p.roomAppends}
 	for _, request := range p.requests {
 		pools = append(pools, request.pool)
 	}
@@ -2199,6 +2220,44 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 }
 
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
+	if ctx.Value(transactionViewerAttemptKey{}) != nil {
+		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
+	}
+	tx, err := p.beginAttempt(ctx, settings, options, source)
+	var restart *TransactionViewerRestartError
+	if !errors.As(err, &restart) {
+		return tx, err
+	}
+	if options.BeginQuery != "" {
+		return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+	}
+	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
+	defer cancel()
+	for {
+		if work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if err := restart.AfterRollback(work); err != nil {
+			if ctx.Err() == nil && work.Err() != nil {
+				return nil, context.Cause(work)
+			}
+			return nil, err
+		}
+		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
+		resolve := func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return source(sourceContext, tx, options)
+		}
+		tx, err = p.beginAttempt(work, settings, options, resolve)
+		if err != nil && ctx.Err() == nil && work.Err() != nil {
+			return nil, context.Cause(work)
+		}
+		if !errors.As(err, &restart) {
+			return tx, err
+		}
+	}
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
 	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
@@ -2211,6 +2270,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		request = &requestTx{Tx: tx}
 		if settings.form == asRequestRole {
 			request.role = &txRole{}
+			request.observer = p.request.observer(settings, request.role)
 		}
 		tx = request
 	}
@@ -2245,7 +2305,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 			rollbackBounded(ctx, tx)
 			return nil, fmt.Errorf("store: resolve the transaction viewer: %w", err)
 		}
-		request.viewerContext = viewerContext
+		request.viewerContext, request.viewer = viewerContext, viewer
 	}
 	if settings != nil {
 		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {

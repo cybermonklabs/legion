@@ -1,13 +1,6 @@
 package accessrule
 
-import (
-	"context"
-	"fmt"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
+import "fmt"
 
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
 	return PersonSeesProjectSQLIn("", personExpr, memberExpr, projectAlias)
@@ -28,40 +21,18 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 		or (%[3]s.visibility = 'public' and %[2]s = 'full'))`, personExpr, memberExpr, projectAlias, schema)
 }
 
+// PeopleSeeingProjectsSQLIn selects each person who sees at least one row of projects, a relation with the columns key,
+// owner and visibility. It is PersonSeesProjectSQLIn read from the projects' side, for a question about many people.
+func PeopleSeeingProjectsSQLIn(schema, projects string) string {
+	return fmt.Sprintf(`/* project access: PeopleSeeingProjectsSQLIn */ select p.owner as person from %[2]s p where p.owner is not null
+		union select listed.principal from %[2]s p
+			join %[1]sproject_access listed on listed.project_key = p.key and listed.principal_kind = 'person'
+		union select member.person from %[2]s p
+			join %[1]sproject_access listed on listed.project_key = p.key and listed.principal_kind = 'group'
+			join %[1]saccess_group_members member on member.group_name = listed.principal
+		union select everyone.email from %[1]speople everyone
+			where everyone.member_kind = 'full' and exists (select from %[2]s p where p.visibility = 'public')`, schema, projects)
+}
+
+// SessionOwnerLock names the advisory lock of the sessions of one person.
 const SessionOwnerLock = "dispatch-session-owner"
-
-func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
-	if len(keys) == 0 || len(people) == 0 {
-		return nil
-	}
-	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
-		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
-	}
-	lost := lostProjectSQL(`
-		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")
-	if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {
-		return fmt.Errorf("record the projects the sessions of the people who lost one reached: %w", err)
-	}
-	return nil
-}
-
-func lostProjectSQL(join, who, projectAlias string) string {
-	return `from session_owners tied` + join + `
-		left join people tied_person on tied_person.email = tied.login
-		where ` + who + `
-			and not coalesce(` + PersonSeesProjectSQLIn("", "tied.login", "coalesce(tied_person.member_kind, 'full')", projectAlias) + `, false)`
-}
-
-func lockSessionOwnersSQL(people string) string {
-	return `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
-	from (select distinct tied.login ` + people + `
-		order by tied.login offset 0) as lost`
-}
-
-func insertReachedSQL(key, lost string) string {
-	return `insert into session_reached_projects (session_id, project_key)
-	select distinct tied.session_id, ` + key + ` ` + lost + `
-		and not exists (
-			select 1 from session_reached_projects recorded
-			where recorded.session_id = tied.session_id and recorded.project_key = ` + key + `)`
-}

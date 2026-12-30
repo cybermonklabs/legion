@@ -34,11 +34,12 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -76,6 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const roleBootLog = "dispatch: roles"
@@ -246,6 +248,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-horizon"
 		case "rooms":
 			name = "dispatch-rooms"
+		case "document checks":
+			name = "dispatch-document-checks"
 		case "room appends":
 			name = "dispatch-room-appends"
 		case "compaction":
@@ -718,7 +722,7 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		switch row.Field {
 		case "pool":
 			label, size = "requests", shared
-		case "rooms", "roomAppends":
+		case "rooms", "documentChecks", "roomAppends":
 			continue
 		case "hnswFreeze", "":
 			continue
@@ -1138,6 +1142,7 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select exists (select from search_word_projects where project_key = 'TAKE' and not listed)
 			and exists (select from search_word_counts c where c.project_key = 'TAKE' and c.word = 'test' and c.items = (
 				select count(*) from search_items s where s.project_key = 'TAKE' and s.search @@ 'test'::tsquery))`},
+	{name: "key-fill", fill: "key_fills", doneSQL: `select count(*) > 0 and bool_and(done_at is not null) from key_fills`},
 	{name: "meaning-vectors-fill", fill: "meaning_vectors_fill", doneSQL: `select done from meaning_vectors_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
@@ -1162,19 +1167,19 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
-	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
+	{name: "delivery-intake-" + consumernames.DispatchDeliveryDurable, fenced: true, durable: consumernames.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
-	{name: "delivery-consumer-" + bus.DispatchJobDurable},
-	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
+	{name: "delivery-consumer-" + consumernames.DispatchJobDurable},
+	{name: "delivery-intake-" + consumernames.DispatchJobDurable, durable: consumernames.DispatchJobDurable,
 		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
-	{name: "delivery-intake-" + bus.DispatchCICopiesPosition, pull: bus.DispatchCICopiesPosition,
-		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
+	{name: "delivery-intake-" + envoybustest.DispatchCICopiesPosition, pull: envoybustest.DispatchCICopiesPosition,
+		doneSQL: `select exists (select from ci_event_positions where durable = '` + envoybustest.DispatchCICopiesPosition + `' and last_applied_seq > 0)`},
 	{name: "delivery-intake-" + cievidence.ReceiptsDurable, otherTest: "TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt"},
-	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
+	{name: "delivery-intake-" + cievidence.NotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
-	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-consumer-" + envoybustest.DispatchLegionStateDurable},
+	{name: "delivery-intake-" + envoybustest.DispatchLegionStateDurable, fenced: true, durable: envoybustest.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: core.EventsChannel,
@@ -1311,7 +1316,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				})
 				switch row.name {
 				case cireconcile.Lease:
-					awaitCIReconcileHeadRecord(t, rig.ci, cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
+					awaitCIReconcileHeadRecord(t, rig.ci, cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
 				case cireconcile.VerifyLease:
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
@@ -1336,7 +1341,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
-	ciKey := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	ciKey := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	if err := rig.ci.Purge(ciKey); err != nil {
 		t.Fatalf("purge C's CI reconcile record before SIGKILL: %v", err)
 	}
@@ -1533,6 +1538,8 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 		return r.sqlBool(`select listed from search_word_projects where project_key = 'TAKE'`)
 	case "text_tree_rebuild":
 		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
+	case "key_fills":
+		return !r.sqlBool(row.doneSQL)
 	}
 	return r.sqlBool("select not done from " + row.fill)
 }
@@ -1572,16 +1579,16 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 
 func (r *workerTakeoverRig) ciCopyConsumer() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	info, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 	if err != nil {
-		r.t.Fatalf("read consumer %s of %s: %v", bus.DispatchCIDurable, cievidence.CopiesStream, err)
+		r.t.Fatalf("read consumer %s of %s: %v", envoybustest.DispatchCIDurable, cievidence.CopiesStream, err)
 	}
 	return info
 }
 
 func (r *workerTakeoverRig) consumer(name string) *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(bus.Stream, name)
+	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, name)
 	if err != nil {
 		r.t.Fatalf("read consumer %s: %v", name, err)
 	}
@@ -1630,7 +1637,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			if err != nil {
 				t.Fatal(err)
 			}
-			takes := d.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))
+			takes := d.linesMatching(logLine("dispatch ci intake: took the hold", "durable", envoybustest.DispatchCIDurable))
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
 			}
@@ -1652,10 +1659,10 @@ func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) du
 	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (holdReading, bool) {
 		hold, err := readDurableHold(reading, r.database, durable)
 		if err == nil {
-			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+			_, err = r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		}
 		return holdReading{Hold: hold, Err: err}, hold.live && err == nil &&
-			len(p.linesMatching(logLine("dispatch ci intake: took the hold", "durable", bus.DispatchCIDurable))) > 0
+			len(p.linesMatching(logLine("dispatch ci intake: took the hold", "durable", envoybustest.DispatchCIDurable))) > 0
 	}).Hold
 }
 
@@ -1740,6 +1747,8 @@ func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 			r.exec(tx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`)
 		case "text_tree_rebuild":
 			r.exec(tx, `select 1 from text_tree_rebuild where version = $1 for update`, pmdoc.DisplayTreeVersion)
+		case "key_fills":
+			r.exec(tx, `select pg_advisory_xact_lock(8150071)`)
 		default:
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
@@ -1770,8 +1779,12 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
-		`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)`,
+		`with stale as (
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				returning instance
+			)
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,
 		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
@@ -1906,7 +1919,7 @@ func (r *workerTakeoverRig) appendClose() {
 
 func (r *workerTakeoverRig) requestVerify() uint64 {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
 		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
 	revision, err := r.ci.Put("verify."+key, []byte(value))
@@ -1918,7 +1931,7 @@ func (r *workerTakeoverRig) requestVerify() uint64 {
 
 func (r *workerTakeoverRig) verified(revision uint64) bool {
 	r.t.Helper()
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return false
@@ -1926,7 +1939,7 @@ func (r *workerTakeoverRig) verified(revision uint64) bool {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1942,7 +1955,7 @@ func (r *workerTakeoverRig) publishIntakes() {
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
-	testwait.Until(r.t, "C's last fetch of "+bus.DispatchCIDurable+" to expire", func() (int, bool) {
+	testwait.Until(r.t, "C's last fetch of "+envoybustest.DispatchCIDurable+" to expire", func() (int, bool) {
 		waiting := r.ciCopyConsumer().NumWaiting
 		return waiting, waiting == 0
 	})
@@ -2049,6 +2062,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
 		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
 		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
+	{job: jobKeyFill, wait: 5 * time.Second, seed: (*workerAloneRig).seedKeyFill, check: workerAloneSQL(
+		`select count(*) > 0 and bool_and(done_at is not null) from key_fills`)},
+	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
+		`select not exists (select from session_tuple_marks)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
@@ -2435,7 +2452,7 @@ func (r *workerAloneRig) checkTableSizes() {
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
-		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		_, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		return err == nil
 	})
 	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
@@ -2462,7 +2479,7 @@ func (r *workerAloneRig) publishCICopy() {
 }
 
 func (r *workerAloneRig) checkCIIntake() {
-	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, bus.DispatchCICopiesPosition)
+	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, envoybustest.DispatchCICopiesPosition)
 	r.waitWebhookTime("ci", "check_states_owed")
 }
 
@@ -2569,6 +2586,15 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 		values ('acme/alone', 1, 'h', 'push', 'github', now() - interval '31 days')`)
 	r.exec(`insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at)
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
+}
+
+func (r *workerAloneRig) seedKeyFill() {
+	r.exec(`update key_fill_control set duty = 1, paused = false`)
+}
+
+func (r *workerAloneRig) seedSessionTuples() {
+	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
+	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
 }
 
 func (r *workerAloneRig) seedMeaningVectorsFill() {
@@ -2813,6 +2839,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
@@ -2995,7 +3023,7 @@ func (r *workerAloneRig) checkOutbox() {
 		if want := r.outboxIDs[i]; event.ID != want {
 			r.t.Errorf("subscription %s got event %d, want %d", sub.Subject, event.ID, want)
 		}
-		info, err := r.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: sub.Subject}, natsgo.Context(r.ctx))
+		info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: sub.Subject}, natsgo.Context(r.ctx))
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -3166,12 +3194,12 @@ func (r *workerAloneRig) checkCI() {
 		})
 	})
 	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var state cistore.State
+	var state cirecord.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		r.t.Fatal(err)
 	}
@@ -3214,7 +3242,7 @@ func (r *workerAloneRig) seedMergeState() {
 	if err := mergestate.Open(r.ctx, natsConnection{r.conn, r.js}, 1); err != nil {
 		r.t.Fatalf("make the merge-state bucket: %v", err)
 	}
-	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	bucket, err := r.js.KeyValue(envoybustest.MergeStateBucket)
 	if err != nil {
 		r.t.Fatalf("open the merge-state bucket: %v", err)
 	}
@@ -3228,7 +3256,7 @@ func (r *workerAloneRig) seedMergeState() {
 }
 
 func (r *workerAloneRig) checkMergeState() {
-	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	bucket, err := r.js.KeyValue(envoybustest.MergeStateBucket)
 	if err != nil {
 		r.t.Fatalf("open the merge-state bucket: %v", err)
 	}
@@ -3342,7 +3370,7 @@ func (r *workerAloneRig) checkHorizonObserver() {
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
-		return r.hasIntakeHold(reading, bus.DispatchDeliveryDurable) && r.hasIntakeHold(reading, bus.DispatchJobDurable) &&
+		return r.hasIntakeHold(reading, consumernames.DispatchDeliveryDurable) && r.hasIntakeHold(reading, consumernames.DispatchJobDurable) &&
 			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
@@ -3374,7 +3402,7 @@ func (r *workerAloneRig) publishLegion() {
 
 func (r *workerAloneRig) checkLegionIntake() {
 	reading := testwait.ReadingContext(r.t)
-	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(reading, bus.DispatchLegionStateDurable) })
+	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(reading, envoybustest.DispatchLegionStateDurable) })
 	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)
 		and exists (select from legion_observations where project = 'ACME' and issue_key = 'ACME-1'
 			and field = 'phase' and value = '"implementing"')`)
@@ -3738,6 +3766,9 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
+	if _, err := pair.database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill, whose batches read comment_deliveries too: %v", err)
+	}
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
 	type listenerArrival struct {

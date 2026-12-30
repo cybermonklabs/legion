@@ -2538,6 +2538,9 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	reader := testserver.NewBrokerCaller(t)
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.Broker.Says(readerToken, apitest.ReadOnlyToken(reader.Jkt))
+	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v1/whoami", readerToken, nil)); known.Code != http.StatusOK {
+		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
+	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)
 	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), texts["key_paged"])
 

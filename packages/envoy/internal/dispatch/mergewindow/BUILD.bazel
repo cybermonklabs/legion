@@ -86,6 +86,7 @@ go_test(
         "head_checks_test.go",
         "head_lock_crossing_test.go",
         "head_lock_export_test.go",
+        "head_title_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",

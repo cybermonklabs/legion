@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -572,9 +573,7 @@ func TestAFailedIndexBuildIsRepairedByAnEditOfItsFile(t *testing.T) {
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
 // step frees the key with pg_advisory_unlock before it returns (unlockSessionKey,
 // freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for. Where a build frees the key by its close alone, the
-// concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
-// (-count=300, no -race), so one green run does not show that the unlock is there.
+// which pgx's Close does not wait for.
 //
 // Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
 // migrate returns, and fails naming each session that still holds the key, beside the sessions the
@@ -684,6 +683,8 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	}
 }
 
+// TestTheNextUserOfABuildsConnectionFindsANewConnectionsSession: a closed connection costs the next file a new
+// session, and one given back as it is would hand its next user what the build and its runner set.
 func TestTheNextUserOfABuildsConnectionFindsANewConnectionsSession(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -751,6 +752,36 @@ func TestTheNextUserOfABuildsConnectionFindsANewConnectionsSession(t *testing.T)
 	}
 }
 
+func TestAFailedConcurrentBuildClosesItsConnectionAndFreesTheKeyForTheNextRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	refusal := errors.New("the step failed after its statement")
+	answer := refusal
+	store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error { return answer }
+	one, before := singleConnection(t, store)
+	if err := one.migrate(ctx, thingsKindBuild("0002")); !errors.Is(err, refusal) {
+		t.Fatalf("migrate = %v, want %v", err, refusal)
+	}
+	if held := migrationKeyLocks(t, store); held != 0 {
+		t.Errorf("the failed build left %d locks on the migration key", held)
+	}
+	var after uint32
+	if err := one.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&after); err != nil {
+		t.Fatalf("read the pool's session: %v", err)
+	}
+	if after == before {
+		t.Errorf("session %d went back to the pool after its build failed, want it closed", before)
+	}
+	answer = nil
+	if err := one.migrate(ctx, thingsKindBuild("0002")); err != nil {
+		t.Fatalf("the next run: %v", err)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("the next run left versions %v recorded, want 1 and 2", got)
+	}
+}
+
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
 func TestAnUnlockThatFailsAfterARecordedBuildKeepsTheVersion(t *testing.T) {
 	ctx := t.Context()
@@ -779,6 +810,45 @@ func TestAnUnlockThatFailsAfterARecordedBuildKeepsTheVersion(t *testing.T) {
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Errorf("the next run left versions %v recorded, want 1, 2 and 3", got)
+	}
+}
+
+// TestTwoRunnersAtOnceBuildAnIndexOnce starts the second runner between the first one's build and its version
+// record, where a key freed too early would let the second one build again.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read that the second runner waits for the key.
+func TestTwoRunnersAtOnceBuildAnIndexOnce(t *testing.T) {
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	var builds atomic.Int32
+	second, _ := singleConnection(t, store)
+	second.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+		builds.Add(1)
+		return nil
+	}
+	returned := make(chan error, 1)
+	store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+		builds.Add(1)
+		go func() { returned <- second.migrate(ctx, thingsKindBuild("0002")) }()
+		testwait.Until(t, "the second runner to wait for the key or to build", func() (int32, bool) {
+			ran := builds.Load()
+			return ran, ran > 1 || migrationKeyWaitingRunners(records.Records()) > 0
+		})
+		return nil
+	}
+	if err := store.migrate(ctx, thingsKindBuild("0002")); err != nil {
+		t.Fatalf("the first runner: %v", err)
+	}
+	if err := testwait.Receive(t, "the second runner to return", returned); err != nil {
+		t.Fatalf("the second runner: %v", err)
+	}
+	if ran := builds.Load(); ran != 1 {
+		t.Errorf("the two runners ran the build %d times, want once", ran)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+		t.Errorf("versions %v are recorded, want 1 and 2", got)
 	}
 }
 

@@ -242,9 +242,9 @@ func (l RowSecurityList) propagationUppers(parent string, steps []propagationSte
 }
 
 func (l RowSecurityList) propagationWrite(step propagationStep, changed, row string, installed []string) (string, error) {
-	restamp := l.restampBelow
+	restamp, alias := l.restampBelow, "t"
 	if step.above {
-		restamp = l.restampAbove
+		restamp, alias = l.restampAbove, "p"
 	}
 	var taken string
 	var err error
@@ -260,30 +260,41 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 			taken, err = l.lockBelow(changed, step.table, row, step.on)
 		}
 	}
-	return taken + l.countedRestamp(step.table, restamp(step.table, row, step.on)), err
+	if err != nil {
+		return "", err
+	}
+	write, err := l.countedRestamp(step.table, alias, restamp(step.table, row, step.on))
+	return taken + write, err
 }
 
-func (l RowSecurityList) countedRestamp(table, update string) string {
+func (l RowSecurityList) countedRestamp(table, alias, update string) (string, error) {
 	if len(l[table].JudgedTriggers) == 0 {
-		return update + "\n" + countPassed(table, "")
+		return update + "\n" + countPassed(table, ""), nil
+	}
+	identity := storedRow[table]
+	if len(identity) == 0 {
+		identity = l[table].KeyOrder
+	}
+	if len(identity) == 0 {
+		return "", fmt.Errorf("row security: %s has no KeyOrder", table)
 	}
 	columns := "'{" + strings.Join(append(slices.Clone(l.KeyColumns(table)), "copied_project_keys", "copied_owner_required", "copied_parties"), ",") + "}'::text[]"
-	var same, order []string
-	for _, column := range storedRow[table] {
-		same, order = append(same, "stored."+column+" = t."+column), append(order, "t."+column)
+	same, order := make([]string, len(identity)), make([]string, len(identity))
+	for index, column := range identity {
+		same[index], order[index] = "stored."+column+" = "+alias+"."+column, alias+"."+column
 	}
 	update = strings.TrimSuffix(update, ";")
 	_, rows, _ := strings.Cut(update, " from ")
 	return fmt.Sprintf(`if current_setting('%[3]s', true) <> '' then
-  perform 1 from public.%[4]s t, %[6]s order by %[7]s for no key update of t;
+  perform 1 from public.%[4]s %[8]s, %[6]s order by %[7]s for no key update of %[8]s;
 end if;
 with given as (
   %[1]s
   returning case when current_setting('%[3]s', true) <> '' then
-    to_jsonb(t) - %[2]s is distinct from (select to_jsonb(stored) - %[2]s from public.%[4]s stored where %[5]s)
+    to_jsonb(%[8]s) - %[2]s is distinct from (select to_jsonb(stored) - %[2]s from public.%[4]s stored where %[5]s)
   else false end as other
 ) select count(*), count(*) filter (where given.other) into passed, strayed from given;
-`, update, columns, keyFillTable, table, strings.Join(same, " and "), rows, strings.Join(order, ", ")) + countPassed(table, "strayed")
+`, update, columns, keyFillTable, table, strings.Join(same, " and "), rows, strings.Join(order, ", "), alias) + countPassed(table, "strayed"), nil
 }
 
 var storedRow = map[string][]string{
@@ -372,7 +383,7 @@ func (l RowSecurityList) firstKeys(name string, passed []string) string {
 	}
 	first := fmt.Sprintf("old.%[1]s is null and new.%[1]s is not null", key)
 	if !table.TargetOnly && l.HoldsOwner(name) {
-		first = fmt.Sprintf("old.%[1]s is null and old.owner is null and (new.%[1]s is not null or new.owner is not null)", key)
+		first = fmt.Sprintf("old.%[1]s is null and old.%[2]s is null and (new.%[1]s is not null or new.%[2]s is not null)", key, table.OwnerColumn())
 	}
 	if table.TargetOnly || !table.HasTargets() {
 		return first
@@ -440,9 +451,6 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	changed := changedColumns(passed)
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
-	if l[parent].ConversationFileLock {
-		inserted.WriteString(conversationFileLockSQL())
-	}
 	if l[parent].LeavesUnfilled {
 		inserted.WriteString("  " + readStarted)
 	}

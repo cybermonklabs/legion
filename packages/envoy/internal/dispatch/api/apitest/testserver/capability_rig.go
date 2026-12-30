@@ -70,21 +70,16 @@ func CapabilityFixture(t *testing.T) storetest.Filled {
 			t.Fatalf("filed %s, want %s", created.Key, apitest.CapabilityPrivateIssue)
 		}
 		apitest.CreateIssueAsk(t, handler, apitest.CapabilityPrivateIssue, "Is the private work done?")
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-			return err
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+		apitest.AccessWrite(t, database, "make the capability fixture's project private", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, statement := range []struct {
 			what, sql string
 			args      []any
@@ -295,6 +290,11 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 	return apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 }
 
+func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
+	t.Helper()
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+}
+
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
@@ -304,6 +304,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
+	rig.recordFirstUse(t, class)
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -355,6 +356,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
+	caller.markSessionUse(statements, sentStatements)
 	caller.markSessionTie(statements, sentStatements)
 	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {

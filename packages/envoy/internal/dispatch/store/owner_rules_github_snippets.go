@@ -17,3 +17,6 @@ const OwnerPublishesGitHubSnippetRead OwnerRule = "store one claimed read of Git
 // OwnerReadsGitHubSnippetGenerations reads the generations of the repositories that a process holds files of, so that it drops each ended copy.
 // No route declares it.
 const OwnerReadsGitHubSnippetGenerations OwnerRule = "find the cached GitHub files that an event ended"
+
+// OwnerEndsGitHubReaderProofs deletes what one person's GitHub account proved, in the transaction that disconnects it.
+const OwnerEndsGitHubReaderProofs OwnerRule = "delete the proofs of a GitHub account that its person disconnects"

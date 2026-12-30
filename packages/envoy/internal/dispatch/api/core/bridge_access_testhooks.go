@@ -108,10 +108,6 @@ type LiveStreamFrameFieldsForTest struct {
 	From  *LiveSubscriptionStream
 }
 
-type MountFieldsForTest struct {
-	Route *ApiRoute
-}
-
 type MountKeyForTest = MountKey
 
 func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
@@ -124,10 +120,6 @@ func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput 
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewMountForTest(f MountFieldsForTest) *Mount {
-	return &Mount{Route: f.Route}
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {
@@ -192,6 +184,14 @@ var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 

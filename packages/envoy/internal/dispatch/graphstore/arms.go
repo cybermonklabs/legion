@@ -118,7 +118,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_relations_appended as (
-	` + tupleInsert(at, after) + relationRepeatKey + `
+	` + tupleInsert(at, after) + repeatKey + `
 )`
 		}, args)
 	}
@@ -133,7 +133,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_conditional_relations_appended as (
-	` + tupleInsert(at, where) + relationRepeatKey + `
+	` + tupleInsert(at, where) + repeatKey + `
 )`
 		}, args)
 	}
@@ -144,7 +144,7 @@ func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditio
 		}
 		add(func(at int) string {
 			return `graph_values_appended as (
-	` + tupleInsert(at, after) + valueRepeatKey + `
+	` + tupleInsert(at, after) + repeatKey + `
 )`
 		}, args)
 	}
@@ -246,7 +246,7 @@ graph_node_attributes as (
 		('` + AttributeProject + `', written.project_key), ('` + AttributeParties + `', array_to_string(written.parties, ' ')))
 		as attribute(kind, value)
 	where attribute.value is not null
-	order by written.kind, written.id, attribute.kind` + valueRepeatKey + `
+	order by written.kind, written.id, attribute.kind` + repeatKey + `
 )`
 }
 
@@ -301,28 +301,41 @@ graph_claims_written as (
 			where once.from_kind = stated.from_kind and once.from_id = stated.from_id
 				and once.kind = stated.kind and once.to_kind = stated.to_kind and once.to_id = stated.to_id
 				and once.source_event = stated.source_event and once.asserted = stated.asserted
+				and ` + repeatDigest("once.") + ` = ` + repeatDigest("stated.") + `
 				and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
 			offset 0
 		)) over (partition by stated.position) as restated
 		from graph_claims_stated stated
 	) stated
 	where not stated.restated` + where + `
-	order by position, step` + relationRepeatKey + `
+	order by position, step` + repeatKey + `
 )`
 }
 
 const tupleWriteColumns = `from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
 
-const (
-	relationRepeatKey = `
-	on conflict (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
-		where to_kind <> '` + KindValue + `' and source_event <> 0
-	do nothing`
-	valueRepeatKey = `
-	on conflict (from_kind, from_id, kind, md5(to_id), source_event, asserted)
-		where to_kind = '` + KindValue + `' and source_event <> 0
-	do nothing`
-)
+const repeatKey = `
+	on conflict do nothing`
+
+// RepeatIndex is the unique index that stores a fact of an event once.
+const RepeatIndex = "graph_tuples_repeat_key"
+
+// RepeatIndexSQL builds RepeatIndex, on the event and a digest of the fact's other columns. The
+// digest reads the columns' lengths before their texts: without them, two facts that differ only in
+// where one column ends and the next begins would be one, and the second would be dropped unseen.
+var RepeatIndexSQL = `create unique index concurrently if not exists ` + RepeatIndex + ` on graph_tuples (source_event, ` + repeatDigest("") + `) where source_event <> 0`
+
+func repeatDigest(row string) string {
+	texts := []string{"from_kind", "from_id", "kind", "to_kind", "to_id"}
+	lengths := make([]string, len(texts)-1)
+	for index := range texts {
+		texts[index] = row + texts[index]
+		if index < len(lengths) {
+			lengths[index] = `octet_length(` + texts[index] + `)::text || ' ' || `
+		}
+	}
+	return `(md5(` + strings.Join(lengths, "") + row + `asserted::text || ' ' || ` + strings.Join(texts, " || ") + `)::uuid)`
+}
 
 var nodeArrayTypes = []string{"text", "text", "text", "text", "text", "jsonb", "timestamptz", "jsonb", "bigint", "text", "text"}
 
