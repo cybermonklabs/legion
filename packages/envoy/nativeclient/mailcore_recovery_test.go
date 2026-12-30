@@ -406,7 +406,7 @@ func TestMailCore_FO31_AFirstPageWithASavedGapEndsTheMark(t *testing.T) {
 	w.recovers()
 	w.answer(coreList(native.SessionListStatusStored, 120))
 	w.persist()
-	w.page(coreGapPage(0, gap))
+	w.page(coreGapPage(1, gap))
 	if w.save == nil || !w.save.listAskIsOver {
 		t.Fatalf("the host is to save %+v, want the end of the mark", w.save)
 	}

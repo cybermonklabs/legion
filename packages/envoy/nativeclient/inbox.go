@@ -645,6 +645,14 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	learned, named := b.store != b.readStore, b.readAfter != nil || b.readReach != 0
 	stale := b.read.stale || learned && a.Result != nil && a.Result.MailboxID != b.store
+	isElsewhere := a.Result != nil && named && a.Result.MailboxID != b.readStore ||
+		a.Refusal != nil && !named && a.Refusal.Code == native.SessionCallRefusalOtherMailbox
+	if isElsewhere {
+		if stale {
+			b.read.at = now
+		}
+		return false, errOtherStore
+	}
 	if a.Result != nil {
 		b.pagedAt, b.pagedWith = now, b.calls
 		if named {
@@ -653,9 +661,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		if named {
-			b.isSentAway(callTo{aRead, b.readStore}, now)
-		}
+		b.isSentAway(callTo{aRead, b.readStore}, now)
 		if b.isElsewhere(&b.read, number, r.MailboxID, now) || stale {
 			b.read.at = now
 		}
@@ -694,7 +700,9 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	if len(a.Result.Gaps) > 0 {
 		b.gapHeard = false
 	}
-	b.read = boxCall{at: now}
+	if at := a.Result.Through[b.session].Seq; b.readAfter == nil || at > *b.readAfter || !b.isShort(*a.Result, b.readReach) {
+		b.read = boxCall{at: now}
+	}
 	if i := b.handing; i != nil && (slices.ContainsFunc(a.Result.Copies, func(c native.SessionMailCopy) bool { return c.MessageID == i.key }) ||
 		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.GapID) == i.key })) {
 		b.handingIn = b.run

@@ -246,7 +246,7 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 	for _, run := range []struct {
 		page native.SessionMailPage
 		want error
-	}{{stands, errNoProgress}, {other, errOtherStore}, {unnamed, errNoMailbox}} {
+	}{{stands, errNoProgress}, {unnamed, errNoMailbox}} {
 		b := newBox(t)
 		b.start(40)
 		number, places := b.number, slices.Clone(b.places)

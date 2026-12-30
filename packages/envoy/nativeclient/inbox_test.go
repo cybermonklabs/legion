@@ -246,7 +246,10 @@ func (w *mailWorld) changesStore() {
 		w.isReading = false
 		clear(w.numbers)
 		for _, i := range w.box.items {
-			_, hasShown := w.factsOf(w.box.store).shownAs[i.key]
+			f, hasShown := w.factsOf(w.box.store), false
+			for seq := range f.told {
+				hasShown = hasShown || f.here[seq] && w.id(seq) == i.key
+			}
 			w.left[i.key] = i.copy != nil && !hasShown
 		}
 		for key := range w.given {
@@ -546,7 +549,7 @@ func (w *mailWorld) isOwedARead() bool {
 
 func (w *mailWorld) readsWhatIsLeft() {
 	switch {
-	case !w.box.online || w.shut || w.mail != nil || w.now.Before(w.quiet) || w.now.Before(w.sentAway["read"+w.box.store].atMost) || w.box.handing != nil && w.box.handingIn == w.box.run:
+	case !w.box.online || w.shut || w.mail != nil || w.now.Before(w.quiet) || w.now.Before(w.sentAway["read"+w.box.store].atMost) || w.now.Before(w.sentAway["a page below the reach"].atMost) || w.box.handing != nil && w.box.handingIn == w.box.run:
 	case !w.readBy.IsZero() && !w.now.Before(w.readBy):
 		w.fails("no read goes %s after a copy from an earlier connection was put off", w.now.Sub(w.readBy)+putOffPause)
 	case w.isOwedARead() && !w.now.Before(w.readBy):
@@ -801,6 +804,9 @@ func (w *mailWorld) happens(event string) (happened bool) {
 	defer func() {
 		if happened && w.isCause {
 			w.causes = append(lastMinute(w.causes, w.now), w.now)
+			if strings.HasSuffix(event, "is told to wait") {
+				w.causes = append(w.causes, w.now)
+			}
 		}
 		w.isCause = false
 	}()
@@ -1376,10 +1382,12 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 	}
 	if asked.store != "" && asked.store != p.MailboxID {
 		b.paged(asked.number, &native.SessionCallAnswer[native.SessionMailPage]{Refusal: &native.SessionCallRefusal{
-			Code: native.SessionCallRefusalOtherMailbox, MailboxID: w.store,
+			Code: native.SessionCallRefusalOtherMailbox, MailboxID: p.MailboxID,
 		}}, w.now)
 		return
 	}
+	through, isNamed := p.Through[me]
+	more := p.More || isNamed && through.Seq < asked.reach && p.RetryAfterMs == 0 && !p.GapsFull
 	dropped := w.shut || asked.sign != w.sign || asked.isStale || asked.known != b.store && p.MailboxID != b.store
 	if _, wait := w.namesWait(); p.RetryAfterMs != 0 && (!dropped || p.GapsFull || b.store == "" || b.store == p.MailboxID) {
 		w.quiet, w.pageWaitStore = w.now.Add(wait), p.MailboxID
@@ -1495,8 +1503,13 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 			w.first = p.Copies[0].Seq
 		}
 	}
-	w.more, w.last = p.More, max(w.last, p.Through[me].Seq)
-	w.proven = w.proven || len(p.Copies) > 0 || !p.More && p.RetryAfterMs == 0 || asked.after != nil && p.Through[me].Seq > *asked.after
+	if more && !p.More && asked.after != nil && through.Seq <= *asked.after {
+		w.waitsLonger("a page below the reach")
+	} else {
+		delete(w.sentAway, "a page below the reach")
+	}
+	w.more, w.last = more, max(w.last, p.Through[me].Seq)
+	w.proven = w.proven || len(p.Copies) > 0 || !more && p.RetryAfterMs == 0 || asked.after != nil && p.Through[me].Seq > *asked.after
 	w.isOwedARead()
 }
 

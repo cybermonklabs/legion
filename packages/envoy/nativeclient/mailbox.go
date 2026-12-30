@@ -47,7 +47,7 @@ const (
 var (
 	errNoProgress = errors.New("the page says that there is more, and reaches no further than the one before it")
 	errNoMailbox  = errors.New("the page does not name the session's mailbox, and names neither more nor a wait")
-	errOtherStore = errors.New("the page is of another mailbox store than the number that it was asked for")
+	errOtherStore = errors.New("the answer is of another mailbox than the read named, or names one for a read that named none")
 )
 
 type mailbox struct {
@@ -130,13 +130,17 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	return dropped
 }
 
+func (m *mailbox) isShort(p native.SessionMailPage, asked uint64) bool {
+	through, named := p.Through[m.session]
+	return named && through.Seq < asked && !p.More && p.RetryAfterMs == 0
+}
+
 func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, read, asked uint64, isHeld func(string) bool) (fresh []native.SessionMailCopy, err error) {
 	through, named := p.Through[m.session]
+	more := p.More || m.isShort(p, asked)
 	switch {
 	case !named && !p.More && p.RetryAfterMs == 0:
 		return nil, errNoMailbox
-	case after != nil && p.MailboxID != m.store:
-		return nil, errOtherStore
 	case p.More && (after == nil && !named || after != nil && through.Seq <= *after):
 		return nil, errNoProgress
 	}
@@ -151,7 +155,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	}
 	if named {
 		m.passes(through.Seq, read, isHeld)
-		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !p.More && p.RetryAfterMs == 0 ||
+		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !more && p.RetryAfterMs == 0 ||
 			slices.ContainsFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session })
 	}
 	if through.Seq != 0 {
@@ -166,8 +170,8 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		}
 		m.shows(c.MessageID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read, isHeld)
 	}
-	m.more, m.until = p.More, until
-	if named && m.reach <= m.number.Seq || !m.rests() && m.reach <= asked {
+	m.more, m.until = more, until
+	if named && m.reach <= m.number.Seq {
 		m.reach = 0
 	}
 	return fresh, nil
