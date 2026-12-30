@@ -289,23 +289,26 @@
   margin: calc(var(--spacing) * 8) 0;
 }
 
-/* biome-ignore-start lint/plugin: a slot holds the host's own parts, whose text is smaller than the document's, and their space and code are measured from that text. */
-.milkdown .not-prose :is(p, ul, ol, pre) {
+.milkdown :where(.not-prose) :is(p, ul, ol, pre) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
   margin-bottom: 1em;
 }
-.milkdown .not-prose :is(h1, h2, h3) {
+.milkdown :where(.not-prose) :is(h1, h2, h3) {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
   margin-bottom: 0.5em;
 }
-.milkdown .not-prose li {
+.milkdown :where(.not-prose) li {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
   margin-bottom: 0.25em;
 }
-.milkdown .not-prose hr {
+.milkdown :where(.not-prose) hr {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its space is measured from it. */
   margin: 2em 0;
 }
 .milkdown .not-prose code {
+  /* biome-ignore lint/plugin: a slot holds the host's own smaller text, and its code is measured from it. */
   font-size: 0.9em;
 }
-/* biome-ignore-end lint/plugin: the rules of a slot end here. */
 
 /*
  * @sjawhar/proof-editor additions.
