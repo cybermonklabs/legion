@@ -602,11 +602,14 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
+		last  string
 		keeps func(rig *waitingRig) *waitingItems
 	}{
-		{"the hub has no store", func(rig *waitingRig) *waitingItems { return rig.deps.delivery.waiting }},
-		{"the listener keeps nothing", func(rig *waitingRig) *waitingItems { return newWaitingItems(metrics.New(), rig.harness.config.logger) }},
-		{"the listener's grant refuses the store", func(rig *waitingRig) *waitingItems {
+		{"the hub has no store", bus.PrivacyAnswerRestricted, func(rig *waitingRig) *waitingItems { return rig.deps.delivery.waiting }},
+		{"the listener keeps nothing", bus.PrivacyAnswerRestricted, func(rig *waitingRig) *waitingItems { return newWaitingItems(metrics.New(), rig.harness.config.logger) }},
+		{"the hub has no store, and an older listener can run", bus.PrivacyAnswerOpen, func(rig *waitingRig) *waitingItems { return rig.deps.delivery.waiting }},
+		{"the listener keeps nothing, and an older listener can run", bus.PrivacyAnswerOpen, func(rig *waitingRig) *waitingItems { return newWaitingItems(metrics.New(), rig.harness.config.logger) }},
+		{"the listener's grant refuses the store", bus.PrivacyAnswerRestricted, func(rig *waitingRig) *waitingItems {
 			waiting := newWaitingItems(metrics.New(), rig.harness.config.logger)
 			waiting.keep = func(context.Context, waitingItem) error { return bus.ErrPublishDenied }
 			return waiting
@@ -619,6 +622,8 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 			token, receiver := rig.register(t, privIntruder)
 			requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the claim of the role")
 			awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+			storePrivacyAnswer(t, rig.harness.client, row.last)
+			rig.answer.refresh(t.Context())
 			cause := unreadAnswer()
 			cause.begin(t, rig)
 			cfg, ctx := *rig.deps.delivery, testwait.Context(t)
@@ -638,6 +643,9 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 			if err != nil || cursor.Cursor.Settled(kept.sequence) || cursor.Cursor.Claiming != 0 {
 				t.Fatalf("the lane's cursor is %+v (%v), want the copy at %d not settled and no claim", cursor.Cursor, err, kept.sequence)
 			}
+			if listed := cursor.Cursor.PassedAt(kept.sequence) >= 0; listed != (row.last == bus.PrivacyAnswerRestricted) {
+				t.Fatalf("the lane's cursor is %+v, listed=%t, want the copy listed only while no older listener can run", cursor.Cursor, listed)
+			}
 			if notices := storedForwards(t, rig.harness.client, bus.KeptExpiredSubject(role)); notices != 0 {
 				t.Fatalf("Dispatch was told %d times that the copy ended, want never", notices)
 			}
@@ -646,6 +654,7 @@ func TestAListenerThatCannotStoreWhatWaitsEndsNoneOfIt(t *testing.T) {
 			rig.deps.delivery.waiting.resumes.Store(0)
 			sweep(*rig.deps.delivery)
 			rig.requireHeld(t, 1, "once a listener that can store it walks the lane")
+			storePrivacyAnswer(t, rig.harness.client, bus.PrivacyAnswerRestricted)
 			cause.end(t, rig)
 			rig.handOut(t)
 			if frame := receiveFrames(t, receiver, 1)[0]; frame.item.EventID != item.EventID {
