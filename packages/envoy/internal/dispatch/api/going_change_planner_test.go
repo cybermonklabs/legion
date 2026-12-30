@@ -211,6 +211,40 @@ func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
 	}
 }
 
+func TestCommandBarPlansACommentByTheRouteItChoseAndPostsIt(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+	const words = "The ferry shipped on time."
+	startChangePlanner(t, w.server, &scriptedDecisions{
+		yes:   []string{"instructs", "touch:body"},
+		picks: map[string]string{"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue},
+	}, `{"body":"`+words+`"}`)
+	path := w.ask(t, goingRunInput{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
+	run := testwait.Until(t, "the run to plan or answer", func() (goingRunWithPlan, bool) {
+		res := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+		requireCommandStatus(t, "read the run", res, http.StatusOK)
+		run := decodeBody[goingRunWithPlan](t, res)
+		return run, run.State != "queued" && run.State != "working"
+	})
+	if run.State != "waiting" || run.Plan == nil || len(run.Plan.Rows) != 1 {
+		t.Fatalf("the run is %s with plan %+v and reply %q; want it waiting on the comment's row alone", run.State, run.Plan, w.replies(t, path))
+	}
+	if row := run.Plan.Rows[0]; row.Class != "call" || row.Says != "Comment on an issue: key "+issue+"; body "+words {
+		t.Fatalf("the row is a %q row that says %q; want the comment route's call with the words the writer wrote", row.Class, row.Says)
+	}
+	w.approve(t, path)
+	w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
+	var posted int
+	if err := w.db.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1 and body = $2 and author->>'id' = $3`,
+		issue, words, commandWitnessAlice).Scan(&posted); err != nil {
+		t.Fatal(err)
+	}
+	if posted != 1 {
+		t.Fatalf("%d comments by Alice on %s say %q; want the one the plan posted", posted, issue, words)
+	}
+}
+
 func TestCommandBarAsksAndTakesTheAnswerAsAFollowUp(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
