@@ -1,0 +1,15 @@
+# service-end-route-answer-on-the-servers-limit: the answer to an end has the time that the server gives each answer.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-caller-that-never-reads-its-answer
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-caller-that-never-reads-its-answer
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -144,7 +144,7 @@
+ 		return caller{}, false
+ 	}
+ 	r.Body = io.NopCloser(bytes.NewReader(body))
+-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(endCallLimit)); err != nil {
++	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+ 		slog.Warn("broker: the answer to an end has no time limit of its own", "error", err)
+ 	}
+ 	ctx, cancel := s.clock.WithTimeout(r.Context(), endJudgeLimit)
