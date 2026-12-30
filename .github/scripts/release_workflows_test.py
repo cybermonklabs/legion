@@ -1824,6 +1824,12 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             if uses_args:
                 entry = load_version_args()[family]
                 self.assertTrue(set(entry["patch_paths"]) <= set(entry["paths"]), family)
+                pre_build = entry.get("pre_build")
+                if pre_build:
+                    self.assertTrue(
+                        (SCRIPTS.parents[1] / pre_build).is_file(),
+                        f"{family}: pre_build script does not exist: {pre_build}",
+                    )
                 self.assertEqual(inputs[prefix], version_args(family))
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]

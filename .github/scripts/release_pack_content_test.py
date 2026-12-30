@@ -255,7 +255,7 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
         raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
 
 
-def _ensure_stage(stage_families=None):
+def _ensure_stage(stage_families=None, skip_prebuild=False):
     """Build target-private staging inside TEST_TMPDIR.
 
     On the first call, creates the working copy and builds baselines for
@@ -267,6 +267,11 @@ def _ensure_stage(stage_families=None):
         stage_families: set of family names to build baselines for.
             None means all families.  An empty set builds the working
             copy only (no baselines).
+        skip_prebuild: when True, baselines are packed without running
+            the prebuild script.  Identity tests use this so the
+            baseline is a fixed prior archive: a prebuild that adds a
+            file would otherwise go undetected because both sides of
+            the comparison run the same script.
     """
     if _stage["tmpdir"] is None:
         _stage["tmpdir"] = tempfile.TemporaryDirectory()
@@ -289,7 +294,8 @@ def _ensure_stage(stage_families=None):
         dest = base / family
         dest.mkdir(exist_ok=True)
         full_pkg = work / pkg_dir
-        _pack_family(work, tmpdir_path, full_pkg, pre_build, dest)
+        _pack_family(work, tmpdir_path, full_pkg,
+                     None if skip_prebuild else pre_build, dest)
         tarballs = list(dest.glob("*.tgz"))
         assert tarballs, f"no tarball for {family}"
         baselines[family] = tarballs[0]
@@ -340,12 +346,18 @@ def _preflight_baselines(test_case, stage_families):
 
 
 class _IdentityTestBase:
-    """Base for identity tests.  Subclass sets STAGE_FAMILIES."""
+    """Base for identity tests.  Subclass sets STAGE_FAMILIES.
+
+    Baselines are packed WITHOUT the prebuild script so the baseline is
+    a fixed prior archive.  The decision is also run without prebuild.
+    A prebuild that adds a file is detected by the mutation tests, which
+    pack both sides with the production prebuild.
+    """
     STAGE_FAMILIES = None
 
     @classmethod
     def setUpClass(cls):
-        _ensure_stage(stage_families=cls.STAGE_FAMILIES)
+        _ensure_stage(stage_families=cls.STAGE_FAMILIES, skip_prebuild=True)
 
     def test_identity_unchanged(self):
         """Packing the same content twice gives 'unchanged' for staged families."""
@@ -356,7 +368,7 @@ class _IdentityTestBase:
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
-                    pkg_dir, npm_name, pre_build)
+                    pkg_dir, npm_name, None)
                 self.assertEqual(decision, "unchanged",
                                  f"{family} should be unchanged when content is identical")
 
