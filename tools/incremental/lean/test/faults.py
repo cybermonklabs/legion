@@ -249,6 +249,13 @@ FAULTS = {
         "a run that began with other sources or other imports goes on",
         [("plug.rs", "if !self.0.graph.is_same(graph) {", 'if !self.0.graph.is_same(graph) && !crate::fault("guessed-sources") {')],
     ),
+    "guessed-names": (
+        "a run that began with other modules than those that Lake loads goes on",
+        [
+            ("plug.rs", '&& !crate::fault("guessed-project") {', '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") {'),
+            ("plug.rs", '&& !crate::fault("guessed-sources") {', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-names") {'),
+        ],
+    ),
     "guessed-toolchain": (
         "a run goes on where a file of the toolchain was written while Lake loaded the project",
         [("plug.rs", "self.0.project.toolchain_files.found_another() {", 'self.0.project.toolchain_files.found_another().filter(|_| !crate::fault("guessed-toolchain")) {')],
@@ -264,7 +271,7 @@ FAULTS = {
     "guessed-looks": (
         "a run goes on whatever was written while Lake loaded the project",
         [
-            ("plug.rs", '&& !crate::fault("guessed-sources") {', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-looks") {'),
+            ("plug.rs", '&& !crate::fault("guessed-sources") &&', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-looks") &&'),
             ("engine/engine.rs", "self.world.found_another(true, |_, _| false) {", 'self.world.found_another(true, |_, _| false).filter(|_| !crate::fault("guessed-looks")) {'),
         ],
     ),

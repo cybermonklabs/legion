@@ -6,6 +6,7 @@
 
 use crate::door;
 use crate::graph::Graph;
+use crate::hold;
 use crate::project::Project;
 use incremental::Result;
 use std::collections::HashMap;
@@ -49,7 +50,9 @@ pub fn keep(project: &Project, graph: &Graph, cache: &Path) -> Result<()> {
 pub(crate) fn replace(file: &Path, text: &str) -> Result<()> {
     door::pass()?;
     let new = file.with_extension(format!("{}.new", std::process::id()));
-    if std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, file)).is_err() {
+    let written = std::fs::write(&new, text);
+    hold::at(&format!("{} is written", file.file_name().unwrap_or_default().display()));
+    if written.and_then(|()| std::fs::rename(&new, file)).is_err() {
         let _ = std::fs::remove_file(&new);
     }
     Ok(())

@@ -15,6 +15,7 @@ use crate::contrib;
 use crate::door;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
+use crate::hold;
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
 use crate::native::{self, Input, Load, Step};
@@ -940,6 +941,7 @@ impl Plugin for Lake {
                 return Err(Error::new("a thread that compiled is gone"));
             }
         };
+        hold::at("ran");
         self.ended += 1;
         if let Work::Module(node) = work {
             locked(&self.shared.heads).made_anew(node);

@@ -29,6 +29,9 @@ const DECLARES: &str = "-- declares ";
 /// The start of a line of a source whose compile makes a file where none is, and does not say so. The path is the rest.
 const MAKES: &str = "-- makes ";
 
+/// The line of a source whose compile ends with an error.
+const FAILS: &str = "-- fails";
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -37,14 +40,29 @@ fn imports(source: &str) -> Vec<&str> {
     source.lines().filter_map(|line| line.strip_prefix("import ")).collect()
 }
 
-/// What Lake does while it loads the project, where `LOADING` says so: it takes `ms` milliseconds, then a lakefile writes the
-/// file `write[0]` with the text `write[1]`, or the load `fails`.
+/// What Lake does while it loads the project, where `LOADING` says so. It waits until `leanplug` has come to the place `after`
+/// (`src/hold.rs`), then each file of `write` gets its text, and `leanplug` goes on. At the end the load can fail (`fails`).
 fn load() {
     let Ok(loading) = std::env::var("LOADING") else { return };
     let loading: Value = serde_json::from_str(&loading).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(loading["ms"].as_u64().unwrap_or(0)));
-    if let Some(write) = loading["write"].as_array() {
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let hold = loading["after"].as_str().map(|place| {
+        let dir = std::path::PathBuf::from(std::env::var("LEANPLUG_HOLDS").unwrap());
+        let reached = dir.join(format!("{place}.reached"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !reached.exists() {
+            assert!(std::time::Instant::now() < until, "leanplug waits for Lake and does not come to: {place}");
+            pause(1);
+        }
+        dir.join(format!("{place}.hold"))
+    });
+    for write in loading["write"].as_array().into_iter().flatten() {
         fs::write(write[0].as_str().unwrap(), write[1].as_str().unwrap()).unwrap();
+    }
+    if let Some(hold) = hold {
+        // What was written right before a look is suspect for that alone, and no test is to pass by that.
+        pause(50);
+        fs::remove_file(hold).unwrap();
     }
     if loading["fails"] == true {
         eprintln!("the lakefile has a fault");
@@ -97,6 +115,12 @@ fn lean(args: &[String]) {
     let (name, identity) = (setup["name"].as_str().unwrap(), given("--qtrace-identity="));
     let mut source = String::new();
     std::io::stdin().read_to_string(&mut source).unwrap();
+    let mut log = fs::OpenOptions::new().append(true).create(true).open(std::env::var("LOG").unwrap()).unwrap();
+    log.write_all(format!("{name} {identity}\n").as_bytes()).unwrap();
+    if source.contains(FAILS) {
+        eprintln!("this source has a fault");
+        std::process::exit(1);
+    }
     for file in ["-o", "-i", "-c"] {
         fs::write(after(file), &source).unwrap();
     }
@@ -127,8 +151,6 @@ fn lean(args: &[String]) {
     for path in source.lines().filter_map(|line| line.strip_prefix(MAKES)).filter(|path| !Path::new(path).exists()) {
         fs::write(path, "").unwrap();
     }
-    let mut log = fs::OpenOptions::new().append(true).create(true).open(std::env::var("LOG").unwrap()).unwrap();
-    log.write_all(format!("{name} {identity}\n").as_bytes()).unwrap();
 }
 
 /// An object is its C file. A shared library is all its objects, and then zeros up to [`LIBRARY`]. It does not say what it is.

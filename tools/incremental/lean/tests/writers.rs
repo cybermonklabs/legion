@@ -40,11 +40,13 @@ enum Before {
     Asks,
     /// It says with which error the run ended.
     Ends,
+    /// It is not in a program that is built for use.
+    Test,
 }
 
-use Before::{Asks, Check, Door, Ends, Load, Unit};
+use Before::{Asks, Check, Door, Ends, Load, Test, Unit};
 
-const WRITERS: [(&str, &str, Before); 23] = [
+const WRITERS: [(&str, &str, Before); 24] = [
     ("check.rs", "ask", Check),
     ("check.rs", "drop", Check),
     ("check.rs", "request", Check),
@@ -57,6 +59,7 @@ const WRITERS: [(&str, &str, Before); 23] = [
     ("compile.rs", "run", Unit),
     ("compile.rs", "write_setup", Unit),
     ("door.rs", "tell", Door),
+    ("hold.rs", "at", Test),
     ("kept.rs", "replace", Door),
     ("main.rs", "main", Ends),
     ("main.rs", "run", Door),

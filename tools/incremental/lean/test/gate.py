@@ -16,16 +16,38 @@ import sys
 import faults
 
 # The crate and the file of each test, its name, and the fault with which it has to fail
+BEFORE, WHILE, BROKEN = "a_project_that_changed_before_the_run::by_", "a_project_that_changes_while_lake_loads_it::by_", "a_run_that_was_broken_off::"
 TESTS = {
     "guessed-project": [
-        ("lean", "cost", "a_run_that_began_without_a_new_module_starts_over"),
-        ("lean", "cost", "a_run_that_began_with_other_options_starts_over"),
+        ("lean", "cost", BEFORE + "an_option_of_a_library"),
+        ("lean", "cost", WHILE + "the_lakefile_before_it_decides"),
+        ("lean", "cost", WHILE + "the_lakefile_after_it_decided"),
+        ("lean", "cost", BROKEN + "by_an_error_in_the_load"),
     ],
-    "guessed-sources": [("lean", "cost", "a_run_that_began_with_other_imports_starts_over")],
-    "guessed-looks": [("lean", "cost", "a_source_that_is_written_while_the_project_is_loaded_is_seen")],
-    "guessed-tools": [("lean", "cost", "a_header_that_is_written_while_the_project_is_loaded_is_seen")],
-    "guessed-toolchain": [("lean", "cost", "a_toolchain_that_is_written_while_the_project_is_loaded_is_seen")],
-    "guessed-has": [("lean", "cost", "a_source_that_comes_back_while_the_project_is_loaded_is_seen")],
+    "guessed-names": [
+        ("lean", "cost", BEFORE + "a_new_module"),
+        ("lean", "cost", WHILE + "a_new_module_before_it_decides"),
+        ("lean", "cost", WHILE + "a_new_module_after_it_decided"),
+        ("lean", "cost", BROKEN + "while_it_kept_the_project"),
+        ("lean", "cost", BROKEN + "while_it_kept_the_headers"),
+    ],
+    "guessed-sources": [
+        ("lean", "cost", BEFORE + "an_import"),
+        ("lean", "cost", WHILE + "a_source_before_it_decides"),
+        ("lean", "cost", WHILE + "an_import_before_it_decides"),
+        ("lean", "cost", BROKEN + "between_a_compile_and_its_record"),
+        ("lean", "cost", BROKEN + "by_an_error_in_a_module"),
+    ],
+    "guessed-looks": [
+        ("lean", "cost", WHILE + "a_source_after_it_decided"),
+        ("lean", "cost", WHILE + "an_import_after_it_decided"),
+    ],
+    "guessed-tools": [("lean", "cost", WHILE + "a_header")],
+    "guessed-toolchain": [
+        ("lean", "cost", WHILE + "the_toolchain_before_it_decides"),
+        ("lean", "cost", WHILE + "the_toolchain_after_it_decided"),
+    ],
+    "guessed-has": [("lean", "cost", WHILE + "a_source_that_lake_does_not_name")],
     "early": [
         ("engine", "changes", "a_unit_that_read_from_one_that_ended_later_is_decided_again"),
         ("engine", "not_kept", "a_unit_that_reads_what_an_older_record_of_another_one_brings_back"),
@@ -50,7 +72,9 @@ def main():
         done = subprocess.run(words, cwd=copy / crate, env=env, capture_output=True, text=True)
         if "\nrunning 1 test\n" not in done.stdout:
             sys.exit(f"{name} did not run:\n{done.stdout}{done.stderr}")
-        return done.returncode == 0, next((line for line in done.stdout.splitlines() if "panicked at" in line), "")
+        lines = done.stdout.splitlines()
+        said = next((" | ".join(lines[at : at + 4]) for at, line in enumerate(lines) if "panicked at" in line), "")
+        return done.returncode == 0, said
 
     wrong = 0
     for fault, tests in TESTS.items():
@@ -62,8 +86,8 @@ def main():
             is_right = good and len(found) == options.rounds
             wrong += not is_right
             print(f"{'ok ' if is_right else 'NOT'} {fault}: {name}: without it {'passes' if good else 'FAILS'}, with it fails {len(found)} of {options.rounds}")
-            for place in sorted({place.split("panicked at ")[-1] for place in found}):
-                print(f"      {place}")
+            for place in sorted({place.split("panicked at ")[-1][:300] for place in found}):
+                print(f"      {place}", flush=True)
     sys.exit(1 if wrong else 0)
 
 

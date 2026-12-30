@@ -9,6 +9,7 @@ mod digests;
 pub mod door;
 pub mod graph;
 pub mod heads;
+pub mod hold;
 pub mod kept;
 pub mod keys;
 pub mod lists;

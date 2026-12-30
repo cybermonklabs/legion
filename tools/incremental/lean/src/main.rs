@@ -13,6 +13,7 @@ use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
 use leanplug::door;
 use leanplug::graph::Graph;
+use leanplug::hold;
 use leanplug::kept;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::Project;
@@ -225,6 +226,7 @@ fn build_ahead(
     let built = plugin(guess, options).and_then(|mut plugin| {
         let guess = plugin.guess();
         let gate = || {
+            hold::at("decided");
             is_asked.set(true);
             profile::event_at("the gate is asked");
             let mut loading = loading.borrow_mut();
@@ -281,6 +283,7 @@ fn run(options: Options) -> Result<u8> {
         None => (None, Some(opened)),
         Some(guess) => {
             profile::event_at("the guess is there");
+            hold::at("guessed");
             door::shut();
             let ahead = build_ahead(opened, guess, &loading, &options)?;
             profile::note("runs_that_started_over", u64::from(ahead.is_none()));
