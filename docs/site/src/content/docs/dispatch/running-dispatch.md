@@ -1312,11 +1312,11 @@ Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold, the two callers of the keyword fill's hold, the two callers of search upkeep's hold and the two callers of the embedding queue's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
+for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
@@ -1442,7 +1442,6 @@ earlier version again.
 An unset or empty value, or `all` on its own, selects all three, so a deployment that sets nothing runs every role in every process.
 Names are case-sensitive, and whitespace is not ignored.
 Dispatch refuses to start with any other word, naming it, with a pool size below that pool's floor, or with a size for a pool its roles do not open; `config check` and `migrate` refuse the same settings, naming each.
-`DISPATCH_POOL_SIZE_LEASES=0` is accepted for every set of roles without `worker`.
 On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes.
 
 | Role | HTTP routes |
@@ -1453,9 +1452,9 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The `search counts` job runs the BM25 counts fill and then the search word counts' walk, on one lease caller; the walk holds the lease `search-word-counts-fill`.
-The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
-While a process pauses in the BM25 counts fill, its walk of the search word counts waits too, so those counts can stand still on a busy database.
+The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
+The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
+The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1474,7 +1473,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
 | Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
 | Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
-| Lease | `worker` | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
 | Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
 | Delivery relay | `worker` | 4 | — | — | `dispatch-relay` |
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
@@ -1494,12 +1493,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 78 | 0 |
+| `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 143 | 51 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 144 | 52 |
 
-Every lease caller is of `worker`, among them the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -2101,11 +2100,6 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
-
-The first release that runs both search fills in `worker` alone needs an order of its own when you roll back past it with `roles`: take the Deployments that run `api` back first, by hand, and then the others.
-An earlier release runs those fills in `api`, and `gcp:Dispatch` updates the Deployments that run `api` last.
-In the component's order, no process runs the fills until the earlier `api` processes serve, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
-Where every process runs every role, there is no such gap.
 
 ## The HTTP API
 
