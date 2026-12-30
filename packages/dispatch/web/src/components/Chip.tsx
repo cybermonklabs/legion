@@ -134,6 +134,7 @@ export function Chip({
   return (
     <button
       {...hooks}
+      aria-description={named?.title}
       aria-disabled={ariaDisabled}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}

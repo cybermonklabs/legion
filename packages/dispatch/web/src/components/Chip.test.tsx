@@ -24,7 +24,7 @@ test("a chip presses and says whether it is selected", async () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("a chip removed by its words is named by them, draws a cross, and its title says what a press removes", async () => {
+test("a chip removed by its words is named by them, draws a cross, and says what a press removes with and without tooltips", async () => {
   const user = userEvent.setup();
   const presses: number[] = [];
   const chip = (
@@ -45,6 +45,7 @@ test("a chip removed by its words is named by them, draws a cross, and its title
       "true"
     );
     expect(button).toHaveAttribute("title", "Remove Planner from this broadcast");
+    expect(button).toHaveAccessibleDescription("Remove Planner from this broadcast");
     expect(button.querySelector("[title]")).toHaveAttribute("title", "Planner");
     await user.click(button);
     expect(presses).toEqual([1]);
@@ -56,6 +57,7 @@ test("a chip removed by its words is named by them, draws a cross, and its title
     const button = screen.getByRole("button", { name: "Planner" });
     expect(button.querySelector("[title]")).toBeNull();
     expect(button).not.toHaveAttribute("title");
+    expect(button).toHaveAccessibleDescription("Remove Planner from this broadcast");
   } finally {
     inside.unmount();
   }

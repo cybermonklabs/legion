@@ -61,7 +61,12 @@ export async function drawsInk(place: Locator): Promise<boolean> {
       element.replaceChildren(hidden);
     });
     try {
-      return !drawn.equals(await held.screenshot({ animations: "disabled" }));
+      const blank = await held.screenshot({
+        animations: "disabled",
+        style:
+          "[data-fontless-style]::before, [data-fontless-style]::after { content: none !important; }",
+      });
+      return !drawn.equals(blank);
     } finally {
       await held.evaluate((element) => {
         const hidden = element.querySelector(":scope > [data-fontless-held]");
@@ -79,6 +84,26 @@ export async function drawsInk(place: Locator): Promise<boolean> {
   }
 }
 
+async function expectNoText(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const probe = document.createElement("span");
+    probe.dataset.fontProbe = "";
+    probe.style.cssText =
+      "position:fixed;left:0;top:0;z-index:2147483647;padding:4px;font-size:24px;color:#000;background:#fff";
+    probe.textContent = "Mm?";
+    document.body.append(probe);
+    const { fontFamily, fontSize } = getComputedStyle(probe);
+    await document.fonts.load(`${fontSize} ${fontFamily}`, probe.textContent);
+    await document.fonts.ready;
+  });
+  const probe = page.locator("[data-font-probe]");
+  try {
+    expect(await drawsInk(probe), "this page draws text, so it has a font").toBe(false);
+  } finally {
+    await probe.evaluate((element) => element.remove());
+  }
+}
+
 export async function withFontlessPage(
   launch: FontlessLaunch,
   testInfo: TestInfo,
@@ -89,13 +114,7 @@ export async function withFontlessPage(
   try {
     const alice = await asUser(fontless, "alice", { baseURL: launch.baseURL, viewport: size });
     const page = await alice.newPage();
-    await page.setContent(
-      '<span data-font-probe style="padding:4px;font:24px sans-serif;background:#fff">Mm?</span>'
-    );
-    expect(
-      await drawsInk(page.locator("[data-font-probe]")),
-      "this browser draws text, so it has a font"
-    ).toBe(false);
+    await expectNoText(page);
     await use(page);
   } finally {
     await fontless.close();
@@ -108,9 +127,7 @@ export async function blankPlaces(
   const blank: string[] = [];
   for (const [name, place] of places) {
     await expect(place, `${name} is on the page`).toHaveCount(1);
-    await place.evaluate(async () => {
-      await document.fonts.ready;
-    });
+    await expectNoText(place.page());
     const boxed = await place.waitFor({ state: "visible", timeout: 5_000 }).then(
       () => true,
       () => false

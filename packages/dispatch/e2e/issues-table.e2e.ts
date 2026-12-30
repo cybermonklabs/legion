@@ -2194,7 +2194,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 });
 
 // SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
-test("Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
+test("a group's fold arrow, Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
   baseURL,
   browserName,
   channel,
@@ -2210,7 +2210,12 @@ test("Epic actions and the chosen row of a priority list draw their signs in a b
   const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
   await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
     await page.goto("/projects/CORE/issues?group=epic");
+    const fold = page
+      .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
+      .locator("[data-list-group-toggle]");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
     const epicActions = await blankPlaces([
+      ["the fold arrow of an open group", fold],
       [
         "Epic actions",
         page
@@ -2218,6 +2223,9 @@ test("Epic actions and the chosen row of a priority list draw their signs in a b
           .getByRole("button", { name: /^Epic actions/ }),
       ],
     ]);
+    await fold.dispatchEvent("click");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    const folded = await blankPlaces([["the fold arrow of a folded group", fold]]);
     await page.goto("/projects/CORE");
     const priority = listTrigger(page, `Priority of ${child.key}`);
     await priority.dispatchEvent("click");
@@ -2229,7 +2237,7 @@ test("Epic actions and the chosen row of a priority list draw their signs in a b
       ],
     ]);
     expect(
-      [...epicActions, ...chosen],
+      [...epicActions, ...folded, ...chosen],
       "the controls whose sign draws nothing without a system font"
     ).toEqual([]);
   });
