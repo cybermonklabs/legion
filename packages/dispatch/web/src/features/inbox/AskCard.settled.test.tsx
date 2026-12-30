@@ -5,6 +5,7 @@ import { installIntersectionObserver } from "../../__tests__/intersection-observ
 import { api } from "../../api/client";
 import type { Artifact, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { quotableSelection } from "../threads/quote-reply";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
@@ -88,23 +89,36 @@ for (const [state, ask] of [
   ["answered", answeredAsk()],
   ["withdrawn", withdrawn],
 ] as const) {
-  test(`a framed card's ${state} decision draws its question above its document`, async () => {
+  test(`a framed card's ${state} decision draws its record in the question's block, and the block's words can be quoted`, async () => {
+    const block = document.createElement("section");
+    block.setAttribute("data-proof-block-type", "ask");
+    const header = document.createElement("div");
+    const words = document.createElement("p");
+    words.textContent = ask.question;
+    const footer = document.createElement("div");
+    block.append(header, words, footer);
+    const holdBlock = (host: HTMLDivElement | null) => host?.append(block);
     const { view } = renderCard(
       <AskCard
         ask={ask}
-        documentPanel={<p>The document</p>}
+        decisionDocument={{ drawn: <div ref={holdBlock} />, slots: { footer, header } }}
         head={HEAD}
         initialThread={thread(ask)}
         variant="full"
       />
     );
     try {
-      const panel = await screen.findByText("The document");
-      const question = screen.getByText(ask.question);
-      expect(
-        question.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      const card = view.container.querySelector<HTMLElement>("[data-ask-card]");
+      if (card === null) throw new Error("no card");
+      await waitFor(() => expect(footer.querySelector("[data-ask-record]")).not.toBeNull());
+      expect(card.querySelectorAll("[data-ask-record]")).toHaveLength(1);
+      expect(within(card).getAllByText(ask.question)).toEqual([words]);
+      expect(header.querySelector("[data-ask-byline]")).not.toBeNull();
+      const selection = getSelection();
+      selection?.selectAllChildren(words);
+      expect(quotableSelection()?.target.quote).toBeDefined();
     } finally {
+      getSelection()?.removeAllRanges();
       view.unmount();
     }
   });

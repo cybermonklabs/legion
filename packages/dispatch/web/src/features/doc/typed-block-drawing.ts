@@ -360,6 +360,8 @@ export interface AskBlockHost {
   readonly footer: HTMLElement;
 }
 
+export type AskBlockSlots = Pick<AskBlockHost, "footer" | "header">;
+
 type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;
   readonly "data-dispatch-ask-state": string;

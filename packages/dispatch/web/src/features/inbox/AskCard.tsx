@@ -25,6 +25,7 @@ import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-bod
 import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import { usePaneHoldsFoot } from "../ask-body/held-foot";
+import type { AskBlockSlots } from "../doc/typed-block-drawing";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
@@ -38,6 +39,7 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import type { DocumentFailure } from "./PaneDocument";
 import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -47,6 +49,12 @@ import { useAskSnoozeState } from "./useAskSnooze";
 export type { AskCardHead } from "./AskFrameHead";
 
 export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
+
+interface DecisionDocument {
+  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card holds as its own content
+  readonly drawn: ReactNode;
+  readonly slots: AskBlockSlots | undefined;
+}
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -59,9 +67,8 @@ export interface AskCardProps {
   // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  documentLoading?: boolean;
+  decisionDocument?: DecisionDocument;
+  documentFailure?: DocumentFailure;
   // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
@@ -93,8 +100,8 @@ export const AskCard = memo(function AskCard({
   head,
   approvalState,
   approvalAwaits,
-  documentPanel,
-  documentLoading = false,
+  decisionDocument,
+  documentFailure,
   documents,
   approvalFoot,
   approvalNamesVersion = false,
@@ -114,6 +121,8 @@ export const AskCard = memo(function AskCard({
   children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const blockSlots = decisionDocument?.slots;
+  const awaitsBlock = decisionDocument !== undefined && blockSlots === undefined;
   const form = useAskAnswerForm({
     ask,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
@@ -123,7 +132,7 @@ export const AskCard = memo(function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && !documentLoading,
+    readThread: nearScreen && !awaitsBlock,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -257,6 +266,14 @@ export const AskCard = memo(function AskCard({
     );
   // jscpd:ignore-end
   const threadInBody = completed === null || documents !== undefined;
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
+  const editHistory =
+    completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+    ) : null;
   const body = (
     <AskBody
       agentNames="live"
@@ -265,7 +282,16 @@ export const AskCard = memo(function AskCard({
       ask={ask}
       approvalAwaits={approvalAwaits}
       approvalState={approvalState}
-      documentPanel={documentPanel}
+      blockEnd={
+        blockSlots === undefined ? undefined : (
+          <>
+            {readNotice}
+            {editHistory}
+            {referencedByNode}
+          </>
+        )
+      }
+      blockSlots={blockSlots}
       documents={documents}
       approvalFoot={approvalFoot}
       approvalNamesVersion={approvalNamesVersion}
@@ -290,10 +316,6 @@ export const AskCard = memo(function AskCard({
       thread={threadInBody ? threadNode : undefined}
     />
   );
-  const readNotice =
-    form.unsettled === undefined ? null : (
-      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
-    );
 
   if (head === undefined) {
     if (completed !== null) {
@@ -330,9 +352,7 @@ export const AskCard = memo(function AskCard({
           {questionReads}
           {body}
           {readNotice}
-          {displayedAsk.rewrite?.state === "rewritten" ? null : (
-            <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-          )}
+          {editHistory}
           {referencedByNode}
           {children}
         </article>
@@ -341,21 +361,37 @@ export const AskCard = memo(function AskCard({
     );
   }
 
-  const content = documentLoading ? (
-    documentPanel
-  ) : (
-    <>
-      {questionReads}
-      {body}
-      {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      ) : null}
-      {threadInBody ? null : threadNode}
-      {referencedByNode}
-      {children}
-    </>
-  );
+  const content =
+    decisionDocument !== undefined ? (
+      <>
+        <div data-ask-documents="">{decisionDocument.drawn}</div>
+        {blockSlots === undefined ? null : (
+          <>
+            {questionReads}
+            {body}
+            {threadInBody ? null : threadNode}
+            {children}
+          </>
+        )}
+      </>
+    ) : (
+      <>
+        {documentFailure === undefined ? null : (
+          <QueryError
+            message={documentFailure.reason}
+            onRetry={documentFailure.retry}
+            retrying={documentFailure.retrying}
+          />
+        )}
+        {questionReads}
+        {body}
+        {readNotice}
+        {editHistory}
+        {threadInBody ? null : threadNode}
+        {referencedByNode}
+        {children}
+      </>
+    );
 
   const framedContent = (
     <>
@@ -395,7 +431,7 @@ export const AskCard = memo(function AskCard({
                 : ASK_CARD_FRAME
         }
         data-ask-card={displayedAsk.id}
-        data-ask-options-pending={documentLoading ? "" : undefined}
+        data-ask-options-pending={awaitsBlock ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}

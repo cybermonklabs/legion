@@ -1251,7 +1251,7 @@ test("on the new issue page's opened thread record a comment and a message quote
 });
 
 // SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.
-test("over a decided suggestion's thread, a document's own text and a decision block, a selection offers no Quote reply and q quotes nothing", async ({
+test("over a decided suggestion's thread and a document's own text a selection offers no Quote reply and q quotes nothing, and over a decision's question in its block q quotes into the decision's box", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -1311,7 +1311,11 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
+  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
+  await page.keyboard.press("q");
+  await expect(
+    inboxPane(page).locator(`[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`)
+  ).toHaveValue("> flip audit\n\n");
   await selectWords(
     inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
     "Run it first"

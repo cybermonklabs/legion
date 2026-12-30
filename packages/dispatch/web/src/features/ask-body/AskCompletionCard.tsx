@@ -276,11 +276,9 @@ function AskRecordContext({
         <div className="mt-2 empty:hidden" data-ask-about="">
           <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
           <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-          {inBlock ? null : (
-            <p className={`mt-1 empty:hidden ${tones.link}`}>
-              <AskBlockLink ask={ask} />
-            </p>
-          )}
+          <p className={`mt-1 empty:hidden ${tones.link}`}>
+            <AskBlockLink ask={ask} />
+          </p>
         </div>
       ) : null}
       {ask.kind === "approval" && documentLink ? (
@@ -304,7 +302,6 @@ function AnsweredAsk({
   artifactSlug,
   ask,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -322,8 +319,6 @@ function AnsweredAsk({
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
   framed: boolean;
@@ -464,7 +459,6 @@ function AnsweredAsk({
             {ASK_RECORD_WORDS.change_answer}
           </button>
         )}
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </div>
     </article>
   );
@@ -475,7 +469,6 @@ function ResolvedAsk({
   approvalState,
   ask,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -489,8 +482,6 @@ function ResolvedAsk({
   approvalState?: ReactNode;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
   framed: boolean;
@@ -586,7 +577,6 @@ function ResolvedAsk({
             renderText={renderText}
           />
         </AskHeader>
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </div>
     </article>
   );
@@ -602,8 +592,6 @@ interface AskCompletionCardProps {
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
   framed?: boolean;
@@ -622,7 +610,6 @@ export function AskCompletionCard({
   artifactSlug,
   ask,
   documentLink = true,
-  documentPanel,
   edits,
   frame = "card",
   framed = false,
@@ -644,7 +631,6 @@ export function AskCompletionCard({
           approvalState={approvalState}
           ask={{ ...ask, resolution: ask.resolution }}
           documentLink={documentLink}
-          documentPanel={documentPanel}
           edits={edits}
           frame={frame}
           framed={framed}
@@ -663,7 +649,6 @@ export function AskCompletionCard({
         artifactSlug={artifactSlug}
         ask={{ ...ask, answer: ask.answer }}
         documentLink={documentLink}
-        documentPanel={documentPanel}
         edits={edits}
         frame={frame}
         framed={framed}

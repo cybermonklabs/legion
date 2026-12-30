@@ -5,6 +5,7 @@
 import { type Browser, expect, test } from "@playwright/test";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { COLUMN_LIMIT_MS } from "../web/src/features/inbox/column-limit";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import {
@@ -24,6 +25,7 @@ import {
   addRowAbove,
   belowHead,
   blockOffset,
+  blockPlaces,
   CHANGED_STEP,
   commitEventElsewhere,
   DOCUMENT_FOOT,
@@ -63,6 +65,7 @@ import {
   seedTwoThreads,
   session,
   THREAD_REPLY,
+  watchBlockPlaces,
   watchLiveEvents,
   watchLiveGap,
   watchWhoAmI,
@@ -305,57 +308,49 @@ test("the question pane leaves the column where the reader put it, for an anchor
   await keepsTheColumn(browser, "thread");
 });
 
-// SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
-test("a question far down its document opens at the card's head", async ({ browser }) => {
-  const seed = await seedQuestions();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    const pane = inboxPane(page);
+for (const [width, height] of [
+  [1440, 900],
+  [1024, 768],
+  [390, 844],
+] as const) {
+  // SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
+  test(`at ${width} px a question far down its document opens at the question, with its options in view under the head, and does not move once drawn`, async ({
+    browser,
+  }) => {
+    const seed = await seedQuestions();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await watchBlockPlaces(page, QUESTION_BLOCK);
+      const pane = inboxPane(page);
+      const block = pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`);
 
-    await page.goto(inboxAt(seed.firstAskId));
-    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstAskId);
-    await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
-      QUESTION
-    );
+      await page.goto(inboxAt(seed.firstAskId));
+      await expect(width < 1024 ? readingViewOf(page, seed.firstAskId) : pane).toBeVisible();
+      await expect(block.getByText(QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
+      expect((await restingColumn(page)).top, "the column stands at the question").toBeGreaterThan(
+        400
+      );
+      const heading = await belowHead(page, headingOffset(page, SECTION_HEADING));
+      const question = await belowHead(page, blockOffset(page, QUESTION_BLOCK));
+      const first = heading > -8 ? heading : question;
+      expect(first, "the section's heading or the question stands under the head").toBeGreaterThan(
+        -8
+      );
+      expect(first).toBeLessThanOrEqual(8);
+      if (width === 1440) expect(heading, "the heading has the room").toBeGreaterThan(-8);
 
-    expect((await restingColumn(page)).top).toBe(0);
-    const head = await offsetInColumn(page, "[data-ask-card-head]");
-    expect(head).toBeGreaterThanOrEqual(0);
-    expect(head).toBeLessThanOrEqual(48);
-  } finally {
-    await alice.close();
-  }
-});
+      await page.waitForLoadState("networkidle");
+      await page.waitForTimeout(COLUMN_LIMIT_MS);
+      expect(await blockPlaces(page), "one place from the first drawing on").toHaveLength(1);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
-// SLOW(>=2s): the same long document, drawn in the phone layout's one column.
-test("a question far down its document opens at the card's head on a phone", async ({
-  browser,
-}) => {
-  const seed = await seedQuestions();
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 844, width: 390 });
-    const pane = inboxPane(page);
-
-    await page.goto(inboxAt(seed.firstAskId));
-    await expect(readingViewOf(page, seed.firstAskId)).toBeVisible();
-    await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
-      QUESTION
-    );
-
-    expect((await restingColumn(page)).top).toBe(0);
-    const head = await offsetInColumn(page, "[data-ask-card-head]");
-    expect(head).toBeGreaterThanOrEqual(0);
-    expect(head).toBeLessThanOrEqual(48);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): one document with two threads seeded, drawn at 1440, 1024 and 390, each scrolled.
 test("an anchored thread opens at its section under the whole head, which stays at the top of the column and on a phone slides away under the strip", async ({
   browser,
 }) => {
@@ -369,7 +364,7 @@ test("an anchored thread opens at its section under the whole head, which stays 
     for (const [width, height, top] of [
       [1440, 900, 0],
       [1024, 768, 0],
-      [390, 844, 44],
+      [390, 844, 43],
     ] as const) {
       const at = `at ${width} px`;
       await page.setViewportSize({ height, width });
@@ -424,7 +419,7 @@ test("an anchored thread opens at its section under the whole head, which stays 
 });
 
 // SLOW(>=2s): that long document drawn, then drawn again for the second question.
-test("a second question of the document the column shows opens at its own card's head", async ({
+test("a second question of the document the column shows opens at its own section", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -436,17 +431,21 @@ test("a second question of the document the column shows opens at its own card's
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
+    await expect
+      .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
 
     await selectRow(page, seed.secondAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`)).toContainText(
       SECOND_QUESTION
     );
-    expect((await restingColumn(page)).top).toBe(0);
-    const head = await offsetInColumn(page, "[data-ask-card-head]");
-    expect(head).toBeGreaterThanOrEqual(0);
-    expect(head).toBeLessThanOrEqual(48);
-    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(48);
+    await expect
+      .poll(() => belowHead(page, headingOffset(page, SECOND_HEADING)))
+      .toBeLessThanOrEqual(8);
+    expect(await belowHead(page, headingOffset(page, SECOND_HEADING))).toBeGreaterThan(-8);
+    await expect(
+      pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`).getByRole("radio").last()
+    ).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }
@@ -465,7 +464,7 @@ test("a second question with no heading above it opens at the start of the colum
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
+    await expect.poll(async () => (await restingColumn(page)).top).toBeGreaterThan(400);
 
     await selectRow(page, seed.plainAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${PLAIN_BLOCK}"]`)).toBeVisible();
@@ -559,7 +558,7 @@ test("Next change moves the column to the next changed block", async ({ browser 
 });
 
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
-test("Show in the document pressed while the placement runs leaves the column at the decision", async ({
+test("Skip to the answer pressed while the placement runs leaves the column at the decision, with the focus on its first option", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -579,12 +578,15 @@ test("Show in the document pressed while the placement runs leaves the column at
     const more = head.locator("[data-ask-more]");
     await more.dispatchEvent("click");
     await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-    const show = head
+    const skip = head
       .locator("[data-ask-more-menu]")
-      .getByRole("menuitem", { name: "Show in the document" });
-    await expect(show).toBeVisible();
-    await show.dispatchEvent("click");
-    await expect(more, "Show in the document shuts More").toHaveAttribute("aria-expanded", "false");
+      .getByRole("menuitem", { name: "Skip to the answer" });
+    await expect(skip).toBeVisible();
+    await skip.dispatchEvent("click");
+    await expect(more, "Skip to the answer shuts More").toHaveAttribute("aria-expanded", "false");
+    await expect(
+      pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`).getByRole("radio").first()
+    ).toBeFocused();
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);

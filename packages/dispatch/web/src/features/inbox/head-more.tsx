@@ -41,7 +41,6 @@ export function AskMoreMenu({
   label,
   namesQuestion,
   onNextChange,
-  onShowInDocument,
   onSkipToAnswer,
   openPage,
   reference,
@@ -54,7 +53,6 @@ export function AskMoreMenu({
   label: string;
   namesQuestion: boolean;
   onNextChange?: () => void;
-  onShowInDocument?: () => void;
   onSkipToAnswer?: () => void;
   openPage: string | undefined;
   reference: DispatchReferenceRoute | undefined;
@@ -84,7 +82,6 @@ export function AskMoreMenu({
   if (
     assign === undefined &&
     onNextChange === undefined &&
-    onShowInDocument === undefined &&
     onSkipToAnswer === undefined &&
     openPage === undefined &&
     reference === undefined &&
@@ -160,29 +157,13 @@ export function AskMoreMenu({
           <button
             className="rounded-md px-2 py-1 text-left hover:underline"
             onClick={() => {
-              const answer = answerControlNear(trigger.current, askId);
               onSkipToAnswer();
-              answer?.scrollIntoView({ block: "center" });
-              shutAndHandOn(answer);
+              shutAndHandOn(answerControlNear(trigger.current, askId));
             }}
             role="menuitem"
             type="button"
           >
             Skip to the answer
-          </button>
-        )}
-        {onShowInDocument === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
-          <button
-            className="rounded-md px-2 py-1 text-left hover:underline"
-            onClick={() => {
-              onShowInDocument();
-              shutAndHandOn(undefined);
-            }}
-            role="menuitem"
-            type="button"
-          >
-            Show in the document
           </button>
         )}
         {onNextChange === undefined ? null : (
