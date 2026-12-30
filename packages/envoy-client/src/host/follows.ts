@@ -19,7 +19,7 @@ export type Follow = readonly [topic: string, span: FollowSpan];
 
 export interface StoredMail {
   readonly subject: string;
-  readonly storedAtMs: number;
+  readonly storedAtMs: number | undefined;
 }
 
 export function isOwnSubject(sessionID: string, subject: string): boolean {
@@ -37,9 +37,12 @@ export function isFollowedMail(
   if (underPerSessionFormPrefix(mail.subject)) return false;
   const forms = topicForms(mail.subject);
   const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
-  for (const [topic, { since, until }] of follows) {
-    if (mail.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS) continue;
-    if (until !== undefined && mail.storedAtMs > until + FOLLOW_CLOCK_ALLOWANCE_MS) continue;
+  const at = mail.storedAtMs;
+  for (const [topic, { since, until = Infinity }] of follows) {
+    const isOutside =
+      at !== undefined &&
+      (at < since - FOLLOW_CLOCK_ALLOWANCE_MS || at > until + FOLLOW_CLOCK_ALLOWANCE_MS);
+    if (isOutside) continue;
     if (namedOnly !== undefined && !topicNamesGithubKind(topic, namedOnly)) continue;
     const patterns = patternsOf(topic);
     if (forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)))) {
