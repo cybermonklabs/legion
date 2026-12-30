@@ -319,21 +319,196 @@ class ActionBudgetTest(TestCase):
                     "(1 head and 0 base above 5000 ms)",
                 ])
 
-    def test_a_cap_reserves_the_matching_occurrence_among_duplicate_titles(self):
+    def test_a_reserved_budget_is_absent_from_the_base_allowance(self):
+        capped = row(15000, name="capped case")
+        prior = receipt([capped])
+        head = receipt([capped, row(18000, name="independent case")])
+        caps = {(TARGET, ENTRY, "capped case"): [15000]}
+        self.assertEqual(compare_target(prior, head, 5000, prior_case_caps=caps, case_caps=caps), [
+            f"{TARGET}: Bun case budget 1 is 18000 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
+
+    def test_a_cap_reserves_the_matching_site_among_duplicate_titles(self):
         name = "shared title"
         higher = row(25000, name=name, line=30)
         capped = row(15000, name=name, line=31)
         base = receipt([higher, capped])
         caps = {(TARGET, ENTRY, name): [15000]}
-        self.assertEqual(compare_target(base, base, 5000, prior_case_caps=caps, case_caps=caps), [])
+        self.assertEqual(compare_target(base, base, 5000, prior_case_caps=caps, case_caps=caps,
+                                        unchanged_sources={ENTRY}), [])
         self.assertEqual(compare_target(base, receipt([capped, higher]), 5000,
-                                        prior_case_caps=caps, case_caps=caps), [])
+                                        prior_case_caps=caps, case_caps=caps, unchanged_sources={ENTRY}), [])
         old = receipt([higher, row(17000, name=name, line=31)])
-        self.assertEqual(compare_target(old, base, 5000, case_caps=caps), [])
+        self.assertEqual(compare_target(old, base, 5000, case_caps=caps, unchanged_sources={ENTRY}), [])
         extra = receipt([higher, capped, row(15000, name="another case", line=32)])
-        self.assertEqual(compare_target(old, extra, 5000, case_caps=caps), [
+        self.assertEqual(compare_target(old, extra, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
             f"{TARGET}: Bun case budget 2 is 15000 ms, above the base allowance of 5000 ms "
             "(2 head and 1 base above 5000 ms)",
+        ])
+
+    def test_an_exception_matches_its_site_when_duplicate_titles_reorder(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        higher = row(25000, name=name, line=30)
+        capped = row(15000, name=name, line=31)
+        for limit in (17000, 5000):
+            with self.subTest(prior_timeout=limit):
+                prior = receipt([higher, row(limit, name=name, line=31)])
+                head = receipt([capped, higher])
+                self.assertEqual(compare_target(prior, head, 5000, prior_case_caps=caps, case_caps=caps,
+                                                unchanged_sources={ENTRY}), [])
+
+        prior = receipt([row(17000, name=name, line=30), row(25000, name=name, line=31)])
+        head = receipt([capped, row(18000, name=name, line=30)])
+        self.assertEqual(compare_target(prior, head, 5000, prior_case_caps=caps, case_caps=caps,
+                                        unchanged_sources={ENTRY}), [
+            f"{TARGET}: Bun case budget 1 is 18000 ms, above the base allowance of 17000 ms "
+            "(1 head and 1 base above 5000 ms)",
+        ])
+
+    def test_a_case_exception_keeps_its_site_when_equal_named_suites_reorder(self):
+        first = suite("shared suite", 1, 10)
+        second = suite("shared suite", 2, 20)
+        prior = receipt([row(25000, [first]), row(17000, [second])])
+        head = receipt([
+            row(15000, [{**second, "occurrence": 1}]),
+            row(25000, [{**first, "occurrence": 2}]),
+        ])
+        caps = {(TARGET, ENTRY, "shared suite", "case"): [15000]}
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [])
+
+    def test_an_ambiguous_case_cap_cannot_supply_an_extra_budget(self):
+        name = "one shared registration site"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(17000, name=name), row(25000, name=name)])
+        for limit in (18000, 25000):
+            with self.subTest(remaining_timeout=limit):
+                head = receipt([row(15000, name=name), row(limit, name=name)])
+                self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
+                    f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+                    "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+                ])
+
+    def test_equal_eligible_case_deadlines_give_the_same_verdict_in_either_order(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(25000, name=name, line=30), row(5000, name=name, line=31)])
+        first, second = row(15000, name=name, line=30), row(15000, name=name, line=31)
+        for rows in ([first, second], [second, first]):
+            with self.subTest(first_site=rows[0]["site"]):
+                self.assertEqual(compare_target(prior, receipt(rows), 5000, case_caps=caps,
+                                                unchanged_sources={ENTRY}), [
+                    f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+                    "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+                ])
+
+    def test_a_head_exception_cannot_use_the_budget_of_a_different_base_exception(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        before = receipt([row(15000, name=name, line=30), row(25000, name=name, line=31)])
+        head = [
+            row(5000, name=name, line=30),
+            row(15000, name=name, line=31),
+        ]
+        self.assertEqual(compare_target(before, receipt(head), 5000, prior_case_caps=caps, case_caps=caps,
+                                        unchanged_sources={ENTRY}), [])
+        separate = row(25000, name="independent case", line=32)
+        self.assertEqual(compare_target(before, receipt([*head, separate]), 5000,
+                                        prior_case_caps=caps, case_caps=caps, unchanged_sources={ENTRY}), [
+            f"{TARGET}: Bun case budget 1 is 25000 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
+
+    def test_equal_base_exemptions_cannot_implicitly_assign_ownership_to_the_head(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        first, second = row(15000, name=name, line=30), row(15000, name=name, line=31)
+        prior = receipt([first, second])
+        options = {"prior_case_caps": caps, "case_caps": caps, "unchanged_sources": {ENTRY}}
+        self.assertEqual(compare_target(prior, receipt([second, first]), 5000, **options), [])
+        separate = row(15000, name="independent", line=32)
+        head = receipt([first, row(5000, name=name, line=31), separate])
+        self.assertEqual(compare_target(prior, head, 5000, **options), [
+            f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+            "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+        ])
+
+    def test_a_known_base_exemption_does_not_disambiguate_tied_head_sites(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        first, second = row(15000, name=name, line=30), row(15000, name=name, line=31)
+        prior = receipt([first, row(25000, name=name, line=31)])
+        options = {"prior_case_caps": caps, "case_caps": caps, "unchanged_sources": {ENTRY}}
+        self.assertEqual(compare_target(prior, receipt([first, second]), 5000, **options), [
+            f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+            "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+        ])
+
+    def test_a_proven_counterpart_excludes_an_unlocated_sibling(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(25000, name=name, line=30), {**row(5000, name=name), "site": None}])
+        head = receipt([row(15000, name=name, line=30), row(18000, name="independent", line=31)])
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
+            f"{TARGET}: Bun case budget 1 is 18000 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
+
+    def test_an_unlocated_case_cannot_claim_a_proven_sibling(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        retained = row(25000, name=name, line=30)
+        prior = receipt([retained, {**row(5000, name=name), "site": None}])
+        head = receipt([retained, {**row(15000, name=name), "site": None}])
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [])
+
+    def test_unequal_eligible_deadlines_do_not_prove_which_case_is_exempt(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(5000, name=name, line=30), row(25000, name=name, line=31)])
+        head = receipt([row(15000, name=name, line=30), row(10000, name=name, line=31)])
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
+            f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+            "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+        ])
+
+    def test_unequal_base_exemptions_remain_ambiguous_when_ownership_affects_the_verdict(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        first = row(15000, name=name, line=30)
+        prior = receipt([first, row(10000, name=name, line=31)])
+        head = receipt([first, row(5000, name=name, line=31), row(10000, name="independent", line=32)])
+        self.assertEqual(compare_target(prior, head, 5000, prior_case_caps=caps, case_caps=caps,
+                                        unchanged_sources={ENTRY}), [
+            f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+            "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
+        ])
+
+    def test_a_case_cap_must_have_one_assignment_that_passes_every_deadline(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(12000, name=name, line=30), row(5000, name=name, line=31)])
+        head = receipt([row(15000, name=name, line=30), row(10000, name=name, line=31)])
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
+            f"{TARGET}: Bun case budget 1 is 15000 ms, above the base allowance of 12000 ms "
+            "(1 head and 1 base above 5000 ms)",
+        ])
+
+    def test_a_reduction_passes_with_distinct_titles_even_after_source_changes(self):
+        prior = receipt([row(25000, name="independent"), row(17000, name="fixture")])
+        head = receipt([row(25000, name="independent"), row(15000, name="fixture")])
+        caps = {(TARGET, ENTRY, "fixture"): [15000]}
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps), [])
+
+    def test_reused_coordinates_in_changed_source_do_not_prove_cap_ownership(self):
+        name = "shared title"
+        caps = {(TARGET, ENTRY, name): [15000]}
+        prior = receipt([row(25000, name=name, line=30), row(5000, name=name, line=31)])
+        head = receipt([row(15000, name=name, line=31), row(18000, name="independent")])
+        self.assertEqual(compare_target(prior, head, 5000, case_caps=caps), [
+            f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
+            "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
         ])
 
     def test_a_hook_does_not_populate_an_empty_selected_entry(self):
@@ -367,6 +542,25 @@ class ActionBudgetTest(TestCase):
                 findings = compare([first, second, ungranted])
                 self.assertEqual(len(findings), 1, findings)
                 self.assertIn("hook", findings[0])
+
+    def test_an_inherited_hook_at_the_granted_site_cannot_fund_another_hook(self):
+        literal = {**row(20000, name="beforeAll"), "kind": "hook"}
+        inherited = {**literal, "operand": None, "default": 20000}
+        separate = {**literal, "name": "afterAll", "site": location(31)}
+        site = tuple(literal["site"])
+        family = ENTRY, None, ("beforeAll",)
+        prior_grants = {site: (family, 20000, None, None)}
+        head_grants = {site: (family, 20000, 20000, None)}
+        before = receipt([inherited, row(5000)])
+        clean = receipt([literal, row(5000)])
+        planted = receipt([literal, separate, row(5000)])
+        self.assertEqual(compare_target(before, clean, 5000, hook_grants=head_grants,
+                                        prior_hook_grants=prior_grants), [])
+        self.assertEqual(compare_target(before, planted, 5000, hook_grants=head_grants,
+                                        prior_hook_grants=prior_grants), [
+            f"{TARGET}: Bun hook budget 1 is 20000 ms, above the base allowance of 5000 ms "
+            "(1 head and 0 base above 5000 ms)",
+        ])
 
     def test_a_matched_base_entry_requires_non_preload_registrations(self):
         head = receipt([row(5000)])

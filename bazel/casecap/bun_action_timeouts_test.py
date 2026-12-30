@@ -484,6 +484,42 @@ class BunActionTimeoutTest(TestCase):
                                     scanned, graphs=(old_graph, new_graph))
         self.assertEqual(list(findings), [])
 
+    def test_duplicate_case_addresses_only_survive_unchanged_source(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        args = ["./phase.test.ts"]
+        launches = {target: (("pkg", args), ())}
+        source = dedent("""\
+            import { test } from "bun:test";
+            import { first, second, other } from "./limits.ts";
+            test("duplicate", () => {}, first);
+            test("duplicate", () => {}, second);
+            test("independent", () => {}, other);
+        """)
+
+        def snapshot(limits):
+            return {target: {
+                "format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                "entries": [entry], "scopes": [], "defaults": [{"entry": entry, "worker": False, "setters": []}],
+                "rows": [{"entry": entry, "site": [entry, line, 1], "kind": "row", "name": title,
+                          "suite": [], "occurrence": occurrence, "caller": None, "preload": False,
+                          "default": 5000, "operand": limit, "timeout": limit}
+                         for (line, title, occurrence), limit in zip(
+                             [(3, "duplicate", 1), (4, "duplicate", 2), (5, "independent", 1)], limits, strict=True)],
+            }}
+
+        base, head = snapshot([25000, 5000, 5000]), snapshot([5000, 15000, 18000])
+        caps = {(target, entry, "duplicate"): [15000]}
+        refusal = (f"UNKNOWN: {target}: Bun case exception for 'duplicate' in {entry} could match multiple "
+                   "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.")
+        moved = source.replace("first, second, other", "first, replacement, other").replace("second);", "replacement);")
+        for after, expected in ((source, []), (moved, [refusal])):
+            with self.subTest(source_changed=after != source):
+                inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: source}, {entry: after},
+                                                              positions=source_positions(base, head))
+                findings = runtime_findings((base, head), (before_ids, launches), (after_ids, launches),
+                                            self.parse(inputs), caps=(None, caps))
+                self.assertEqual(list(findings), expected)
+
     def test_action_wide_preload_cannot_raise_the_default_with_fixed_case_timeouts(self):
         target, entry, preload = "//pkg:test", "pkg/phase.test.ts", "pkg/preload.ts"
         args = ["--preload=./preload.ts", "./phase.test.ts"]
@@ -840,6 +876,19 @@ class BunActionTimeoutTest(TestCase):
             "//pkg:test: Bun hook budget 1 is 20000 ms, above the base allowance of 5000 ms "
             "(1 head and 0 base above 5000 ms)",
         ])
+
+    def test_a_second_direct_root_hook_does_not_remove_the_first_hooks_reservation(self):
+        imports = 'import { beforeAll } from "bun:test";\nconst setupMs = 20_000;\n'
+        base = imports + "beforeAll(setup, setupMs);\nbeforeAll(other, 5_000);\n"
+        literal = imports + "beforeAll(setup, 20_000);\n"
+        for scope, extra, line in (("root", "beforeAll(other, 20_000);\n", 4),
+                                   ("block", "{\nbeforeAll(other, 20_000);\n}\n", 5)):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, base, literal + extra,
+                                                            [(3, 20000), (4, 5000)], [(3, 20000), (line, 20000)]), [
+                    "//pkg:test: Bun hook budget 1 is 20000 ms, above the base allowance of 5000 ms "
+                    "(1 head and 0 base above 5000 ms)",
+                ])
 
     def test_runtime_fixture_grant_stops_at_the_approved_bound(self):
         source = 'import { beforeAll } from "bun:test";\nbeforeAll(setup, 20_001);\n'

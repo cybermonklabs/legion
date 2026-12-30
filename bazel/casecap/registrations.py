@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
+from typing import NamedTuple
 from uuid import UUID
 
 BUN_VERSION = "1.4.4"
@@ -277,10 +278,8 @@ def hook_grant(row, grants):
     grant = grants.get(source_site(row))
     if grant is None:
         return None
-    family, _, operand, parent = grant
-    matches_operand = (row["operand"] == operand if operand is not None
-                       else milliseconds(row["operand"]) and row["operand"] == row["timeout"])
-    if not matches_operand or row["name"] != family[2][-1]:
+    family, _, _, parent = grant
+    if row["name"] != family[2][-1]:
         return None
     suite = row["suite"]
     if tuple(scope["title"] for scope in suite) != family[2][:-1]:
@@ -288,6 +287,12 @@ def hook_grant(row, grants):
     if parent is None:
         return grant if not suite and row["entry"] == family[0] else None
     return grant if len(suite) == 1 and source_site(suite[0]) == parent else None
+
+
+def matches_hook_operand(row, operand):
+    if operand is not None:
+        return row["operand"] == operand
+    return milliseconds(row["operand"]) and row["operand"] == row["timeout"]
 
 
 def ceiling(row):
@@ -324,15 +329,24 @@ def case_key(target, row):
     return target, row["entry"], *(scope["title"] for scope in row["suite"]), row["name"]
 
 
-def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=None, reserved=None):
-    """Count the budgets of every registered case and its hooks.
+class BudgetCandidate(NamedTuple):
+    limit: int
+    invocations: int
+    origin: tuple | None
+    eligible: bool
 
-    The receipt includes skipped, todo and filtered cases. Changing their execution
-    status alone leaves the invocation budget unchanged.
 
-    Apply each side's own exceptions first. A head exception reserves a matching
-    base occurrence only when the base has no eligible exception for that key.
-    """
+def case_origin(row, unchanged_sources):
+    frames = tuple((source_site(frame), tuple(frame["caller"]) if frame["caller"] else None)
+                   for frame in (*row["suite"], row))
+    if any(site is None or site[0] not in unchanged_sources or
+           (caller is not None and caller[0] not in unchanged_sources) for site, caller in frames):
+        return None
+    return frames
+
+
+def action_budgets(rows, threshold, target, case_keys, case_caps, hook_grants, unchanged_sources):
+    """Count registered cases and the hooks they schedule, including skipped cases."""
     cases_per_scope = Counter()
     for row in rows:
         if row["kind"] == "row":
@@ -341,15 +355,11 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
                 cases_per_scope[row["entry"], path[:depth]] += 1
 
     budgets = defaultdict(Counter)
-    exemptions = {}
-    reserved = reserved or {}
-    case_caps = case_caps or {}
-    for row in sorted(rows, key=ceiling, reverse=True):
+    candidates = defaultdict(list)
+    for row in rows:
         limit = ceiling(row)
-        if limit <= threshold:
-            break
-        invocations = 1
-        key, bound = None, 0
+        invocations, bound, origin = 1, 0, None
+        key = None
         if row["kind"] == "hook":
             scope = row["entry"], scope_path(row)
             if row["name"] in ("beforeEach", "afterEach"):
@@ -358,21 +368,157 @@ def action_budgets(rows, threshold, *, target=None, hook_grants=None, case_caps=
                     continue
             grant = hook_grant(row, hook_grants) if hook_grants else None
             if grant is not None:
-                key, bound = ("hook", *scope, grant[0]), grant[1]
-        elif (case_caps or reserved) and not row["preload"]:
+                key = "hook", *scope, grant[0]
+                if matches_hook_operand(row, grant[2]):
+                    bound = grant[1]
+        elif case_keys and not row["preload"]:
             case = case_key(target, row)
-            key, bound = ("row", *case), max(case_caps.get(case, (0,)))
+            if case in case_keys:
+                key = "row", *case
+                bound = max(case_caps.get(case, (0,)))
+                origin = case_origin(row, unchanged_sources)
         if key is not None:
-            occurrence = scope_path(row), row["occurrence"]
-            uses_cap = limit <= bound
-            prior = exemptions.get(key)
-            if (uses_cap and (prior is None or not prior[0])) or (
-                    prior is None and reserved.get(key) == occurrence):
-                exemptions[key] = uses_cap, occurrence, row["kind"], limit, invocations
-        budgets[row["kind"]][limit] += invocations
-    for _, _, kind, limit, invocations in exemptions.values():
-        budgets[kind][limit] -= invocations
-    return budgets, {key: exemption[1] for key, exemption in exemptions.items()}
+            candidates[key].append(BudgetCandidate(limit, invocations, origin, threshold < limit <= bound))
+        if limit > threshold:
+            budgets[row["kind"]][limit] += invocations
+    return budgets, candidates
+
+
+def strongest_hook_exemption(candidates):
+    return max((row for row in candidates if row.eligible), key=lambda row: row.limit, default=None)
+
+
+def reserve_budget(budget, row, threshold):
+    if row.limit > threshold:
+        budget[row.limit] -= row.invocations
+        if budget[row.limit] == 0:
+            del budget[row.limit]
+
+
+def base_exemption_choices(eligible, counterpart):
+    """For one counterpart, the smallest and largest extra removals bound all other choices."""
+    if not eligible:
+        return (None,)
+    first, last = eligible[0], eligible[-1]
+    if counterpart is None or len(eligible) == 1:
+        return first, last
+    if counterpart not in (first, last):
+        return first, last, counterpart
+    return (counterpart, eligible[1 if first == counterpart else 0], eligible[-2 if last == counterpart else -1])
+
+
+def case_reservations(prior, head, threshold):
+    """List the possible base and head budget removals for one case cap."""
+    old_exempt = sorted((index for index, row in enumerate(prior) if row.eligible),
+                        key=lambda index: prior[index].limit)
+    new_exempt = {row for row in head if row.eligible}
+    by_origin = defaultdict(list)
+    for index, row in enumerate(prior):
+        by_origin[row.origin].append(index)
+    head_counts = Counter(row.origin for row in head)
+    paired = {matches[0] for origin, matches in by_origin.items()
+              if origin is not None and len(matches) == head_counts[origin] == 1}
+    if new_exempt and len(paired) == len(prior) and Counter(prior) == Counter(head):
+        limit = max(row.limit for row in new_exempt)
+        return [((limit,), limit)]
+
+    options = set()
+    for row in new_exempt or (None,):
+        if row is None or not prior:
+            counterparts = [None]
+        elif len(prior) == len(head) == 1:
+            counterparts = [0]
+        elif row.origin is None:
+            counterparts = [None, *(index for index in range(len(prior)) if index not in paired)]
+        else:
+            counterparts = list(by_origin[row.origin])
+            if head_counts[row.origin] > len(counterparts):
+                counterparts.extend([None, *by_origin[None]])
+        for counterpart in counterparts:
+            eligible_counterpart = (counterpart if counterpart is not None and prior[counterpart].eligible else None)
+            for index in base_exemption_choices(old_exempt, eligible_counterpart):
+                removed = tuple(sorted(prior[i].limit for i in {index, counterpart}
+                                       if i is not None and prior[i].limit > threshold))
+                options.add((removed, row.limit if row is not None else 0))
+    return sorted(options)
+
+
+def remove_case_budgets(before, after, reservations):
+    reserved_base, reserved_head = Counter(), Counter()
+    for prior_limits, head_limit in reservations:
+        reserved_base.update(prior_limits)
+        if head_limit:
+            reserved_head[head_limit] += 1
+    return before - reserved_base, after - reserved_head
+
+
+def reserve_exemptions(previous, current, prior_candidates, head_candidates, threshold):
+    fixed, ambiguous = [], {}
+    for key in prior_candidates.keys() | head_candidates.keys():
+        old = prior_candidates.get(key, ())
+        new = head_candidates.get(key, ())
+        if key[0] == "row":
+            options = case_reservations(old, new, threshold)
+            if len(options) == 1:
+                fixed.extend(options)
+            else:
+                ambiguous[key[1:]] = options
+            continue
+        old_exempt = strongest_hook_exemption(old)
+        new_exempt = strongest_hook_exemption(new)
+        if old_exempt:
+            reserve_budget(previous["hook"], old_exempt, threshold)
+        if new_exempt:
+            reserve_budget(current["hook"], new_exempt, threshold)
+            if old and not old_exempt:
+                reserve_budget(previous["hook"], max(old, key=lambda row: row.limit), threshold)
+    before, after = remove_case_budgets(previous["row"], current["row"], fixed)
+    return before, after, ambiguous
+
+
+def pressure(reservation, cutoff):
+    prior, head = reservation
+    return sum(limit >= cutoff for limit in prior) - (head >= cutoff)
+
+
+def fits_some_case_assignment(options, slack, cutoffs):
+    vectors = [{tuple(pressure(choice, cutoff) for cutoff in cutoffs) for choice in choices} for choices in options]
+    floor = [tuple(0 for _ in cutoffs)]
+    for choices in reversed(vectors):
+        floor.append(tuple(remaining + min(profile[index] for profile in choices)
+                           for index, remaining in enumerate(floor[-1])))
+    pending = [(0, slack)]
+    seen = set()
+    while pending:
+        index, remaining = pending.pop()
+        if any(value < bound for value, bound in zip(remaining, floor[-index - 1], strict=True)):
+            continue
+        if index == len(vectors):
+            return True
+        state = index, remaining
+        if state not in seen:
+            seen.add(state)
+            pending.extend((index + 1, tuple(value - used for value, used in zip(remaining, profile, strict=True)))
+                           for profile in vectors[index])
+    return False
+
+
+def compare_case_reservations(before, after, ambiguous):
+    """Use one ownership choice per cap across all deadlines."""
+    if not ambiguous:
+        return before, after, []
+    keys = sorted(ambiguous)
+    options = [ambiguous[key] for key in keys]
+    cutoffs = sorted(after, reverse=True)
+    slack = tuple(sum(count for limit, count in before.items() if limit >= cutoff) -
+                  sum(count for limit, count in after.items() if limit >= cutoff) for cutoff in cutoffs)
+    for cutoff, available in zip(cutoffs, slack, strict=True):
+        worst = [max(choices, key=lambda choice: pressure(choice, cutoff)) for choices in options]
+        if sum(pressure(choice, cutoff) for choice in worst) > available:
+            if fits_some_case_assignment(options, slack, cutoffs):
+                return before, after, keys
+            return (*remove_case_budgets(before, after, worst), [])
+    return (*remove_case_budgets(before, after, [choices[0] for choices in options]), [])
 
 
 def display_timeout(value):
@@ -392,7 +538,7 @@ def budget_excess(before, after, threshold):
 
 
 def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
-                   prior_hook_grants=None, prior_case_caps=None):
+                   prior_hook_grants=None, prior_case_caps=None, unchanged_sources=()):
     """Compare the case and hook budget multisets of one public Bazel action."""
     target = head.get("target") if isinstance(head, dict) else None
     if (not isinstance(target, str) or not valid_receipt(head, target)
@@ -410,16 +556,25 @@ def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,
         if missing:
             return [*problems, f"UNKNOWN: missing base registrations for {target}: {', '.join(sorted(missing))}"]
 
-    current, reserved = action_budgets(head["rows"], threshold, target=target,
-                                       hook_grants=hook_grants, case_caps=case_caps)
-    # An exempt head invocation still uses the prior budget at its own case or fixture site.
-    previous, _ = action_budgets(old_rows, threshold, target=target, reserved=reserved,
-                                 hook_grants=prior_hook_grants, case_caps=prior_case_caps)
-    for kind, label in (("row", "case"), ("hook", "hook")):
-        excess = budget_excess(previous[kind], current[kind], threshold)
+    case_caps, prior_case_caps = case_caps or {}, prior_case_caps or {}
+    case_keys = case_caps.keys() | prior_case_caps.keys()
+    current, head_candidates = action_budgets(head["rows"], threshold, target, case_keys, case_caps, hook_grants,
+                                               unchanged_sources)
+    previous, prior_candidates = action_budgets(old_rows, threshold, target, case_keys, prior_case_caps,
+                                                  prior_hook_grants, unchanged_sources)
+    before, after, ambiguous = reserve_exemptions(previous, current, prior_candidates, head_candidates, threshold)
+    before, after, unresolved = compare_case_reservations(before, after, ambiguous)
+    for _, entry, *titles in unresolved:
+        problems.append(f"UNKNOWN: {target}: Bun case exception for {' > '.join(titles)!r} in {entry} "
+                        "could match multiple registrations. Give the duplicate tests distinct titles "
+                        "or keep the cap at its original registration.")
+    for label, base, proposal in (("case", before, after), ("hook", previous["hook"], current["hook"])):
+        if label == "case" and unresolved:
+            continue
+        excess = budget_excess(base, proposal, threshold)
         if excess is not None:
             index, limit, bound = excess
             problems.append(f"{target}: Bun {label} budget {index} is {display_timeout(limit)}, "
                             f"above the base allowance of {display_timeout(bound)} "
-                            f"({current[kind].total()} head and {previous[kind].total()} base above {threshold} ms)")
+                            f"({proposal.total()} head and {base.total()} base above {threshold} ms)")
     return problems

@@ -206,8 +206,8 @@ def fixture_family(path, call):
     return path, call.get("registrationContext"), tuple(json.loads(call["key"])[:-1])
 
 
-def fixture_site_bound(call, family, fixture_limit, family_counts):
-    if fixture_limit is not None and family_counts[family] == 1:
+def fixture_site_bound(call, family, fixture_limit):
+    if fixture_limit is not None:
         expected = json.dumps([[title, 1] for title in family[2][:-1]], separators=(",", ":"))
         if call.get("suitePlacement") == expected and json.loads(call["key"])[-1] == 1:
             return fixture_limit
@@ -215,11 +215,10 @@ def fixture_site_bound(call, family, fixture_limit, family_counts):
 
 
 def fixture_placements(path, calls):
-    families = [fixture_family(path, call) for call in calls]
-    counts = Counter(families)
     grants = {}
-    for call, family in zip(calls, families, strict=True):
-        bound = fixture_site_bound(call, family, _FIXTURE_HOOK_BOUNDS.get(family), counts)
+    for call in calls:
+        family = fixture_family(path, call)
+        bound = fixture_site_bound(call, family, _FIXTURE_HOOK_BOUNDS.get(family))
         if bound is not None:
             grants[(path, call["line"], call["column"])] = family, bound
     return grants
@@ -471,6 +470,7 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
+    unchanged_sources = {path for path, source in before_ids.items() if after_ids.get(path) == source}
     base, head = receipts
     hook_grants = fixture_hook_grants(after_ids, scanned)
     prior_hook_grants = fixture_hook_grants(
@@ -494,7 +494,7 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
                     yield f"{target}: inherited Bun default rose from {threshold} to {limit} ms"
                 yield from compare_target(base.get(target), receipt, threshold, hook_grants=hook_grants,
                                           case_caps=head_caps, prior_hook_grants=prior_hook_grants,
-                                          prior_case_caps=prior_caps)
+                                          prior_case_caps=prior_caps, unchanged_sources=unchanged_sources)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
