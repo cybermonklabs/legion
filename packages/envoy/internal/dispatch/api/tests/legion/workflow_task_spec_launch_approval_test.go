@@ -43,7 +43,7 @@ func TestFrozenApprovedVersionSelectedPlanEditHoldsUnconfirmedLaunch(t *testing.
 		return fmt.Sprintf(":::plan_task{#live role=\"implementer\" serves=%q}\n%s\n:::\n\n"+
 			":::plan_task{#queued role=\"implementer\" serves=%q}\nWrite the index.\n:::\n", citation, instructions, citation)
 	}
-	plan := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", markdown(2))
+	plan := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, "plan.md", markdown(2))
 	testserver.AwaitSettled(t, rig.Database, plan.ID)
 	planID := uuid.NewString()
 	selectPlan := func(version int) model.PlanRecord {

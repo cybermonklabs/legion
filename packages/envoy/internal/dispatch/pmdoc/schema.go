@@ -145,7 +145,7 @@ func builtInBlockNode(value BlockSchema, name string) bool {
 	if isInlineNodeType(name) {
 		return false
 	}
-	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaElement) bool { return node.Name == name })
+	return slices.ContainsFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == name })
 }
 
 func validBlockContentRule(rule BlockContentRule) bool {

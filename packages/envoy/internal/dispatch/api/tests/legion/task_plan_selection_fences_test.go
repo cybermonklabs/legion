@@ -144,7 +144,7 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			held := read()
 			writeDoc := func(name, work, acceptance string, definitions []map[string]any) *httptest.ResponseRecorder {
 				t.Helper()
-				doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, name,
+				doc := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, name,
 					":::plan_task{#implementer role=\"implementer\"}\n"+work+"\n:::\n\n"+
 						":::plan_task{#acceptance role=\"acceptance\"}\n"+acceptance+"\n:::\n")
 				return put(apitest.WithFields(seed, map[string]any{
