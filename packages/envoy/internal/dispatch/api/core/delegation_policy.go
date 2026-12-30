@@ -20,7 +20,7 @@ const (
 	DelegationResolve         DelegationWrite = "resolve"
 )
 
-func ApplyDelegationPolicy(table []ApiRoute, declared []registeredDecl) []string {
+func ApplyDelegationPolicy(table []ApiRoute, declared []RegisteredDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
 	for at, route := range table {
@@ -113,11 +113,6 @@ func ApplyDelegationPolicy(table []ApiRoute, declared []registeredDecl) []string
 	return nil
 }
 
-func delegatedRequest(r *http.Request) bool {
-	credential := ResolvedCredential(r.Context())
-	return credential != nil && credential.Delegated
-}
-
 func DelegatedCaller(r *http.Request) (bool, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -125,20 +120,17 @@ func DelegatedCaller(r *http.Request) (bool, error) {
 	}
 	return caller.Credential != nil && caller.Credential.Delegated, nil
 }
-func DelegationRefusal(reason string) *ApiError {
+
+func DelegationRefusal(reason string) *apicode.Refused {
 	return Errorf(apicode.DelegationOnlyToken,
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
 
-func ProjectScopeRefusal(r *http.Request, route ApiRoute, covers string) error {
-	delegated, err := DelegatedCaller(r)
-	switch {
-	case err != nil:
-		return err
-	case delegated && !route.DelegationRead:
+func OutsideScopeRefusal(callerProject string, delegatedWrite bool) *apicode.Refused {
+	if delegatedWrite {
 		return DelegationRefusal("this write does not resolve within the delegated project")
 	}
-	return OutsideProjectScopeError(covers)
+	return OutsideProjectScopeError(callerProject)
 }
 
 var (
