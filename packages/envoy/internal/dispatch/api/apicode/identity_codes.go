@@ -107,7 +107,11 @@ var (
 )
 
 var (
-	MembershipHeld      = both("MEMBERSHIP_HELD", http.StatusUnauthorized, "Dispatch has held the person's credentials. The person must sign in again before the credentials can be used.")
+	MembershipHeld = both("MEMBERSHIP_HELD", http.StatusUnauthorized,
+		"Dispatch holds the person's credentials. A new sign-in with the recorded Google account can release the hold. "+
+			"If 24 hours have passed since the last confirmation, Dispatch can hold credentials when a refresh runs too long or ends in error. The next successful refresh can release that hold without a new sign-in. "+
+			"If Dispatch holds credentials because it cannot open the stored refresh token, a new sign-in can release the hold. It can also end when the token opens again and Google confirms the person, or when Dispatch retires a plain-text refresh token at startup. "+
+			"When another Google account takes the address, its later sign-in releases the hold after Dispatch confirms the earlier account's access is gone. A personal token still counts even if it expired, as long as it is unrevoked. If Dispatch cannot check the configured broker, the hold stays in place.")
 	IdentityUnavailable = both("IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch could not confirm whether the person's credentials are held. Try again when Dispatch can read their status.")
 )
 
