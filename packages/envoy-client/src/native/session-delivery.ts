@@ -17,6 +17,7 @@ import {
   leave,
   PUT_OFF_MS,
   put,
+  putBefore,
   putNext,
   reached,
   takeWord,
@@ -246,13 +247,18 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           ? { kind: "host_refused" }
           : { kind: "agent_input_refused", case: answer.never }
       );
-  } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {
+  } else if ("mail" in item) {
     const { mailbox, putAside, hostPause } = turn.state;
     const id = item.mail.message_id;
+    const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
+    update(turn, {
+      putAside: new Map(held).set(id, turn.now),
+      row: putBefore(result.row, result.taken.index, (other) => "gap" in other),
+    });
+    if (goes === "from memory" && mailbox.reading === "stands") return;
     const isOfPresent = item.store === mailbox.store;
     if (!isOfPresent && !hasPassed(mailbox, id)) {
-      const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
-      update(turn, { row: leave(row, call), putAside: new Map(held).set(id, turn.now) });
+      update(turn, { row: leave(row, call) });
       return;
     }
     update(turn, {

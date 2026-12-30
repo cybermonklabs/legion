@@ -123,7 +123,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       newsCount: 0,
       listWasAsked: options.listWasAsked ?? false,
       ...(options.listWasAsked ? { listAsk: 1 } : {}),
-      askCount: options.listWasAsked ? 1 : 0,
+      askCount: 1,
       split: [],
       endIsOut: false,
     },
@@ -207,7 +207,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   let changes = (lost?.changes ?? []).filter(({ topic, id }) =>
     isPartOf(state.changes.get(topic), id)
   );
-  if (lost === undefined && !signIn) {
+  if (!signIn) {
     changes = [...state.changes.values()].filter(
       (word) =>
         (word.until === undefined || now >= word.until) &&
@@ -285,7 +285,6 @@ export function withWhole(
       changes.set(topic, {
         ...listed,
         ...waitOf(listed, word),
-        before: [...chain(word), ...listed.before],
       });
     else changes.set(topic, { ...word, before: [...chain(listed), ...word.before] });
   }
@@ -328,7 +327,6 @@ export function underLog(state: Follows, log: string): Follows {
 function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): Follows {
   if (
     state.base === undefined ||
-    (list_seq === null && isSignInOwed(state)) ||
     list_seq === state.base.list_seq ||
     list_seq === state.otherList?.listSeq
   )

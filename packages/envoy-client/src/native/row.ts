@@ -24,13 +24,20 @@ export interface Row<T> {
   readonly calls: number;
   readonly answeredAt: number;
   readonly paused: boolean;
+  readonly pause: "whole-row" | "from-first-held";
 }
 
 const WAITING: Place = { kind: "waiting" };
 const PUT_OFF: Place = { kind: "put-off" };
 const GONE: Place = { kind: "gone" };
 
-export const EMPTY_ROW: Row<never> = { entries: [], calls: 0, answeredAt: 0, paused: false };
+export const EMPTY_ROW: Row<never> = {
+  entries: [],
+  calls: 0,
+  answeredAt: 0,
+  paused: false,
+  pause: "whole-row",
+};
 
 export function put<T>(
   row: Row<T>,
@@ -62,9 +69,9 @@ export function putNext<T>(
   if (row.entries.some((entry) => entry.key === key)) return row;
   const entries = [...row.entries];
   const behind = entries.reduce((last, other, at) => (isEarlier(other.item) ? at + 1 : last), 0);
-  const next = entries.findIndex(
-    (other, at) => at >= behind && (isWaiting(other) || isGone(other))
-  );
+  const isLater = (other: Entry<T>): boolean =>
+    row.pause === "from-first-held" ? !isOpen(other) : isWaiting(other) || isGone(other);
+  const next = entries.findIndex((other, at) => at >= behind && isLater(other));
   entries.splice(next === -1 ? entries.length : next, 0, { key, item, place: WAITING });
   return { ...row, entries };
 }
@@ -77,19 +84,21 @@ export function giveNext<T>(
   readonly give?: { readonly call: number; readonly item: T };
   readonly at?: number;
 } {
-  let { entries } = row;
-  if (row.paused) {
-    const first = entries.findIndex((entry) => entry.place.kind === "put-off" || isGone(entry));
-    if (first !== -1 && entries.slice(first).some(isOpen)) return { row };
-    const at = row.answeredAt + PUT_OFF_MS;
-    if (now < at) return { row, at };
-    entries = entries.map((entry) =>
-      entry.place.kind === "put-off" ? { ...entry, place: WAITING } : entry
-    );
-  }
-  const index = reached(entries).findIndex(isWaiting);
+  const first = row.entries.findIndex(isHeld);
+  const at = row.answeredAt + PUT_OFF_MS;
+  const holdsRow = row.pause === "whole-row";
+  const isLaterOpen = first !== -1 && row.entries.slice(first).some(isOpen);
+  const paused = row.paused && (isLaterOpen || (now < at && (holdsRow || first !== -1)));
+  const entries = paused
+    ? row.entries
+    : row.entries.map((entry) =>
+        entry.place.kind === "put-off" ? { ...entry, place: WAITING } : entry
+      );
+  const free = paused ? entries.slice(0, holdsRow ? 0 : first) : entries;
+  const index = reached(free).findIndex(isWaiting);
   const entry = entries[index];
-  if (entry === undefined || entries.filter(isOpen).length >= HOST_CALLS_MAX) return { row };
+  if (entry === undefined || entries.filter(isOpen).length >= HOST_CALLS_MAX)
+    return { row, ...(paused && !isLaterOpen ? { at } : {}) };
   const call = row.calls + 1;
   const given: Entry<T> = {
     ...entry,
@@ -101,7 +110,7 @@ export function giveNext<T>(
       ...row,
       entries: entries.map((other, at) => (at === index ? given : other)),
       calls: call,
-      paused: false,
+      paused,
     },
     give: { call, item: entry.item },
   };
@@ -129,7 +138,9 @@ export function takeWord<T>(
     !isMail(item) && word !== "handled" && word !== "handled-before" && word !== "not-now";
   if (word !== "not-now" && !refused) {
     const entries = row.entries.filter((other) => other !== entry);
-    return { row: { ...row, entries, answeredAt: now }, taken: { item, index, goes: "ended" } };
+    const isBeforeHeld = row.entries.slice(index).some(isHeld);
+    const answeredAt = row.pause === "from-first-held" && isBeforeHeld ? row.answeredAt : now;
+    return { row: { ...row, entries, answeredAt }, taken: { item, index, goes: "ended" } };
   }
   const isBehindBreak = entry.place.old || row.entries.slice(0, index).some(isGone);
   const entries = row.entries.map((other, at) =>
@@ -139,6 +150,14 @@ export function takeWord<T>(
     row: { ...row, entries, answeredAt: now, paused: true },
     taken: { item, index, goes: isBehindBreak ? "read again" : "from memory" },
   };
+}
+
+export function putBefore<T>(row: Row<T>, index: number, which: (item: T) => boolean): Row<T> {
+  const isMoved = (entry: Entry<T>, at: number): boolean =>
+    at > index && !isOpen(entry) && which(entry.item);
+  const moved = row.entries.filter(isMoved);
+  const rest = row.entries.filter((entry, at) => !isMoved(entry, at));
+  return { ...row, entries: [...rest.slice(0, index), ...moved, ...rest.slice(index)] };
 }
 
 /** @internal The word of a call that no longer concerns this row: its entry goes, and it pauses nothing. */
@@ -212,6 +231,10 @@ function isOpen({ place }: Entry<unknown>): boolean {
 
 function isGone({ place }: Entry<unknown>): boolean {
   return place.kind === "gone";
+}
+
+function isHeld({ place }: Entry<unknown>): boolean {
+  return place.kind === "put-off" || place.kind === "gone";
 }
 
 function isOfCall({ place }: Entry<unknown>, call: number): boolean {

@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import type { HostWord } from "../native/host";
-import { EMPTY_ROW, forget, giveNext, put, putNext, type Row, takeWord } from "../native/row";
+import {
+  EMPTY_ROW,
+  forget,
+  giveNext,
+  put,
+  putBefore,
+  putNext,
+  type Row,
+  takeWord,
+} from "../native/row";
 
 const before = (left: string, right: string): boolean => left < right;
 
@@ -68,4 +77,17 @@ test("a value that comes back without an order of its own keeps its place", () =
   row = forget(row, (item) => item === "b");
   const back = put(row, [{ key: "b", item: "b again" }], unordered);
   expect(back.entries.map(({ item }) => item)).toEqual(["a", "b again", "c"]);
+});
+
+test("what goes first moves before a value that is put off, in its order, and leaves an open one where it is", () => {
+  const named = (keys: readonly string[]) => keys.map((key) => ({ key, item: key }));
+  const start = put({ ...EMPTY_ROW, pause: "from-first-held" }, named(["a", "open"]), () => false);
+  const first = giveNext(start, 0);
+  const second = giveNext(first.row, 0);
+  const full = put(second.row, named(["w1", "w2", "b"]), () => false);
+  const { row } = takeWord(full, first.give?.call ?? 0, "not-now", 0, () => true);
+  expect(giveNext(row, 1).give).toBeUndefined();
+  const moved = putBefore(row, 0, (item) => item.startsWith("w"));
+  expect(moved.entries.map(({ key }) => key)).toEqual(["w1", "w2", "a", "open", "b"]);
+  expect(giveNext(moved, 1).give?.item).toBe("w1");
 });

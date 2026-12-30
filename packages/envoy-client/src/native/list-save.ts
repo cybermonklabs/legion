@@ -66,9 +66,9 @@ export function endAsk(state: Follows): Follows {
 }
 
 /** The write that ends the mark has failed. Where something needs the mark by now, it stands, and the end goes later. */
-export function askEndFailed(state: Follows, id: number): Follows {
+export function askEndFailed(state: Follows): Follows {
   const [first, ...later] = state.news;
-  if (first?.id !== id || !first.news.listAskIsOver) return state;
+  if (!first?.news.listAskIsOver) return state;
   if (state.hostQuestion?.taken !== undefined) return { ...state, news: later };
   if (!later.some(({ news }) => news.listWasAsked)) return state;
   const news = later.filter(({ news }) => !news.listWasAsked);

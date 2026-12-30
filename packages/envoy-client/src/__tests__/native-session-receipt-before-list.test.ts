@@ -101,3 +101,48 @@ test("rule 14: an end after no_list on a connection without a page waits for the
   expect(rig.calls("receipt")).toHaveLength(receipts);
   expect(ends()).toBe(1);
 });
+
+for (const last of ["receipt", "refusal"] as const)
+  test(`EN6, second run: an end after no_list waits for the answers to the receipt and to the refusal, the ${last}'s last`, () => {
+    const rig = withoutList(open());
+    const ends = () => rig.acts.filter(({ kind }) => kind === "end-presence").length;
+    const receipts = rig.calls("receipt").length;
+    rig.word("m1", "handled").word("m2", "never");
+    expect(rig.calls("receipt")).toHaveLength(receipts + 1);
+    expect(rig.calls("refuse")).toHaveLength(1);
+    rig.event({ kind: "end", withinMs: 20_000 }).run().answer("list", { status: "no_list" });
+    expect(ends()).toBe(0);
+    if (last === "refusal") ack(rig);
+    else rig.answer("refuse", { status: "refused" });
+    expect(ends()).toBe(0);
+    if (last === "refusal") rig.answer("refuse", { status: "refused" });
+    else ack(rig);
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
+    expect(ends()).toBe(0);
+    ack(rig);
+    expect(ends()).toBe(1);
+    expect(rig.now).toBe(0);
+  });
+
+test("EN6, third run: an end after no_list, on a connection that has had no page, owes no receipt for what was handled before it", () => {
+  const rig = open();
+  const ends = () => rig.acts.filter(({ kind }) => kind === "end-presence").length;
+  const receipts = rig.calls("receipt").length;
+  const [first] = rig.given();
+  if (first === undefined) throw new Error("message 1 was not given");
+  rig.event({ kind: "word", call: first.call, word: "handled" });
+  beat(reconnect(rig), { list_seq: null }).answer("list", { status: "no_list" });
+  expect(rig.last("list").request).toMatchObject({ request: { whole: false } });
+  const [lists, reads] = [rig.calls("list").length, rig.calls("mail").length];
+  rig.event({ kind: "end", withinMs: 20_000 }).run();
+  saveAll(rig);
+  expect(rig.state.mailbox.reading).toBe("none");
+  expect(ends()).toBe(0);
+  rig.advance(1_000).word("m2", "handled");
+  expect(ends()).toBe(1);
+  expect(rig.calls("mail")).toHaveLength(reads);
+  expect(rig.calls("receipt")).toHaveLength(receipts);
+  expect(rig.calls("list").slice(lists)).toMatchObject([
+    { request: { request: { end: true, list_id: "list1" } } },
+  ]);
+});

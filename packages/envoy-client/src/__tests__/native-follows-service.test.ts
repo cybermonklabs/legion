@@ -19,7 +19,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, reconnect, signIn } from "../native/follows";
+import { change, endSent, type Follows, heartbeat, reconnect, signIn } from "../native/follows";
 
 describe("service words and size", () => {
   test("FO7: a too-large call sends its ends, then follows singly in host order", () => {
@@ -90,9 +90,11 @@ describe("service words and size", () => {
         log_id: "l2",
         list_seq: null,
         replaces_wanted: true,
+        taken_off: new Map([["future_reason", ["A"]]]),
       })
     );
     expect(nextList(state, 0)).toBeUndefined();
+    expect(state.news).toEqual([]);
   });
   test("a session that has ended elsewhere leaves the list as it was", () => {
     const sent = send(signed([follow("a")]));
@@ -100,9 +102,57 @@ describe("service words and size", () => {
   });
 });
 
+test("one refusal is told once while it waits, and each other reason or topic beside it", () => {
+  const word = (refused: { topic: string; reason: string; instead?: string }[]) => ({
+    ...asStored(11, []),
+    refused,
+  });
+  const told = (state: Follows) => state.news.flatMap(({ news }) => news.refused);
+  const first = { topic: "A", reason: "list_full" };
+  let state = answer(signed([follow("a", "A")]), word([first]));
+  for (const other of [
+    first,
+    { topic: "A", reason: "forbidden" },
+    { topic: "B", reason: "list_full" },
+    { topic: "A", reason: "list_full", instead: "C" },
+  ])
+    state = answer(signIn(state, "start"), word([other]));
+  expect(told(state)).toEqual([
+    first,
+    { topic: "A", reason: "forbidden" },
+    { topic: "B", reason: "list_full" },
+    { topic: "A", reason: "list_full", instead: "C" },
+  ]);
+});
+
+test("a change that the host hands on twice is one change", () => {
+  const state = answer(
+    change(signed([follow("a", "A")]), [follow("a", "A")]),
+    stored(list(11, ["A"]))
+  );
+  expect(state.news.map(({ news }) => news.answered)).toEqual([["a"]]);
+});
+
+test("a saved removal is not named in saved while the word that a move brought its topic back waits", () => {
+  const off = knownMail({
+    log_id: "l1",
+    list_seq: 10n,
+    taken_off: new Map([["future_reason", ["A"]]]),
+  });
+  let state = signed();
+  state = saved(heartbeat(state, state, off));
+  state = answer(signIn(state, "start"), { ...asStored(11, ["A"]), added: ["A"] });
+  expect(nextList(change(state, [follow("b", "B")]), 0)?.saved).toEqual([]);
+});
+
 describe("the first list after a move names what the old path followed", () => {
-  const moved = (word: Partial<ReturnType<typeof asStored>> & { later?: unknown }) =>
-    ({ ...asStored(11, ["T"]), added: ["T"], path_change_saved: "p", ...word }) as ListAnswer;
+  type Stored = Extract<ListAnswer, { readonly status: "stored" }>;
+  const moved = (word: Partial<Stored>): ListAnswer => ({
+    ...asStored(11, ["T"]),
+    added: ["T"],
+    path_change_saved: "p",
+    ...word,
+  });
   test("a topic that is refused now is told once, also where the answer comes again before the save", () => {
     const refused = [{ topic: "OLD", reason: "forbidden" }];
     let state = answer(remembered(hostList([])), moved({ refused }));
@@ -110,6 +160,13 @@ describe("the first list after a move names what the old path followed", () => {
     state = answer(signIn(reconnect(state), "start"), moved({ refused, list: list(12, ["T"]) }));
     expect(state.news.flatMap(({ news }) => news.refused)).toEqual(refused);
     expect(nextList(saved(state), 0)).toMatchObject({ add: [], remove: [] });
+  });
+  test("a topic that the session follows already is not told as moved", () => {
+    const word = moved({ added: ["OLD", "T"], list: list(11, ["OLD", "T"]) });
+    const state = answer(remembered(hostList(["OLD"])), word);
+    expect(state.news.flatMap(({ news }) => news.takenOn)).toEqual([
+      { topic: "T", reason: "move" },
+    ]);
   });
   test("a topic that cannot be judged now is saved as a follow without an answer, and goes out after its time", () => {
     const later = { topics: ["OLD"], retry_after_ms: 30_000 };

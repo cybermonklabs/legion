@@ -16,7 +16,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, type Follows, isHostAsked, reconnect } from "../native/follows";
+import { change, type Follows, isHostAsked, reconnect, signIn } from "../native/follows";
 
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
 const words = ({ news }: Follows) =>
@@ -100,6 +100,18 @@ test.each([
     expect(restarted(state).savedList?.topics).toEqual(["U"]);
   }
 );
+
+test("FO4: a waiting follow of a topic that is told as gone goes out after the sign-in that was owed", () => {
+  const sent = send(change(follows(["T", "U"], 20), [follow("f", "T")]));
+  let state = signIn(sent.state, "start");
+  state = takeAnswer(state, sent.call, changed(list(15, ["U"])), 0, () => 0);
+  state = wholeListAfterMark(state, "not-known");
+  expect(words(state)).toEqual([[[elsewhere("T")], [], []]]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, add: [] });
+  state = saved(answer(state, stored(list(15, ["U"]))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T"] });
+});
 
 test("rule 13: a topic that the host's list adds back after a lower list is told in takenOn alone", () => {
   const sent = send(change(follows(["T", "U"], 20), [follow("x", "X")]));

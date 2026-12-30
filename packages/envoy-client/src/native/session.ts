@@ -64,7 +64,7 @@ export function newSession(inputs: {
     version: 0,
     follows: newFollows(inputs.session, inputs.options),
     mailbox: newMailbox(inputs.session),
-    row: EMPTY_ROW,
+    row: { ...EMPTY_ROW, pause: "from-first-held" },
     refusals: { pending: new Map(), reasons: new Map() },
     calls: 0,
     attempts: [],
@@ -320,7 +320,7 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
     case "save-failed":
       if (turn.state.saving?.id === event.id) {
-        const follows = askEndFailed(turn.state.follows, event.id);
+        const follows = askEndFailed(turn.state.follows);
         const isOver = follows !== turn.state.follows;
         const again = { id: event.id, until: turn.now + PUT_OFF_MS };
         update(turn, { follows, saving: isOver ? undefined : again });
