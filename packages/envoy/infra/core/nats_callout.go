@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nkeys"
@@ -88,6 +89,9 @@ func (a Authorization) validateCallout() error {
 		}
 	}
 	if !a.PrivateProjects {
+		if a.PrivateProjectsDaemon != "" {
+			return InputErrorf("privateProjectsDaemon", "privateProjectsDaemon %q is set without privateProjects, and only a hub with private projects refuses the daemons' shared login: remove the input", a.PrivateProjectsDaemon)
+		}
 		return nil
 	}
 	if a.Callout == nil {
@@ -101,17 +105,57 @@ func (a Authorization) validateCallout() error {
 	if err := a.refuseWiderService("privateProjects"); err != nil {
 		return err
 	}
+	rule := fmt.Sprintf("every client connects through the auth service, so callout.serviceUser %q is the only user", a.Callout.ServiceUser)
+	if a.PrivateProjectsDaemon != "" {
+		if err := a.validatePrivateProjectsDaemon(); err != nil {
+			return err
+		}
+		rule = fmt.Sprintf("every other client connects through the auth service, so callout.serviceUser %q and privateProjectsDaemon %q are the only users", a.Callout.ServiceUser, a.PrivateProjectsDaemon)
+	}
 	for i, u := range a.Users {
-		if u.Name == a.Callout.ServiceUser {
+		if u.Name == a.Callout.ServiceUser || u.Name == a.PrivateProjectsDaemon {
 			continue
 		}
 		what := "a stored client seed"
 		if !u.HasSeed {
 			what = "a static client user"
 		}
-		return InputErrorf("privateProjects", "privateProjects: %s %q: %s while a project is private; every client connects through the auth service, so callout.serviceUser %q is the only user", u.label(i), u.Name, what, a.Callout.ServiceUser)
+		return InputErrorf("privateProjects", "privateProjects: %s %q: %s while a project is private; %s", u.label(i), u.Name, what, rule)
 	}
 	return nil
+}
+
+func (a Authorization) validatePrivateProjectsDaemon() error {
+	const input = "privateProjectsDaemon"
+	if a.PrivateProjectsDaemon == a.Callout.ServiceUser {
+		return InputErrorf(input, "privateProjectsDaemon %q is callout.serviceUser, the auth service's own user: name the daemons' shared login, or remove the input", a.PrivateProjectsDaemon)
+	}
+	u, ok := a.user(a.PrivateProjectsDaemon)
+	if !ok || u.NKey == "" {
+		return InputErrorf(input, "privateProjectsDaemon %q names no user with a key in the hub's file: remove the input once that login is gone", a.PrivateProjectsDaemon)
+	}
+	if field, entry, wide := daemonGrantRefusal(u); wide {
+		return InputErrorf(input, "privateProjectsDaemon %q: %s %q is no right of a daemon: beside those of natsgrant.Daemon this login may delete one project's earlier reader by its full name and hear %s",
+			u.Name, field, entry, daemonEngineSubjects)
+	}
+	return nil
+}
+
+const daemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
+
+func daemonGrantRefusal(u User) (field, entry string, wide bool) {
+	daemon := natsgrant.Daemon()
+	for i, e := range u.Publish.Allow {
+		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
+			return fmt.Sprintf("publish.allow[%d]", i), e, true
+		}
+	}
+	for i, e := range u.Subscribe.Allow {
+		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
+			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
+		}
+	}
+	return "", "", false
 }
 
 func (a Authorization) renderedPublish(u User) *Rules {

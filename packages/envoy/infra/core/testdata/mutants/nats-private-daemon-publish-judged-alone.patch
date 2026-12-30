@@ -1,0 +1,17 @@
+# nats-private-daemon-publish-judged-alone: the named login may hear anything.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/hear_every_notification
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -148,11 +148,6 @@
+ 	for i, e := range u.Publish.Allow {
+ 		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
+ 			return fmt.Sprintf("publish.allow[%d]", i), e, true
+-		}
+-	}
+-	for i, e := range u.Subscribe.Allow {
+-		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
+-			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
+ 		}
+ 	}
+ 	return "", "", false

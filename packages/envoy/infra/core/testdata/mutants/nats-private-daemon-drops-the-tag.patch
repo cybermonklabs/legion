@@ -1,0 +1,14 @@
+# nats-private-daemon-drops-the-tag: a hub that names a login of the daemons renders without the private hub's tag.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonStandsBesideTheAuthServicesUser
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -204,7 +204,7 @@
+ 	case a.Layout != natslayout.StepNone:
+ 		account = natslayout.ClientsAccount
+ 		tail += stepTagLines(a.Layout, a.PrivateProjects)
+-	case a.PrivateProjects:
++	case a.PrivateProjects && a.PrivateProjectsDaemon == "":
+ 		tail += privateProjectsTagLines
+ 	}
+ 	return a.Callout.block(a.Users, account, a.LoginLevel), tail + a.loginLevelMetadata(), "  timeout: 2\n"

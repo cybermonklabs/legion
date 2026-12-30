@@ -189,6 +189,7 @@ go_test(
         "natshub_protected_test.go",
         "natshub_refusals_test.go",
         "natshub_test.go",
+        "private_projects_daemon_test.go",
         "private_projects_test.go",
         "production_render_test.go",
         "secret_key_test.go",

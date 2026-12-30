@@ -81,6 +81,14 @@ func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
 }
 
+// DeletesDaemonEarlierConsumer reports whether the publish entry is the deletion of one project's
+// earlier consumer (DaemonEarlierConsumers) by its full name.
+func DeletesDaemonEarlierConsumer(entry string) bool {
+	name, deletes := strings.CutPrefix(entry, daemonConsumerCall("DELETE", ""))
+	project, _, _ := strings.Cut(strings.TrimPrefix(name, daemonConsumerPrefix), "-")
+	return deletes && daemonProjectKey.MatchString(project) && slices.Contains(DaemonEarlierConsumers(project), name)
+}
+
 // DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
 // it opens. The connection name can select a generation, not a project or filter.
 func DaemonGenerationGrant(projects []string, account, connection string) (Permissions, error) {

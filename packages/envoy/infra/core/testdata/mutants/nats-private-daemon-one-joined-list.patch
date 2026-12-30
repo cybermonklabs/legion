@@ -1,0 +1,22 @@
+# nats-private-daemon-one-joined-list: each direction is compared with the rights of both, so the named login may publish what a daemon may only hear, every inbox among it.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/publish_into_every_inbox
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -145,13 +145,14 @@
+ 
+ func daemonGrantRefusal(u User) (field, entry string, wide bool) {
+ 	daemon := natsgrant.Daemon()
++	both := slices.Concat(daemon.Publish, daemon.Subscribe)
+ 	for i, e := range u.Publish.Allow {
+-		if !slices.Contains(daemon.Publish, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
++		if !slices.Contains(both, e) && !natsgrant.DeletesDaemonEarlierConsumer(e) {
+ 			return fmt.Sprintf("publish.allow[%d]", i), e, true
+ 		}
+ 	}
+ 	for i, e := range u.Subscribe.Allow {
+-		if !slices.Contains(daemon.Subscribe, e) && e != daemonEngineSubjects {
++		if !slices.Contains(both, e) && e != daemonEngineSubjects {
+ 			return fmt.Sprintf("subscribe.allow[%d]", i), e, true
+ 		}
+ 	}

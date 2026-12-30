@@ -1,0 +1,139 @@
+package gcp_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func deployedDaemonUser(t *testing.T) gcp.NATSUserArgs {
+	t.Helper()
+	publish := []string{
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.>",
+		"notifications.envoy.github_rate.>",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-dispatch-server",
+		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-OTHER2-dispatch-server",
+	}
+	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE", "OTHER2"}, []string{"envoy-hub"})
+	require.NoError(t, err)
+	return gcp.NATSUserArgs{Name: "example-daemons", NKey: keyA, Permissions: &gcp.PermissionsArgs{
+		Publish: nats.RulesArgs{
+			Allow: publish,
+			Deny:  protected.Deny(natsgrant.Permissions{Publish: publish}, natsgrant.DaemonOwner()).PublishDeny,
+		},
+		Subscribe: nats.RulesArgs{Allow: []string{
+			"notifications.envoy.exceptions.notifications.role.>",
+			"_INBOX.>",
+			"notifications.dispatch.engine.>",
+		}},
+	}}
+}
+
+func privateHubWithDaemons(t *testing.T) *gcp.ClusteredNatsHubArgs {
+	t.Helper()
+	args := privateClusteredHub()
+	args.Users = append(args.Users, deployedDaemonUser(t))
+	args.PrivateProjectsDaemon = "example-daemons"
+	return args
+}
+
+func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
+	t.Parallel()
+	private := chartAuthConf(chartValues(t, runClusteredHub(t, privateHubWithDaemons(t))))
+	users, err := core.ConfUsers([]byte(private))
+	require.NoError(t, err)
+	require.Len(t, users, 2)
+	require.Equal(t, "example-auth", users[0].Name)
+	require.Equal(t, "example-daemons", users[1].Name)
+	require.Equal(t, deployedDaemonUser(t).Permissions.Publish.Allow, users[1].Publish.Allow)
+	require.Equal(t, deployedDaemonUser(t).Permissions.Subscribe.Allow, users[1].Subscribe.Allow)
+
+	args := privateHubWithDaemons(t)
+	args.PrivateProjects, args.PrivateProjectsDaemon = false, ""
+	public := chartAuthConf(chartValues(t, runClusteredHub(t, args)))
+	const tag = `server_tags: ["envoy-private-projects"]` + "\n"
+	before, after, tagged := strings.Cut(private, "# this hub is rendered with privateProjects:")
+	require.True(t, tagged, "%s", private)
+	_, after, tagged = strings.Cut(after, "\n"+tag)
+	require.True(t, tagged, "%s", private)
+	require.Equal(t, public, before+after, "the file differs from that of the same hub without both inputs by more than the tag's lines")
+
+	t.Run("as a daemon user of the component", func(t *testing.T) {
+		t.Parallel()
+		args := privateHubWithDaemons(t)
+		args.Users[1].Permissions, args.Users[1].Daemon = nil, true
+		_, err := gcp.ResolveClusteredNatsHub(args)
+		require.NoError(t, err)
+	})
+}
+
+func TestPrivateProjectsDaemonRefusesInThePreview(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, input, want string
+		edit              func(args *gcp.ClusteredNatsHubArgs)
+	}{
+		{"a second user with the same rights", "privateProjects",
+			`privateProjects: users[2] "example-daemons-old": a stored client seed while a project is private`,
+			func(args *gcp.ClusteredNatsHubArgs) {
+				older := deployedDaemonUser(t)
+				older.Name, older.NKey = "example-daemons-old", keyB
+				args.Users = append(args.Users, older)
+			}},
+		{"a name that is not in the file", "privateProjectsDaemon",
+			`privateProjectsDaemon "example-daemons" names no user with a key in the hub's file`,
+			func(args *gcp.ClusteredNatsHubArgs) { args.Users = args.Users[:1] }},
+		{"a user with no key yet", "users", "users[1]: nkey is required",
+			func(args *gcp.ClusteredNatsHubArgs) { args.Users[1].NKey = "" }},
+		{"the auth service's own user", "privateProjectsDaemon",
+			`privateProjectsDaemon "example-auth" is callout.serviceUser`,
+			func(args *gcp.ClusteredNatsHubArgs) {
+				args.Users, args.PrivateProjectsDaemon = args.Users[:1], "example-auth"
+			}},
+		{"without privateProjects", "privateProjectsDaemon",
+			`privateProjectsDaemon "example-daemons" is set without privateProjects`,
+			func(args *gcp.ClusteredNatsHubArgs) { args.PrivateProjects = false }},
+		{"one more right to publish", "privateProjectsDaemon",
+			`privateProjectsDaemon "example-daemons": publish.allow[9] "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>" is no right of a daemon`,
+			func(args *gcp.ClusteredNatsHubArgs) {
+				rules := &args.Users[1].Permissions.Publish
+				rules.Allow = append(rules.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")
+			}},
+		{"one more right to hear", "privateProjectsDaemon",
+			`privateProjectsDaemon "example-daemons": subscribe.allow[3] "notifications.>" is no right of a daemon`,
+			func(args *gcp.ClusteredNatsHubArgs) {
+				rules := &args.Users[1].Permissions.Subscribe
+				rules.Allow = append(rules.Allow, "notifications.>")
+			}},
+		{"a session user", "privateProjects", `privateProjects: sessionUser "example-sessions" is noAuthUser`,
+			func(args *gcp.ClusteredNatsHubArgs) {
+				args.SessionUser = &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions}
+			}},
+		{"no auth service", "privateProjects", "the authorization has no callout",
+			func(args *gcp.ClusteredNatsHubArgs) { args.AuthCallout = nil }},
+		{"monitoring open to a namespace", "monitorNamespaces", "monitorNamespaces and privateProjects",
+			func(args *gcp.ClusteredNatsHubArgs) { args.MonitorNamespaces = []string{"legion"} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := privateHubWithDaemons(t)
+			row.edit(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			require.ErrorContains(t, err, row.want)
+			requireInputError(t, err, row.input)
+			m, err := runClustered(t, "example-clustered-hub", args, nil)
+			require.ErrorContains(t, err, row.want)
+			require.Empty(t, m.Registrations(), "nothing registered")
+		})
+	}
+}
