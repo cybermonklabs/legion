@@ -1142,13 +1142,17 @@ def go_tests(saved=None, *, graph=None) -> dict:
     }
     opt_in = by_hand | {label for label, rule in rules.items()
                         if "ci-excluded" in strings(attributes_of(rule), "tags")}
+    # An sh_test that sets MODELS_DECLARED says that it is a model's leg, so check_model_leg reads it even
+    # where it runs the shard check or a service test runs it. Any other such test is left out below.
+    declares_model = {label for label, rule in rules.items()
+                      if rule.get("ruleClass") == "sh_test" and "MODELS_DECLARED" in env_of(attributes_of(rule))}
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
         srcs = strings(attributes, "srcs")
-        if SHARD_PARTITION_CHECK in srcs:
+        if SHARD_PARTITION_CHECK in srcs and label not in declares_model:
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
@@ -1178,12 +1182,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
             env = env_of(attributes)
             variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
             wrapped_label = absolute(variable.group(1), package) if variable else None
-            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
+            if (wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs
+                    and label not in declares_model):
                 continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              wrapped_label, env.get("MODELS_GO_TEST_BINARY"), attributes))
     for label, package, args, data, wrapped_label, model_binary, attributes in wrappers:
-        if label in internal:
+        if label in internal and label not in declares_model:
             continue
         held = [item for item in data if item in inners]
         if "MODELS_DECLARED" in env_of(attributes):
