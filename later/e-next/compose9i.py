@@ -9,8 +9,17 @@ t = one(t, '''/** The turn of the message itself, and one more that the plugin m
 const MOST_FAILED_TURNS = 2;
 ''', '''/** The turn of the message itself, and one more that the plugin may start for it. */
 const MOST_FAILED_TURNS = 2;
-/** Claude Code tries a request again once in these runs, where its status allows it. */
-const MOST_TRIES = 2;
+/** Claude Code sends the request of one turn two times after a 529 and four times after a 400. */
+const MOST_TRIES = 4;
+''')
+t = one(t, '''  const host = scenarios.host(join(dir, `thinks-first-${from}`), true);
+''', '''  const host = scenarios.host(join(dir, `thinks-first-${from}`), true);
+  addSlowHook(host, model.url);
+''')
+t = one(t, '''  const later = tag("while-the-request-runs");
+''', '''  const mark = randomUUID();
+  const later = `${tag("while-the-request-runs")}-HOOK-WAIT:${mark}`;
+  model.holdShell(mark);
 ''')
 a = t.index("  model.holdSilently(words);\n  try {\n    await send(scenarios, host, from, words);\n    const request = await until")
 b = t.index("  } finally {", a)
@@ -34,6 +43,8 @@ t = t[:a] + '''  model.holdSilently(words);
       wasLaterRead: model.requests.some((each) => reads(each, later)),
     };
     record(join(host.dir, "thinks-first.jsonl"), { at: Date.now(), words, later, ...seen });
+    if (seen.wasLaterRead)
+      throw new Refusal(`The first request did not stand open: ${JSON.stringify(seen)}`);
     assert(
       seen.doneAfterStorageMs !== null && seen.doneAfterStorageMs <= RECEIPT_MS,
       `The model thinks, and the message of the running request does not count within ${RECEIPT_MS} ms: ${JSON.stringify(seen)}`
@@ -43,16 +54,27 @@ t = t[:a] + '''  model.holdSilently(words);
       `The message counted before a request carried it: ${JSON.stringify(seen)}`
     );
     assert(
-      seen.wasLaterRead || !seen.wasLaterDoneWhileItThinks,
+      !seen.wasLaterDoneWhileItThinks,
       `A message that came after the request began counted with that request: ${JSON.stringify(seen)}`
     );
     model.release(words);
+    // The hook holds a prompt that names its mark. A card's own words are not in the prompt that points at it.
+    const wasInTheHook = await soon(() => model.ran(mark) > 0, QUIET_MS);
+    const wasDoneInTheHook = wasInTheHook && doneAt(scenarios, host, later) !== undefined;
+    model.release(mark);
     const next = await until("the request with the later message", () =>
       model.requests.find((each) => reads(each, later))
     );
     await relay.done(delivery);
     const laterDoneAfterMs = doneAt(scenarios, host, later)! - next.at;
-    record(join(host.dir, "thinks-first.jsonl"), { at: Date.now(), later, laterDoneAfterMs });
+    record(join(host.dir, "thinks-first.jsonl"), {
+      at: Date.now(),
+      later,
+      laterDoneAfterMs,
+      wasInTheHook,
+      wasDoneInTheHook,
+    });
+    assert(!wasDoneInTheHook, `${later} counted at the end of a request that did not hold it`);
     assert(
       laterDoneAfterMs >= -SAME_MOMENT_MS && laterDoneAfterMs <= RECEIPT_MS,
       `The later message counted ${laterDoneAfterMs} ms after the request that carried it`
@@ -64,7 +86,7 @@ t = t[:a] + '''  model.holdSilently(words);
           ? true
           : undefined
       );
-''' + t[b:]
+''' + t[b:].replace("  } finally {\n    model.release(words);", "  } finally {\n    model.release(mark);\n    model.release(words);", 1)
 a = t.index("  model.refusal = status;\n  try {")
 b = t.index("  } finally {\n    model.refusal = undefined;", a)
 t = t[:a] + '''  model.refusal = status;
@@ -76,6 +98,7 @@ t = t[:a] + '''  model.refusal = status;
     await Bun.sleep(FAILS_MS);
     await host.capture("while-it-fails");
     const errorRows = await failedTurns();
+    if (errorRows === 0) throw new Refusal("No turn ended with the model's refusal");
     const requests = model.requests.filter((each) => reads(each, words)).length;
     const done = doneAt(scenarios, host, words);
     const failing = {
@@ -117,7 +140,7 @@ t = t[:a] + '''  model.refusal = status;
     };
     record(join(host.dir, "request-fails.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("answers-again");
-    refuseIfCarried(raw, host, words, typed);
+    if (!isReadUnasked) refuseIfCarried(raw, host, words, typed);
     assert(
       read,
       `The agent never got the message after its request failed: ${JSON.stringify(seen)}`

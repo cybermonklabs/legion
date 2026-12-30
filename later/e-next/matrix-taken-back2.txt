@@ -1,0 +1,6 @@
+taken-back-355|claude||2.1.355||handled/taken-back-with-a-prompt|
+taken-back-311|claude||2.1.311||handled/taken-back-with-a-prompt|
+taken-back-358|claude||2.1.358||handled/taken-back-with-a-prompt|
+own-turn-355|claude||2.1.355||handled/ended-before-any-answer|
+compaction-355|claude||2.1.355||handled/ended-in-a-compaction|
+stop-card-355|claude||2.1.355||handled/stopped-before-its-request|

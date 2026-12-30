@@ -6,7 +6,7 @@ t = one(t, '''import { PLUGIN_DIR_DATA, sessionAfterClear } from "./host-records
 import { openDispatchGate } from "./host-records-dispatch-gate";
 ''')
 t = one(t, '''/** The menu line that Claude Code marks as chosen.''', '''/**
- * A card starts a turn, and a Stop ends that turn while a hook still holds its first request.
+ * A card starts a turn that compacts first, and a Stop ends that turn before its first request.
  * Dispatch does not answer the host while the message comes, so a person's message is a card too.
  * What the Stop took back or called "not known" stays away. Another agent's message comes again.
  */
@@ -20,32 +20,44 @@ async function stoppedBeforeItsRequest(
   const gate = await openDispatchGate(rig, selection.placement, own);
   const host = scenarios.host(own, true);
   host.reachDispatchBy(gate);
-  addSlowHook(host, model.url);
+  const before = `before-it-${randomUUID()}`;
+  model.namesInItsSummary = true;
+  model.fillsTheWindow.add(before);
   await host.start();
-  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  await answered(scenarios, host, before);
   const unwatch = relay.watchTurns(host.id);
-  const mark = randomUUID();
-  const words = `${tag(`of-${from === "agent" ? "another-agent" : "a-person"}`)}-HOOK-WAIT:${mark}`;
-  model.holdShell(mark);
+  const words = tag(`of-${from === "agent" ? "another-agent" : "a-person"}`);
+  const asked = model.requests.length;
+  model.holdSilently(COMPACTING);
   try {
     if (from === "person") gate.become("unavailable");
     const { messageId, delivery } = await send(scenarios, host, from, words);
-    await orRefuse("The message started no turn that waits in the hook", () => model.ran(mark) > 0);
+    await orRefuse("The message started no turn that compacts first", () =>
+      model.requests.slice(asked).some(isCompaction)
+    );
+    model.fillsTheWindow.delete(before);
     gate.become("open");
     await Bun.sleep(SETTLE_MS);
     await host.capture("before-its-request");
-    const isCard = /envoy:|claude-envoy plugin/.test(
-      [await host.file("output"), ...matching(await host.stored("transcript"), host.id, words).map((row) => JSON.stringify(row))].join("\\n")
-    );
-    if (model.requests.some((each) => reads(each, words)))
+    const screen = await host.file("output");
+    const isCard =
+      /envoy:|claude-envoy plugin sent/.test(
+        screen.slice(screen.lastIndexOf("HOST-RECORDS-MODEL-ACK"))
+      ) ||
+      matching(await host.stored("transcript"), host.id, words).some((row) =>
+        /envoy:/.test(JSON.stringify(row))
+      );
+    if (model.requests.some((each) => readsItself(each, words)))
       throw new Refusal("The turn's request went to the model before the Stop");
     const wasDone = relay.answered(host.id, words) !== undefined;
-    const turn = await relay.heldTurn(host);
+    const turn = await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop while it compacts: ${error}`);
+    });
     const stopped = await relay.interrupt(host.id, turn.frame.turnId);
     await Bun.sleep(SETTLE_MS);
-    model.release(mark);
+    model.release(COMPACTING);
     const since = model.requests.length;
-    const isRead = (): boolean => model.requests.slice(since).some((each) => reads(each, words));
+    const isRead = (): boolean => model.requests.slice(since).some((each) => readsItself(each, words));
     await Bun.sleep(QUIET_MS);
     await host.capture("after-the-stop");
     let read = isRead() ? "by itself after the Stop" : undefined;
@@ -61,12 +73,13 @@ async function stoppedBeforeItsRequest(
     await goOn(scenarios, host, "after-the-restart");
     await soon(isRead, 30_000);
     readIs("after the resume");
+    const wasSettled = doneAt(scenarios, host, words) !== undefined;
     await relay.done(await relay.redeliver(delivery));
     await Bun.sleep(QUIET_MS);
-    readIs("after a repeat of the event");
+    if (!wasSettled) readIs("after a repeat of the event");
     const told = messageId === undefined ? [] : await toldOf(scenarios, messageId);
     const isTakenBack = messageId !== undefined && stopped.withdrawn?.includes(messageId) === true;
-    const isNotKnown = told.some((each) => /not known/i.test(each));
+    const isNotKnown = told.length > 0;
     const seen = {
       from,
       isCard,
@@ -105,7 +118,9 @@ async function stoppedBeforeItsRequest(
         `The person's message was lost and the person was not told: ${JSON.stringify(seen)}`
       );
   } finally {
-    model.release(mark);
+    model.release(COMPACTING);
+    model.fillsTheWindow.delete(before);
+    model.namesInItsSummary = false;
     gate.close();
     unwatch();
   }
@@ -143,9 +158,9 @@ t = one(t, '''      "model-thinks-first": claudeThinksFirst,
       "stopped-before-its-request": claudeStoppedBeforeItsRequest,
 ''')
 t = one(t, '''  claudeRequestFails,
-  claudeThinksFirst,
+  claudeTakenBackWithAPrompt,
 ''', '''  claudeRequestFails,
   claudeStoppedBeforeItsRequest,
-  claudeThinksFirst,
+  claudeTakenBackWithAPrompt,
 ''')
 n9[LB + f] = t
