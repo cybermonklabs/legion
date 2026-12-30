@@ -603,6 +603,7 @@ go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "mix_compare_test.go",
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
         "age_exception_test.go",
@@ -2140,7 +2141,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored([_TENTH_CORPUS_CASES[0]]),
+        anchored(["TestCompareTheRequestsOfBothPrograms"]),
     ],
 )
 
