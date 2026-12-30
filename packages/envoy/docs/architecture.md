@@ -938,6 +938,20 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 `envoy_delivery_duration_seconds` carries the same label for the attempts it times.
 
+A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
+For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
+Where the record does not say that the session's consumer relays the message, the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error` (`session.Resolve`):
+
+| `error` begins | Meaning | Copy |
+| --- | --- | --- |
+| `no session record` | The listener holds no record of the session | Not sent back for this recipient |
+| `the session record names no consumer delivery` | The record names no consumer that relays the session's messages | Sent back |
+| `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
+| `the stored message is below the consumer start in the session record` | One of three, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message | Sent back |
+
+A copy sent back returns after 30 s (`durableRetryDelay`), up to the durable's 20 deliveries (`consumerMaxDeliver`), and the listener compares it with the record again, since a registration can rewrite the record's start.
+The consumer's acknowledgement floor does not settle the last reason either: a new consumer's floor is the sequence before its start, whatever the session took.
+
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
@@ -1064,7 +1078,8 @@ A frame crosses it when the pass takes a message of the same stream above both t
 The record then drops the ranges of that stream at or below the ack floor, and a start drops a floor it has not applied.
 A completion above the ack floor stays, since the consumer can still deliver it again: a session that completes messages past one it leaves unanswered keeps their ranges until that message is completed and the floor passes them.
 A consumer replaced in the gap between two pull requests of a pass meets the same rule a start's prune does: the record promises no more than the floor the consumer it read reported.
-No message the record has not settled leaves it for any floor, no cap drops a message, and the relay's end drops the whole record.
+No message the record has not settled leaves it for any floor, no cap drops a message from the done ranges, and the relay's end drops the whole record.
+The answers and the withheld messages that it keeps beside those ranges have a bound of their own ("What bounds the memory of answers", under "The expiry walk").
 
 ### Moves
 
@@ -1318,6 +1333,51 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A relay that has started since does not know what the one before it was handed, and a consumer that was made again counts its deliveries from 1 again.
   There the answer proves nothing, the set stays open, and the next judgement asks anew.
   A session can also answer a message while a judgement that counts it as waiting is being written: the listener looks once more after the write and takes such a message off the record (`sessionRelays.expiryJudged`).
+
+- **What a stop judges by:** no later judgement can ask, since the consumer goes with the session.
+  So from the moment that a delete of the consumer has the session's lock until that delete returns, the listener keeps the session's answers and the relay that started last, also where a relay starts or ends meanwhile (`sessionRelays.watchStop`).
+  A relay can do both while the delete waits for a lost connection, since the lock is free then.
+  A relay's start is in the listener's memory before the lock is free.
+  The listener judges once for each question to the consumer, as it judges a running session, and changes three things (`stopEvidence.judgement`).
+  What the session answered counts, also where its relay has ended since.
+  What the relay that started last waits for waits too, also after that relay has ended, unless the session answered it.
+  And no proof passes a message that this relay waits for: the server moves a consumer past a message that was deleted, as if it had been acknowledged.
+  So beside what the session answered and what the saved position settles (`KnownExpiry.KeepSettled`), a stop takes nothing off the record that the judgement of a running session would keep.
+  A session can still be told that mail may be missing which it had answered, among others in these orders:
+  the relay ends between the question and the judgement, so the position proves nothing, and a set stays open behind the answer that stood on the record;
+  it ends then, the record's own write for an answer had failed, and the relay had already let go of that answer;
+  a relay made the consumer again and carried the earlier start, a later relay started on that consumer and heard the answers, and a set from before the new consumer stays open, since no one proof covers both parts;
+  another listener's relay took over before the last one here had finished, and the session answered a message there;
+  or a relay held 256 separate ranges of answers and so did not remember a later one, the record's own write for that answer had failed, and no proof passes its message.
+  The judgement of a running session tells it so in the third and the fifth order too, and in the fourth as long as that relay stands.
+  In the first two, its next judgement asks again.
+  A message that the session answers later leaves the record after that write, after the delete, or at the end, when the listener stops keeping and looks once more.
+  Where its copy of the bucket lacks the record, that look asks the bucket's leader, since the copy drops a damaged record too, and a WARN says that the answer could not be taken off.
+
+- **What counts as answered:** the host's `done`, and a repeat of it that the listener answers from memory, each from before the write that records it (`sessionRelays.answeredLocked`).
+  A stop keeps these answers, also of a relay that has ended since, and they count whatever comes later.
+  A message that the listener refused, or that the session's socket withheld, counts too, but only once the listener's `Ack()` of it has returned no error, and only as long as its relay stands and still remembers it as settled (`sessionRelays.withheldLocked`).
+  A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
+  Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`).
+  Where that acknowledgement failed or was lost, the server delivers the message again and the session may see it by then.
+  So a message that the relay which started last here waits for is owed, unless the session has answered it.
+  A stop that finds such a relay ended can therefore tell the session of a message that was withheld, and so can one that was writing its record when the acknowledgement succeeded, where the withholding's own write had failed.
+  A repeat of a withholding from memory marks nothing, since the record's write lands before its acknowledgement.
+  A message that a relay handed out and that then left the stream is settled for the relay, so nothing counts it twice, but it is no answer (`settledRanges`).
+  Three losses are not told, each of a message that the listener or the socket withheld.
+  In the first two, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
+  In the first, the acknowledgement was lost after `Ack()` returned no error.
+  In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
+  In the third, the withholding's own write landed, since it comes before the acknowledgement (`settleWithheld`), the acknowledgement failed, the session was then handed the message, and its relay ended before any judgement: nothing puts the message back on the record.
+
+- **What bounds the memory of answers:** a relay's record keeps the answers and the withheld messages beside the done ranges, each as ranges of its own (`settledRanges`).
+  The done ranges alone ask for a read of the consumer's floor, and what prunes them prunes the other two in the same step.
+  A message is marked as withheld only while the done ranges hold it.
+  So the withheld messages are always a part of the done ranges, and a withholding counts no longer than its message counts as done.
+  A read that another list asked for would hold back the next one of the done ranges by `relayFloorReadInterval`, and a withholding whose acknowledgement was lost would go on hiding the loss of a message that the floor has passed.
+  Instead, the answers and the withheld messages each take no new range once they hold 256 (`relayDoneRangesBound`), and a message that extends a range is still kept.
+  The first ranges stay: a session that answers its mail in order answers the oldest first, and the oldest messages are the ones that the record owes.
+  The cost is a notice too many: where more separate ranges than that stand above the last floor that the relay has learned, a later answer or withholding is not remembered, and where its own write failed too, the session can be told of a message that it had answered or that was withheld from it.
 
 - **Why the position alone is no proof:** a consumer passes a message that expired unread without a trace.
   So the listener reads the position first and the stream's first sequence after it: the other way round, a message that expired between the two reads would count as read.
@@ -2312,18 +2372,6 @@ The report flags each minute counted by `count()` or by the stream read, and a d
 
 A day is flagged, and not measured, where the durable's creation time in any of those reads is later than the second-to-last read before the day's start, since a listener then made it again and it writes the stream again from its first message; or where the stream's first sequence at the stream read is above the lowest floor that the list needs plus 1.
 The whole count, exact or an upper bound, has these limits, which the report states beside it: a pair whose earlier copy was written before the day can be missed; and the count holds only where the clocks of the reads and of ClickHouse differ by less than one read, and where the durable's floor does not fall, as it can where the server lowers it after the stream loses data (`AckFloor`, `internal/bus/session_consumers.go`).
-
-### Numbers for fan-out
-
-- β\_f, for each subject family the sum of each message's data bytes times its eligible session recipients: `fanout_bytes.sql`, over the stream read's families and data bytes, joined on the stream sequence with the recipients of `recipients.sql` over the same day.
-  A forward to a role is stored on its holder's agent subject and delivered to that one session, so its role recipient counts once, as one session recipient of the forward's bytes.
-
-- κ\_f, the eligible recipients: `recipients.sql`.
-
-- A notice that the listener stores for a sender, such as a dead letter (`publishDeadLetter`, through `PublishStoredAs`), is a stored message of its own, and its delivery writes an `envoy.delivery` line under the notice's own stream sequence, so it counts as a session recipient of the notice, never of the message that caused it.
-
-- The absent population: `absent_population.sql`, the sessions with an accepted registration record over the measured day.
-  The measurement joins its rows by session id with repeated reads of the session registry, which keeps a session's record for 2 hours (`session.BucketMaxAge`), from the start of the planned day through the measured day.
 
 ## Profile server
 
