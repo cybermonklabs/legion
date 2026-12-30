@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,5 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),
+		Going: goingapi.Declared{Own: goingapi.OwnApproval},
 	}
 })

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -73,5 +74,8 @@ var _ = declareRow(func(s *server) routeRow {
 			specFormBrokenRefusal,
 		),
 		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
+		Going: goingapi.Declared{Arms: []goingapi.Arm{
+			{Value: "answered", Own: goingapi.OwnAnswer}, {Value: "declined", Own: goingapi.OwnAnswer},
+		}},
 	}
 })

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -28,5 +29,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:    scopeSession,
 		IDs:      v2TokenIDs(),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal},
+		Going:    goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -34,5 +35,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:    scopeDeployment,
 		IDs:      &idRoute{Reason: "a machine login id"},
 		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
+		Going:    goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

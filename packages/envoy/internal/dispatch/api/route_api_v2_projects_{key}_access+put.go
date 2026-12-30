@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,5 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		ProjectOf:   projectPathProject,
 		Resource:    "access", Kind: kindSingleton,
 		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
+		Going:    goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

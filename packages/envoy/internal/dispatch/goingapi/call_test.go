@@ -132,3 +132,36 @@ func TestACallKeepsItsNumbersAndSendsTheDeclaredQuery(t *testing.T) {
 		t.Error("a call with a member the tool does not take was taken")
 	}
 }
+
+func TestAWriteWaitsForThePersonUnlessItsRouteSaysOtherwise(t *testing.T) {
+	t.Parallel()
+	write := Operation{Name: "POST /api/v2/widgets", Method: http.MethodPost, Pattern: "/api/v2/widgets"}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*Operation)
+		waits string
+	}{
+		{"a write whose route says nothing", func(*Operation) {}, "its route does not say"},
+		{"a write whose route says it may run", func(o *Operation) { o.Auto = true }, ""},
+		{"a broadcast whose route says nothing", func(o *Operation) { o.Own = OwnBroadcast }, "a broadcast is the person's own act"},
+		{"a read", func(o *Operation) { o.Method = http.MethodGet }, ""},
+	} {
+		operation := write
+		tc.edit(&operation)
+		if got := operation.Waits(); tc.waits == "" && got != "" || tc.waits != "" && !strings.Contains(got, tc.waits) {
+			t.Errorf("%s waits for %q, want %q", tc.name, got, tc.waits)
+		}
+	}
+	for _, own := range []Own{OwnReview, OwnApproval, OwnAnswer, OwnAccess, OwnBroadcast} {
+		operation := write
+		operation.Own, operation.Auto = own, true
+		if _, err := New([]Operation{operation}, nil, nil); err == nil || !strings.Contains(err.Error(), "waits for the person") {
+			t.Errorf("a catalogue took %s declared to run in Auto-review: %v", own, err)
+		}
+	}
+	operation := write
+	operation.Own = "gossip"
+	if _, err := New([]Operation{operation}, nil, nil); err == nil {
+		t.Error("a catalogue took an act of the person's own that the bar does not know")
+	}
+}

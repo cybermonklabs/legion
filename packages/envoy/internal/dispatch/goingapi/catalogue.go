@@ -13,9 +13,11 @@ import (
 
 // Declared is what one route file says about itself to the command bar. Its zero value offers the
 // route, makes every write of it wait for the person, gives it no Undo, and lets the person edit
-// no value at review.
+// no value at review. Own names the person's own act the route makes, which waits for them
+// whatever Auto says.
 type Declared struct {
 	LeftOut       string
+	Own           Own
 	Auto          bool
 	Undo          Undo
 	Since         Since
@@ -30,11 +32,32 @@ type Declared struct {
 type Arm struct {
 	Value   string
 	LeftOut string
+	Own     Own
 	Auto    bool
 	Undo    Undo
 	Since   Since
 	Edit    []string
 	Needs   []string
+}
+
+// Own is an act that only the person makes: a write that is one never runs on the bar's own
+// judgment, in any mode.
+type Own string
+
+const (
+	OwnReview    Own = "review"
+	OwnApproval  Own = "approval"
+	OwnAnswer    Own = "answer"
+	OwnAccess    Own = "access"
+	OwnBroadcast Own = "broadcast"
+)
+
+var ownWords = map[Own]string{
+	OwnReview:    "a review",
+	OwnApproval:  "an approval",
+	OwnAnswer:    "an answer to an ask",
+	OwnAccess:    "a change of who may see or do what",
+	OwnBroadcast: "a broadcast",
 }
 
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
@@ -88,10 +111,26 @@ type Operation struct {
 	Keyed         bool
 	Picks         map[string]any
 	Needs         []string
+	Own           Own
 	Auto          bool
 	Undo          Undo
 	Since         Since
 	Edit          []string
+}
+
+// Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
+// when the route's declaration lets the bar's own judgment approve it. A route that says nothing
+// waits, and a route that makes the person's own act waits whatever it says.
+func (o Operation) Waits() string {
+	switch {
+	case !o.Writes():
+		return ""
+	case o.Own != "":
+		return ownWords[o.Own] + " is the person's own act"
+	case !o.Auto:
+		return "its route does not say that it may run in Auto-review"
+	}
+	return ""
 }
 
 // Writes says whether carrying the operation out changes a record, so that it becomes a row the
@@ -130,6 +169,11 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("the catalogue holds an operation with no method or pattern: %q", operation.Name)
 		case operation.Name == "":
 			return Catalogue{}, fmt.Errorf("the catalogue holds an unnamed operation: %s %s", operation.Method, operation.Pattern)
+		case operation.Own != "" && ownWords[operation.Own] == "":
+			return Catalogue{}, fmt.Errorf("%s names %q, which is no act of the person's own", operation.Name, operation.Own)
+		case operation.Own != "" && operation.Auto:
+			return Catalogue{}, fmt.Errorf("%s says it may run in Auto-review, and it is %s, which waits for the person",
+				operation.Name, ownWords[operation.Own])
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,

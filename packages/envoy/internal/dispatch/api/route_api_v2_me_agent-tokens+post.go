@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -37,5 +38,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},
+		Going: goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const goingAPIVersionPrefix = "/api/v2/"
@@ -137,6 +139,7 @@ func goingAPIOperations(
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
 		Keyed:         keyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
 		QueryDefaults: route.Going.QueryDefaults,
+		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,
 		Undo:          goingAPIUndo(route.Going.Undo),
 		Since:         goingAPISince(route.Going.Since),
@@ -191,6 +194,7 @@ func goingAPIArms(
 		operation.Body = raw
 		operation.Picks = map[string]any{member: value}
 		operation.Needs = arm.Needs
+		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
 		operation.Undo = goingAPIUndo(arm.Undo)
 		operation.Edit = arm.Edit
@@ -200,6 +204,13 @@ func goingAPIArms(
 		operations = append(operations, operation)
 	}
 	return operations, left, nil
+}
+
+func goingAPIOwn(route apiRoute) goingapi.Own {
+	if route.Going.Own == "" && slices.Contains(callerKindFactsOf(route.Caller.Kind).scopes, model.ScopeApprove) {
+		return goingapi.OwnApproval
+	}
+	return route.Going.Own
 }
 
 func goingAPIArmMember(route apiRoute) string {
