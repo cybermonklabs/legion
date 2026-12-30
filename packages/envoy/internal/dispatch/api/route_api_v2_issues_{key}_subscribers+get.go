@@ -18,8 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"for an issue that does not exist or is of a project the caller does not see.",
 		Handler:  s.listIssueSubscribersV2,
 		Resource: "subscribers", Kind: kindCollection, Key: "{session_id}",
-		Query:    issueSubscribersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
-		Refusals: listRefusals(envoyListenerRefusals(issueMissingRefusal)...),
+		Query:       issueSubscribersV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
+		Refusals:    listRefusals(envoyListenerRefusals(issueMissingRefusal)...),
+		RefusalForm: RefusalProblem,
 	}
 })

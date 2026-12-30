@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -469,12 +470,14 @@ func (s *server) unsubscribeSession(
 	s.publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			"session_id", sessionID, "event_id", request.ID, "error", refusal)
+			append([]any{"operation", routeName(r.Context()), "session_id", sessionID, "event_id", request.ID},
+				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
 			s.log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
+				append([]any{"operation", routeName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+					apirefusal.LogFields(err)...)...)
 		}
 	}
 	WriteJSON(w, http.StatusAccepted, unsubscribeAnswer{})
@@ -508,6 +511,8 @@ func (s *server) unsubscribeRequestOpen(ctx context.Context, own owner, requestI
 	}), nil
 }
 
+const listenerUnansweredMessage = "the Envoy listener did not answer"
+
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -515,7 +520,9 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+		s.log().Warn("dispatch: the Envoy listener did not answer",
+			append([]any{"operation", routeName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		writeError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}
 	s.writeHandlerError(w, r, err)

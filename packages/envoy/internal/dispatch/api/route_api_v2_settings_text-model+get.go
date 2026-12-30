@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"agent token included.",
 		Handler:  s.getTextModelSetting,
 		Resource: "text-model", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: textModelSetting{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: textModelSetting{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

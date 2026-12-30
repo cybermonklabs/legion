@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -27,7 +28,7 @@ func (s *server) rewriteAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	if err := plainRewriteBody(r); err != nil {
+	if err := s.plainRewriteBody(r); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -50,10 +51,12 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 	s.serveAskRewrite(w, r, person, given, instructedRewriteRequestedRoute)
 }
 
-func plainRewriteBody(r *http.Request) error {
+func (s *server) plainRewriteBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes))
 	if err != nil {
-		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one cannot be read: %v", err)
+		s.log().Warn("dispatch: the body of a plain rewrite could not be read",
+			append([]any{"operation", routeName(r.Context()), "code", apicode.InvalidJSON.Name()}, apirefusal.LogFields(err)...)...)
+		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil

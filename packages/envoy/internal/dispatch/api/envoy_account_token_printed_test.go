@@ -30,8 +30,12 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 	s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
 	body := response.Body.String()
 	const why = "ENVOY_ACCOUNT_TOKEN_FILE names a file that cannot be read: it does not exist"
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) || !strings.Contains(body, why) {
-		t.Fatalf("a subscriber list on a pasted token = %d %s, want 503 ENVOY_UNAVAILABLE saying %q", response.Code, body, why)
+	const unanswered = `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}`
+	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != unanswered {
+		t.Fatalf("a subscriber list on a pasted token = %d %s, want 503 %s", response.Code, body, unanswered)
+	}
+	if strings.Contains(body, why) || strings.Contains(body, "ENVOY_ACCOUNT_TOKEN_FILE") {
+		t.Fatalf("the 503 answer %s holds the client's error", body)
 	}
 	if !strings.Contains(logs.String(), why) {
 		t.Fatalf("the log holds no line saying %q:\n%s", why, logs.String())

@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: documentRefusals(
+		Refusals: documentWriteRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
 			earlierPageRefusedRefusal, deletedSinceReadRefusal,
@@ -39,6 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
+		RefusalForm:         RefusalProblem,
 		DecisionBlockExempt: askEditExemption,
 	}
 })

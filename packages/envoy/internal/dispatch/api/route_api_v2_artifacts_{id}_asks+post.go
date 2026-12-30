@@ -26,8 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs:      v2DocumentIDs(),
-		Refusals: askOpenRefusals(projectDocumentRefusals()...),
+		IDs:         v2DocumentIDs(),
+		Refusals:    askOpenRefusals(projectDocumentRefusals()...),
+		RefusalForm: RefusalProblem,
 
 		DecisionBlockExempt: askExemption,
 	}

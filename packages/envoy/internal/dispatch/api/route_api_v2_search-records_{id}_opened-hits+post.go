@@ -36,5 +36,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.SearchRecordOfAnotherCaller, Code: apicode.SearchRecordNotYours},
 			{Condition: apicode.OpenedHitNotAtItsRank, Code: apicode.OpenedHitNotAtRank},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -17,7 +17,7 @@
         "\u003c/api/v2/agents\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"envoy listener unavailable: GET /v1/sessions returned 503: the listener is draining\"}\n"
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n"
   },
   "v1/ambiguous-target": {
     "status": 409,
@@ -210,7 +210,7 @@
         "\u003c/api/v2/settings/delivery\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"the GitHub App is not installed on acme/widgets\"}\n"
+    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n"
   },
   "v1/deploys-only-token": {
     "status": 403,

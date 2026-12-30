@@ -81,10 +81,11 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
-		TimeFields: []string{"searched_at"},
-		Query:      searchRecordsQuery{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[searchRecordRead]{}},
-		List:       searchRecordsList,
-		Refusals:   listRefusals(positionRefusal, searchRecordsWindowRefusal),
+		TimeFields:  []string{"searched_at"},
+		Query:       searchRecordsQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[searchRecordRead]{}},
+		List:        searchRecordsList,
+		Refusals:    listRefusals(positionRefusal, searchRecordsWindowRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

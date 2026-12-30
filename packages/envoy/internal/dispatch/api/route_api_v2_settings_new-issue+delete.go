@@ -13,5 +13,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape:       routeShape{Status: http.StatusNoContent},
 		Scope:       scopeDeployment,
+		RefusalForm: RefusalProblem,
 	}
 })

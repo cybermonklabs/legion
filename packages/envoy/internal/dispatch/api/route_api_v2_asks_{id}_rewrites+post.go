@@ -8,6 +8,8 @@ import (
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
+var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID, Code: apicode.AskIDInput}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
@@ -46,6 +48,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, plainRewriteBodyRefusal,
+			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -340,6 +340,15 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
 		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
 	},
+	"POST /api/v2/asks/{id}/rewrites": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
+	"POST /api/v2/asks/{id}/instructed-rewrites": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
+	"GET /api/v2/asks/{id}/rewrites/stream": {
+		{Name: "an ask id that is no UUID", Change: refusalPath("id", "not-a-uuid"), Code: apicode.AskIDInput},
+	},
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {

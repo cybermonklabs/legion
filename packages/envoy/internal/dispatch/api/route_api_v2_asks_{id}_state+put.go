@@ -56,7 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2AskIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
-			valuePastBoundRefusal, askBlockMissingRefusal,
+			valuePastBoundRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -71,7 +71,9 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
+			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		),
+		RefusalForm:         RefusalProblem,
 		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

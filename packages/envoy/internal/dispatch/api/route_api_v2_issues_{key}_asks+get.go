@@ -19,5 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: page[askV2]{}},
 		Authorities: []authorityRule{askMarkAuthority},
 		Refusals:    listRefusals(issueMissingRefusal, actingSessionMismatchRefusal),
+		RefusalForm: RefusalProblem,
 	}
 })

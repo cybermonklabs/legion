@@ -21,5 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askMarkAuthority},
 		IDs:         v2DocumentIDs(),
 		Refusals:    listRefusals(projectDocumentRefusals(actingSessionMismatchRefusal)...),
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -19,9 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"document that does not exist or is of a project the caller does not see.",
 		Handler:  s.listArtifactSubscribersV2,
 		Resource: "subscribers", Kind: kindCollection, Key: "{session_id}",
-		Query:    artifactSubscribersV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(projectDocumentRefusals(envoyListenerRefusals(documentDeletedRefusal)...)...),
+		Query:       artifactSubscribersV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[subscriber]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    listRefusals(projectDocumentRefusals(envoyListenerRefusals(documentDeletedRefusal)...)...),
+		RefusalForm: RefusalProblem,
 	}
 })
