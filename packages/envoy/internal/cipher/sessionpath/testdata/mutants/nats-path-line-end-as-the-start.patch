@@ -1,0 +1,14 @@
+# nats-path-line-end-as-the-start: the pool's numbers at the read's end are those of its start.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadThatFailsSaysHowMuchTimeItHadAndWhatItsPoolDid
+--- a/packages/envoy/internal/cipher/sessionpath/unread.go
++++ b/packages/envoy/internal/cipher/sessionpath/unread.go
+@@ -36,7 +36,7 @@
+ 		if err == nil {
+ 			return nil
+ 		}
+-		unread.cause, unread.last = err, connectionsOf(pool)
++		unread.cause, unread.last = err, unread.first
+ 		return &unread
+ 	}
+ }

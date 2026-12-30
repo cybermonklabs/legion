@@ -1,0 +1,14 @@
+# nats-path-pool-idle-with-the-busy: the metric of the idle connections counts the busy ones too.
+# package: ./cmd/cipherd/
+# must fail: TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -111,7 +111,7 @@
+ 			return metrics.GaugeSample{Labels: [][2]string{{"pool", name}, {label, word}}, Value: value}
+ 		}
+ 		return [][]metrics.GaugeSample{
+-			{sample("state", "busy", int64(stat.AcquiredConns())), sample("state", "idle", int64(stat.IdleConns())), sample("state", "opening", int64(stat.ConstructingConns()))},
++			{sample("state", "busy", int64(stat.AcquiredConns())), sample("state", "idle", int64(stat.TotalConns())), sample("state", "opening", int64(stat.ConstructingConns()))},
+ 			{sample("result", "served", stat.EmptyAcquireCount()), sample("result", "gave_up", stat.CanceledAcquireCount())},
+ 		}
+ 	})
