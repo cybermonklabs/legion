@@ -401,8 +401,6 @@ var ServerReadIssuePageForTest = (*server).readIssuePage
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
 
-var ServerReadVerifiedCloseChecksForTest = (*server).ReadVerifiedCloseChecks
-
 var ServerRepairIssueAsksOnTickForTest = (*server).repairIssueAsksOnTick
 
 func ServerReplayStatusChangeFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request, point core.StatusChangeRecovery, _ []byte) {
