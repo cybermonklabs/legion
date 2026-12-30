@@ -28,6 +28,7 @@ import { PlainText } from "../refs/plain-text";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useRepliesPlace } from "./replies-place";
+import type { ThreadOrder } from "./thread-order";
 
 export interface FootReply {
   readonly author: Actor;
@@ -201,12 +202,14 @@ export function FootConversation({
   children,
   count,
   newest,
+  order,
   threadId,
   unread,
 }: {
   children: ReactNode;
   count: number;
   newest: FootReply;
+  order: ThreadOrder;
   threadId: string;
   unread: boolean;
 }): ReactNode {
@@ -226,7 +229,7 @@ export function FootConversation({
     if (open || mine) setSeen(newest.id);
   }, [mine, newest.id, open]);
   const fresh = !open && !mine && (unread || newest.id !== seen);
-  useRepliesPlace(area, { count, mine, open, sent, unread });
+  useRepliesPlace(area, { count, mine, open, order, sent, unread });
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
     <div

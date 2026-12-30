@@ -464,7 +464,7 @@ function ThreadTurns({
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
-    order: held ? "oldest" : order,
+    order,
     replies,
     unread,
   });
@@ -526,14 +526,16 @@ function ThreadTurns({
                   id: newest.id,
                   tree: newest.tree,
                 }}
+                order={order}
                 threadId={threadId}
                 unread={unread.has(newest.id)}
               >
                 <FramedThread value={true}>
                   <QuotableText onQuote={onQuote}>
                     <div className="space-y-4">
-                      {fold}
+                      {composerFirst ? null : fold}
                       {shown.map(turnView)}
+                      {composerFirst ? fold : null}
                     </div>
                   </QuotableText>
                 </FramedThread>

@@ -1400,56 +1400,205 @@ for (const kind of ["question", "thread"] as const) {
   });
 }
 
-async function replyPlaces(card: Locator): Promise<string[]> {
-  return conversation(card).evaluate((part) =>
-    [
-      ...part.querySelectorAll(
-        "[data-foot-replies] [data-reply], [data-foot-replies] [data-inbox-reply]"
-      ),
-    ]
-      .map((reply) => ({
-        label: reply.textContent?.match(/Reply \d+/)?.[0] ?? "?",
-        top: reply.getBoundingClientRect().top,
-      }))
-      .sort((one, other) => one.top - other.top)
-      .map((reply) => reply.label)
-  );
+interface DrawnReplies {
+  readonly atTop: string;
+  readonly inView: readonly string[];
+  readonly order: readonly string[];
+  readonly scrolled: number;
+  readonly spare: number;
+  readonly topOf: Readonly<Record<string, number>>;
 }
 
-for (const kind of ["question", "thread"] as const) {
-  // SLOW(>=2s): one item with three replies seeded, then read with Thread order on "Newest first".
-  test(`Part 5 at 1440 px: with Thread order on Newest first a ${kind}'s conversation in the pane still holds its replies oldest first, with the newest last above the line and the box`, async ({
+async function drawnReplies(card: Locator): Promise<DrawnReplies> {
+  return foot(card)
+    .locator("[data-foot-replies]")
+    .evaluate((area) => {
+      const room = area.getBoundingClientRect();
+      const replies = [...area.querySelectorAll("[data-reply], [data-inbox-thread-turn]")]
+        .map((reply) => {
+          const box = reply.getBoundingClientRect();
+          return {
+            bottom: box.bottom - room.top,
+            label: reply.textContent?.match(/Reply \d+|Mine/)?.[0] ?? "?",
+            top: box.top - room.top,
+          };
+        })
+        .sort((one, other) => one.top - other.top);
+      return {
+        atTop: replies.find((reply) => reply.bottom > 1)?.label ?? "none",
+        inView: replies
+          .filter((reply) => reply.top >= -1 && reply.top < room.height)
+          .map((reply) => reply.label),
+        order: replies.map((reply) => reply.label),
+        scrolled: area.scrollTop,
+        spare: area.scrollHeight - area.clientHeight,
+        topOf: Object.fromEntries(replies.map((reply) => [reply.label, reply.top])),
+      };
+    });
+}
+
+function scrollReplies(card: Locator, place: number): Promise<void> {
+  return foot(card)
+    .locator("[data-foot-replies]")
+    .evaluate((area, top) => {
+      area.scrollTop = top;
+    }, place);
+}
+
+type Conversed = "approval" | "thread";
+
+async function seedTallReplies(
+  kind: Conversed
+): Promise<{ say: (body: string) => Promise<unknown>; seeded: Seeded }> {
+  const seeded = await seedKind(kind, 0);
+  const root = seeded.row.replace(/^reply:/, "");
+  const say = (body: string) =>
+    createComment(
+      seeded.key ?? "",
+      kind === "approval" ? { ask_id: root, body } : { body, reply_to: root },
+      asSession()
+    );
+  for (let place = 1; place <= 6; place++) await say(`${replyText(place)}\n\n${WORDS}`);
+  return { say, seeded };
+}
+
+const LABELS = Array.from({ length: 6 }, (_, place) => `Reply ${place + 1}`);
+
+function labelled(replies: DrawnReplies): readonly string[] {
+  return replies.order.filter((label) => label !== "?");
+}
+
+async function readNewestFirst(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dispatch.inbox.thread-order:alice", "newest");
+  });
+}
+
+for (const config of [
+  { height: 900, width: 1440 },
+  { height: 844, width: 390 },
+] as const) {
+  const phone = config.width < 1024 ? " @phone" : "";
+  for (const kind of ["approval", "thread"] as const) {
+    // SLOW(>=2s): one item with six tall replies seeded, read with Thread order on "Newest first", then a reply sent.
+    test(`Part 5 at ${config.width} px: with Thread order on Newest first ${kind === "approval" ? "an approval of a long document" : "a comment thread"} opens its conversation at the newest reply, at the top of the replies and above the box, and shows the reader's own reply there after Send${phone}`, async ({
+      page,
+    }) => {
+      const { seeded } = await seedTallReplies(kind);
+      await readNewestFirst(page);
+      const card = await openItem(page, config, seeded);
+      if (kind === "approval") {
+        await expect(conversation(card), "a long document leaves no room").toHaveAttribute(
+          "data-foot-conversation",
+          "line"
+        );
+        await expect(line(card), "the closed line names the newest reply").toContainText("Reply 6");
+      }
+      await openFootConversation(foot(card));
+      await twoFrames(page);
+
+      const opened = await drawnReplies(card);
+      expect(labelled(opened), "the replies stand newest first").toEqual([...LABELS].reverse());
+      expect(opened.spare, "more replies than the foot has room for").toBeGreaterThan(100);
+      expect(opened.scrolled, "the conversation opens at its newest reply").toBe(0);
+      expect(opened.atTop).toBe("Reply 6");
+      const replies = await boxOf(foot(card).locator("[data-foot-replies]"), "the replies");
+      const lineBox = await boxOf(line(card), "the line");
+      const box = foot(card).getByRole("textbox").first();
+      const boxPlace = await boxOf(box, "the box");
+      expect(replies.bottom, "the replies above the line").toBeLessThanOrEqual(lineBox.top + 1);
+      expect(lineBox.bottom, "the line above the box").toBeLessThanOrEqual(boxPlace.top);
+
+      await scrollReplies(card, opened.spare);
+      await box.click();
+      await page.keyboard.type("Mine: the lease goes back at once.");
+      await foot(card).getByRole("button", { exact: true, name: "Reply" }).click();
+      await expect(box, "the reply is sent").toHaveValue("");
+      await expect
+        .poll(async () => (await drawnReplies(card)).order[0], {
+          message: "the reader's own reply stands first",
+        })
+        .toBe("Mine");
+      await twoFrames(page);
+      const sent = await drawnReplies(card);
+      expect(sent.scrolled, "the reader's own reply is shown").toBe(0);
+      expect(sent.inView).toContain("Mine");
+
+      await line(card).click();
+      await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
+      await expect(line(card), "the closed line names the newest reply").toContainText("Mine");
+    });
+  }
+
+  // SLOW(>=2s): one thread with six tall replies seeded, then two more posted while its conversation is read.
+  test(`at ${config.width} px under Newest first a reply that arrives comes in above: a reader at the newest sees it, and a reader on older words keeps them in place${phone}`, async ({
     page,
   }) => {
-    const seeded = await seedKind(kind, 3);
-    await page.addInitScript(() => {
-      window.localStorage.setItem("dispatch.inbox.thread-order:alice", "newest");
-    });
-    const card = await openItem(page, WINDOWS[0] as Config, seeded);
-    await page.waitForLoadState("networkidle");
-    const menu = await openDisplayMenu(page);
-    await expect(
-      displayChoice(menu, "Thread order", "newest"),
-      "the reader's Thread order is Newest first"
-    ).toBeChecked();
-    await shutDisplayMenu(page);
-
+    const { say, seeded } = await seedTallReplies("thread");
+    await readNewestFirst(page);
+    const card = await openItem(page, config, seeded);
     await openFootConversation(foot(card));
-    const fold = foot(card).getByRole("button", { name: /^Show \d+ earlier (reply|replies)$/ });
-    if ((await fold.count()) > 0) await fold.click();
+    await twoFrames(page);
+    expect((await drawnReplies(card)).atTop).toBe("Reply 6");
+
+    await say(`${replyText(7)}\n\n${WORDS}`);
+    await expect(conversation(card).getByText("Reply 7")).toBeVisible();
+    await twoFrames(page);
+    const newest = await drawnReplies(card);
+    expect(newest.scrolled, "the reader at the newest sees the reply that arrived").toBe(0);
+    expect(newest.atTop).toBe("Reply 7");
+
+    await scrollReplies(card, Math.round(newest.topOf["Reply 5"] ?? 0));
+    await twoFrames(page);
+    const before = await drawnReplies(card);
+    expect(before.atTop, "the reader is on older words").toBe("Reply 5");
+    await say(`${replyText(8)}\n\n${WORDS}`);
     await expect
-      .poll(() => replyPlaces(card), { message: "the replies stand oldest first" })
-      .toEqual(["Reply 1", "Reply 2", "Reply 3"]);
+      .poll(async () => (await drawnReplies(card)).order[0], { message: "the reply comes in" })
+      .toBe("Reply 8");
+    await twoFrames(page);
+    const after = await drawnReplies(card);
+    expect(
+      Math.abs((after.topOf["Reply 5"] ?? Number.NaN) - (before.topOf["Reply 5"] ?? 0)),
+      "the words under the reader do not move"
+    ).toBeLessThanOrEqual(1);
+  });
+}
 
-    const replies = await boxOf(foot(card).locator("[data-foot-replies]"), "the replies");
-    const lineBox = await boxOf(line(card), "the line");
-    const box = await boxOf(foot(card).getByRole("textbox").first(), "the box");
-    expect(replies.bottom, "the replies above the line").toBeLessThanOrEqual(lineBox.top + 1);
-    expect(lineBox.bottom, "the line above the box").toBeLessThanOrEqual(box.top);
+for (const kind of ["approval", "thread"] as const) {
+  // SLOW(>=2s): one item with six tall replies seeded, its order then changed twice in View while the conversation is open.
+  test(`at 1440 px a change of Thread order in View turns the open conversation of ${kind === "approval" ? "an approval" : "a comment thread"} around at once and shows its newest reply`, async ({
+    page,
+  }) => {
+    const { seeded } = await seedTallReplies(kind);
+    const card = await openItem(page, WINDOWS[0] as Config, seeded);
+    await openFootConversation(foot(card));
+    await twoFrames(page);
+    const opened = await drawnReplies(card);
+    expect(labelled(opened), "Oldest first to begin with").toEqual(LABELS);
 
-    await line(card).click();
-    await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
-    await expect(line(card), "the closed line names the newest reply").toContainText("Reply 3");
+    for (const [order, expected] of [
+      ["newest", [...LABELS].reverse()],
+      ["oldest", LABELS],
+    ] as const) {
+      await scrollReplies(card, Math.round(opened.spare / 2));
+      const menu = await openDisplayMenu(page);
+      await displayChoice(menu, "Thread order", order).click();
+      await expect
+        .poll(async () => labelled(await drawnReplies(card)), {
+          message: `the replies stand ${order} first`,
+        })
+        .toEqual(expected);
+      await twoFrames(page);
+      const turned = await drawnReplies(card);
+      expect(turned.inView, `${order} first shows the newest reply`).toContain("Reply 6");
+      expect(
+        order === "newest" ? turned.scrolled : turned.spare - turned.scrolled,
+        `${order} first stands at the newest reply's end`
+      ).toBeLessThanOrEqual(1);
+      await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "open");
+      await shutDisplayMenu(page);
+    }
   });
 }
 

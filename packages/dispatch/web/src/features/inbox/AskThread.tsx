@@ -535,7 +535,7 @@ export function AskThread({
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
     collapse: true,
-    order: held ? "oldest" : order,
+    order,
     replies,
     unread,
   });
@@ -613,11 +613,12 @@ export function AskThread({
               id: newestReply.id,
               tree: newestReply.body_tree,
             }}
+            order={order}
             threadId={ask.id}
             unread={unread?.has(newestReply.id) === true}
           >
-            {fold}
-            {replyList}
+            {composerFirst ? replyList : fold}
+            {composerFirst ? fold : replyList}
           </FootConversation>
         )}
         {inFoot ? composer : null}

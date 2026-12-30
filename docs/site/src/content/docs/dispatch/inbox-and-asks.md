@@ -74,8 +74,9 @@ replied last, when, what they wrote and how many replies there are. Press the li
 replies above it, and press it again, or press `Escape` in them, to fold them. The conversation
 opens by itself when the item and the box leave at least 35% of the column free. After you open or
 fold one, it stays as you left it until you reload the page or send a reply: then it opens at your
-reply. Otherwise it opens at the first reply you have not read, or at the newest reply when you
-have read them all. A folded conversation is not marked read. In an ask that is still open, the
+reply. Otherwise, in **Oldest first**, it opens at the first reply you have not read, or at the
+newest reply when you have read them all. In **Newest first** it opens at the newest reply, which
+is at the top. A folded conversation is not marked read. In an ask that is still open, the
 unread replies are the ones that came after your own last reply, and a reload makes them unread
 again until you reply.
 
@@ -139,8 +140,7 @@ or in **Inbox options** on a phone), changes all of that:
   whatever you group by.
 - **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
   first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
-  only the ones in the Inbox. Where the replies stand in a card's foot, above the reply box, the
-  newest is always last.
+  only the ones in the Inbox. In a card's foot the reply box stays under the replies in both.
 
 The sort and the grouping are part of the page's address, so a link carries the view you are
 looking at. The thread order, the column width and the bands you folded are kept for your browser
@@ -660,8 +660,8 @@ An ask's replies read in the order you chose in **View → Thread order**: **Old
 default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
 the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
 newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
-In the Inbox's reading column the reply box stays in the card's foot in either order. On an Inbox
-card with two or more replies, the button beside **N replies** switches the order too.
+In the Inbox's reading column the reply box stays in the card's foot in either order. On a card in
+the Inbox drawer with two or more replies, the button beside **N replies** switches the order too.
 
 The root and the two newest replies always show. Older ones fold behind **Show N earlier
 replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.

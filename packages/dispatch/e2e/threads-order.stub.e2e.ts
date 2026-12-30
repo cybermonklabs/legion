@@ -1,7 +1,7 @@
 /** @stack stub
  *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
  *  answer: an ask's own thread in the reading pane, whose card holds the replies in its foot,
- *  oldest first above the reply box in either order.
+ *  in the chosen order, above the reply box in either order.
  *
  *  Every row reads what the page draws over one fixed answer, the order being the reader's own
  *  choice kept in their browser, so each runs against a recording rather than against a harness
@@ -17,6 +17,7 @@ import { inboxPane, openFootConversation } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { stubbed } from "./stub/stub-test";
 import {
+  FOLD_ORDERS,
   foldParts,
   REPLIES,
   readAskThrough,
@@ -38,9 +39,9 @@ const unreadAskTest = stubbed(async () => {
 });
 
 askTest(
-  "an ask's thread reads oldest first above its box in the foot, whatever the chosen order",
+  "an ask's thread reads in the chosen order above its box in the foot",
   async ({ page, scene }) => {
-    for (const order of ["oldest", "newest"] as const) {
+    for (const [order, expected] of FOLD_ORDERS) {
       await page.goto("/");
       await setThreadOrder(page, order);
       const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
@@ -50,7 +51,9 @@ askTest(
       await expect(thread, order).toBeVisible();
       await openFootConversation(inboxPane(page));
       const { box: threadBox, ...threadParts } = foldParts(thread, 4);
-      expect(await verticalOrder(threadParts), order).toEqual(["fold", "reply-5", "reply-6"]);
+      expect(await verticalOrder(threadParts), order).toEqual(
+        expected.filter((part) => part !== "box")
+      );
       await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
       const box = inboxPane(page)
         .locator("article[data-ask-card]")

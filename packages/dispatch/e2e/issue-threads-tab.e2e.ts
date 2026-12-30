@@ -1101,10 +1101,10 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await expect(newestFirst, "the reader's Thread order is Newest first").toBeChecked();
     await shutDisplayMenu(page, head);
     await nextFrames(page);
-    expect(
-      await turnOrder(page),
-      "the foot keeps the turns oldest first after Newest first"
-    ).toEqual(["Its own clock, one per mirror.", "And the checkpoint stores it."]);
+    expect(await turnOrder(page), "the foot turns its replies around after Newest first").toEqual([
+      "And the checkpoint stores it.",
+      "Its own clock, one per mirror.",
+    ]);
 
     await search.fill("clock");
     await sections.getByRole("button", { exact: true, name: "Mine" }).click();

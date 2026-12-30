@@ -13,6 +13,7 @@ import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
 import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FootConversation, type FootReply } from "./FootConversation";
+import type { ThreadOrder } from "./thread-order";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -130,7 +131,13 @@ const NEWEST = {
 function conversation(unread = false, busy = false) {
   return (
     <Pane busy={busy}>
-      <FootConversation count={14} newest={NEWEST} threadId="thread-1" unread={unread}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId="thread-1"
+        unread={unread}
+      >
         <p>The newest replies</p>
       </FootConversation>
     </Pane>
@@ -231,7 +238,13 @@ test("the reader's own fold or unfold stands against the item, the pane's size a
   const queries = client();
   const pane = (threadId: string) => (
     <Pane queries={queries}>
-      <FootConversation count={14} newest={NEWEST} threadId={threadId} unread={false}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId={threadId}
+        unread={false}
+      >
         <p>The newest replies</p>
       </FootConversation>
     </Pane>
@@ -287,17 +300,19 @@ function drawnTurns(area: Element): Element[] {
 function drawnReplies(
   ids: readonly number[],
   unread: readonly number[],
-  author: FootReply["author"] = NEWEST.author
+  author: FootReply["author"] = NEWEST.author,
+  order: ThreadOrder = "oldest"
 ) {
   const newest = ids.at(-1) ?? 0;
   return (
     <FootConversation
       count={ids.length}
       newest={{ ...NEWEST, author, id: `reply-${newest}` }}
+      order={order}
       threadId="thread-1"
       unread={unread.includes(newest)}
     >
-      {ids.map((id) => (
+      {(order === "newest" ? [...ids].reverse() : ids).map((id) => (
         <div
           data-inbox-thread-turn={id}
           data-inbox-thread-unread={unread.includes(id) ? "" : undefined}
@@ -404,6 +419,85 @@ for (const [who, author, at, moves] of [
     }
   });
 }
+
+test("under Newest first the open conversation starts at its newest reply, also when that and earlier replies turn out to be unread", () => {
+  const restore = layReplies();
+  const queries = client();
+  const pane = (unread: readonly number[]) => (
+    <Pane queries={queries}>
+      {drawnReplies([1, 2, 3, 4, 5, 6], unread, NEWEST.author, "newest")}
+    </Pane>
+  );
+  const view = render(pane([]));
+  try {
+    const area = repliesArea(view);
+    expect(area.scrollTop).toBe(0);
+    view.rerender(pane([3, 4, 5, 6]));
+    expect(area.scrollTop).toBe(0);
+    grown.set(6, 400);
+    resized(area.firstElementChild);
+    expect(area.scrollTop).toBe(0);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+for (const [who, author, at, ends] of [
+  [
+    "another person's reply leaves the words of a reader who scrolled down in place",
+    NEWEST.author,
+    2 * REPLY_HEIGHT,
+    3 * REPLY_HEIGHT,
+  ],
+  ["another person's reply comes into view for a reader at the newest", NEWEST.author, 0, 0],
+  ["the reader's own reply comes into view", { id: "alice", kind: "user" }, 2 * REPLY_HEIGHT, 0],
+] as const) {
+  test(`when a reply lands in the conversation under Newest first, ${who}`, () => {
+    const restore = layReplies();
+    const queries = client();
+    const pane = (ids: readonly number[], by: FootReply["author"]) => (
+      <Pane queries={queries}>{drawnReplies(ids, [], by, "newest")}</Pane>
+    );
+    const view = render(pane([1, 2, 3, 4, 5, 6], NEWEST.author));
+    try {
+      const area = repliesArea(view);
+      if (at > 0) fireEvent.wheel(area);
+      area.scrollTop = at;
+      fireEvent.scroll(area);
+      view.rerender(pane([1, 2, 3, 4, 5, 6, 7], author));
+      expect(area.scrollTop).toBe(ends);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+test("a change of the thread order turns the open conversation around and shows its newest reply, wherever the reader was", () => {
+  const restore = layReplies();
+  const queries = client();
+  const pane = (order: ThreadOrder) => (
+    <Pane queries={queries}>{drawnReplies([1, 2, 3, 4, 5, 6], [5, 6], NEWEST.author, order)}</Pane>
+  );
+  const view = render(pane("oldest"));
+  try {
+    const area = repliesArea(view);
+    fireEvent.wheel(area);
+    area.scrollTop = 140;
+    fireEvent.scroll(area);
+    view.rerender(pane("newest"));
+    expect(area.scrollTop).toBe(0);
+    fireEvent.wheel(area);
+    area.scrollTop = 140;
+    fireEvent.scroll(area);
+    view.rerender(pane("oldest"));
+    expect(area.scrollTop).toBe(area.scrollHeight);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 function grow(view: { container: HTMLElement }, reply: number, height: number): void {
   grown.set(reply, height);
@@ -596,7 +690,13 @@ test("closed, the line reads the newest reply's author, age and start, the unrea
 function withReplyControls(): ReactNode {
   return (
     <Pane>
-      <FootConversation count={14} newest={NEWEST} threadId="thread-1" unread={false}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId="thread-1"
+        unread={false}
+      >
         <button type="button">Copy reference</button>
         <a href="#lease">The lease window</a>
       </FootConversation>
@@ -686,55 +786,65 @@ function SlotPane({ children }: { children: (slot: HTMLElement) => ReactNode }):
   return children(slot);
 }
 
-test("in the pane's foot an ask's replies are newest last under the app's fold, whatever the reader's order", async () => {
-  sizes.item = 0;
-  const host = document.createElement("div");
-  host.setAttribute("data-test-column", "");
-  const scroller = document.createElement("section");
-  scroller.setAttribute("data-inbox-pane-scroller", "");
-  scroller.append(document.createElement("div"));
-  host.append(scroller);
-  document.body.append(host);
-  const replies = [1, 2, 3, 4, 5, 6].map(reply);
-  const read = { ask: ASK, replies } as unknown as AskRead;
-  const thread = { data: read } as unknown as AskThreadQuery;
-  const view = render(
-    <SlotPane>
-      {(slot) => {
-        host.append(slot);
-        return (
-          <MemoryRouter>
-            <QueryClientProvider client={client()}>
-              <HeldFootSlot value={slot}>
-                <AskThread ask={ASK} framed order="newest" showComposer={false} thread={thread} />
-              </HeldFootSlot>
-            </QueryClientProvider>
-          </MemoryRouter>
-        );
-      }}
-    </SlotPane>
-  );
-  try {
-    const foot = host.querySelector<HTMLElement>("[data-held-foot]");
-    if (foot === null) throw new Error("the ask drew no foot");
-    expect(within(foot).queryByRole("button", { name: /^Thread order/ })).toBeNull();
-    const user = userEvent.setup();
-    const line = within(foot).getByRole("button", { expanded: true, name: /6 replies/ });
-    expect(line.closest("[data-foot-conversation]")).toHaveAttribute(
-      "data-foot-conversation",
-      "open"
+for (const order of ["oldest", "newest"] as const) {
+  test(`in the pane's foot an ask's replies and the app's fold follow the reader's order, ${order} first`, async () => {
+    sizes.item = 0;
+    const host = document.createElement("div");
+    host.setAttribute("data-test-column", "");
+    const scroller = document.createElement("section");
+    scroller.setAttribute("data-inbox-pane-scroller", "");
+    scroller.append(document.createElement("div"));
+    host.append(scroller);
+    document.body.append(host);
+    const replies = [1, 2, 3, 4, 5, 6].map(reply);
+    const read = { ask: ASK, replies } as unknown as AskRead;
+    const thread = { data: read } as unknown as AskThreadQuery;
+    const view = render(
+      <SlotPane>
+        {(slot) => {
+          host.append(slot);
+          return (
+            <MemoryRouter>
+              <QueryClientProvider client={client()}>
+                <HeldFootSlot value={slot}>
+                  <AskThread ask={ASK} framed order={order} showComposer={false} thread={thread} />
+                </HeldFootSlot>
+              </QueryClientProvider>
+            </MemoryRouter>
+          );
+        }}
+      </SlotPane>
     );
-    const fold = within(foot).getByRole("button", { name: "Show 4 earlier replies" });
-    const shown = () =>
-      [...foot.querySelectorAll("[data-reply]")].map(
-        (row) => row.textContent?.match(/Reply number \d/)?.[0]
+    try {
+      const foot = host.querySelector<HTMLElement>("[data-held-foot]");
+      if (foot === null) throw new Error("the ask drew no foot");
+      expect(within(foot).queryByRole("button", { name: /^Thread order/ })).toBeNull();
+      const user = userEvent.setup();
+      const line = within(foot).getByRole("button", { expanded: true, name: /6 replies/ });
+      expect(line.closest("[data-foot-conversation]")).toHaveAttribute(
+        "data-foot-conversation",
+        "open"
       );
-    expect(shown()).toEqual(["Reply number 5", "Reply number 6"]);
-    await user.click(fold);
-    expect(shown()).toEqual([1, 2, 3, 4, 5, 6].map((place) => `Reply number ${place}`));
-    expect(within(foot).getByRole("button", { name: "Show fewer replies" })).toBeDefined();
-  } finally {
-    view.unmount();
-    host.remove();
-  }
-});
+      const fold = within(foot).getByRole("button", { name: "Show 4 earlier replies" });
+      const shown = () =>
+        [...foot.querySelectorAll("[data-reply]")].map(
+          (row) => row.textContent?.match(/Reply number \d/)?.[0]
+        );
+      const inOrder = (places: readonly number[]) =>
+        (order === "newest" ? [...places].reverse() : places).map((place) => `Reply number ${place}`);
+      expect(shown()).toEqual(inOrder([5, 6]));
+      const foldComesLast =
+        (foot.querySelector("[data-reply]")?.compareDocumentPosition(fold) ?? 0) &
+        Node.DOCUMENT_POSITION_FOLLOWING;
+      expect(foldComesLast !== 0, "the fold stands at the end of the earlier replies").toBe(
+        order === "newest"
+      );
+      await user.click(fold);
+      expect(shown()).toEqual(inOrder([1, 2, 3, 4, 5, 6]));
+      expect(within(foot).getByRole("button", { name: "Show fewer replies" })).toBeDefined();
+    } finally {
+      view.unmount();
+      host.remove();
+    }
+  });
+}

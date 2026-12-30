@@ -121,9 +121,10 @@ test("a margin thread and the Conversation show every reply in the chosen order"
   }
 });
 
-async function expectOldestFirstWithHeldBox(
+async function expectOrderAndHeldBox(
   page: Page,
   body: Locator,
+  expected: readonly string[],
   what: string
 ): Promise<void> {
   const foot = inboxPane(page).locator("[data-held-foot]");
@@ -135,7 +136,7 @@ async function expectOldestFirstWithHeldBox(
     "reply-6": replies.getByText(REPLIES[5] ?? "").first(),
     root: body.getByText(ROOT).first(),
   };
-  expect(await documentOrder(parts), what).toEqual(["root", "fold", "reply-5", "reply-6"]);
+  expect(await documentOrder(parts), what).toEqual(expected);
   await expect(
     body.getByRole("textbox", { name: "Reply" }),
     `${what}: a Reply box among the thread's turns`
@@ -149,7 +150,7 @@ async function expectOldestFirstWithHeldBox(
   ).toBe(true);
 }
 
-test("the Inbox's pane and its reading view read a thread oldest first in the foot whatever the chosen order, and the drawer's card reads it in the chosen order kept over a reload", async ({
+test("the Inbox's pane, its reading view and the drawer's card read a thread in the chosen order, and keep it over a reload", async ({
   browser,
 }) => {
   const scene = await seedThreads();
@@ -163,7 +164,12 @@ test("the Inbox's pane and its reading view read a thread oldest first in the fo
 
     await setThreadOrder(page, "oldest");
     let body = await openInPane(page, id);
-    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order oldest");
+    await expectOrderAndHeldBox(
+      page,
+      body,
+      ["root", "fold", "reply-5", "reply-6"],
+      "the pane, oldest first"
+    );
     expect(
       await inboxPane(page)
         .locator("[data-held-foot] [data-foot-replies]")
@@ -181,18 +187,19 @@ test("the Inbox's pane and its reading view read a thread oldest first in the fo
 
     await setThreadOrder(page, "newest");
     body = await openInPane(page, id);
-    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order newest");
+    const newest = ["root", "reply-6", "reply-5", "fold"];
+    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first");
 
     await page.reload();
     body = await openInPane(page, id);
-    await expectOldestFirstWithHeldBox(page, body, "the pane, Thread order newest, after a reload");
+    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first, after a reload");
 
     await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
-    await expectOldestFirstWithHeldBox(page, body, "the reading view, Thread order newest");
+    await expectOrderAndHeldBox(page, body, newest, "the reading view, newest first");
     await openAgents(page);
     await page.keyboard.press("i");
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);

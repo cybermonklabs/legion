@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  In the Inbox's reading column, an item's conversation stands at the foot of the column, above the reply box. One line shows the newest reply, and opens and folds the rest. The conversation opens at the first unread reply. With an older version of a document picked, Approve says which version it approves.
+  In the Inbox's reading column, an item's conversation stands at the foot of the column, above the reply box. One line shows the newest reply, and opens and folds the rest. The replies follow the reader's Thread order: in Oldest first the conversation opens at the first unread reply, and in Newest first at the newest reply, which is at the top. With an older version of a document picked, Approve says which version it approves.
 time: 2026-12-30T03:42:33Z
 custom:
   Issue: INFRA-6758
