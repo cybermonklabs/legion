@@ -284,6 +284,8 @@ type Service struct {
 	readsBehind                 chan struct{}
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
+
+	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -1365,6 +1367,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
 	var inFlight []inFlightRun
+	exposedRepair := false
 	defer func() {
 		resolveInFlightRuns(inFlight, false)
 		if err != nil && s.afterSettleCommitFailed != nil {
@@ -1374,6 +1377,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
+		exposedRepair = len(flush.repairs) > 0
 		if advanced {
 			inFlight = recordInFlightRun(inFlight, flush.cursor, appended, inFlightHeld)
 		}
@@ -1385,6 +1389,9 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+		if !exposedRepair && store.CommitWasNotSent(err) {
+			return false, err
+		}
 		if advanced {
 			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}
