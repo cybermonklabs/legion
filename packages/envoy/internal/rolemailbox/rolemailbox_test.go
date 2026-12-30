@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -640,6 +641,7 @@ func TestStoreContract(t *testing.T) {
 			Barriers: func(*testing.T) {
 				for n := range topology.RoleMailStreams {
 					store.Aim(rolemailboxtest.Barrier(n))
+					store.Aim(contracts.RoleMailboxCutoffSubject(uint64(n), contracts.CutoffRest, 0, 1))
 				}
 			},
 			Stray: func(_ *testing.T, ours map[string]string) (foreign []string, own string) {

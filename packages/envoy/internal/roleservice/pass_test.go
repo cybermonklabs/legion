@@ -422,17 +422,18 @@ func TestMailThatCannotBeReadIsCountedWhicheverSideServes(t *testing.T) {
 	}
 }
 
-func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
+func TestAPassLeavesTheOperatorsBarrierAndACutoffAlone(t *testing.T) {
 	const stray = "notifications.agent.ses_1"
-	barrier := rolemailboxtest.Barrier(1)
+	barrier, cutoff := rolemailboxtest.Barrier(1), contracts.RoleMailboxCutoffSubject(1, contracts.CutoffSmall, 0, 1)
 	s := plainScene(t)
 	s.world.Mail.Aim(barrier)
+	s.world.Mail.Aim(cutoff)
 	s.world.Mail.Aim(stray)
 	if err := s.engine.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if left := s.world.Mail.Stored(); !slices.Equal(left, []string{barrier}) {
-		t.Errorf("after a pass the mailboxes' streams hold %q, want the barrier", left)
+	if left := s.world.Mail.Stored(); !slices.Equal(left, []string{barrier, cutoff}) {
+		t.Errorf("after a pass the mailboxes' streams hold %q, want the barrier and the cutoff", left)
 	}
 }
 

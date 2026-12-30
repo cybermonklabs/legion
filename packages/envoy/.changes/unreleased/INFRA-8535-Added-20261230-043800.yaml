@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The listener and the role service leave a cutoff alone: a record by which a store refuses late writes
+  once a group of roles has moved to the role service. `internal/contracts` declares its names,
+  `notifications.envoy.kept.cutoff.<group>-<k>` in the notification stream,
+  `notifications.envoy.mailbox.role.<stream>.cutoff.<group>-<k>.n.<number>` in a stream of role mail
+  and the key `cutoff.<group>-0` in `envoy_roles` and `envoy_role_leases`. The reaper of role claims,
+  the raise of the holder epochs, the cache of role holders and the minute pass over the role mail
+  took such a record for a claim or a stray message, and deleted or rewrote it. Nothing writes one yet.
+time: 2026-12-30T04:38:00Z
+custom:
+  Issue: INFRA-8535

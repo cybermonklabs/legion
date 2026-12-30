@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -198,7 +199,7 @@ func (s *Store) Parts(ctx context.Context) []rolemailbox.Part {
 		}
 		parts[part].Subjects = s.list(func(_ rolemailbox.Name, subject string) bool { return partOf(subject) == part })
 		for subject := range s.messages {
-			if _, _, ok := rolemailbox.Parse(subject); !ok && partOf(subject) == part && !strings.HasPrefix(subject, barriers) {
+			if _, _, ok := rolemailbox.Parse(subject); !ok && partOf(subject) == part && !strings.HasPrefix(subject, barriers) && !contracts.IsRoleMailboxCutoff(subject) {
 				parts[part].Strays = append(parts[part].Strays, subject)
 			}
 		}

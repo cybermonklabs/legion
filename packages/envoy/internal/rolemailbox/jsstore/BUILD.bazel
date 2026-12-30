@@ -9,6 +9,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -34,6 +35,7 @@ go_test(
     deps = [
         ":jsstore",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testnats",

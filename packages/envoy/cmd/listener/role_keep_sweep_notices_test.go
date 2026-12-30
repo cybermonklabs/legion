@@ -18,12 +18,13 @@ import (
 // (bus.KeptDaemonSubject) lie under the kept prefix that the walk reads, and the stream holds them
 // beside the copies of two roles, on a default lane and on a keep-time lane: before the first copy,
 // between the copies, and after the newest one, where a notice is the newest kept message and so the
-// end of the walk, as the sweep reads it. The walk reads past each notice to the next copy,
-// and its result names no notice: each role's lanes hold their copies in stream order, and the count
-// and the newest copy, which the sweep's next pass starts after, are the role copies' own.
+// end of the walk, as the sweep reads it. One of them is a cutoff (contracts.KeptCutoffSubject) in
+// place of a notice. The walk reads past each of them to the next copy, and its result names none:
+// each role's lanes hold their copies in stream order, and the count and the newest copy, which the
+// sweep's next pass starts after, are the role copies' own.
 //
-// It fails if the walk takes a stored notice for a role copy, which would give the sweep a lane of
-// messages no session reads, or if it stops at one.
+// It fails if the walk takes a stored notice or a cutoff for a role copy, which would give the sweep a
+// lane of messages no session reads, or if it stops at one.
 func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -34,6 +35,14 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		sequence uint64
 	}
 	var notices []stored
+	store := func(subject string, body []byte) {
+		t.Helper()
+		ack, err := client.PublishRetained(ctx, subject, body, "sweep-notice-"+strconv.Itoa(len(notices)))
+		if err != nil {
+			t.Fatalf("store the message on %s: %v", subject, err)
+		}
+		notices = append(notices, stored{subject, ack.Sequence})
+	}
 	daemonNotice := func() {
 		t.Helper()
 		body, err := json.Marshal(listenerwire.RoleLaneException{
@@ -44,19 +53,14 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the daemon notice: %v", err)
 		}
-		subject := bus.KeptDaemonSubject(project, role)
-		ack, err := client.PublishRetained(ctx, subject, body, "sweep-notice-"+strconv.Itoa(len(notices)))
-		if err != nil {
-			t.Fatalf("store the daemon notice on %s: %v", subject, err)
-		}
-		notices = append(notices, stored{subject, ack.Sequence})
+		store(bus.KeptDaemonSubject(project, role), body)
 	}
 	daemonNotice()
 	first := notices[0].sequence
 	defaultCopy := keepUnendedOn(t, client, keptLane{role: role})
 	daemonNotice()
 	keepTimeCopy := keepUnendedOn(t, client, keptLane{role: role, keepFor: 30 * time.Minute})
-	daemonNotice()
+	store(contracts.KeptCutoffSubject(contracts.CutoffSmall, 0), []byte("{}"))
 	otherCopy := keepUnendedOn(t, client, keptLane{role: other})
 	daemonNotice()
 	through := notices[len(notices)-1].sequence

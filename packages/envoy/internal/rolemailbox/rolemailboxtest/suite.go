@@ -32,7 +32,7 @@ const (
 )
 
 // Rig is one empty store under test with the faults that the suite makes in it. Aim has the server store an
-// answer on a subject. Barriers puts the message of a hold into each part. Stray puts messages into the store
+// answer on a subject. Barriers puts the message of a hold and one of a cutoff into each part. Stray puts messages into the store
 // that lie where no copy does, one of them with the header of ours, and says under which subjects. Stored lists the
 // subject of every message as it lies in the store, those of the barriers too.
 type Rig struct {
@@ -258,8 +258,8 @@ func endIsExact(t *testing.T, r Rig) {
 
 func listing(t *testing.T, r Rig) {
 	r.Barriers(t)
-	if stored := r.Stored(t); len(stored) != int(topology.RoleMailStreams) || len(r.all(t)) != 0 {
-		t.Fatalf("with a barrier in each of the %d parts the store holds %q, and lists %q as copies", topology.RoleMailStreams, stored, r.all(t))
+	if stored := r.Stored(t); len(stored) != 2*int(topology.RoleMailStreams) || len(r.all(t)) != 0 {
+		t.Fatalf("with a barrier and a cutoff in each of the %d parts the store holds %q, and lists %q as copies", topology.RoleMailStreams, stored, r.all(t))
 	}
 	good := r.put(t, r.subject("a.b", "1"), "x")
 	boxes, _, err := r.box().All(t.Context())

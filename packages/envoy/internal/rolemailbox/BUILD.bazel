@@ -15,6 +15,7 @@ go_test(
     race = "on",  # keep
     deps = [
         ":rolemailbox",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",
