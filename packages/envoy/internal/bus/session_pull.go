@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natsconn"
@@ -53,6 +54,7 @@ type SessionPull struct {
 	watch                        connWatch
 	sub                          *nats.Subscription
 	sessionID, name, next, inbox string
+	lineage                      string
 	own                          *natsconn.OwnDeliveries
 	request                      sessionPullRequest
 	logger                       *slog.Logger
@@ -79,6 +81,8 @@ type SessionPull struct {
 	answered    bool
 	looked      SessionLook
 	seeded      uint64
+	seededSeqs  map[uint64]struct{}
+	reply       string
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -192,67 +196,85 @@ func PullRequeued(n int) PullOption {
 	return func(p *SessionPull) { p.request.Batch = max(n, 1) }
 }
 
-// PullInbox has the pull's requests name subject as the inbox the server answers them on, where
-// the pull would take a new inbox of the connection. Every request that names subject, an earlier
-// pull's or another process's, then delivers into this pull's subscription too.
-func PullInbox(subject string) PullOption {
-	return func(p *SessionPull) { p.inbox = subject }
+// PullInbox has the pull subscribe to every subject one token below lineage, and name a subject of
+// its own there as the reply of each request it sends, where the pull would take a new inbox of the
+// connection. A delivery of any request whose reply is below lineage, an earlier pull's or another
+// process's, then reaches this pull too; a status (an expiry, a heartbeat) reaches it only from its
+// own last request.
+func PullInbox(lineage string) PullOption {
+	return func(p *SessionPull) { p.lineage = lineage }
 }
 
 // PullDeferred has Pull subscribe to the pull's inbox and send no request: the caller sends the
-// first with Begin. What a request already waiting on that inbox takes reaches the pull from the
+// first with Adopt. What a request already waiting on that inbox takes reaches the pull from the
 // subscription on, so a restart that keeps such a request (RestartAdopting) reads the consumer
 // after it.
 func PullDeferred() PullOption {
 	return func(p *SessionPull) { p.deferred = true }
 }
 
-// Begin sends the first request of a pull that PullDeferred started: it asks for requeued messages,
-// those the restart had the server put back, as PullRequeued does, or for one.
-func (p *SessionPull) Begin(ctx context.Context, requeued int) error {
+// Adopt begins a pull that PullDeferred started before the restart that answered start kept its
+// consumer. The pull hands on copies, those of the deliveries the restart held (start.HeldThrough)
+// first, drops every other delivery it received of a consumer sequence the restart read
+// (start.ReadDelivered), as one an earlier pull handed on or the server puts back, and asks for the
+// messages the restart put back (start.Requeued), or for one.
+func (p *SessionPull) Adopt(ctx context.Context, start SessionConsumerStart, copies []*nats.Msg) error {
+	if start.HeldThrough == 0 {
+		copies = nil
+	}
+	p.seed(copies, max(start.HeldThrough, start.ReadDelivered))
+	return p.begin(ctx, start.Requeued)
+}
+
+func (p *SessionPull) begin(ctx context.Context, requeued int) error {
 	p.request.Batch = max(requeued, 1)
 	return p.pull(ctx)
 }
 
-// Seed puts msgs, copies of deliveries of the pull's consumer that its subscription did not
-// receive, before every message the pull holds, in stream order with those it holds of a consumer
-// sequence no greater than through. A copy of a delivery the pull holds, or of a consumer sequence
-// above through, is left out. From then on the pull drops each delivery of a consumer sequence no
-// greater than through that still reaches it, as a copy of one it holds or handed on. The caller
-// seeds before the pull's first Next.
-func (p *SessionPull) Seed(msgs []*nats.Msg, through uint64) {
+// seed drops each delivery the pull holds or still receives of a consumer sequence no greater than
+// through, and puts msgs, copies of the deliveries of the pull's consumer up to through that still
+// await an acknowledgement, before every message the pull holds, in stream order. From then on the
+// pull drops each delivery again of a message it seeded, which the server redelivers where the
+// message's AckWait passes or an earlier pull returned it.
+func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 	p.mu.Lock()
-	held := map[uint64]bool{}
+	if p.seededSeqs == nil {
+		p.seededSeqs = map[uint64]struct{}{}
+	}
 	var front []sequencedMsg
-	var rest []*nats.Msg
-	for _, msg := range p.queue {
-		if status, _ := pullStatus(msg); status == "" {
-			if meta, err := msg.Metadata(); err == nil && meta.Sequence.Consumer <= through {
-				held[meta.Sequence.Consumer] = true
-				front = append(front, sequencedMsg{meta.Sequence.Stream, msg})
-				continue
+	for _, msg := range msgs {
+		if meta, own := p.own.Of(msg); own && meta.Sequence.Consumer <= through {
+			if _, seeded := p.seededSeqs[meta.Sequence.Stream]; !seeded {
+				p.seededSeqs[meta.Sequence.Stream] = struct{}{}
+				front = append(front, sequencedMsg{meta.Sequence.Stream, &nats.Msg{Subject: msg.Subject, Reply: msg.Reply, Header: msg.Header, Data: msg.Data, Sub: p.sub}})
 			}
 		}
-		rest = append(rest, msg)
-	}
-	for _, msg := range msgs {
-		meta, own := p.own.Of(msg)
-		if !own || meta.Sequence.Consumer > through || held[meta.Sequence.Consumer] {
-			continue
-		}
-		held[meta.Sequence.Consumer] = true
-		copied := &nats.Msg{Subject: msg.Subject, Reply: msg.Reply, Header: msg.Header, Data: msg.Data, Sub: p.sub}
-		front = append(front, sequencedMsg{meta.Sequence.Stream, copied})
 	}
 	slices.SortFunc(front, func(a, b sequencedMsg) int { return cmp.Compare(a.seq, b.seq) })
-	queue := make([]*nats.Msg, 0, len(front)+len(rest))
+	p.seeded = max(p.seeded, through)
+	queue := make([]*nats.Msg, 0, len(front)+len(p.queue))
 	for _, msg := range front {
 		queue = append(queue, msg.msg)
 	}
-	p.queue = append(queue, rest...)
-	p.seeded = max(p.seeded, through)
+	for _, msg := range p.queue {
+		if status, _ := pullStatus(msg); status == "" {
+			if meta, err := msg.Metadata(); err == nil && p.seededLocked(meta) {
+				continue
+			}
+		}
+		queue = append(queue, msg)
+	}
+	p.queue = queue
 	p.mu.Unlock()
 	p.wakeNext()
+}
+
+func (p *SessionPull) seededLocked(meta *nats.MsgMetadata) bool {
+	if meta.Sequence.Consumer <= p.seeded {
+		return true
+	}
+	_, again := p.seededSeqs[meta.Sequence.Stream]
+	return again
 }
 
 // Pull starts a pull of sessionID's consumer name. Its first request asks for one message, or for
@@ -286,6 +308,9 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	for _, option := range options {
 		option(p)
 	}
+	if p.lineage != "" {
+		p.inbox = p.lineage + ".*"
+	}
 	if observer != nil {
 		p.origin, _ = PullOriginOf(ctx)
 	}
@@ -312,19 +337,22 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 
 func (p *SessionPull) receive(msg *nats.Msg) {
 	status, _ := pullStatus(msg)
-	var consumerSeq uint64
+	var meta *nats.MsgMetadata
 	if status == "" {
-		meta, own := p.own.Of(msg)
-		if !own {
+		var own bool
+		if meta, own = p.own.Of(msg); !own {
 			return
 		}
-		consumerSeq = meta.Sequence.Consumer
 	}
 	p.mu.Lock()
+	if status != "" && p.lineage != "" && msg.Subject != p.reply {
+		p.mu.Unlock()
+		return
+	}
 	p.heard = p.clock.Now()
 	p.heardServer, p.serverHeard = p.heard, true
 	switch {
-	case status == "" && consumerSeq <= p.seeded:
+	case meta != nil && p.seededLocked(meta):
 	case status != pullStatusHeartbeat:
 		p.queue = append(p.queue, msg)
 	default:
@@ -411,13 +439,17 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 }
 
 func (p *SessionPull) pull(ctx context.Context) error {
+	reply := p.inbox
+	if p.lineage != "" {
+		reply = p.lineage + "." + nuid.Next()
+	}
 	var request PullRequest
 	if p.observer != nil {
 		kind := PullRequestRenewal
 		if p.requests == 0 {
 			kind = PullRequestFirst
 		}
-		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: p.inbox, Ordinal: p.requests + 1, Kind: kind}
+		request = PullRequest{Origin: p.origin, Consumer: p.name, Inbox: reply, Ordinal: p.requests + 1, Kind: kind}
 		p.observer.BeforeRequest(ctx, request)
 	}
 	if err := ctx.Err(); err != nil {
@@ -426,13 +458,14 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
+	p.reply = reply
 	if p.answered {
 		p.request.Batch = sessionPullBatch
 	}
 	p.mu.Unlock()
 	body, err := json.Marshal(p.request)
 	if err == nil {
-		err = Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, body))
+		err = Reconnecting(p.watch.conn.PublishRequest(p.next, reply, body))
 	}
 	if p.observer != nil {
 		p.observer.RequestSent(request, err)
@@ -446,7 +479,7 @@ func (p *SessionPull) pull(ctx context.Context) error {
 
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
-		if p.remaining == 0 {
+		if p.remaining == 0 && !p.holdsDelivery() {
 			if err := p.awaitAnswer(ctx); err != nil {
 				return SessionMessage{}, err
 			}
@@ -463,10 +496,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		}
 		switch status, description := pullStatus(msg); {
 		case status == "":
-			if p.remaining--; p.remaining == 0 {
-				p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
-			}
-			return sessionMessageOf(msg)
+			return p.handOn(msg)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0
 		case status == pullStatusNoResponders:
@@ -612,6 +642,55 @@ func (a sessionAck) Ack() error        { return Reconnecting(a.msg.Ack()) }
 func (a sessionAck) InProgress() error { return Reconnecting(a.msg.InProgress()) }
 func (a sessionAck) NakWithDelay(delay time.Duration) error {
 	return Reconnecting(a.msg.NakWithDelay(delay))
+}
+
+// seededAck is the acker of a message of a stream sequence the pull seeded (Seed): a relay that
+// gives the message back has the pull take its next delivery.
+type seededAck struct {
+	sessionAck
+	pull *SessionPull
+	seq  uint64
+}
+
+func (a seededAck) NakWithDelay(delay time.Duration) error {
+	a.pull.mu.Lock()
+	delete(a.pull.seededSeqs, a.seq)
+	a.pull.mu.Unlock()
+	return a.sessionAck.NakWithDelay(delay)
+}
+
+// handOn hands on a delivery the pull took. One of a consumer sequence no greater than the seeded
+// one, a delivery of a request that the pull did not send, uses up none of its requests.
+func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
+	next, err := sessionMessageOf(msg)
+	if err != nil {
+		return SessionMessage{}, err
+	}
+	p.mu.Lock()
+	seeded := next.ConsumerSeq <= p.seeded
+	if _, again := p.seededSeqs[next.StreamSeq]; again {
+		next.SessionAcker = seededAck{sessionAck{msg}, p, next.StreamSeq}
+	}
+	p.mu.Unlock()
+	if !seeded && p.remaining > 0 {
+		if p.remaining--; p.remaining == 0 {
+			p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
+		}
+	}
+	return next, nil
+}
+
+// holdsDelivery says whether the pull holds a delivery it has not handed on: one of a request that
+// another pull sent on its inbox (PullInbox) can come past the pull's own count.
+func (p *SessionPull) holdsDelivery() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, msg := range p.queue {
+		if status, _ := pullStatus(msg); status == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *SessionPull) Stop() {

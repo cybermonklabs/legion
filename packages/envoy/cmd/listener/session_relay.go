@@ -287,6 +287,8 @@ type sessionRelays struct {
 	log               *relayLog
 	moves             relayMoveMarks
 	registrations     *relayRegistrations
+	capture           *relayCapture
+	captureWake       chan struct{}
 
 	restarts chan struct{}
 
@@ -909,6 +911,10 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		noticeFrames:      map[string]string{},
 	}
 	m.reMark = m.reMarkWithheldGap
+	if cfg.edge == nil && delivery.consumers.FixedNames() {
+		m.capture = newRelayCapture(delivery.consumers, relayInboxPrefix(inbox), clock.Real(), cfg.logger)
+		m.captureWake = make(chan struct{}, 1)
+	}
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
 		return nil, err
 	}
@@ -922,6 +928,10 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.gaps.delivery = delivery
 	delivery.gaps = &m.gaps
 	delivery.moves = &m.moves
+	if m.capture != nil {
+		go m.capture.run(m.ctx)
+		go m.keepCapture(m.ctx)
+	}
 	go m.loop()
 	return m, nil
 }
@@ -979,6 +989,7 @@ func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard ui
 }
 
 func (m *sessionRelays) onChange(change session.Change) {
+	m.captureChanged(change.SessionID)
 	if _, err := m.sessions.Get(change.SessionID); err != nil {
 		m.moves.departed(change.SessionID)
 	} else if previous, entry := change.Previous, change.Entry; previous != nil && entry != nil &&
@@ -1667,9 +1678,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
+	consumer, inbox, adopt := m.relayInbox(sessionID)
+	pullOptions := relayPullOptions(inbox)
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+	if listed != nil && !adopt && !run.listAsked.Before(run.requestLeft) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
@@ -1693,7 +1706,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
 			var pull *bus.SessionPull
-			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name); err == nil {
+			if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, pullOptions...); err == nil {
 				run.dropWake()
 				return start, pull, relayRetry
 			}
@@ -1738,14 +1751,22 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		unlock()
 		return m.storedFilterFailed(run, read, err)
 	}
+	var adoption *relayAdoption
+	if adopt {
+		if adoption, err = m.adoptPull(ctx, sessionID, consumer, inbox); err != nil {
+			unlock()
+			return m.restartFailed(ctx, run, err)
+		}
+	}
+	options := adoption.restartOptions(m.capture, consumer)
 	var start bus.SessionConsumerStart
 	switch {
 	case run.unfollowed:
-		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
+		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter, options...)
 	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
-		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
+		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter, options...)
 	default:
-		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
+		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter, options...)
 	}
 	if err == nil {
 		run.missingUntil = time.Time{}
@@ -1763,6 +1784,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		publish = m.restarted(run, at, start, filter)
 	}
 	unlock()
+	if err != nil || settleLost != nil || holds {
+		adoption.stop()
+	}
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
@@ -1772,10 +1796,14 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil {
 		publish()
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
+			adoption.stop()
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
-		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, bus.PullRequeued(start.Requeued)); err == nil {
+		if pull, err = adoption.begin(ctx, start); err == nil && pull == nil {
+			pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, append(pullOptions, bus.PullRequeued(start.Requeued))...)
+		}
+		if err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
 		}

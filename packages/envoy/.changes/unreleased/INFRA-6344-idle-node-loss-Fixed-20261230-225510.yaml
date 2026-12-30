@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a node or network loss, a message to an idle session no longer waits for the 60 s ack wait or for the new holder to make the session's consumer again. Every holder of a lease lineage pulls each session consumer on one inbox, named by the lease record's new `relay_inbox` token, so a pull request the lost pod left delivers to the new holder's relay. A capture on the holder and on its standby keeps copies of each consumer's last 64 deliveries, none older than 60 s, at most 64 MiB in all, and a relay restart keeps the consumer and hands on those copies first where it holds one of each unacknowledged delivery. Past that bound a restart makes the consumer again, as before.
+time: 2026-12-30T22:55:10Z
+custom:
+  Issue: INFRA-6344

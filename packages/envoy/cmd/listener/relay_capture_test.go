@@ -1,0 +1,268 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const captureTestToken = "0123456789abcdef0123456789abcdef"
+
+func captureConsumers(t *testing.T, url string) *bus.SessionConsumers {
+	t.Helper()
+	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	if err != nil {
+		t.Fatalf("connect the session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	return consumers
+}
+
+func runningCapture(t *testing.T, consumers *bus.SessionConsumers, clk clock.Clock) *relayCapture {
+	t.Helper()
+	c := newRelayCapture(consumers, relayInboxPrefix(consumers.NewInbox()), clk, logging.NewWithWriter("test", io.Discard))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go c.run(ctx)
+	c.follow(captureTestToken, clk.Now())
+	return c
+}
+
+// deliveryCopy is a delivery of consumer's message stored at 1000+seq, of consumer sequence seq,
+// through the capture's subscription to consumer's inbox, as the server sends it: under the
+// message's own subject.
+func deliveryCopy(t *testing.T, c *relayCapture, consumer string, seq uint64, data []byte) *natsgo.Msg {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held := c.held[consumer]
+	if held == nil || held.sub == nil {
+		t.Fatalf("the capture holds no subscription to %s", consumer)
+	}
+	return &natsgo.Msg{Subject: "notifications.agent.ses_captured", Data: data, Sub: held.sub,
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.1.%d.%d.%d.0", bus.Stream, consumer, 1000+seq, seq, time.Now().UnixNano())}
+}
+
+func requireCopies(t *testing.T, c *relayCapture, consumer string, from, through uint64, want bool) {
+	t.Helper()
+	pending := bus.PendingDeliveries{FloorConsumer: from, FloorStream: 1000 + from, LastConsumer: through, LastStream: 1000 + through}
+	copies, held := c.copiesOf(testwait.Context(t), consumer, pending)
+	if held != want {
+		t.Fatalf("the capture holds every copy of %s above %d through %d: %v, want %v", consumer, from, through, held, want)
+	}
+	if !held {
+		return
+	}
+	if len(copies) != int(through-from) {
+		t.Fatalf("the capture answered %d copies of %s above %d through %d, want %d", len(copies), consumer, from, through, through-from)
+	}
+	for i, msg := range copies {
+		if meta, err := msg.Metadata(); err != nil || meta.Sequence.Consumer != from+1+uint64(i) {
+			t.Fatalf("copy %d of %s is %+v (%v), want the delivery of consumer sequence %d", i+1, consumer, meta, err, from+1+uint64(i))
+		}
+	}
+}
+
+func TestTheRelayCaptureAnswersEachCopyOfARangeOrNone(t *testing.T) {
+	t.Parallel()
+	const consumer = "s-ses_captured"
+	for _, row := range []struct {
+		name     string
+		recorded []uint64
+		late     uint64
+		other    bool
+		through  uint64
+		want     bool
+	}{
+		{name: "every copy", recorded: []uint64{1, 2, 3}, through: 3, want: true},
+		{name: "a copy missing", recorded: []uint64{1, 3}, through: 3},
+		{name: "a copy missing below the last held", recorded: []uint64{1, 3, 4}, through: 3},
+		{name: "the last copy on its way", recorded: []uint64{1}, late: 2, through: 2, want: true},
+		{name: "control: the last copy never comes", recorded: []uint64{1}, through: 2},
+		{name: "a copy on another inbox", recorded: []uint64{1}, other: true, through: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := runningCapture(t, captureConsumers(t, testnats.URL(t)), clock.Real())
+			c.want(consumer, true)
+			for _, seq := range row.recorded {
+				c.record(deliveryCopy(t, c, consumer, seq, []byte("copy")))
+			}
+			if row.other {
+				other, err := c.consumers.SubscribeCopies(c.prefix+".another."+consumer, make(chan *natsgo.Msg, 1))
+				if err != nil {
+					t.Fatalf("subscribe another inbox: %v", err)
+				}
+				msg := deliveryCopy(t, c, consumer, 2, []byte("copy"))
+				msg.Sub = other
+				c.record(msg)
+			}
+			if row.late > 0 {
+				msg := deliveryCopy(t, c, consumer, row.late, []byte("copy"))
+				time.AfterFunc(50*time.Millisecond, func() { c.copies <- msg })
+			}
+			requireCopies(t, c, consumer, 0, row.through, row.want)
+		})
+	}
+}
+
+// The capture keeps the copies of each consumer's last relayCaptureDepth deliveries, none older
+// than relayCaptureMaxAge, at most relayCaptureBytes of them in all. A range that reaches past what
+// it keeps is not held, so the relay's restart does not adopt the consumer's requests on it
+// (TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain).
+func TestTheRelayCaptureKeepsAtMost64CopiesFor60sIn64MiB(t *testing.T) {
+	t.Parallel()
+	if relayCaptureDepth != 64 || relayCaptureMaxAge != 60*time.Second || relayCaptureBytes != 64<<20 {
+		t.Fatalf("the capture keeps %d copies for %s in %d bytes, want 64 for 60s in 64 MiB, the bound cmd/listener/README.md names", relayCaptureDepth, relayCaptureMaxAge, relayCaptureBytes)
+	}
+	fake := clocktest.New(time.Now())
+	c := runningCapture(t, captureConsumers(t, testnats.URL(t)), fake)
+
+	t.Run("depth", func(t *testing.T) {
+		const consumer = "s-ses_deep"
+		c.want(consumer, true)
+		for seq := uint64(1); seq <= relayCaptureDepth+1; seq++ {
+			c.record(deliveryCopy(t, c, consumer, seq, []byte("copy")))
+		}
+		requireCopies(t, c, consumer, 0, relayCaptureDepth+1, false)
+		requireCopies(t, c, consumer, 1, relayCaptureDepth+1, true)
+		c.want(consumer, false)
+	})
+
+	t.Run("age", func(t *testing.T) {
+		const consumer = "s-ses_old"
+		c.want(consumer, true)
+		for seq := uint64(1); seq <= 3; seq++ {
+			c.record(deliveryCopy(t, c, consumer, seq, []byte("copy")))
+		}
+		fake.Advance(relayCaptureMaxAge + time.Second)
+		c.record(deliveryCopy(t, c, consumer, 4, []byte("copy")))
+		requireCopies(t, c, consumer, 0, 4, false)
+		requireCopies(t, c, consumer, 3, 4, true)
+		c.want(consumer, false)
+	})
+
+	t.Run("bytes", func(t *testing.T) {
+		const first, second = "s-ses_large", "s-ses_crowded"
+		c.want(first, true)
+		c.want(second, true)
+		large := bytes.Repeat([]byte("x"), 40<<20)
+		c.record(deliveryCopy(t, c, first, 1, large))
+		c.record(deliveryCopy(t, c, second, 1, large))
+		requireCopies(t, c, first, 0, 1, true)
+		requireCopies(t, c, second, 0, 1, false)
+		c.record(deliveryCopy(t, c, first, 2, large))
+		requireCopies(t, c, first, 0, 2, false)
+		requireCopies(t, c, first, 1, 2, true)
+		c.mu.Lock()
+		kept := c.bytes
+		c.mu.Unlock()
+		if kept > relayCaptureBytes || kept < 40<<20 {
+			t.Fatalf("the capture keeps %d bytes, want the one copy of 40 MiB and no more than %d", kept, relayCaptureBytes)
+		}
+	})
+}
+
+// A relay start adopts a consumer's waiting requests where the capture holds a copy of each
+// delivery that awaits an acknowledgement, and seeds its pull with them. Past the capture's bound
+// it makes the consumer again, as a relay did before adoption, and the session loses nothing.
+func TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		stored      int
+		wantCreated bool
+	}{
+		{name: "within the bound", stored: 2},
+		{name: "past the depth", stored: relayCaptureDepth + 1, wantCreated: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_take_over"
+			url := testnats.URL(t)
+			ctx := testwait.Context(t)
+			owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("connect the stream's owner: %v", err)
+			}
+			t.Cleanup(owner.Close)
+			consumers, lost := captureConsumers(t, url), captureConsumers(t, url)
+			filters := []string{contracts.LegacyAgentSubject(sessionID)}
+			made, err := consumers.Ensure(ctx, sessionID, filters, 0)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			c := runningCapture(t, consumers, clock.Real())
+			c.want(made.Name, true)
+			inbox, _ := c.inbox(made.Name, time.Now())
+
+			stored := make([]uint64, 0, row.stored)
+			for i := range row.stored {
+				ack, err := owner.JS().Publish(filters[0], fmt.Appendf(nil, "message %d", i+1))
+				if err != nil {
+					t.Fatalf("store message %d: %v", i+1, err)
+				}
+				stored = append(stored, ack.Sequence)
+			}
+			lostPull, err := lost.Pull(ctx, sessionID, made.Name, bus.PullInbox(inbox))
+			if err != nil {
+				t.Fatalf("pull as the lost relay: %v", err)
+			}
+			t.Cleanup(lostPull.Stop)
+			for i := range stored {
+				if _, err := lostPull.Next(ctx); err != nil {
+					t.Fatalf("the lost relay takes message %d: %v", i+1, err)
+				}
+			}
+			if info, err := consumers.Info(ctx, sessionID); err != nil || info.NumWaiting == 0 || info.NumAckPending != len(stored) {
+				t.Fatalf("the consumer the lost relay left = %+v, %v; want a request waiting and the %d messages it took unconfirmed", info, err, len(stored))
+			}
+
+			m := &sessionRelays{delivery: &sessionDelivery{consumers: consumers}}
+			adoption, err := m.adoptPull(ctx, sessionID, made.Name, inbox)
+			if err != nil {
+				t.Fatalf("adopting pull: %v", err)
+			}
+			start, err := consumers.RestartAtFloorDroppingRequests(ctx, sessionID, filters, adoption.restartOptions(c, made.Name)...)
+			wantHeld := uint64(len(stored))
+			if row.wantCreated {
+				wantHeld = 0
+			}
+			if err != nil || start.Created != row.wantCreated || start.HeldThrough != wantHeld {
+				t.Fatalf("restart = %+v, %v; want created %v, held through %d", start, err, row.wantCreated, wantHeld)
+			}
+			pull, err := adoption.begin(ctx, start)
+			if err != nil {
+				t.Fatalf("begin the adopted pull: %v", err)
+			}
+			if (pull == nil) != row.wantCreated {
+				t.Fatalf("the adoption answered pull %v for a restart that made the consumer again: %v", pull != nil, start.Created)
+			}
+			if pull == nil {
+				if pull, err = consumers.Pull(ctx, sessionID, start.Name, bus.PullInbox(inbox), bus.PullRequeued(start.Requeued)); err != nil {
+					t.Fatalf("pull the consumer made again: %v", err)
+				}
+			}
+			t.Cleanup(pull.Stop)
+			for i, seq := range stored {
+				msg, err := pull.Next(ctx)
+				if err != nil || msg.StreamSeq != seq {
+					t.Fatalf("message %d after the restart is the one stored at %d (%v), want the one at %d", i+1, msg.StreamSeq, err, seq)
+				}
+			}
+		})
+	}
+}

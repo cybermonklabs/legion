@@ -49,7 +49,7 @@ The `<durable>` of the lease's key is the durable's name as one KV key token (`b
 So `host.example.internal`, whose durable is `listener-host%2Eexample%2Einternal`, holds the lease `lease.listener-host/252Eexample/252Einternal`, and an id with none of the characters the durable escapes keeps the key it has always had.
 The record lives for 20 minutes after its last write.
 Only its subscription evidence, not its age or expiry, permits a successor to receive beside a push binding.
-The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `stale_binding` and `unsettled`;
+The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `stale_binding`, `unsettled`, and the relay inbox of the lease's lineage, `relay_inbox` (a random token), `relay_inbox_boot` (the `boot` of the last holder that pulled on it) and `relay_inbox_since` (the take that drew it; "Take-over" below);
 a field this build does not know is kept across every rewrite.
 
 | Constant (`lease.go`) | Value | What it does |
@@ -211,13 +211,19 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
-  The tests bound it at 15 s, except for an idle session after a node or network loss.
-  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
-  Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
-  A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
-  A pod that is killed or stops closes its connection, which ends its requests.
-  A pod that takes its own lease back after such a loss drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
-  A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart.
+  The tests bound it at 15 s, an idle session after a node or network loss included.
+  The server keeps the lost pod's pull requests on the session's consumer for up to 30 s (`sessionPullExpires`), and each can take the session's next message, or a later one, while it lasts.
+  So every holder of a lease lineage pulls each session's consumer on one inbox, `<inbox prefix>.<relay_inbox>.<consumer>`, and a request that the lost pod left delivers to the new holder's pull too (`relayCapture`, `relay_capture.go`).
+  A take draws a new token, except the take of an expired record whose holder pulled on its token (`relay_inbox_boot` is its `boot`); a graceful hand-over and a take after an earlier build begin a new lineage, and a standby follows the token of the last record whose holder pulled on it (`leaseStatus.RelayInbox`).
+  On the holder and on its standby alike, the capture subscribes to that inbox of the consumer of each session the registry places on this machine, and keeps copies of each consumer's last 64 deliveries (`relayCaptureDepth`), none older than the ack wait (60 s, `relayCaptureMaxAge`), at most 64 MiB of them in all (`relayCaptureBytes`, counted as nats.go sizes each message).
+  A relay restart adopts the consumer's waiting requests once the lineage and the capture's subscription to that consumer have both lasted a request's 30 s and 5 s more (`relayAdoptMargin`), so no request of an earlier lineage or of another machine's relay can still wait (`sessionRelays.relayInbox`).
+  It subscribes its pull before it reads the consumer and keeps the consumer with the requests on it; where the capture holds a copy of each delivery that awaits an ack, it puts none back and hands those copies on first, in stream order, and drops a later delivery of one of them unless the relay gave that one back (`bus.RestartAdopting`, `bus.SessionPull.Seed`).
+  A delivery past the capture's bound, or one the capture missed, leaves a copy out: where a request then waits, the restart makes the consumer again at its ack floor, as a relay that does not adopt does, so the session loses nothing but gets those messages after that write (`TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain`).
+  A pod that is killed or stops closes its connection; its requests then last only while another pod's capture or relay subscribes to their inbox.
+  A pod that takes its own lease back after such a loss, and does not adopt, drops the requests that its earlier term left on the consumers, before it pulls (`sessionRelays.mayMeetOwnRequest`).
+  A consumer list read while an old request could still take a message is not used to restart that session, even if the request ended before the restart, nor by a restart that adopts.
+  The capture costs each pod a copy of every relay delivery of its machine's sessions, and a lost connection that the server still counts takes copies until the server drops it.
+  A listener without a lease, an edge listener among them, and one on fresh session consumer names (`ENVOY_CONSUMER_NAMES`) follow no lineage: no capture subscribes for it, and each relay pulls on an inbox of its own and adopts nothing.
 
 - **Subscription evidence and a clean stop after a hard one.**
   `subscribed` is written by an immediate renewal only after the server has accepted this holder's subscription.

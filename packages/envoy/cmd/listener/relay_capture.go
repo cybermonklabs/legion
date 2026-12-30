@@ -68,6 +68,8 @@ type capturedConsumer struct {
 type capturedCopy struct {
 	msg      *nats.Msg
 	sequence uint64
+	stream   uint64
+	size     int
 	at       time.Time
 }
 
@@ -141,30 +143,34 @@ func (c *relayCapture) record(msg *nats.Msg) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held := c.held[meta.Consumer]
-	if held == nil || held.sub == nil || msg.Subject != c.subjectLocked(meta.Consumer) {
+	if held == nil || held.sub == nil || msg.Sub != held.sub {
 		return
 	}
 	c.trimLocked(held, now)
-	size := len(msg.Data) + len(msg.Reply) + len(msg.Subject)
+	if meta.Sequence.Consumer <= held.last {
+		for len(held.copies) > 0 {
+			c.dropFirstLocked(held)
+		}
+	}
+	held.last = meta.Sequence.Consumer
+	size := msg.Size()
 	for len(held.copies) > 0 && (len(held.copies) >= relayCaptureDepth || c.bytes+size > relayCaptureBytes) {
 		c.dropFirstLocked(held)
 	}
 	if c.bytes+size > relayCaptureBytes {
 		return
 	}
-	held.copies = append(held.copies, capturedCopy{msg: msg, sequence: meta.Sequence.Consumer, at: now})
+	held.copies = append(held.copies, capturedCopy{msg: msg, sequence: meta.Sequence.Consumer, stream: meta.Sequence.Stream, size: size, at: now})
 	held.bytes += size
 	c.bytes += size
-	held.last = max(held.last, meta.Sequence.Consumer)
 }
 
 func (c *relayCapture) dropFirstLocked(held *capturedConsumer) {
 	first := held.copies[0]
-	size := len(first.msg.Data) + len(first.msg.Reply) + len(first.msg.Subject)
 	held.copies[0] = capturedCopy{}
 	held.copies = held.copies[1:]
-	held.bytes -= size
-	c.bytes -= size
+	held.bytes -= first.size
+	c.bytes -= first.size
 }
 
 func (c *relayCapture) trimLocked(held *capturedConsumer, now time.Time) {
@@ -258,7 +264,7 @@ func (c *relayCapture) subscribeLocked(consumer string, now time.Time) {
 		held = &capturedConsumer{}
 		c.held[consumer] = held
 	}
-	sub, err := c.consumers.SubscribeCopies(c.subjectLocked(consumer), c.copies)
+	sub, err := c.consumers.SubscribeCopies(c.subjectLocked(consumer)+".*", c.copies)
 	if err != nil {
 		held.sub = nil
 		if now.Sub(c.refusedAt) >= time.Minute {
@@ -276,9 +282,9 @@ func (c *relayCapture) subscribeLocked(consumer string, now time.Time) {
 
 // inbox is the subject a relay of consumer pulls on, "" while the capture follows no lineage. It
 // says too whether every pull request that can wait on consumer names it (adoption): the lineage
-// began after before, and the capture has held its subscription to it since before, so each
-// request of a holder before the lineage, or of a relay of the session on another machine, has
-// expired.
+// began no later than before, and the capture has held its subscription to it since no later than
+// before, so each request of a holder before the lineage, or of a relay of the session on another
+// machine, has expired.
 func (c *relayCapture) inbox(consumer string, before time.Time) (subject string, adopt bool) {
 	if c == nil {
 		return "", false
@@ -293,17 +299,18 @@ func (c *relayCapture) inbox(consumer string, before time.Time) (subject string,
 	return c.subjectLocked(consumer), adopt
 }
 
-// copiesOf answers the copies of consumer's deliveries of each consumer sequence above from and no
-// greater than through, in that order, and whether it holds one of each. A copy still on its way
-// to the capture is waited for up to relayHeldWait, past the last sequence the capture holds.
-func (c *relayCapture) copiesOf(ctx context.Context, consumer string, from, through uint64) ([]*nats.Msg, bool) {
+// copiesOf answers the copies of consumer's pending deliveries, in order, and whether it holds one
+// of each: one of each consumer sequence of pending, of stream sequences that rise from above its
+// floor to its last. A copy still on its way to the capture is waited for up to relayHeldWait, past
+// the last sequence the capture holds.
+func (c *relayCapture) copiesOf(ctx context.Context, consumer string, pending bus.PendingDeliveries) ([]*nats.Msg, bool) {
 	waitCtx, cancel := context.WithTimeout(ctx, relayHeldWait)
 	defer cancel()
 	for {
 		if !c.drain(waitCtx) {
 			return nil, false
 		}
-		copies, complete, coming := c.copiesHeld(consumer, from, through)
+		copies, complete, coming := c.copiesHeld(consumer, pending)
 		if complete || !coming {
 			return copies, complete
 		}
@@ -315,31 +322,34 @@ func (c *relayCapture) copiesOf(ctx context.Context, consumer string, from, thro
 	}
 }
 
-func (c *relayCapture) copiesHeld(consumer string, from, through uint64) (copies []*nats.Msg, complete, coming bool) {
+func (c *relayCapture) copiesHeld(consumer string, pending bus.PendingDeliveries) (copies []*nats.Msg, complete, coming bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held := c.held[consumer]
 	if held == nil || held.sub == nil {
 		return nil, false, false
 	}
-	next := from + 1
+	next, stream := pending.FloorConsumer+1, pending.FloorStream
 	for _, copied := range held.copies {
-		if next > through {
+		if next > pending.LastConsumer {
 			break
 		}
 		if copied.sequence < next {
 			continue
 		}
-		if copied.sequence > next {
+		if copied.sequence > next || copied.stream <= stream {
 			return nil, false, false
 		}
 		copies = append(copies, copied.msg)
-		next++
+		next, stream = next+1, copied.stream
 	}
-	if next > through {
+	if next > pending.LastConsumer && stream == pending.LastStream {
 		return copies, true, false
 	}
-	return nil, false, held.last < through
+	if next > pending.LastConsumer {
+		return nil, false, false
+	}
+	return nil, false, held.last < pending.LastConsumer
 }
 
 func relayInboxPrefix(inbox string) string {

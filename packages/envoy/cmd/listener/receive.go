@@ -640,6 +640,9 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	}
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
+	if r.lease != nil {
+		r.relays.followLease(r.lease.Status())
+	}
 	r.relays.setOwned(true)
 	go t.handle(r)
 	go t.keepAlive(r.timing.inProgressEvery)

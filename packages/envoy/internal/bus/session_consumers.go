@@ -280,20 +280,11 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 }
 
 // SubscribeCopies subscribes copies, a channel the subscription shares with others, to subject on
-// the connection the pulls send on now (Pull), and has the server confirm it. nats.go drops a
-// message that finds copies full. The subscription stays with that connection: one the client
-// replaces is closed with it, and IsValid then reads false.
+// the connection the pulls send on now (Pull). nats.go drops a message that finds copies full. The
+// subscription stays with that connection: one the client replaces is closed with it, and IsValid
+// then reads false.
 func (s *SessionConsumers) SubscribeCopies(subject string, copies chan *nats.Msg) (*nats.Subscription, error) {
-	conn := s.client.Connection()
-	sub, err := conn.ChanSubscribe(subject, copies)
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.FlushTimeout(flushWait); err != nil {
-		_ = sub.Unsubscribe()
-		return nil, fmt.Errorf("bus: the server did not confirm the subscription to %s: %w", subject, err)
-	}
-	return sub, nil
+	return s.client.Connection().ChanSubscribe(subject, copies)
 }
 
 // FixedNames says whether the session consumers have fixed names (SessionConsumerName): a relay
@@ -368,6 +359,7 @@ type SessionConsumerStart struct {
 	FirstSeq       uint64
 	Requeued       int
 	HeldThrough    uint64
+	ReadDelivered  uint64
 	LastSeq        uint64
 	PriorDelivered uint64
 	PriorCreated   time.Time
@@ -503,7 +495,15 @@ func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context,
 type RestartOption func(*restartOptions)
 
 type restartOptions struct {
-	held func(ctx context.Context, from, through uint64) bool
+	held func(ctx context.Context, pending PendingDeliveries) bool
+}
+
+// PendingDeliveries is the deliveries of a consumer that await an acknowledgement when each was
+// delivered once and none was acknowledged out of order: every consumer sequence above
+// FloorConsumer and no greater than LastConsumer, of the stream sequences above FloorStream, rising,
+// the last LastStream.
+type PendingDeliveries struct {
+	FloorConsumer, FloorStream, LastConsumer, LastStream uint64
 }
 
 func restartOptionsOf(options []RestartOption) restartOptions {
@@ -515,15 +515,18 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 }
 
 // RestartAdopting is for a caller whose deferred pull (PullDeferred) receives every delivery of each
-// pull request that waits on the consumer, as they all name its inbox (PullInbox). The restart keeps
-// the consumer with those requests, where it would make it again for them, and it puts back no
-// message that awaits an acknowledgement where each is one that held says the caller holds a copy
-// of. held answers whether the caller holds a copy of the delivery of each consumer sequence above
-// from and no greater than through, the consumer's ack floor and last delivery, and the start's
-// HeldThrough is then through: the caller seeds its pull with those copies (SessionPull.Seed) and
-// begins it (SessionPull.Begin). Otherwise the restart puts them back by a short AckWait, which the
-// waiting requests deliver to the pull too.
-func RestartAdopting(held func(ctx context.Context, from, through uint64) bool) RestartOption {
+// pull request that waits on the consumer, as they all reply below its lineage (PullInbox). The
+// restart keeps the consumer with those requests, where it would make it again for them, and it
+// puts back no message that awaits an acknowledgement where held says the caller holds a copy of
+// each pending delivery. held is asked only where each was delivered once and none was acknowledged
+// out of order, and the start's HeldThrough is then pending.LastConsumer: the caller seeds its pull
+// with those copies (SessionPull.Seed) and begins it (SessionPull.Begin). Otherwise the restart does
+// what it does without the option where a message awaits an acknowledgement: it makes the consumer
+// again where a request waits, as a request would take what a short AckWait puts back more than
+// once, and puts them back where none does. Its start's ReadDelivered is the consumer sequence of
+// the last delivery when it read the consumer, which the caller seeds with too (SessionPull.Seed),
+// so a delivery the pull holds is not handed on again when the server puts it back.
+func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
 	return func(opts *restartOptions) { opts.held = held }
 }
 
@@ -779,11 +782,17 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return keepFailed(err)
 	}
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
+	readDelivered := info.Delivered.Consumer
 	var heldThrough uint64
-	if redeliver && opts.held != nil && info.Delivered.Consumer >= info.AckFloor.Consumer &&
-		info.Delivered.Consumer-info.AckFloor.Consumer == uint64(info.NumAckPending) && opts.held(ctx, info.AckFloor.Consumer, info.Delivered.Consumer) {
-		heldThrough = info.Delivered.Consumer
-	} else if redeliver {
+	if redeliver && opts.held != nil {
+		pending := PendingDeliveries{FloorConsumer: info.AckFloor.Consumer, FloorStream: info.AckFloor.Stream, LastConsumer: info.Delivered.Consumer, LastStream: info.Delivered.Stream}
+		if pending.LastConsumer >= pending.FloorConsumer && pending.LastConsumer-pending.FloorConsumer == uint64(info.NumAckPending) && opts.held(ctx, pending) {
+			heldThrough = pending.LastConsumer
+		} else if info.NumWaiting > 0 {
+			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
+		}
+	}
+	if redeliver && heldThrough == 0 {
 		config, _ := s.updated(info.Config, filters)
 		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
@@ -791,7 +800,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 		position = sessionPositionOf(state.id, requeued)
 		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
-		if info.NumWaiting > 0 && opts.held == nil {
+		if info.NumWaiting > 0 {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
 		}
 	}
@@ -800,6 +809,9 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending, HeldThrough: heldThrough}.withPrior(info)
 	if heldThrough != 0 {
 		start.Requeued = 0
+	}
+	if opts.held != nil {
+		start.ReadDelivered = readDelivered
 	}
 	start.Position = position
 	return start, "", nil, nil

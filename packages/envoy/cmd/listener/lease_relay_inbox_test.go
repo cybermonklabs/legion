@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"regexp"
+	"testing"
+)
+
+// The holder's relay inbox lives as long as its lineage: a standby that takes an expired record of
+// the boot that pulled on it keeps it, and every other take, a graceful hand-over among them, draws
+// a new one from the time of the take. A pod that does not hold the lease names the inbox of the
+// last record it read whose holder pulled on it.
+func TestTheLeaseKeepsItsRelayInboxOnlyAcrossAnExpiredTake(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+	b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+	c := testLease(kv, "pod-c", productionLeaseConfig(), clock.now)
+
+	a.step()
+	taken := clock.now()
+	record, _ := readLease(t, kv)
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(record.RelayInbox) || record.RelayInboxBoot != record.Boot || !record.RelayInboxSince.Equal(taken) {
+		t.Fatalf("record taken from an absent one = %+v, want a relay inbox of 32 hex digits, of its own boot, since its take", record.leaseFields)
+	}
+	inbox := record.RelayInbox
+	if status := a.Status(); status.RelayInbox != inbox || !status.RelayInboxSince.Equal(taken) {
+		t.Fatalf("holder's status names relay inbox %q since %v, want the record's %q since %v", status.RelayInbox, status.RelayInboxSince, inbox, taken)
+	}
+	b.step()
+	if status := b.Status(); status.RelayInbox != inbox || !status.RelayInboxSince.Equal(taken) {
+		t.Fatalf("standby's status names relay inbox %q since %v, want the holder's %q since %v", status.RelayInbox, status.RelayInboxSince, inbox, taken)
+	}
+
+	clock.advance(leaseTTL)
+	b.step()
+	if !b.Holding() || b.Status().How != leaseTakenExpired {
+		t.Fatalf("standby status after the ttl = %+v, want it holding over the expired record", b.Status())
+	}
+	record, _ = readLease(t, kv)
+	if record.RelayInbox != inbox || !record.RelayInboxSince.Equal(taken) || record.RelayInboxBoot != record.Boot {
+		t.Fatalf("record taken over as expired = %+v, want the lineage's relay inbox %q since %v, of the new holder's boot", record.leaseFields, inbox, taken)
+	}
+	if status := b.Status(); status.RelayInbox != inbox {
+		t.Fatalf("new holder's status names relay inbox %q, want the lineage's %q", status.RelayInbox, inbox)
+	}
+
+	c.step()
+	if err := b.Release(context.Background()); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	clock.advance(leaseStandbyPoll)
+	handedOver := clock.now()
+	c.step()
+	if !c.Holding() || c.Status().How != leaseTakenReleased {
+		t.Fatalf("standby status after the release = %+v, want it holding over the released record", c.Status())
+	}
+	record, _ = readLease(t, kv)
+	if record.RelayInbox == "" || record.RelayInbox == inbox || !record.RelayInboxSince.Equal(handedOver) || record.RelayInboxBoot != record.Boot {
+		t.Fatalf("record taken over as released = %+v, want a relay inbox other than %q, since the take at %v, of its holder's boot", record.leaseFields, inbox, handedOver)
+	}
+}
+
+// A record whose holder did not pull on its relay inbox, as one an earlier build wrote over a
+// record that named one, names no relay inbox to a standby, and its expired take draws a new one.
+func TestARelayInboxItsHolderDidNotPullOnIsNotFollowed(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	const kept = "00112233445566778899aabbccddeeff"
+	putLease(t, kv, `{"holder":"pod-x","boot":"0123456789abcdef","acquisition_id":"x","relay_inbox":"`+kept+
+		`","relay_inbox_boot":"fedcba9876543210","relay_inbox_since":"2026-10-27T11:00:00Z"}`)
+	d := testLease(kv, "pod-d", productionLeaseConfig(), clock.now)
+	d.step()
+	if status := d.Status(); d.Holding() || status.RelayInbox != "" || !status.RelayInboxSince.IsZero() {
+		t.Fatalf("standby's status = %+v, want no hold and no relay inbox: the record's holder did not pull on %q", status, kept)
+	}
+	clock.advance(leaseTTL)
+	d.step()
+	if !d.Holding() || d.Status().How != leaseTakenExpired {
+		t.Fatalf("standby status after the ttl = %+v, want it holding over the expired record", d.Status())
+	}
+	record, _ := readLease(t, kv)
+	if record.RelayInbox == kept || record.RelayInbox == "" || !record.RelayInboxSince.Equal(clock.now()) {
+		t.Fatalf("record taken over as expired = %+v, want a new relay inbox since the take at %v", record.leaseFields, clock.now())
+	}
+}

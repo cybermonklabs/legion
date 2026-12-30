@@ -1311,6 +1311,7 @@ func main() {
 			return relays, nil
 		})
 	observeSessionConsumers(delivery.consumers)
+	relays.followLeaseOf(deliveryLease)
 	serveInterestRowsHeld(met, delivery)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
