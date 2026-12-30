@@ -117,7 +117,9 @@ func (h *usesHTTP) settings(t *testing.T) *oauth.UseSettings {
 	if err := os.WriteFile(h.account, []byte("test-account\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &oauth.UseSettings{URL: h.server.URL, Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", h.account), HTTP: h.server.Client(), Metrics: metrics.New()}
+	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", h.account)
+	account.TTL = 0
+	return &oauth.UseSettings{URL: h.server.URL, Account: account, HTTP: h.server.Client(), Metrics: metrics.New()}
 }
 
 func usesFixture(t *testing.T, h *usesHTTP) *exchangeFixture {
@@ -562,14 +564,19 @@ func TestANewUseAfterAFailedMessageWaitsForTheNextInterval(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); f.provider.RunSessionUses(ctx) }()
-	clk.AwaitArmedAt(t, "the message after the first", clk.Now().Add(5*time.Second))
+	onlyTheTimersWait := func(what string) {
+		t.Helper()
+		due := []time.Time{clk.Now().Add(time.Second), clk.Now().Add(5 * time.Second)}
+		clk.AwaitArmedWhere(t, what, func(armed []time.Time) bool { return slices.EqualFunc(armed, due, time.Time.Equal) })
+	}
+	onlyTheTimersWait("the first message to fail")
 	f.registers(t, account, "off-pod", "off-session")
 	if status, body := f.podAsks(t, account, "off-pod", "off-session"); status != http.StatusOK {
 		t.Fatalf("a credential with the rules off = %d %v", status, body)
 	}
 	for range 2 {
 		clk.Advance(5 * time.Second)
-		clk.AwaitArmedAt(t, "the next message", clk.Now().Add(5*time.Second))
+		onlyTheTimersWait("the next message to fail")
 	}
 	if sent := len(h.messages()); sent != 3 {
 		t.Errorf("a start and two intervals sent %d messages, want 3", sent)

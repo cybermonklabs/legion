@@ -185,8 +185,14 @@ func TestAMessageCarriesAtMostFourMebibytesOfUses(t *testing.T) {
 	}
 	for _, session := range []string{"first", "second"} {
 		batch, err := s.UseBatch(t.Context())
-		if err != nil || len(batch.Request.Uses) != 1 || batch.Request.Uses[0].Session != session {
-			t.Fatalf("a page of two uses with 3 MiB each holds %d, %v; want the use of %s alone", len(batch.Request.Uses), err, session)
+		var uses []string
+		for _, use := range batch.Request.Uses {
+			if use.Kind == oauthwire.UseRecord {
+				uses = append(uses, use.Session)
+			}
+		}
+		if err != nil || !slices.Equal(uses, []string{session}) {
+			t.Fatalf("a page of two uses with 3 MiB each holds the uses of %v, %v; want the one of %s alone", uses, err, session)
 		}
 		if err := s.ConfirmUses(t.Context(), batch, useAnswer(batch, nil)); err != nil {
 			t.Fatal(err)
