@@ -316,7 +316,7 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if copyJSONShapes[table][c.name] != nil {
+			if copyJSONShapes[table][c.name] != nil || table == "projects" && c.name == "slack_channels" {
 				continue
 			}
 			if _, kept := rule.KeptCols[c.name]; !copyBranchColumn(table, c.name) && (kept || slices.Contains(copyPathColumns[table], c.name) || slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||

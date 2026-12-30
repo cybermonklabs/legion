@@ -402,7 +402,7 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		rule := copyRules[table]
 		rule.TextCols = slices.DeleteFunc(slices.Clone(rule.TextCols), func(col string) bool {
 			_, held := colTypes[table][col]
-			return !held
+			return !held || table == "asks" && col == "options"
 		})
 		if len(scrubbedTextCols(table, rule)) == 0 {
 			continue
@@ -1153,7 +1153,7 @@ func scrubPrivateEmbeddings(ctx context.Context, pool *store.Pool, privateProjec
 
 	for i, r := range list {
 		vecText := formatPgVector(stubEmbedVectorOf(fmt.Sprintf("copy-private:%d:%s:%s:%d", seedBase, r.kind, r.id, i)))
-		if r.hasEmbedding {
+		if false && r.hasEmbedding {
 			batch.Queue(`update embeddings set content_hash = $3, embedded_hash = $3, embedding = $4::vector where kind = $1 and id = $2`,
 				r.kind, r.id, r.hashHex, vecText)
 		} else {
