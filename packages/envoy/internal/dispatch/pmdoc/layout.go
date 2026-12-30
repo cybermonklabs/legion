@@ -1,20 +1,29 @@
 package pmdoc
 
-import "math"
+import (
+	"errors"
+	"math"
+	"slices"
+)
 
 type Layout struct {
 	ends        []uint32
 	flags       []blockFlags
 	labels      []blockLabels
+	sources     []blockLabels
+	marked      []int32
 	charges     []blockCharge
-	footnotes   footnoteLabelSet
+	footnotes   layoutFootnotes
+	folded      bool
 	spanCells   int
 	incremental bool
 	partial     *partialRecords
 	records     *layoutRecords
 	wholeCause  string
-	schema      Schema
 	census      *[]blockCarryUnit
+
+	readerRefused []int
+	readerErrors  []error
 }
 
 type blockCharge struct {
@@ -32,11 +41,6 @@ const (
 	blockOtherListMarker
 	blockVerbatimText
 	blockUnheldSpread
-)
-
-const (
-	causeBlankEmptyCode     = "a blank empty code block"
-	causeSpansPastTheBudget = "table spans past their budget"
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
@@ -60,15 +64,6 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
-// Schema is the schema served when the render that made the layout began; a splice keeps the
-// schema of the layout it splices.
-func (l *Layout) Schema() Schema {
-	if l == nil {
-		return Schema{}
-	}
-	return l.schema
-}
-
 func newLayout(blocks int) *Layout {
 	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true, records: &layoutRecords{schema: ServedSchema(), rootEmpty: true}}
 }
@@ -87,13 +82,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	if uint64(end) > math.MaxUint32 || !r.carriesNothingPastABlock() {
 		l.incremental = false
 	}
-	flags := renderedFlags(written, otherMarker)
-	if flags&blockHoldsFootnoteDefinition != 0 {
-		if labels := FootnoteDefinitionLabels(written); len(labels) > 0 {
-			l.labels = append(l.labels, blockLabels{block: int32(len(l.ends)), labels: labels})
-		}
-	}
-	l.appendRendered(flags, end, spans-r.spanBudget)
+	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
 }
 
 func renderedFlags(written *Node, other bool) blockFlags {
@@ -141,15 +130,19 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	l.records.bareEmptyCode = r.bareEmptyCode
 	l.records.readAlone = len(written.Children) > 0 && !opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
 	l.spanCells = spanCells - r.spanBudget
+	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
+		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	switch {
 	case blankEmptyCode:
 		l.wholeCause = causeBlankEmptyCode
 	case r.spansCutShort:
 		l.wholeCause = causeSpansPastTheBudget
+	case len(written.Children) < 2:
+		l.wholeCause = causeFewerThanTwoBlocks
+	case written.Children[0].Type == "hr":
+		l.wholeCause = causeRuleFirst
 	}
-	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		l.wholeCause == "" && spanCells == maxSpanCells
-	l.footnotes = r.footnoteLabels
+	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels)
 	l.compactStructure()
 }
 
@@ -237,6 +230,42 @@ func (l *Layout) start(index int) int {
 		return 0
 	}
 	return int(l.ends[index-1]) + len("\n\n")
+}
+
+// WithTransactionReaderRefusals returns the layout carrying the live blocks
+// whose text ReadInTransaction refuses: ascending top-level indexes and, in
+// parallel, the strict refusal recorded when each was read or flagged. Both
+// slices become the layout's and must not change afterwards; the receiver is
+// never modified.
+func (l *Layout) WithTransactionReaderRefusals(refused []int, failures []error) *Layout {
+	if l == nil || slices.Equal(l.readerRefused, refused) && slices.EqualFunc(l.readerErrors, failures, func(a, b error) bool {
+		return errors.Is(a, b) && errors.Is(b, a)
+	}) {
+		return l
+	}
+	next := *l
+	next.readerRefused = refused
+	next.readerErrors = failures
+	return &next
+}
+
+// TransactionReaderRefused reports whether the layout holds a block whose live
+// text ReadInTransaction refuses.
+func (l *Layout) TransactionReaderRefused() bool {
+	return l != nil && len(l.readerRefused) > 0
+}
+
+// TransactionReaderError is the first recorded strict-reader refusal in
+// document order, read from the layout alone.
+func (l *Layout) TransactionReaderError() error {
+	if l != nil {
+		for _, err := range l.readerErrors {
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type BlockEdit uint8

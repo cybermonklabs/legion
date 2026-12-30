@@ -928,7 +928,8 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)*int(unsafe.Sizeof(blockFlags(0)))
-	size += cap(l.charges) * int(unsafe.Sizeof(blockCharge{}))
+	size += cap(l.marked)*int(unsafe.Sizeof(int32(0))) + cap(l.charges)*int(unsafe.Sizeof(blockCharge{}))
+	size += cap(l.readerRefused)*int(unsafe.Sizeof(0)) + cap(l.readerErrors)*int(unsafe.Sizeof(error(nil)))
 	labels := func(records []blockLabels) int {
 		held := cap(records) * int(unsafe.Sizeof(blockLabels{}))
 		for _, record := range records {
@@ -939,7 +940,7 @@ func layoutSize(l *Layout) int {
 		}
 		return held
 	}
-	size += labels(l.labels)
+	size += labels(l.labels) + labels(l.sources)
 	mapStrings := func(held map[string]bool) int {
 		if len(held) == 0 {
 			return 0
@@ -1119,14 +1120,12 @@ func carryUnitSize(unit *carryUnit) int {
 	if vary := unit.vary; vary != nil {
 		size += int(unsafe.Sizeof(*vary))
 		if whole := vary.whole; whole != nil {
-			size += int(unsafe.Sizeof(*whole)) + len(whole.readings)*int(unsafe.Sizeof(uint32(0)))
+			size += int(unsafe.Sizeof(*whole))
 			for _, held := range whole.writings {
 				size += writing(held)
 			}
-			for _, zero := range []*carryZero{whole.zero, whole.template} {
-				if zero != nil {
-					size += int(unsafe.Sizeof(*zero)) + writing(zero.writing)
-				}
+			if whole.zero != nil {
+				size += int(unsafe.Sizeof(*whole.zero)) + writing(whole.zero.writing)
 			}
 		}
 	}

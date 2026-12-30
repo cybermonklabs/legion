@@ -15,7 +15,6 @@ import (
 
 const wholeCauseNoVersionState = "no version state"
 const totalsWholeSite = "measureTotals"
-const wholeCauseOtherRenderer = "other renderer"
 
 type versionState struct {
 	stateVector []byte

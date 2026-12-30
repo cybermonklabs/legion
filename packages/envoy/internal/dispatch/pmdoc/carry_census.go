@@ -16,6 +16,15 @@ func censusUnit(units []blockCarryUnit, index int) *carryUnit {
 	return units[at].unit
 }
 
+func (l *Layout) carryWholeCause() string {
+	switch l.wholeCause {
+	case causeBlankEmptyCode, causeSpansPastTheBudget:
+		return l.wholeCause
+	default:
+		return ""
+	}
+}
+
 type censusSplice struct {
 	old          []blockCarryUnit
 	next         []blockCarryUnit
