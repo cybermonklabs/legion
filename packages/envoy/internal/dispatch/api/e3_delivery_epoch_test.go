@@ -1150,6 +1150,7 @@ func TestADeliveryBodyFollowsEachOfItsInputsAtTheTimedRefresh(t *testing.T) {
 		{
 			name: "a session's title that a credential of a hidden project gives anew", person: "carol", text: nightTitle, shown: true, recomputes: 4,
 			before: func(t *testing.T, rig *deliveryEpochRig) {
+				useSession(t, rig.database, nightSession, provenOfOpen.Person, provenOfOpen.Project)
 				rig.use(t, provenOfOpen)
 				rig.titleNightSession(t, "OPEN")
 				rig.merge(t, 3, rig.open, nightSession)

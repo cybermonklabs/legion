@@ -54,8 +54,10 @@ func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *ht
 	for _, reader := range followerReaders {
 		rig.seedReader(t, reader)
 	}
-	seedExec(t, rig.database, "the sessions of both projects", `insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ($1, $2, true, $5), ($3, $4, true, $5)`, readShown, brokerTestProject, readHidden, privateTestProject, brokerTestPerson)
+	for session, project := range map[string]string{readShown: brokerTestProject, readHidden: privateTestProject} {
+		useSession(t, rig.database, session, brokerTestPerson, project)
+		seedExec(t, rig.database, "the session of one project", `update agent_sessions set project_key = $2, placed_by_broker = true where id = $1`, session, project)
+	}
 	endSessionFill(t, rig.database)
 	const title = "Questions of two sessions"
 	return rig, &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served,
