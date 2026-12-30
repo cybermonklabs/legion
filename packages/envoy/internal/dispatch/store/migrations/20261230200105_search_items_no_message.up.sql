@@ -17,6 +17,9 @@
 -- beside this one or after a rollback, finds the post by its comment's row and has no row of a
 -- message to take off a count.
 --
+-- It runs as its owner: a role whose reads of comments row security narrows would find no comment and
+-- let the message's row through. PUBLIC may not execute it.
+--
 -- An update runs it only where it names a column of the item: the row security's propagation and its
 -- fill write a row's project keys alone. An upsert is judged by its insert.
 --
@@ -31,7 +34,8 @@
 -- budget (pgmigrate.RetryLockTimeouts). Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
-create function search_items_no_message() returns trigger language plpgsql as $$
+create function search_items_no_message() returns trigger language plpgsql
+  security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if new.id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     return new;
@@ -42,6 +46,7 @@ begin
   delete from public.search_items s where s.kind = new.kind and s.id = new.id;
   return null;
 end $$;
+revoke execute on function public.search_items_no_message() from public;
 
 create trigger search_items_no_message before insert or update of kind, id, project_key, issue_key, author, written_at,
     node_kind, node_id, name, text, search
