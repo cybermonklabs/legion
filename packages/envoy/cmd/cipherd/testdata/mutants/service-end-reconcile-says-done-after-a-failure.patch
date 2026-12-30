@@ -1,0 +1,14 @@
+# service-end-reconcile-says-done-after-a-failure: the command leaves with 0 although an end could not be stored.
+# package: ./cmd/cipherd/
+# must fail: TestAnEndThatCannotBeStoredLeavesTheOthersStoredAndTheCommandUnfinished
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -65,7 +65,7 @@
+ 	}
+ 	if len(failed) != 0 {
+ 		fmt.Fprintf(stderr, "%s: not finished: run it again\n", reconcileServiceEndsCommand)
+-		return 1
++		return 0
+ 	}
+ 	return 0
+ }
