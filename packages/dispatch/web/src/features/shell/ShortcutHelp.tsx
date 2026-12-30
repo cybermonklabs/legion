@@ -184,6 +184,7 @@ export function ShortcutHelp({
         width="2xl"
       >
         <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
+          {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Keyboard shortcuts</h2>
           <SearchBox
             className="min-w-0 flex-1"
