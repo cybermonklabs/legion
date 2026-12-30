@@ -1454,6 +1454,12 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
 		return false, err
 	}
+	if park, err := q.missedParentPark(ctx, snapshot.Issue, local.LastDispatchSeq, fact.Seq); err != nil || park != nil {
+		if err == nil {
+			_, err = q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, park.Issue), snapshot, park.Hint, park.Change, park.Issue)
+		}
+		return false, err
+	}
 	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
 		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
 	if !taskLifecycleStops(snapshot, change) {
@@ -1482,6 +1488,23 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return false, err
 	}
 	return true, nil
+}
+
+func (q *taskIssueQueue) missedParentPark(ctx context.Context, issue string, after, through int64) (*intake.TaskStopEvent, error) {
+	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, issue, after, through)
+	if err != nil {
+		return nil, err
+	}
+	var park *intake.TaskStopEvent
+	for _, event := range missed {
+		if life := event.Lifecycle; life != nil {
+			park = nil
+			if life.Change.ParentParked {
+				park = life
+			}
+		}
+	}
+	return park, nil
 }
 
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
