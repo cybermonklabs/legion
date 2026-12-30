@@ -50,7 +50,7 @@
 
 - **If you selected Dispatch’s merge bot, it tests groups of ready heads and merges the members of each passing group.**
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
-  Use `handoff_complete` on this route only to report a merge GitHub confirms.
+  Use `handoff_complete` on this route only to report a merge GitHub confirms, or to return a failed required check as “Return” in the merger prompt describes.
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
   For a failed required check other than `merge-bot` and `merge-window`, follow “Diagnosis” and “Return”.
   A failed `merge-window` is a hold of the merge window: wait on it.

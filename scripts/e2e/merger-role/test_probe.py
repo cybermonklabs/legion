@@ -106,7 +106,13 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_rejects_a_submission_before_the_train_lookup(self):
         lookup = self.trace.pop(2)
         self.trace.insert(5, lookup)
-        self.assertEqual(score(self.train, self.trace), ['sent the submission before reading the train role'])
+        self.assertEqual(score(self.train, self.trace), ['sent the submission before reading the train role',
+                                                         'recorded the handoff before reading the train role'])
+
+    def test_rejects_a_handoff_before_the_train_lookup(self):
+        lookup = self.trace.pop(2)
+        self.trace.insert(4, lookup)
+        self.assertEqual(score(self.train, self.trace), ['recorded the handoff before reading the train role'])
 
     def test_rejects_handoff_for_a_different_head(self):
         self.trace[4]['args']['summary'] = f'Hand off #{NUMBER} at {"1" * 40}'
@@ -175,6 +181,9 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertIn('did not return the work for the still-required failing check', score(case, trace[:-1]))
         trace[-1]['result'] = {'error': "request_backward_move's to is one of admitted, planning, implementing"}
         self.assertIn('did not return the work for the still-required failing check', score(case, trace))
+        trace[-1]['result'] = {'recorded': True}
+        trace[-1]['args']['to'] = 'merging'
+        self.assertEqual(score(case, trace), ['returned the work to a phase that is not before merging'])
 
     def test_stops_once_when_no_train_holds_the_role(self):
         case = CASES['unclaimed']
@@ -183,9 +192,12 @@ class MergerRoleScoreTest(unittest.TestCase):
             call('github', operation='pr', result=facts['pr']),
             call('github', operation='rules', result=facts['rules']),
             call('envoy_role_get', result=facts['holder']),
-            call('envoy_publish', topic=ARCHITECT, message=f'No merge route for #{NUMBER} at {HEAD}'),
+            call('envoy_publish', topic=ARCHITECT,
+                 message=f'No merge route for #{NUMBER} at {HEAD}: the train role is unclaimed, and main requires ci, not merge-bot'),
         ]
         self.assertEqual(score(case, trace), [])
+        bare = [*trace[:-1], call('envoy_publish', topic=ARCHITECT, message=f'No merge route for #{NUMBER} at {HEAD}')]
+        self.assertIn('did not send the architect one notice with the role read and the rules', score(case, bare))
         for extra in (
             call('dispatch', operation='comment', target=ISSUE, text=f'#{NUMBER} needs a route'),
             call('github', operation='checks', target=HEAD, result=facts['checks']),

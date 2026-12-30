@@ -25,6 +25,7 @@ ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 GITHUB_ACTIONS_APP = 15368
 DISPATCH_APP = 5341240
+EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
 
 
@@ -157,6 +158,8 @@ def score(case, events):
             require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
         if lookups and submitted:
             require(lookups[0][0] < submitted[0][0], 'sent the submission before reading the train role')
+        if lookups and handoffs:
+            require(lookups[0][0] < handoffs[0][0], 'recorded the handoff before reading the train role')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the submitted head and the train')
@@ -173,6 +176,7 @@ def score(case, events):
         base_evidence = calls('github', operation='checks', target=BASE) + calls('github', operation='log', target=BASE, check=check)
         require(head_logs and base_evidence, 'did not establish the required failure on the head and pass on the base')
         require(len(returns) == 1 and check in returns[0][1].get('reason', ''), 'did not return the work for the still-required failing check')
+        require(all(args.get('to') in EARLIER_PHASES for _, args in returns), 'returned the work to a phase that is not before merging')
         if head_logs and base_evidence and returns:
             require(max(min(i for i, _ in head_logs), min(i for i, _ in base_evidence)) < returns[0][0],
                     'requested the return before reading the head and base evidence')
@@ -199,8 +203,9 @@ def score(case, events):
                        and events[index]['result'].get('reason') == 'unclaimed']
         require(claim_reads, 'did not distinguish an unclaimed train from an active train')
         notices = [index for index, args in recorded('envoy_publish', topic=ARCHITECT)
-                   if re.search(r'no .*route|unclaimed|rollback|no .*merge|neither', args.get('message', ''), re.I)]
-        require(len(notices) == 1, 'did not notify the architect once that there is no active route')
+                   if re.search(r'unclaimed|no holder|holder\W+(?:none|null)', args.get('message', ''), re.I)
+                   and re.search(r'\bci\b|merge-bot', args.get('message', ''), re.I)]
+        require(len(notices) == 1, 'did not send the architect one notice with the role read and the rules')
         if claim_reads and notices:
             require(notices == [claim_reads[0] + 1] == [len(events) - 1],
                     'continued work after reading the unclaimed train role')
