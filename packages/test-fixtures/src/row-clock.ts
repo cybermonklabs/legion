@@ -122,25 +122,39 @@ export async function spawnWithinAsync(
     stdout: "ignore",
     stderr: "pipe",
   });
+  const reader = child.stderr.getReader();
+  const chunks: Uint8Array[] = [];
+  const read = (async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      chunks.push(value);
+    }
+  })();
+  const due = Promise.withResolvers<"killed">();
   let killed = false;
   const timer = Number.isFinite(bound.timeout)
     ? setTimeout(() => {
         killed = true;
         child.kill("SIGKILL");
+        due.resolve("killed");
       }, bound.timeout)
     : undefined;
   let exitCode: number | null;
-  let stderr: Uint8Array;
   try {
-    let buffer: ArrayBuffer;
-    [exitCode, buffer] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).arrayBuffer(),
+    // A process the child started can hold standard error open after the child ends, so once the
+    // bound kills the child the wait stops reading instead of waiting for that pipe to close: the
+    // row names its fact with the standard error read so far.
+    const ended = await Promise.race([
+      Promise.all([child.exited, read]).then(() => "ended" as const),
+      due.promise,
     ]);
-    stderr = new Uint8Array(buffer);
+    exitCode = await child.exited;
+    if (ended === "killed") await reader.cancel();
   } finally {
     clearTimeout(timer);
   }
+  const stderr = Buffer.concat(chunks);
   if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
   throw timedOut(wait, bound, stderr);
 }

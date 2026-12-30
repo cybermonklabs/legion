@@ -50,7 +50,9 @@ async function timedToTheEnd(
   try {
     for (let tries = 1; ; tries++) {
       const wanted = Math.ceil((Date.now() + windowMs) / 1_000);
-      process.env.LEGION_DEADLINE_END = String(held === undefined ? wanted : Math.min(held, wanted));
+      process.env.LEGION_DEADLINE_END = String(
+        held === undefined ? wanted : Math.min(held, wanted)
+      );
       const { at, left } = deadlineFor(performance.now(), caller);
       if (left >= windowMs) return await row(at);
       if (tries === ROW_2_TRIES) {
