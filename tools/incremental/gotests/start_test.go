@@ -410,15 +410,15 @@ func TestSays(t *testing.T) {
 	}
 	said["the directory"], _ = os.Getwd()
 	said["the standard input"], _ = os.Readlink("/proc/self/fd/0")
-	output, err := os.Stdout.Stat()
-	if err != nil {
+	// By their numbers: with -test.v=test2json the package testing sets os.Stderr to os.Stdout, whatever the process was given.
+	var output, errors syscall.Stat_t
+	if err := syscall.Fstat(1, &output); err != nil {
 		t.Fatal(err)
 	}
-	errors, err := os.Stderr.Stat()
-	if err != nil {
+	if err := syscall.Fstat(2, &errors); err != nil {
 		t.Fatal(err)
 	}
-	said["the two outputs"] = fmt.Sprintf("%v and %v, one file: %t", output.Mode().Type(), errors.Mode().Type(), os.SameFile(output, errors))
+	said["the two outputs"] = fmt.Sprintf("%o and %o, one file: %t", output.Mode&syscall.S_IFMT, errors.Mode&syscall.S_IFMT, output.Dev == errors.Dev && output.Ino == errors.Ino)
 	for fd := range 64 {
 		if flags, _, gone := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); gone == 0 && flags&syscall.FD_CLOEXEC == 0 {
 			said["the open files"] += fmt.Sprint(fd, " ")

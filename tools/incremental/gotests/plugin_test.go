@@ -46,8 +46,10 @@ type host struct {
 	// forced is a run in which every test runs, whatever its records say.
 	forced bool
 	// accepts are what the engine is told to leave out besides what the plug-in's own process used, and terminal is a run at a terminal.
+	// Where it is quiet too, only its standard error goes elsewhere.
 	accepts  []string
 	terminal bool
+	quiet    bool
 	// rewriter is the program of the first arguments, where a prepared binary has taken their place.
 	rewriter string
 	args     []string

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -63,10 +64,19 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
+	// In a session of its own the engine has no terminal, also where whoever runs this suite has one.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if h.terminal {
-		there, end := terminal(h.t, &stderr)
-		cmd.Stderr = there
-		defer func() { said = end() }()
+		there, end := terminal(h.t)
+		cmd.Stdin, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = there, true, 0
+		if !h.quiet {
+			cmd.Stderr = there
+		}
+		defer func() {
+			if all := end(); !h.quiet {
+				said = all
+			}
+		}()
 	}
 	out, err := cmd.Output()
 	return strings.Split(strings.TrimSpace(string(out)), "\n"), stderr.String(), err
