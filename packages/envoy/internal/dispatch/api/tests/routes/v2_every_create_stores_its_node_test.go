@@ -145,4 +145,5 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
 	}}},
+	"POST /api/v2/me/inbox/mute": {postCall: noObject},
 }
