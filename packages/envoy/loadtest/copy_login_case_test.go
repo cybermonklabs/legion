@@ -1,0 +1,650 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type loginCaseCopy struct {
+	t        *testing.T
+	database *store.Store
+}
+
+func (c loginCaseCopy) exec(sql string, args ...any) {
+	c.t.Helper()
+	if tag, err := c.database.Pool.Exec(c.t.Context(), sql, args...); err != nil || tag.RowsAffected() == 0 {
+		c.t.Fatalf("%s: %d rows, %v", sql, tag.RowsAffected(), err)
+	}
+}
+
+func (c loginCaseCopy) read(sql string, args ...any) string {
+	c.t.Helper()
+	var found string
+	if err := c.database.Pool.QueryRow(c.t.Context(), sql, args...).Scan(&found); err != nil {
+		c.t.Fatalf("%s: %v", sql, err)
+	}
+	return found
+}
+
+func (c loginCaseCopy) copy(multiple int, private ...string) {
+	c.t.Helper()
+	if _, err := copyDatabase(c.t.Context(), newStoreTestCopyTarget(c.t, c.database), copyOptions{
+		Multiple: multiple, PrivateProjects: private, SkipMigrate: true, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC(),
+	}); err != nil {
+		c.t.Fatalf("copyDatabase: %v", err)
+	}
+}
+
+// holders answers, for each lower-case word, the columns of every table of every schema that hold
+// it in any case.
+func (c loginCaseCopy) holders(words []string) map[string][]string {
+	c.t.Helper()
+	ctx := c.t.Context()
+	rows, err := c.database.Pool.Query(ctx, `
+		select format('%I.%I', n.nspname, c.relname), array_agg(a.attname::text order by a.attnum),
+			array_agg(case when a.atttypid = 'bytea'::regtype then format('encode(t.%I, ''escape'')', a.attname) else format('t.%I::text', a.attname) end order by a.attnum)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relkind in ('r', 'm') and n.nspname <> 'information_schema' and not starts_with(n.nspname, 'pg_')
+		group by 1 order by 1`)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	type searched struct {
+		Table          string
+		Columns, Texts []string
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowToStructByPos[searched])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	found := map[string][]string{}
+	for _, table := range tables {
+		values := make([]string, len(table.Columns))
+		for i, column := range table.Columns {
+			values[i] = "(" + sqlLiteral(column) + ", " + table.Texts[i] + ")"
+		}
+		rows, err := c.database.Pool.Query(ctx, fmt.Sprintf(`select w.word, v.name from %s t cross join lateral (values %s) v (name, held)
+			join unnest($1::text[]) w (word) on strpos(lower(v.held), w.word) > 0 group by 1, 2 order by 1, 2`, table.Table, strings.Join(values, ", ")), words)
+		if err != nil {
+			c.t.Fatalf("search %s: %v", table.Table, err)
+		}
+		var word, column string
+		if _, err := pgx.ForEachRow(rows, []any{&word, &column}, func() error {
+			found[word] = append(found[word], strings.TrimPrefix(table.Table, "public.")+"."+column)
+			return nil
+		}); err != nil {
+			c.t.Fatalf("search %s: %v", table.Table, err)
+		}
+	}
+	return found
+}
+
+func loginVerdict(holders []string, related bool) string {
+	switch {
+	case len(holders) > 0:
+		return "UNMASKED"
+	case related:
+		return "MASKED AND THE SAME"
+	}
+	return "MASKED BUT UNRELATED"
+}
+
+func TestTheCopyFindsAPersonsThreadsByTheLoginOfWhatTheyWrote(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	const question = "Which page comes first?"
+	for _, project := range []string{"OPEN", "SHUT"} {
+		writeSmallCopySource(t, c.database, project, 1)
+		t.Run("answer in "+project, func(t *testing.T) {
+			handler := newCopyTestServer(t, c.database)
+			copyTestPost(t, handler, "/api/v1/issues/"+project+"-1/asks", `{"question":"`+question+`","urgency":"low","options":[{"label":"Yes","description":"Go on"}]}`)
+			ask := c.read(`select id::text from asks where issue_key = $1 and question = $2`, project+"-1", question)
+			copyTestPost(t, handler, "/api/v1/asks/"+ask+"/answer", `{"expected_edited_at":null,"selected":["Yes"]}`)
+		})
+	}
+	c.exec(`with answered as (update asks set answer = jsonb_set(answer, '{user}', '"Quillon"') where issue_key = 'SHUT-1' returning id)
+		update events e set actor = jsonb_set(e.actor, '{id}', '"Quillon"'), payload = jsonb_set(e.payload, '{answer,user}', '"Quillon"')
+		from answered where e.type = 'ask.answered' and e.payload->>'id' = answered.id::text`)
+	c.exec(`insert into asks (issue_key, author, question, state, answer)
+		values ('SHUT-1', '{"kind":"user","id":"alice"}', 'Which door is open?', 'answered', '{"user": "Vexley", "selected": [], "text": "The left one.", "at": "2026-12-01T00:00:00Z"}')`)
+	c.exec(`insert into comments (issue_key, author, body) values ('SHUT-1', '{"kind":"user","id":"Wrenfold"}', 'Seen.')`)
+	c.exec(`insert into comments (issue_key, author, body) select 'SHUT-1', jsonb_build_object('kind', 'user', 'id', login), 'Seen.' from unnest(array['Alice', 'marlowe']) login`)
+	c.exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select issue_key, seq + 2000, type, '{"kind":"user","id":"Marlowe"}', payload, notify, created_at
+		from events where issue_key = 'OPEN-1' and starts_with(type, 'comment.') order by id limit 1`)
+	private := []string{"quillon", "vexley", "wrenfold"}
+	if got := c.read(`select count(*)::text from user_threads where login = any($1::text[])`, private); got != "3" {
+		t.Fatalf("the source's user_threads names %s of %v in lower case, want each", got, private)
+	}
+	threads := c.read(`select (3 * count(*))::text from user_threads`)
+	c.copy(copyTestMultiple, "SHUT")
+
+	const written = `with written (thread, login) as (
+			select id, author->>'id' from asks where author->>'kind' = 'user'
+			union all select id, answer->>'user' from asks where answer is not null
+			union all select coalesce(ask_id, reply_to, id), author->>'id' from comments where author->>'kind' = 'user')`
+	holders := c.holders(private)
+	related := c.read(written + ` select (count(*) = 0)::text from written w where not exists (
+		select from user_threads u where u.thread_id = w.thread and u.login = user_threads_login(w.login))`)
+	for _, login := range private {
+		t.Logf("user_threads.login of %s: %s", login, loginVerdict(holders[login], related == "true"))
+		if len(holders[login]) > 0 {
+			t.Errorf("the copy holds %s in some case in %v, want it nowhere", login, holders[login])
+		}
+	}
+	if got := c.read(written + ` select concat_ws(' ', (select count(*) from user_threads), count(*) filter (where not exists (
+			select from user_threads u where u.thread_id = w.thread and u.login = user_threads_login(w.login)))) from written w`); got != threads+" 0" {
+		t.Errorf("the copy's user_threads, and what a person wrote whose login has no row of its thread there, count %q, want %q", got, threads+" 0")
+	}
+	t.Logf("each thread of the private project's source rows, with its writers and the logins user_threads holds of it:\n%s", c.read(written+` select string_agg(line, e'\n') from (
+		select concat_ws(' ', w.thread, 'written by', string_agg(distinct w.login, ','), '| user_threads', (select string_agg(u.login, ',' order by u.login) from user_threads u where u.thread_id = w.thread)) as line
+		from written w where not exists (select from asks a where a.id = w.thread and a.issue_key like 'OPEN-%') and not exists (select from comments m where m.id = w.thread and m.issue_key like 'OPEN-%')
+		group by w.thread order by w.thread) l`))
+	if got := c.read(`select concat_ws(' ', count(*) filter (where author->>'id' = 'Alice'), count(*) filter (where author->>'id' = 'marlowe')) from comments`); got != "3 3" {
+		t.Errorf("the private comments of the two people whom public rows hold in another case count %q, want %q", got, "3 3")
+	}
+}
+
+type loginColumn struct {
+	column string
+	kind   loginColumnKind
+	seed   string
+}
+
+type loginColumnKind int
+
+const (
+	loginFolded loginColumnKind = iota
+	loginTyped
+	loginProse
+	loginPublic
+	loginPrinted
+)
+
+var loginColumns = []loginColumn{
+	{"user_threads.login", loginFolded, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		select {login}, id, 'comment', {project}, {issue}, now() from comments where issue_key = {issue} limit 1`},
+	{"user_issue_state.login", loginFolded, `insert into user_issue_state (login, issue_key) values ({login}, {issue})`},
+	{"user_ask_snooze.login", loginFolded, `insert into user_ask_snooze (login, ask_id, snoozed_until) select {login}, id, now() from asks where issue_key = {issue}`},
+	{"user_document_reads.login", loginFolded, `insert into user_document_reads (login, artifact_id, version) select {login}, id, 1 from artifacts where issue_key = {issue} and is_primary`},
+	{"answer_agreements.login", loginFolded, `insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
+		select {login}, id, (select min(id) from events where issue_key = {issue}), now() from asks where issue_key = {issue}`},
+	{"item_person_mentions.login", loginFolded, `insert into item_person_mentions (comment_id, login, writer) select id, {login}, author from comments where issue_key = {issue} limit 1`},
+	{"decision_keeps.kept_by", loginFolded, `insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
+		select id, 'b1', repeat('a', 64), 1, {login} from artifacts where issue_key = {issue} and is_primary`},
+	{"issues.assignee", loginFolded, `update issues set assignee = {login} where key = {issue}`},
+	{"asks.asked_of", loginFolded, `update asks set asked_of = {login} where issue_key = {issue}`},
+	{"asks.asked_of_by", loginFolded, `update asks set asked_of_by = {login} where issue_key = {issue}`},
+	{"projects.owner", loginFolded, `update projects set owner = {login} where key = {project}`},
+	{"projects.default_assignee", loginFolded, `update projects set default_assignee = {login} where key = {project}`},
+	{"project_access.principal", loginFolded, `insert into project_access (project_key, principal_kind, principal, added_by) values ({project}, 'person', {login}, '{"kind":"user","id":"alice"}')`},
+	{"project_access_changes.principal", loginFolded, `insert into project_access_changes (event_id, principal) select min(id), {login} from events where issue_key = {issue}`},
+	{"project_access_changes.owner", loginFolded, `insert into project_access_changes (event_id, owner) select max(id), {login} from events where issue_key = {issue}`},
+	{"project_privacy_preparations.asked_by", loginFolded, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ({project}, 1, 'committed', {login}, now())`},
+	{"core_outage_items.assignee", loginFolded, `insert into core_outage_items (project, item, assignee, dispatch_issue, ended) values ({project}, 1, {login}, {issue}, true)`},
+	{"going_requests.card_person", loginFolded, `insert into going_requests (author, project, words, ends_at, card_person) values ('{"kind":"user","id":"alice"}', {project}, 'Which lane runs last?', now(), {login})`},
+	{"graph_nodes.parties", loginFolded, `update graph_nodes set parties = array['person:' || {login}] where kind = 'issue' and id = {issue}`},
+	{"graph_tuples.to_id", loginFolded, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('issue', {issue}, 'authored_by', 'person', {login}, now(), '{"kind":"user","id":"alice"}', 0)`},
+	{"doc_pending_authors.actor_id", loginFolded, `insert into doc_pending_authors (artifact_id, actor_kind, actor_id, actor, written_through)
+		select id, 'user', {login}, created_by, 0 from artifacts where issue_key = {issue} and is_primary`},
+	{"near_copy_checks.actor_id", loginFolded, `insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, issue_key, refuse_score, nudge_score)
+		values ({project}, 'user', {login}, 'passed', false, 'Which lane runs last?', repeat('a', 64), {issue}, 1, 1)`},
+	{"related_checks.actor_id", loginFolded, `insert into related_checks (project_key, source_kind, source_issue_key, actor_kind, actor_id, outcome, search, total_ms) values ({project}, 'issue', {issue}, 'user', {login}, 'none', 'keywords_only', 1)`},
+	{"write_suggestions.actor_id", loginFolded, `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id) values ('issue', {issue}, 'user', {login}, 'related', 1, 'issue', {issue})`},
+
+	{"people.email", loginFolded, `insert into people (email) values ({login})`},
+	{"access_groups.owner", loginFolded, `insert into access_groups (name, owner) values ('group-{n}', {login})`},
+	{"access_group_members.person", loginFolded, `with made as (insert into access_groups (name, owner) values ('group-{n}', 'alice') returning name) insert into access_group_members (group_name, person) select name, {login} from made`},
+	{"session_owners.login", loginFolded, `insert into session_owners (session_id, login) values (gen_random_uuid()::text, {login})`},
+	{"user_agent_pin.login", loginFolded, `insert into user_agent_pin (login, session_id, pinned_at) values ({login}, gen_random_uuid()::text, now())`},
+	{"user_agent_read.login", loginFolded, `insert into user_agent_read (login, session_id, read_through) values ({login}, gen_random_uuid()::text, now())`},
+	{"user_agent_reply_read.login", loginFolded, `insert into user_agent_reply_read (login, session_id, reply_id) values ({login}, gen_random_uuid()::text, gen_random_uuid())`},
+	{"user_agent_state.login", loginFolded, `insert into user_agent_state (login, session_id, cleared_before) values ({login}, gen_random_uuid()::text, now())`},
+	{"user_agent_thread_dismissed.login", loginFolded, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ({login}, gen_random_uuid(), now())`},
+
+	{"people.name", loginTyped, `insert into people (email, name) values ('person-{n}@example.com', {login})`},
+	{"broadcasts.author", loginTyped, `insert into broadcasts (author, body, delivery) values (jsonb_build_object('kind', 'user', 'id', {login}), 'Seen.', 'aside')`},
+	{"delivery_session_groups.created_by", loginTyped, `insert into delivery_session_groups (name, created_by, updated_by) values ('group-{n}', jsonb_build_object('kind', 'user', 'id', {login}), '{"kind":"user","id":"alice"}')`},
+	{"deploys.recorded_by", loginTyped, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ('octo/app', 'dispatch-{n}', repeat('a', 40), now(), 'route', jsonb_build_object('kind', 'user', 'id', {login}))`},
+	{"new_issue_settings.updated_by", loginTyped, `insert into new_issue_settings as s (label, session, updated_by) values ('New', 'none', jsonb_build_object('kind', 'user', 'id', {login}))
+		on conflict (singleton) do update set updated_by = s.updated_by || jsonb_build_object('owner', {login})`},
+	{"delivery_settings.population_authors", loginTyped, `insert into delivery_settings as s (deploy_repo, deploy_workflow_path, pr_checks_workflow_path, updated_by, production_job_names, population_authors)
+		values ('octo/app', 'deploy.yaml', 'checks.yaml', '{"kind":"user","id":"alice"}', '{deploy}', array[{login}]) on conflict (singleton) do update set population_authors = s.population_authors || {login}::text`},
+	{"pull_request_reviews.reviewer", loginTyped, `insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) values ('octo/app', {n}, {login}, {n}, 'APPROVED', repeat('a', 40), now())`},
+	{"ci_check_maps.status_creator_login", loginTyped, `insert into ci_check_maps (repo, commit_sha, blob_sha, apps, status_creator_login, status_creator_id) values ('octo/app-{n}', repeat('a', 40), repeat('b', 40), '[]', {login}, {n})`},
+	{"merge_window_code_owners.content", loginTyped, `insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at) values ('octo/app-{n}', repeat('a', 40), 'CODEOWNERS', '* ' || {login}, '', now())`},
+	{"pull_request_window_facts.approval_history", loginTyped, `insert into pull_request_window_facts (repo, number, head_sha, approval_history) values ('octo/app', {n}, repeat('a', 40), jsonb_build_array(jsonb_build_object('login', {login})))`},
+	{"delivery_pull_requests.author", loginTyped, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values ('octo/app', {n}, 'Lane {n}', 'https://github.com/octo/app/pull/{n}', {login}, {issue})`},
+	{"artifact_versions.authors", loginTyped, `update artifact_versions set authors = jsonb_build_array(jsonb_build_object('kind', 'user', 'id', {login}))
+		where artifact_id = (select id from artifacts where issue_key = {issue} and is_primary)`},
+
+	{"comments.body, a private mention", loginProse, `insert into comments (issue_key, author, body) values ({issue}, '{"kind":"user","id":"alice"}', 'Ask dispatch://person/' || {login} || ' first.')`},
+	{"events.payload, a private assignee", loginProse, `insert into events (issue_key, seq, type, actor, payload, notify) values ({issue}, 5000 + {n}, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('assignee', {login}), false)`},
+
+	{"comments.author, a public comment", loginPublic, `insert into comments (issue_key, author, body) values ('OPEN-1', jsonb_build_object('kind', 'user', 'id', {login}), 'Seen.')`},
+	{"graph_nodes.id, a person's node", loginPublic, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('person', {login}, 'person', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`},
+	{"priority_nodes.attributes, an owner", loginPublic, `insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', gen_random_uuid()::text, 'priority', 'project', 'live', jsonb_build_object('title', 'Lane {n}', 'owner', {login}), now(), '{"kind":"user","id":"alice"}', 0)`},
+
+	{"comments.body, a public mention", loginPrinted, `insert into comments (issue_key, author, body) values ('OPEN-1', '{"kind":"user","id":"alice"}', 'Ask dispatch://person/' || {login} || ' first.')`},
+	{"search_records.caller_id, a public record", loginPrinted, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+		values (gen_random_uuid(), now(), '/api/v1/search', 'user', {login}, 'web', 'lane', false, '{}', true, 1, 0, false, 'plain', '{}', '{}', '[]', 1, 'ok', '1')`},
+}
+
+const loginCaseFirstSeq = 1000
+
+// TestNoLetterCaseOfAPrivateLoginStaysInTheCopy seeds each column that stores a login twice, for
+// two people whom an event of a private issue names too. The first is spelled in the event in
+// another case than in the column, the second in the same case. The copy holds neither login in any
+// case, and the column and the event name one made-up login, unless the column's row is a public
+// project's or a person's own node: then the event keeps the login as it spells it.
+func TestNoLetterCaseOfAPrivateLoginStaysInTheCopy(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	projects := []string{"SPLT", "SAME"}
+	for _, project := range append([]string{"OPEN"}, projects...) {
+		writeSmallCopySource(t, c.database, project, 1)
+		c.exec(`insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which door is open?')`, project+"-1")
+	}
+	person := func(n int) string { return "vex" + string(rune('a'+n/26)) + string(rune('a'+n%26)) + "ley" }
+	capital := func(name string) string { return strings.ToUpper(name[:1]) + name[1:] }
+	anchor := func(issue string, seq int, login string) {
+		c.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ($1, $2, 'comment.created', jsonb_build_object('kind', 'user', 'id', $3::text), '{}', false)`, issue, seq, login)
+	}
+	var names, spelled []string
+	for i, column := range loginColumns {
+		for j, project := range projects {
+			n := len(projects)*i + j
+			name := person(n)
+			names = append(names, name)
+			stored, other := name, capital(name)
+			if column.kind == loginTyped {
+				stored, other = other, stored
+			}
+			if project == "SAME" {
+				other = stored
+			}
+			spelled = append(spelled, other)
+			issue := project + "-1"
+			anchor(issue, loginCaseFirstSeq+n, other+"@example.com")
+			c.exec(strings.NewReplacer("{login}", sqlLiteral(stored+"@example.com"), "{issue}", sqlLiteral(issue), "{project}", sqlLiteral(project), "{n}", strconv.Itoa(n+1)).Replace(column.seed))
+		}
+	}
+	const serverWord = "grant"
+	if !copyServerVocabulary[serverWord] {
+		t.Fatalf("%q is no word of the server's vocabulary", serverWord)
+	}
+	serverWordSeq := loginCaseFirstSeq + len(names)
+	anchor("SPLT-1", serverWordSeq, capital(serverWord)+"@example.com")
+	c.exec(`insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through) values ($1, gen_random_uuid(), 'comment', 'SPLT', 'SPLT-1', now())`, serverWord+"@example.com")
+	source := c.holders(names)
+	for i, name := range names {
+		column := strings.Split(loginColumns[i/2].column, ",")[0]
+		if !slices.Contains(source[name], column) {
+			t.Errorf("the source holds %s in %v, not in the seeded column %s", name, source[name], column)
+		}
+	}
+	schema, err := readCopyIDSchema(context.Background(), c.database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTable, err := keptTextColumns(context.Background(), c.database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string][]string{}
+	for _, table := range copyIDTables(schema, byTable) {
+		for _, column := range table.columns {
+			read[table.name] = append(read[table.name], column.name)
+		}
+	}
+	for table, columns := range copyLogins {
+		for column := range columns {
+			if !slices.Contains(read[table], column) {
+				t.Errorf("copyLogins names %s.%s, which the id rule does not read", table, column)
+			}
+		}
+	}
+	c.copy(2, projects...)
+
+	image := func(seq int) string {
+		return c.read(`select string_agg(distinct split_part(actor->>'id', '@', 1), ',') from events where seq = $1`, seq)
+	}
+	holders := c.holders(names)
+	var table strings.Builder
+	fmt.Fprintf(&table, "%-40s %-9s %-22s %s\n", "column", "owned", "another case", "the same case (control)")
+	for i, column := range loginColumns {
+		place := strings.Split(column.column, ",")[0]
+		tableName, columnName, _ := strings.Cut(place, ".")
+		var verdicts [2]string
+		for j := range projects {
+			n := len(projects)*i + j
+			held := holders[names[n]]
+			masked := image(loginCaseFirstSeq + n)
+			related := c.read(fmt.Sprintf(`select exists (select from %s t where strpos(lower(t.%s::text), lower($1)) > 0)::text`, quoteIdent(tableName), quoteIdent(columnName)), masked) == "true"
+			verdicts[j] = loginVerdict(held, related)
+			if column.kind == loginProse && len(held) == 0 {
+				verdicts[j] = "MASKED AS PROSE"
+			}
+			if column.kind == loginPublic {
+				if masked != spelled[n] {
+					t.Errorf("%s holds %s, and the private event's %s reads %s, want it kept", column.column, names[n], spelled[n], masked)
+				}
+				verdicts[j] = "READABLE IN BOTH"
+			}
+			if column.kind == loginPublic || column.kind == loginPrinted || verdicts[j] == "MASKED AND THE SAME" || verdicts[j] == "MASKED AS PROSE" {
+				continue
+			}
+			spelled := "another case than"
+			if j == 1 {
+				spelled = "the same case as"
+			}
+			t.Errorf("%s, in %s the private event: %s, held in %v", column.column, spelled, verdicts[j], held)
+		}
+		owned := "no owner"
+		if schema.holdsPrivateRows(tableName, nil) {
+			owned = "owned"
+		}
+		fmt.Fprintf(&table, "%-40s %-9s %-22s %s\n", column.column, owned, verdicts[0], verdicts[1])
+	}
+	t.Logf("each column that stores a login, after the copy:\n%s", table.String())
+	if kept := c.read(`select count(*)::text from user_threads where starts_with(login, $1)`, serverWord+"@"); kept != "0" {
+		t.Errorf("%s rows of user_threads hold the login %s@, a word of the server's vocabulary, whose private event names %s", kept, serverWord, image(serverWordSeq))
+	}
+}
+
+// TestALoginStaysReadableOnlyWhereEverybodySeesARowOfIt writes two people's comments through the
+// server on a private project's issue and nowhere else. The server gives each a node of the graph,
+// which it shows to everybody (refs.VisibleRow), so Harrowgate stays readable in each spelling.
+// Kestrelby's node is deleted before the copy. Larkmoor's one node belongs to no project and is
+// reserved for its author, so a row without a project makes no login public by itself.
+func TestALoginStaysReadableOnlyWhereEverybodySeesARowOfIt(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	writeSmallCopySource(t, c.database, "OPEN", 1)
+	writeSmallCopySource(t, c.database, "SHUT", 1)
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, c.database)
+		for _, login := range []string{"Harrowgate@example.com", "Kestrelby@example.com"} {
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/SHUT-1/comments", strings.NewReader(`{"body":"Seen."}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", login)
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("a comment of %s -> %d: %s", login, answer.Code, answer.Body.String())
+			}
+		}
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	c.exec(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'SHUT-1', $1 + n, 'comment.created', jsonb_build_object('kind', 'user', 'id', login), '{}', false
+		from unnest(array['Harrowgate@example.com', 'Kestrelby@example.com']) with ordinality u (login, n)`, loginCaseFirstSeq)
+	c.exec(`delete from graph_tuples where from_kind = 'person' and from_id = 'kestrelby@example.com'`)
+	c.exec(`delete from graph_nodes where kind = 'person' and id = 'kestrelby@example.com'`)
+	c.exec(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('lens', gen_random_uuid()::text, 'lens', 'author', 'live', now(), '{"kind":"user","id":"Larkmoor@example.com"}', 0)`)
+	c.exec(`insert into session_owners (session_id, login) values (gen_random_uuid()::text, 'larkmoor@example.com')`)
+	c.copy(2, "SHUT")
+
+	holders := c.holders([]string{"harrowgate", "kestrelby", "larkmoor"})
+	for _, login := range []string{"kestrelby", "larkmoor"} {
+		if len(holders[login]) > 0 {
+			t.Errorf("the copy holds %s, whom no row that everybody sees names, in %v", login, holders[login])
+		}
+	}
+	if got := c.read(`select concat_ws(' ', bool_or(actor->>'id' = 'Harrowgate@example.com'), bool_or(actor->>'id' = 'harrowgate@example.com')) from events`); got != "t t" {
+		t.Errorf("whether an event names Harrowgate, whose node everybody sees, with a capital and without reads %q, want both", got)
+	}
+	node, owner, _ := strings.Cut(c.read(`select (select string_agg(distinct made_by->>'id', ',') from graph_nodes where kind = 'lens') || ' ' || (select string_agg(distinct login, ',') from session_owners)`), " ")
+	if node == owner || strings.ToLower(node) != owner {
+		t.Errorf("Larkmoor's nodes name %s and her sessions %s, want one made-up login, each in its own case", node, owner)
+	}
+}
+
+// TestARowOfOneReaderProvesNoLoginPublic seeds each table whose row only the person it names may read
+// with three people's rows on a public issue. A private event names the first two with a capital, and a
+// public one names the second. No other row names the third. The copy holds the first and the third in
+// no letter case, and the first one's rows name the login that the private event names; the second
+// stays readable. Each keeps its count of rows.
+func TestARowOfOneReaderProvesNoLoginPublic(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	for _, project := range []string{"OPEN", "SHUT"} {
+		writeSmallCopySource(t, c.database, project, 1)
+		c.exec(`insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which door is open?')`, project+"-1")
+	}
+	event := func(issue string, seq int, login string) {
+		c.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ($1, $2, 'comment.created', jsonb_build_object('kind', 'user', 'id', $3::text), '{}', false)`, issue, seq, login+"@example.com")
+	}
+	tables := []string{"answer_agreements", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_threads"}
+	alone := func(i int) string { return "wick" + string(rune('a'+i)) + "holme" }
+	known := func(i int) string { return "strath" + string(rune('a'+i)) + "more" }
+	only := func(i int) string { return "thorn" + string(rune('a'+i)) + "wold" }
+	var names []string
+	for i, table := range tables {
+		at := slices.IndexFunc(loginColumns, func(column loginColumn) bool { return column.column == table+".login" })
+		if at < 0 {
+			t.Fatalf("loginColumns seeds no %s.login", table)
+		}
+		seed := func(name string) {
+			names = append(names, name)
+			c.exec(strings.NewReplacer("{login}", sqlLiteral(name+"@example.com"), "{issue}", "'OPEN-1'", "{project}", "'OPEN'").Replace(loginColumns[at].seed))
+		}
+		for j, name := range []string{alone(i), known(i)} {
+			seed(name)
+			event("SHUT-1", loginCaseFirstSeq+2*i+j, strings.ToUpper(name[:1])+name[1:])
+		}
+		seed(only(i))
+		event("OPEN-1", 2*loginCaseFirstSeq+i, known(i))
+	}
+	c.copy(2, "SHUT")
+
+	holders := c.holders(names)
+	for i, table := range tables {
+		for _, name := range []string{alone(i), only(i)} {
+			if held := holders[name]; len(held) > 0 {
+				t.Errorf("the copy holds %s, whom only %s names on public content, in %v", name, table, held)
+			}
+		}
+		if got := c.read(`select concat_ws(' ', count(*), count(distinct login)) from ` + quoteIdent(table) + ` where login <> 'alice'`); got != "6 3" {
+			t.Errorf("%s holds %s rows and people, want the three people's and their replicas'", table, got)
+		}
+		for j, want := range []string{"", "Strath" + known(i)[len("strath"):] + "@example.com"} {
+			actor := c.read(`select string_agg(distinct actor->>'id', ',') from events where seq = $1`, loginCaseFirstSeq+2*i+j)
+			if want != "" && actor != want {
+				t.Errorf("the private event reads %s, want %s, whom a public event names", actor, want)
+			}
+			if rows := c.read(`select count(*)::text from `+quoteIdent(table)+` where login = lower($1)`, actor); rows != "2" {
+				t.Errorf("%s holds %s rows of %s, want the source's and its replica's", table, rows, actor)
+			}
+		}
+	}
+}
+
+// TestAPersonsOwnMarkIsReadableWhereItsEventIs marks public content through the server. It writes an
+// event for a mark of an issue or an ask, which it gives to everybody who sees the project, and none
+// for a document's read or an agreement with an answer: no other person reads who made those.
+func TestAPersonsOwnMarkIsReadableWhereItsEventIs(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	for _, project := range []string{"OPEN", "SHUT"} {
+		writeSmallCopySource(t, c.database, project, 1)
+	}
+	marks := []struct {
+		table, person, path, body, kept string
+		shown                           bool
+	}{
+		{"user_document_reads", "wickaholme", "/api/v1/me/documents/{document}/read", `{"version":1}`, "artifact_id, version", false},
+		{"answer_agreements", "wickbholme", "/api/v1/asks/{answered}/agreement", `{"answer_event_id":{answer},"agreed":true}`, "ask_id, answer_event_id", false},
+		{"user_issue_state", "wickcholme", "/api/v1/me/issues/OPEN-1/state", `{"pinned":true}`, "issue_key, pinned, last_read_seq, dismissed, seq", true},
+		{"user_ask_snooze", "wickdholme", "/api/v1/me/asks/{open}/snooze", `{"snoozed_until":"2099-01-01T00:00:00Z"}`, "ask_id", true},
+	}
+	var log string
+	t.Run("write", func(t *testing.T) {
+		handler := newCopyTestServer(t, c.database)
+		send := func(person, method, path, body string) string {
+			request := httptest.NewRequest(method, path, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", person+"@example.com")
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, request)
+			if answer.Code != http.StatusOK && answer.Code != http.StatusCreated {
+				t.Fatalf("%s %s of %s -> %d: %s", method, path, person, answer.Code, answer.Body.String())
+			}
+			return answer.Body.String()
+		}
+		for _, question := range []string{"Which door is open?", "Which door is shut?"} {
+			copyTestPost(t, handler, "/api/v1/issues/OPEN-1/asks", `{"question":"`+question+`","urgency":"low","options":[{"label":"Yes","description":"Go on"}]}`)
+		}
+		ask := func(question string) string {
+			return c.read(`select id::text from asks where issue_key = 'OPEN-1' and question = $1`, question)
+		}
+		answered := ask("Which door is open?")
+		copyTestPost(t, handler, "/api/v1/asks/"+answered+"/answer", `{"expected_edited_at":null,"selected":["Yes"]}`)
+		fill := strings.NewReplacer("{answered}", answered, "{open}", ask("Which door is shut?"),
+			"{document}", c.read(`select id::text from artifacts where issue_key = 'OPEN-1' and is_primary`),
+			"{answer}", c.read(`select id::text from events where type = 'ask.answered' and payload->>'id' = $1`, answered))
+		for _, mark := range marks {
+			send(mark.person, http.MethodPut, fill.Replace(mark.path), fill.Replace(mark.body))
+		}
+		log = send("bystander", http.MethodGet, "/api/v1/events/log?after=0", "")
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	var names, kept []string
+	for _, mark := range marks {
+		names = append(names, mark.person)
+		kept = append(kept, c.read(`select concat_ws(' ', `+mark.kept+`) from `+quoteIdent(mark.table)+` where login = $1`, mark.person+"@example.com"))
+		if shown := strings.Contains(log, mark.person); shown != mark.shown {
+			t.Errorf("the event log names %s, who wrote to %s, to another person: %t, want %t", mark.person, mark.table, shown, mark.shown)
+		}
+	}
+	c.copy(2, "SHUT")
+
+	holders := c.holders(names)
+	for i, mark := range marks {
+		if readable := len(holders[mark.person]) > 0; readable != mark.shown {
+			t.Errorf("the copy holds %s, who wrote to %s, in %v, want readable %t", mark.person, mark.table, holders[mark.person], mark.shown)
+		}
+		if got := c.read(`select concat_ws(' ', count(*), count(*) filter (where concat_ws(' ', `+mark.kept+`) = $1)) from `+quoteIdent(mark.table), kept[i]); got != "2 1" {
+			t.Errorf("%s holds %s rows and rows that read %q, want the source's as it was and its replica's", mark.table, got, kept[i])
+		}
+	}
+}
+
+// TestASearchRecordIsPublicOnlyWhereItsProjectsAreAllNamed says what the scrub makes of a search
+// record's caller and typed words. The server stores at most ten of a search's projects beside their
+// count, and shows a record that names fewer than its count to nobody who does not see every project:
+// such a record may be of a private project that it does not name. A record that everybody may read
+// keeps its words and its caller's login readable, in each spelling and in private rows too.
+func TestASearchRecordIsPublicOnlyWhereItsProjectsAreAllNamed(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, openPersonAnswersSchema(t)}
+	for _, project := range []string{"OPEN", "SHUT"} {
+		writeSmallCopySource(t, c.database, project, 1)
+	}
+	const (
+		everywhere = `{}`
+		public     = `{"projects":["OPEN"],"project_count":1}`
+		private    = `{"projects":["SHUT"],"project_count":1}`
+		cut        = `{"projects":["OPEN","LANEA","LANEB","LANEC","LANED","LANEE","LANEF","LANEG","LANEH","LANEI"],"project_count":11}`
+	)
+	people := []struct {
+		name            string
+		records         []string
+		event, readable bool
+	}{
+		{name: "ashbarrow", records: []string{everywhere}, readable: true},
+		{name: "birkendale", records: []string{everywhere}, event: true, readable: true},
+		{name: "coldstream", records: []string{everywhere, private}, readable: true},
+		{name: "fennimoor", records: []string{public}, readable: true},
+		{name: "jervaulx", records: []string{`{"number_project":"OPEN"}`}, readable: true},
+		{name: "dunnockmoor", records: []string{private}},
+		{name: "eskerholt", records: []string{private}, event: true},
+		{name: "garrowby", records: []string{cut}},
+		{name: "kirkdale", records: []string{cut}, event: true},
+		{name: "harkerside", records: []string{`{"projects":["OPEN"]}`}},
+		{name: "ingleborough", records: []string{`{"projects":["OPEN"],"project_count":"one"}`}},
+		{name: "lastingham", records: []string{`{"projects":["OPEN"],"project_count":0.5}`}},
+	}
+	id := func(person, n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", 10*person+n) }
+	var names []string
+	for i, p := range people {
+		names = append(names, p.name)
+		for n, filters := range p.records {
+			c.exec(`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+				values ($1::uuid, now(), '/api/v1/search', 'user', $2, 'web', $3, false, $4::jsonb, true, 1, 0, false, 'plain', '{}', '{}', '[]', 1, 'ok', '1')`, id(i, n), p.name+"@example.com", "the lane of "+p.name, filters)
+		}
+		if p.event {
+			c.exec(`insert into events (issue_key, seq, type, actor, payload, notify) values ('SHUT-1', $1, 'comment.created', jsonb_build_object('kind', 'user', 'id', $2::text), '{}', false)`,
+				loginCaseFirstSeq+i, strings.ToUpper(p.name[:1])+p.name[1:]+"@example.com")
+		}
+	}
+	c.copy(2, "SHUT")
+
+	holders := c.holders(names)
+	for i, p := range people {
+		callers := c.read(`select string_agg(distinct caller_id, ',') from search_records where id = any($1::uuid[])`, []string{id(i, 0), id(i, 1)})
+		words := c.read(`select words from search_records where id = $1::uuid`, id(i, 0))
+		actor := c.read(`select coalesce(string_agg(distinct actor->>'id', ','), 'none') from events where seq = $1`, loginCaseFirstSeq+i)
+		t.Logf("%s, %v: the records read %s, the first one's words %q, the private event %s", p.name, p.records, callers, words, actor)
+		if readable := len(holders[p.name]) > 0; readable != p.readable {
+			t.Errorf("%s stands readable in %v, want readable %t", p.name, holders[p.name], p.readable)
+		}
+		if kept := words == "the lane of "+p.name; kept != p.readable {
+			t.Errorf("the words of %s's record read %q, want them kept %t", p.name, words, p.readable)
+		}
+		if p.event && strings.ToLower(actor) != callers {
+			t.Errorf("%s's records read %s and the private event %s, want one login", p.name, callers, actor)
+		}
+	}
+}
+
+func TestALoginsMadeUpNameThatARowHoldsIsDrawnAgainInEachCase(t *testing.T) {
+	t.Parallel()
+	c := loginCaseCopy{t, storetest.Open(t)}
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{"grant": true}, words: map[string]string{}, addresses: map[string]string{"grant": ""}}
+	if err := ids.draw([]string{"Grant", "grant"}); err != nil {
+		t.Fatal(err)
+	}
+	held := ids.addresses["grant"]
+	c.exec(`insert into session_titles (session_id, title, titled_at) values ($1, 'Held session', now())`, held)
+	tx, err := c.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if err := ids.avoidHeld(t.Context(), tx, []copyIDTable{{name: "session_titles", columns: []copyRepoColumn{{table: "session_titles", name: "session_id", typ: "text"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	drawn := ids.addresses["grant"]
+	if drawn == held || strings.ToLower(ids.words["Grant"]) != drawn || ids.words["Grant"] == drawn {
+		t.Errorf("a row holds %s, and Grant and grant read %s and %s, want another name, each in its own case", held, ids.words["Grant"], drawn)
+	}
+	for text, want := range map[string]string{
+		"grant":                           "grant",
+		"grant@example.com":               drawn + "@example.com",
+		"person:grant.lane+x@example.com": "person:" + drawn + ".lane+x@example.com",
+		"Grant@example.com grant to a@b.c, @grant": ids.words["Grant"] + "@example.com grant to a@b.c, @grant",
+	} {
+		if got := ids.text(text); got != want {
+			t.Errorf("the id rule reads %q as %q, want %q", text, got, want)
+		}
+	}
+}

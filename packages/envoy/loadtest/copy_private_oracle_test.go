@@ -319,6 +319,10 @@ var frozenCopyPrivateWhere = map[string]string{
 	"search_records": `(
 			exists (select 1 from jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) p(key) where p.key = any($1::text[]))
 			or t.filters->>'number_project' = any($1::text[])
+			or (t.filters ?| array['projects', 'project_count'] and not exists (
+				select 1 from generate_series(0, (select count(*) from jsonb_array_elements(coalesce(t.filters->'projects', '[]'::jsonb)))) whole(n)
+				where t.filters->'project_count' = to_jsonb(whole.n)
+			))
 			or exists (
 				select 1 from unnest(t.result_kinds, t.result_ids) as r(kind, id)
 				where (r.kind = 'issue' and exists (select 1 from issues i where i.key = r.id and i.project_key = any($1::text[])))
@@ -587,8 +591,8 @@ func seedCopyRecursiveOwnership(t *testing.T, ctx context.Context, database *sto
 		`update graph_nodes n set source_event = e.id from events e
 			where n.kind = 'ask' and n.id = e.payload->>'id' and e.type = 'ask.answered'`,
 		`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version) values
-			('40000000-0000-4000-8000-000000000001', now(), '/api/v1/search', 'user', 'ternsearch', 'gullsearchshared', 'Private words', false, '{"projects":["RPRIV"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1'),
-			('40000000-0000-4000-8000-000000000002', now(), '/api/v1/search', 'user', 'gullsearch', 'gullsearchshared', 'Public words', false, '{"projects":["RPUB"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1')`,
+			('40000000-0000-4000-8000-000000000001', now(), '/api/v1/search', 'user', 'ternsearch', 'gullsearchshared', 'Private words', false, '{"projects":["RPRIV"],"project_count":1}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1'),
+			('40000000-0000-4000-8000-000000000002', now(), '/api/v1/search', 'user', 'gullsearch', 'gullsearchshared', 'Public words', false, '{"projects":["RPUB"],"project_count":1}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1')`,
 		`insert into search_opened_hits (search_id, rank, kind, item_id) values
 			('40000000-0000-4000-8000-000000000001', 1, 'issue', 'ternhit'),
 			('40000000-0000-4000-8000-000000000002', 1, 'issue', 'gullhit')`,
@@ -758,4 +762,49 @@ func TestCopyPrivateRowsIncludeFrozenBaseAndCustomRules(t *testing.T) {
 			}
 		})
 	}
+	t.Run("literal keys/search_records by project count", func(t *testing.T) {
+		var want []string
+		for i, record := range []struct {
+			filters   string
+			protected bool
+		}{
+			{`{}`, false},
+			{`{"number_project":"RPUB"}`, false},
+			{`{"projects":["RPUB"],"project_count":1}`, false},
+			{`{"projects":["RPUB","RPUB2"],"project_count":2}`, false},
+			{`{"project_count":0}`, false},
+			{`{"projects":["RPUB"],"project_count":2}`, true},
+			{`{"projects":["RPUB"],"project_count":11}`, true},
+			{`{"projects":["RPUB"]}`, true},
+			{`{"projects":["RPUB"],"project_count":0.5}`, true},
+			{`{"projects":["RPUB"],"project_count":"1"}`, true},
+			{`{"projects":["RPUB"],"project_count":"one"}`, true},
+			{`{"projects":["RPUB"],"project_count":null}`, true},
+			{`{"projects":["RPUB"],"project_count":[1]}`, true},
+			{`{"project_count":3}`, true},
+			{`{"projects":["RPUB","RPRIV"],"project_count":2}`, true},
+		} {
+			id := fmt.Sprintf("41000000-0000-4000-8000-%012d", i)
+			if _, err := database.Pool.Exec(ctx, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version)
+				values ($1::uuid, now(), '/api/v1/search', 'user', 'gullsearch', 'web', 'lane', false, $2::jsonb, true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1')`, id, record.filters); err != nil {
+				t.Fatal(err)
+			}
+			if record.protected {
+				want = append(want, id)
+			}
+		}
+		for rule, where := range map[string]string{"the frozen rule": base.private("search_records", "t", 0, nil), "the copy's rule": candidate.private("search_records", "t", 0, nil)} {
+			rows, err := database.Pool.Query(ctx, "select t.id::text from search_records t where t.id::text like '41%' and "+where+" order by 1", []string{"RPRIV"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(selected, want) {
+				t.Errorf("%s protects %q, want %q", rule, selected, want)
+			}
+		}
+	})
 }

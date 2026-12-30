@@ -256,7 +256,7 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 	})
 	t.Run("unowned selection", func(t *testing.T) {
 		table := copyIDTable{name: "session_titles", columns: []copyRepoColumn{{name: "session_id", typ: "text"}}}
-		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}); err != nil {
+		if _, err := database.Pool.Exec(ctx, table.rewritten(), []string{"wrenbinding"}, []string(nil)); err != nil {
 			t.Fatal(err)
 		}
 	})
