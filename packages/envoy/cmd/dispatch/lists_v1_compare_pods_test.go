@@ -101,12 +101,15 @@ const v1SamePodDependencies = `package main
 import (
 	"context"
 	"net/http"
+	"os"
 	"time"
 )
 
 func v1SamePodClient(context.Context, ...string) (*http.Client, error) {
 	return &http.Client{}, nil
 }
+
+func v1SameMonitoringAPI() string { return os.Getenv("V1_SAME_MONITORING_API") }
 
 func v1SamePodNow() time.Time {
 	return time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -171,7 +174,7 @@ func v1SamePodBuild(t *testing.T, root, name, commit string) string {
 		{"\t\"golang.org/x/oauth2/google\"\n", ""},
 		{"google.DefaultClient(ctx, podview.Scope)", "v1SamePodClient(ctx, podview.Scope)"},
 		{"built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)",
-			"boot.PodView.MonitoringAPI = os.Getenv(\"V1_SAME_MONITORING_API\")\n\t\tbuilt.PodView = podview.New(ctx, boot.PodView, client, v1SamePodNow, database.Pool)"},
+			"boot.PodView.MonitoringAPI = v1SameMonitoringAPI()\n\t\tbuilt.PodView = podview.New(ctx, boot.PodView, client, v1SamePodNow, database.Pool)"},
 	} {
 		if count := strings.Count(text, replacement[0]); count != 1 {
 			t.Fatalf("%s source %s has %d matches for dependency substitution %q. Both builds require the same instrumentation.", name, startup, count, replacement[0])
