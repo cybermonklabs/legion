@@ -1,0 +1,18 @@
+# nats-hold-line-not-for-an-overtaken-change: a stored change of the stop's row has no line where a later change came before its answer.
+# package: ./internal/cipher/api/
+# must fail: TestAStoredChangeThatALaterOneOvertookHasItsLine
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold.go
+@@ -454,11 +454,11 @@
+ 		writeInternal(w, "move the hold row", err)
+ 		return
+ 	}
+-	logHoldChange(asked, &row)
+ 	if err := s.acceptWritten(row); err != nil {
+ 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
+ 		return
+ 	}
++	logHoldChange(asked, &row)
+ 	writeJSON(w, http.StatusOK, holdRowAnswer(row))
+ }
+ 
