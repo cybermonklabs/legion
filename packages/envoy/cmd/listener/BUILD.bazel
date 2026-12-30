@@ -2009,6 +2009,26 @@ go_test_part(
     ],
 )
 
+[
+    go_test_part(
+        name = "repeat_two_tries_%d" % index,
+        of = "listener_test",
+        args = [
+            "-test.count=10",
+            "-test.v",
+            "-test.run",
+            anchored(["TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed"]),
+        ],
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for index in range(6)
+]
+
 _EXPIRY_JOIN_PARTS = [
     "listener_expiry_join_test_part_1",
     "listener_expiry_join_test_part_2",
