@@ -458,6 +458,8 @@ runtime:
     #     repositories: [acme/widgets] # owner/name, each once, matched without regard to case.
     #                                  # An empty list turns off this mode. A nonempty list requires empty virtual selectors.
     #                                  # A live pod keeps its workspace mode. Kept microVM volumes stay in use.
+    #     issues: [WIDGETS-12]         # optional: nonempty list of exact issue keys, each named once.
+    #                                  # Each selected issue must also be in a listed repository.
     #     ca: system                   # optional: copy /etc/ssl/certs/ca-certificates.crt from the daemon.
     #                                  # When omitted, set ca.crt in the lattice-client ConfigMap in the runtime namespace
     #                                  # and grant the daemon's Role get on that ConfigMap in the core API group.

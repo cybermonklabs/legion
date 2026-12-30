@@ -241,6 +241,26 @@ func TestLatticeRepositorySelectionRendersCheckoutForOtherRepositories(t *testin
 	checkGolden(t, "root", manifestOf(t, r, root))
 }
 
+func TestLatticeIssueSelectionRendersOnlyTheNamedIssueInTheNamedRepository(t *testing.T) {
+	t.Parallel()
+	root := rootSpec(t)
+	lattice := latticeFor(root.Repository)
+	lattice.Issues = []string{root.Issue}
+	r := sandboxRuntime(t, SandboxConfig{Lattice: lattice})
+	checkGolden(t, "root-lattice", manifestOf(t, r, root))
+
+	checkout := sandboxRuntime(t, SandboxConfig{})
+	sibling := childSpec(t)
+	sibling.Repository = root.Repository
+	otherRepo := root
+	otherRepo.Repository = ghrepo.MustParse("example/other")
+	for _, spec := range []runtime.SpawnSpec{sibling, otherRepo} {
+		if !bytes.Equal(goldenEncoding(t, manifestOf(t, r, spec)), goldenEncoding(t, manifestOf(t, checkout, spec))) {
+			t.Errorf("issue %s of %s rendered differently with the Lattice issue selector than with no Lattice block", spec.Issue, spec.Repository)
+		}
+	}
+}
+
 const goldenControllerAccount = "legion-controller"
 
 type manifestCase struct {

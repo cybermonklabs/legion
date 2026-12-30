@@ -5,6 +5,14 @@ The setting is off when the repository list is empty.
 A project can select Lattice workspaces or [virtual workspaces](a-virtual-workspace.md), and an issue with a kept microVM volume continues to use its checkout.
 See `deploy/kubernetes/daemon/legion.yaml.example` for the configuration.
 
+## Selecting issues
+
+Set `runtime.kubernetes.sandbox.lattice.issues` to a nonempty list of distinct issue keys to limit Lattice to those issues.
+Each selected issue must also belong to a repository in `lattice.repositories`.
+An issue outside the selection uses a Git checkout, and the daemon keeps the repository cache for those checkouts.
+Omit `issues` to select every issue in the listed repositories.
+A change to the list applies when the issue next starts a pod.
+
 ## The pod
 
 The pod template carries `legion.dev/workspace: lattice`.
