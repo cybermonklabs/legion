@@ -464,8 +464,7 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
-		where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
+	err = releasePodSessions(ctx, tx, registrar, names)
 	if err == nil {
 		err = tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions
 			where registrar = $1 and session = any($2) and expires_at > now() and released_at is not null`, registrar, names).Scan(&released)
@@ -477,6 +476,12 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	return released, nil
+}
+
+func releasePodSessions(ctx context.Context, tx pgx.Tx, registrar string, names []string) error {
+	_, err := tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
+		where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
+	return err
 }
 
 func (s *Store) SetTokenExchangeCustomJWT(ctx context.Context, jti string, exp time.Time) error {
