@@ -356,7 +356,7 @@ func (h *wakeHold) settle(now time.Time, err error) error {
 		h.reason = unsent.reason
 		h.unsent.withheld(h.logger, unsent, h.key, now)
 	}
-	if unsent.waits && now.Sub(h.since) < heldWakeMax {
+	if unsent.waits {
 		h.waits.Store(unsent)
 		return err
 	}
