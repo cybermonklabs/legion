@@ -1300,26 +1300,33 @@ impl Search {
         }
         self.counts.settled += 1;
         let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
-        if !ran.later.is_empty() {
+        // A unit whose param is another text in each process (`rand`), or that reads such a unit, runs in each run anyway.
+        let state = self.state.clone();
+        let owed = |said: &Said| -> BTreeSet<String> {
+            said.later.iter().filter(|unit| !state.always_runs(unit)).cloned().collect()
+        };
+        let first = owed(ran);
+        if !first.is_empty() {
             let next = self.engine("run", &words, jobs);
             if !matches!(next.code, Some(0 | 1)) {
                 return Err(format!("the engine did not end well ({:?}):\n{}", next.code, next.errors));
             }
             let said = |unit: &String| next.units.get(unit).map_or("nothing", String::as_str);
-            let missed = ran.later.iter().filter(|unit| !["ran", "restored"].contains(&said(unit)));
+            let missed = first.iter().filter(|unit| !["ran", "restored"].contains(&said(unit)));
             let missed: Vec<String> = missed.map(|unit| format!("{unit} {}", said(unit))).collect();
             if !missed.is_empty() {
                 return Err(format!(
-                    "LATER: a run that ended well said that the next run starts {:?}, and that run says {}\n{}",
-                    ran.later,
+                    "LATER: a run that ended well said that the next run starts {first:?}, and that run says {}\n{}",
                     missed.join(", "),
                     next.errors
                 ));
             }
-            if !next.later.is_empty() {
+            let second = owed(&next);
+            if !second.is_empty() {
                 return Err(format!(
-                    "SETTLED never: two runs in a row, with nothing changed, give units to the next run: {:?}, then {:?}",
-                    ran.later, next.later
+                    "SETTLED never: two runs in a row, with nothing changed, give units to the next run: {first:?}, then \
+                     {second:?}\n{}",
+                    next.errors
                 ));
             }
             return self.settled_after(&words, jobs, &next);
