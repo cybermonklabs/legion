@@ -49,25 +49,27 @@ func TestAVerifyingProductionCheckerReceivesMessagesAndRunsEachLook(t *testing.T
 
 func testWaitingProductionChecker(t *testing.T, standing string) {
 	t.Helper()
-	var names []string
-	plans := map[string]idleRigPlan{}
+	var seeds []idleRigSeed
+	roles := []claim.Role{claim.RoleImplementer}
 	parents := map[string]string{}
 	if standing == "done" {
-		names = append(names, "running-tree")
+		seeds = append(seeds, idleRigSeed{name: "running-tree", roles: roles, withoutTask: true})
 	}
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
-		names = append(names, name)
-		plans[name] = idleRigPlan{TakeTurn: true}
+		seeds = append(seeds, idleRigSeed{name: name, roles: roles, withoutTask: true})
 		if standing == "done" {
 			parents[name] = "running-tree"
 		}
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleRigWith(t, idleRigOptions{Clock: clock, Parents: parents, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
+		if standing == "done" {
+			checkerWaitMirrorChildren(t, r, r.issues[1:])
+		}
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
 		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Checker wait"}, nil, asPerson)
 		for _, issue := range r.issues {
@@ -81,9 +83,10 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)
 			}
 		}
-	}}, plans, names...)
+	}}, seeds...)
 	cases := rig.issues
 	if standing == "done" {
+		rig.awaitChildrenWait(cases[0], cases[1:])
 		cases = cases[1:]
 	}
 
@@ -242,6 +245,28 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 		return
 	}
 	rig.kube.requireServed(t)
+}
+
+func checkerWaitMirrorChildren(t *testing.T, r *idleWakeRig, children []idleRigIssue) {
+	t.Helper()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, child := range children {
+			issue, err := r.records.Issue(ctx, tx, child.key)
+			if err != nil {
+				return err
+			}
+			if issue == nil {
+				return fmt.Errorf("the rig did not seed child %s", child.key)
+			}
+			if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: issue.Project,
+				Seq: issue.LastDispatchSeq, Status: record.Carry(issue.DispatchStatus), Parent: record.Carry(child.tree)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mirror the waiting parent's children: %v", err)
+	}
 }
 
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
