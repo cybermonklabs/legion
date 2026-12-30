@@ -291,6 +291,8 @@ struct Held {
     meanwhile: Option<Question>,
     /// What it says that it changed ([`Own::changed`]).
     changed: Vec<String>,
+    /// How many answers the recorder saw it get. They are the first of those that the engine has beside its own word.
+    recorded: usize,
 }
 
 /// A unit about which a decision is made.
@@ -2184,6 +2186,7 @@ impl<'a> Engine<'a> {
                             moved,
                             meanwhile,
                             changed,
+                            recorded: 0,
                             on_load,
                         }
                     }
@@ -3728,7 +3731,7 @@ impl<'a> Engine<'a> {
 
     /// Takes that a unit ended.
     fn hear_end(&mut self, mut ran: Ran, mut used: Vec<Asked>) -> Result<Heard> {
-        let unit = ran.unit.clone();
+        let (unit, recorded) = (ran.unit.clone(), used.len());
         if !self.held.contains_key(&unit) || self.ran.contains_key(&unit) {
             return Err(Error::new(format!("{unit} ended, and it was not asked to run")));
         }
@@ -3867,7 +3870,9 @@ impl<'a> Engine<'a> {
             let root = has_own.then(|| root.canonicalize().ok()).flatten().unwrap_or(root.to_owned());
             self.races.ends(&unit, &own, real, |path| root.join(path))
         };
-        self.held.entry(unit.clone()).and_modify(|held| (held.meanwhile, held.changed) = (None, own.changed));
+        self.held.entry(unit.clone()).and_modify(|held| {
+            (held.meanwhile, held.changed, held.recorded) = (None, own.changed, recorded);
+        });
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
         raced.into_iter().for_each(|one| self.strike(one));
@@ -4265,7 +4270,10 @@ impl<'a> Engine<'a> {
         let as_of: Map<QuestionNo, AsOf> = asked.iter().filter_map(as_of).collect();
         let (own, mut alone) = self.notes(&asked, &[])?;
         let used = used.into_iter().map(|one| self.told(one)).collect::<Result<Vec<Told>>>()?;
-        let (used, _) = self.notes(&used, &parts)?;
+        let (of_recorder, of_engine) = used.split_at(self.held[&unit].recorded.min(used.len()));
+        let (mut used, _) = self.notes(of_recorder, &parts)?;
+        let recorded: Set<NoteNo> = used.iter().copied().collect();
+        used.extend(self.notes(of_engine, &parts)?.0.into_iter().filter(|note| !recorded.contains(note)));
         let mut first: Vec<NoteNo> = before.iter().copied().chain(own).chain(used).collect();
         let mut knows = self.named_by(&first);
         let mut shared: Vec<Notes> = Vec::new();
@@ -4332,6 +4340,9 @@ impl<'a> Engine<'a> {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
                 Some((Since::CannotTell, _)) if is_said(note) => {}
+                // The recorder saw the run get this answer and no other one, and it is the same still. So only the time is new, as
+                // where the run itself wrote anew what was there.
+                Some(_) if recorded.contains(note) && self.is_as_noted(*note) => {}
                 Some((_, why)) => {
                     moved = true;
                     if matches!(*why.gap, Gap::Changed { .. }) {
@@ -4438,6 +4449,12 @@ impl<'a> Engine<'a> {
             sees,
             carried,
         })
+    }
+
+    /// Whether the answer to this question about a path is the noted one now.
+    fn is_as_noted(&self, note: NoteNo) -> bool {
+        let note = self.store.facts.notes.get(note);
+        self.world.answer(self.store.facts.questions.get(note.question)).as_ref() == Some(&note.answer)
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else
