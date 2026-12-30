@@ -127,7 +127,12 @@ func transcriptText(size transcriptSize, overhead int) string {
 	return strings.Repeat("x", size.target(transcriptCap)-overhead)
 }
 
-func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
+// transcriptModel builds the envelope and message ID that the route builds from fields, with the
+// calibration's text, so the input is sized by the bytes the route measures. The publish route names
+// a keyed message by its idempotency key, a UUID four bytes longer than a hex ID, in both the dedupe
+// key and the message ID. The send route builds the session's envelope, names the role and keys the
+// message ID to the session's agent subject.
+func transcriptModel(fields map[string]any, topic string) (contracts.Envelope, string) {
 	body := listenerwire.MessageBody{Message: strings.Repeat("x", transcriptCalibration)}
 	if source, ok := fields["source"].(string); ok {
 		body.Source = source
@@ -135,22 +140,40 @@ func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
 	if sender, ok := fields["source_session"].(string); ok {
 		body.SourceSession = sender
 	}
-	item := contracts.MessageEnvelope(listenerMessage(body, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+transcriptID(body.Message))
+	key, _ := fields["idempotency_key"].(string)
+	message := listenerMessage(body, contracts.ExpectsReplyUnset)
+	if target, ok := fields["target_session"].(string); ok {
+		item := contracts.AgentSendEnvelope(target, key, message)
+		item.Role, _ = fields["role"].(string)
+		if key == "" {
+			return item, bus.StoredMsgID(item)
+		}
+		return item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(target))
+	}
+	dedupe := bus.PublishDedupePrefix + transcriptID(body.Message)
+	if key != "" {
+		dedupe = bus.PublishDedupePrefix + key
+	}
+	item := contracts.MessageEnvelope(message, topic, dedupe)
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
-	return item
+	if key == "" {
+		return item, bus.StoredMsgID(item)
+	}
+	return item, bus.KeyedMsgID(item, item.Topic)
 }
 
 func transcriptAdmissionOverhead(t *testing.T, fields map[string]any, topic string) int {
 	t.Helper()
-	item := transcriptModel(fields, topic)
-	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.StoredMsgID(item)}}, transcriptMarshal(t, item)) - transcriptCalibration
+	item, msgID := transcriptModel(fields, topic)
+	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {msgID}}, transcriptMarshal(t, item)) - transcriptCalibration
 }
 
 func transcriptAdmissionFrameOverhead(t *testing.T, in *transcriptInput, fields map[string]any, topic string) int {
 	t.Helper()
-	return len(transcriptMarshal(t, transcriptModel(fields, topic))) + transcriptRelayFrameHeaderBytes(in, topic) - transcriptCalibration
+	item, _ := transcriptModel(fields, topic)
+	return len(transcriptMarshal(t, item)) + transcriptRelayFrameHeaderBytes(in, topic) - transcriptCalibration
 }
 
 func transcriptRelayFrameHeaderBytes(in *transcriptInput, subject string) int {
