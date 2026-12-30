@@ -42,6 +42,9 @@ func TestTheRaiseOfTheEmbeddingQueueIsWorkTheServersQueueDoes(t *testing.T) {
 		start.Embedding == nil || *start.Embedding != (backgroundEmbedding{Pending: 8}) {
 		t.Errorf("the start file holds the queue at %+v before the raise and at %+v after it, want 2 pending and 6 embedded, then 8 pending", start.EmbeddingAtRaise, start.Embedding)
 	}
+	if u := start.SearchUpkeep; u == nil || !u.Marking || u.ActivatedAt != nil || u.EmbeddingQueue != 8 || u.Marks == 0 {
+		t.Errorf("the start file holds the search upkeep at %+v, want marking with no end of its first count, a row in the marks and 8 in the embedding queue", u)
+	}
 
 	deps := heldEmbeddingQueue(t, c.database, azure)
 	for {
@@ -64,8 +67,12 @@ func TestTheRaiseOfTheEmbeddingQueueIsWorkTheServersQueueDoes(t *testing.T) {
 	if texts != 6 {
 		t.Errorf("the stand-in was sent %d texts after a raise of 6:\n%s", texts, logged.String())
 	}
+	c.exec(t, `insert into search_upkeep_marks (source, kind, key, items) values ('raise-test', 'issue', 'BGW-1', 1)`)
 	end, _ := c.run(t, backgroundPhaseEnd, "4")
 	if end.Embedding == nil || *end.Embedding != (backgroundEmbedding{Pending: 2, Embedded: 6}) {
 		t.Errorf("once the queue did the raise it stands at %+v, want the 2 pending and 6 embedded from before it", end.Embedding)
+	}
+	if u := end.SearchUpkeep; u == nil || !u.Marking || u.ActivatedAt == nil || u.EmbeddingQueue != 2 || u.Marks == 0 {
+		t.Errorf("the end file holds the search upkeep at %+v, want marks since the end of its first count, a row in the marks and the 2 in the embedding queue", u)
 	}
 }
