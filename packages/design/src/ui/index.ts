@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -33,7 +34,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { CHOICE, CHOICE_ROW, CONTROL_GAP, CONTROL_ROW } from "./control-size";
+export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
