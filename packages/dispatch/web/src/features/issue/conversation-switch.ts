@@ -2,9 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 
 import type { Artifact } from "../../api/types";
 import {
+  holdsNodes,
   holdsRequirement,
   holdsSpecDocument,
   type TreeViewsDrawn,
+  treeDrawn,
   treeViewsDrawn,
 } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
@@ -20,11 +22,12 @@ export function useConversationTreeShown(
   search: string
 ): boolean {
   const switched = conversationIsTree(search);
-  const child = switched && typeof parent === "string";
-  const read = useQuery({ ...conversationTreeQuery(issueKey), enabled: child });
-  if (!switched) return false;
-  if (!child || read.data === undefined) return true;
-  return read.data.pages.some((page) => page.nodes.length > 0);
+  const filled = useQuery({
+    ...conversationTreeQuery(issueKey),
+    enabled: switched && typeof parent === "string",
+    select: holdsNodes,
+  }).data;
+  return treeDrawn(switched, parent, filled);
 }
 
 export function useTreeViewsDrawn(
