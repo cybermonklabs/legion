@@ -2857,14 +2857,14 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // past the stream's end, or has a next sequence below the first sequence and is not yet told. That
 // point is told once: the answering pass's entry write records the point it told
 // (session.SessionEntry.ToldResumeGap), and a registration with that point again is told none. A
-// heartbeat this listener answers on its unchanged path reads no stream
+// heartbeat this listener answers on its unchanged path takes no gap from a read of the stream
 // (listenerDeps.registerUnchanged): one whose resume point names a stream other than the kept
 // answer's takes this full path and is told the gap; one whose point's next sequence is below the
 // stream's first sequence this listener holds, which the presence observer's read every
 // presenceInterval keeps apart from registrations, and not yet told is told it there, once
 // (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept answer's stream
 // is told gap false, since only a read of the stream can judge that point and the unchanged path
-// exists to make no such read (listenerwire.DeliveryAnswer.Gap).
+// judges no point by one (listenerwire.DeliveryAnswer.Gap).
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -3296,6 +3296,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer func() {
 				if !accepted {
 					d.consumers.registrations.forgetGeneration(body.SessionID, initialGeneration)
+					d.forgetDeparted(machineID, body.SessionID)
 				}
 			}()
 		}

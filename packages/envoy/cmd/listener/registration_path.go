@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/id"
@@ -20,12 +22,16 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	}
 	d.consumers.registrationWatch.Do(func() {
 		d.sessions.OnChange(func(change session.Change) {
-			entry, err := d.sessions.Get(change.SessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(change.SessionID)
-			}
+			d.forgetDeparted(machineID, change.SessionID)
 		})
 	})
+}
+
+func (d *listenerDeps) forgetDeparted(machineID, sessionID string) {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil || entry.MachineID != machineID {
+		d.consumers.registrations.forget(sessionID)
+	}
 }
 
 func (m *sessionDelivery) bindingHeld() bool {
@@ -34,6 +40,39 @@ func (m *sessionDelivery) bindingHeld() bool {
 	}
 	relay, ok := m.relay.(*sessionRelays)
 	return ok && relay.owned.Load()
+}
+
+const trustEndedReadWait = time.Second
+
+func (d *listenerDeps) hubAnswers(ctx context.Context, sessionID string) bool {
+	m := d.consumers
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(trustEndedReadWait))
+	defer cancel()
+	for _, needed := range []struct {
+		store string
+		read  func() error
+	}{
+		{"the cutover marker", func() error { return m.consumers.OpenMarker(ctx) }},
+		{"the stream", func() error {
+			_, _, _, err := m.consumers.StreamIDAndSequences(ctx)
+			return err
+		}},
+		{"the session's interest row", func() error {
+			_, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
+			return err
+		}},
+		{"the session's consumer", func() error {
+			_, err := m.consumers.Info(ctx, sessionID)
+			return err
+		}},
+	} {
+		if err := needed.read(); err != nil && (ctx.Err() != nil || unanswered(err) || clusterUnavailable(err) || errors.Is(err, context.DeadlineExceeded)) {
+			m.logger.Warn("listener keeps a registration past the end of its trust: the hub did not answer a read that a full registration needs; the session's next heartbeat reads again",
+				slog.String("session_id", sessionID), slog.String("store", needed.store), slog.String("error", err.Error()))
+			return false
+		}
+	}
+	return true
 }
 
 func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
@@ -75,6 +114,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		return registeredSession{}, nil, nil
 	}
 	if !maps.Equal(kept.uncaptured, m.heldUncaptured(body.SessionID, requested, plan)) {
+		return registeredSession{}, nil, nil
+	}
+	if !kept.trusted(m.clk().Now()) && d.hubAnswers(ctx, body.SessionID) {
 		return registeredSession{}, nil, nil
 	}
 	registered := kept.registered
@@ -157,7 +199,7 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 }
 
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
-	if !d.consumers.bindingHeld() {
+	if !d.consumers.bindingHeld() || !d.consumers.registrations.meetAgain(body.SessionID, generation) {
 		return
 	}
 	body.HolderEpochs = nil
@@ -188,7 +230,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	}
 	d.consumers.registrations.finish(body.SessionID, generation, &keptRegistration{
 		body: body, principal: principal, projects: projects, brokerToken: brokerToken, machineID: machineID,
-		registered: registered, uncaptured: uncaptured,
+		registered: registered, uncaptured: uncaptured, fullAt: d.consumers.clk().Now(),
 	})
 }
 

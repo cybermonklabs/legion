@@ -940,10 +940,10 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.eventsMu.Unlock()
 		return
 	}
+	m.delivery.registrations.clear()
 	if owned {
 		m.sweep.termGained()
 	} else {
-		m.delivery.registrations.clear()
 		m.sweep.termLost()
 	}
 	m.ownershipChanged = true

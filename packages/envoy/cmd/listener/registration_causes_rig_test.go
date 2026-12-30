@@ -351,6 +351,22 @@ func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	return b
 }
 
+func (c *causeCase) trustClock() *clocktest.Fake {
+	moment := clocktest.New(time.Now())
+	delivery := c.a.deps.consumers
+	delivery.clock = clocktest.WithNow(delivery.clock, moment.Now)
+	return moment
+}
+
+func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
+	t.Helper()
+	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
+	next.relays.setOwned(true)
+	c.wire.awaitPull(t, s.consumer, from)
+	c.a = next
+}
+
 func (c *causeCase) register(t *testing.T, s *causeSession, what string, want causeWant) subscribeAnswer {
 	t.Helper()
 	return c.registerBody(t, s, s.body, what, want)
