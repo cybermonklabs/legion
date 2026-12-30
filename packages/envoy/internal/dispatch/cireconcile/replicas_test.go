@@ -231,6 +231,7 @@ func TestReconcileStartupRepairsAHeadThatBecomesEligibleBeforeFirstTick(t *testi
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.besideAListenerThatMarksRecords()
+	h.restart()
 	carried := head(301)
 	h.staleHead(carried, h.databaseTime(9*time.Minute), h.marked(h.runningRecord()))
 	leases := storetest.Leases(t, h.pool)

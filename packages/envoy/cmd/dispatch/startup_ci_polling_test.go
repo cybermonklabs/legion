@@ -232,9 +232,11 @@ func waitForIdleLegacyReconcile(t *testing.T, database *store.Store, after time.
 	ctx := testwait.Context(t)
 	return testwait.Until(t, "legacy CI reconcile to finish its idle read of head deadlines", func() (time.Time, bool) {
 		var readAt time.Time
+		// The scheduler writes both timestamps together, after the leased startup pass.
 		err := database.Pool.QueryRow(ctx, `
 			select owed_read_at from ci_reconcile_passes
 			where instance = $1 and outcome = 'complete' and heads_known = 0 and owed_read_at > $2
+			  and started_at = ended_at
 			order by owed_read_at limit 1
 		`, legacyReconcileTestInstance, after).Scan(&readAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
