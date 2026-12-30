@@ -260,21 +260,28 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		return repo, nil, 0, err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select number, head_sha, base_ref, failed_at from merge_window_file_failures where repo = $1
+		select number, head_sha, base_ref, failed_at, 'failed' from merge_window_file_failures where repo = $1
 		union all
-		select number, head_sha, base_ref, null from (`+windowCatchUpFileLists+`) catch_up`, full)
+		select number, head_sha, base_ref, null, 'catch_up' from (`+windowCatchUpFileLists+`) catch_up
+		union all
+		select number, head_sha, base_ref, read_at, 'read' from pull_request_window_files where repo = $1`, full)
 	if err != nil {
 		return repo, nil, 0, err
 	}
 	failed := map[windowFileKey]time.Time{}
+	lastRead := map[windowFileKey]time.Time{}
 	catchingUp := map[windowFileKey]bool{}
 	var key windowFileKey
 	var when *time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when}, func() error {
-		if when == nil {
+	var kind string
+	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when, &kind}, func() error {
+		switch kind {
+		case "catch_up":
 			catchingUp[key] = true
-		} else {
+		case "failed":
 			failed[key] = *when
+		case "read":
+			lastRead[key] = *when
 		}
 		return nil
 	}); err != nil {
@@ -307,7 +314,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	}
 	left := windowFileReads
 	for i, group := range groups {
-		slices.SortStableFunc(group, windowFileReadOrder(failed, nil))
+		slices.SortStableFunc(group, windowFileReadOrder(failed, lastRead))
 		groups[i] = group[:min(left, len(group))]
 		left -= len(groups[i])
 	}
@@ -329,10 +336,15 @@ func windowFileKeyOf(h PullRequestHead) windowFileKey {
 }
 
 // windowFileReadOrder orders the pull requests of one file-read group: a head with no failed read
-// first, then the oldest failure, so a list that keeps failing does not hold back the others.
+// first, then the oldest failure, so a list that keeps failing does not hold back the others. Among
+// equal failures it takes the list read longest ago first, and a head with no list before all, so a
+// branch that is rewritten before every pass does not keep the lists of another branch unread.
 func windowFileReadOrder(failed, read map[windowFileKey]time.Time) func(a, b PullRequestHead) int {
 	return func(a, b PullRequestHead) int {
-		return failed[windowFileKeyOf(a)].Compare(failed[windowFileKeyOf(b)])
+		if order := failed[windowFileKeyOf(a)].Compare(failed[windowFileKeyOf(b)]); order != 0 {
+			return order
+		}
+		return read[windowFileKeyOf(a)].Compare(read[windowFileKeyOf(b)])
 	}
 }
 

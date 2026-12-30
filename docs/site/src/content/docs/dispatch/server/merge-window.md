@@ -56,6 +56,7 @@ Where GitHub cannot say, as for a new tip its comparison does not know yet, the 
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 The regular file step reads the dropped lists of a confirmed rewrite again, at up to `windowFileReads` pull requests of a repository a pass: of a push whose event says it was forced or that creates or deletes the branch, also when its event was parked and a repair pass records the move, and of a move that GitHub proves a rewrite.
+Within each of its groups, among heads whose reads have not failed, it reads a head with no list first and then the list read longest ago, so a branch rewritten before every pass does not keep another branch's lists unread.
 A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
 Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
 During a roll, a replica of an earlier release still records every parked move as uncertain.

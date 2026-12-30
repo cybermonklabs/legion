@@ -10,8 +10,10 @@
 -- this one, and a nullable column with no default is a catalog change that rewrites no row. A row
 -- that release writes leaves the column as it was, so its lists keep that release's handling until
 -- the next mark, and rollback is the image alone. The catalog change holds
--- merge_window_base_force_pushes ACCESS EXCLUSIVE for its catalog write.
+-- merge_window_base_force_pushes ACCESS EXCLUSIVE for its catalog write, and its wait for that lock
+-- stops at 3 s, so the table's reads and writes queue behind it no longer than that.
 
+set local lock_timeout = '3s';
 alter table merge_window_base_force_pushes add column rewritten_at timestamptz;
 
 do $$

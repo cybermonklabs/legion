@@ -11,8 +11,10 @@
 -- no value, so its rows stay uncertain, as that release marks them; it also marks every owed move
 -- it repairs as uncertain, so during a roll an older replica can still send a parked force push's
 -- lists to the catch-up allowance. Rollback is the image alone. The catalog change holds
--- merge_window_base_moves_owed ACCESS EXCLUSIVE for its catalog write.
+-- merge_window_base_moves_owed ACCESS EXCLUSIVE for its catalog write, and its wait for that lock
+-- stops at 3 s, so the table's reads and writes queue behind it no longer than that.
 
+set local lock_timeout = '3s';
 alter table merge_window_base_moves_owed add column uncertain boolean not null default true;
 
 do $$
