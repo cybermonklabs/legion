@@ -173,16 +173,11 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	if len(seen) > 0 {
 		var lost bool
-		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, `
-				select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
-				accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
-			`, login, seen).Scan(&lost); err != nil {
-				return fmt.Errorf("read whether a member made restricted lost a project: %w", err)
-			}
-			return nil
-		}); err != nil {
-			return model.Member{}, err
+		if err := tx.QueryRow(ctx, `
+			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
+			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
+		`, login, seen).Scan(&lost); err != nil {
+			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
 		}
 		if lost {
 			if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {

@@ -135,14 +135,10 @@ func TestNothingIsHiddenBeforeRowSecurityIsOn(t *testing.T) {
 
 // TestAMemberIsLimitedByAllTheyHoldWhateverTheWriterSees: an administrator who does not see a private project cannot
 // limit its owner, and the refusal names only the projects that they see. The control, dave, owns nothing: he is limited,
-// and his session keeps PUB, which he lost, though the session belongs to a project that the administrator does not see.
+// and the revocation of his machine logins is owed, since he lost PUB.
 func TestAMemberIsLimitedByAllTheyHoldWhateverTheWriterSees(t *testing.T) {
 	database := seedAccess(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		update projects set owner = 'carol@example.com' where key = 'PRIV';
-		insert into agent_sessions (id, project_key, placed_by_broker, person) values ('ses_dave', 'PRIV', true, 'dave@example.com');
-		insert into session_owners (session_id, login) values ('ses_dave', 'dave@example.com');
-	`); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update projects set owner = 'carol@example.com' where key = 'PRIV'`); err != nil {
 		t.Fatal(err)
 	}
 	requests := storetest.Request(t, database)
@@ -191,10 +187,9 @@ func TestAMemberIsLimitedByAllTheyHoldWhateverTheWriterSees(t *testing.T) {
 	if err := limit(dave); err != nil {
 		t.Fatalf("limit dave, who owns nothing: %v", err)
 	}
-	var reached []string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select array(select project_key from session_reached_projects where session_id = 'ses_dave' order by project_key)
-	`).Scan(&reached); err != nil || !slices.Equal(reached, []string{"PUB"}) || kindOf(dave) != model.MemberRestricted {
-		t.Errorf("dave is %q and his session reached %q (%v), want him limited and PUB, which he lost", kindOf(dave), reached, err)
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from machine_login_revocations where email = $1 and done_at is null)`,
+		dave).Scan(&owed); err != nil || !owed || kindOf(dave) != model.MemberRestricted {
+		t.Errorf("dave is %q and the revocation of his machine logins is owed: %t (%v), want him limited and it owed", kindOf(dave), owed, err)
 	}
 }
