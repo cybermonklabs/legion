@@ -5,12 +5,13 @@ body: |-
   as parameters, in place of pgx's simple protocol. The simple protocol wrote the viewer into the
   read's text in each of its 653 to 876 places, so a viewer of 375 bytes made a text of about 430 KB that
   the server parsed and analyzed on every search; the read now sends its 185 to 242 KB text and the
-  viewer once. The server keeps no prepared statement of it, and pgx keeps only its description,
-  which shares the text built once in the process. The read's transaction sets
-  `plan_cache_mode = force_custom_plan` beside its other plan settings, in the same command, so
-  Postgres plans the read for its values also on a session that keeps generic plans; the meaning
-  search keeps its own `force_custom_plan` for its later statements. The answers do not change:
-  the same rows in the same order, with the same total and counts.
+  viewer once. It goes in one exchange, so one `statement_timeout` covers it, and it needs no
+  statement description kept on the connection: a server whose `DATABASE_URL` sets
+  `description_cache_capacity=0` answers searches. The server keeps no prepared statement of it. The
+  read's transaction sets `plan_cache_mode = force_custom_plan` beside its other plan settings, in
+  the same command, so Postgres plans the read for its values also on a session that keeps generic
+  plans; the meaning search keeps its own `force_custom_plan` for its later statements. The answers
+  do not change: the same rows in the same order, with the same total and counts.
 time: 2026-12-29T02:49:26Z
 custom:
   Issue: INFRA-7302

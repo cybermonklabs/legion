@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -896,7 +897,12 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 }
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	arguments := append([]any{pgx.QueryExecModeCacheDescribe}, searchBM25CountArguments(parameters, engine)...)
+	credential := refs.VisibilityArg(parameters.who)
+	if encoded, ok := credential.(json.RawMessage); ok {
+		credential = string(encoded)
+	}
+	arguments := append(append([]any{pgx.QueryExecModeExec}, searchBM25FilterArguments(parameters, engine)...),
+		credential, string(access.VisibilityArgument(parameters.viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}

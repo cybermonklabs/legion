@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -31,8 +30,10 @@ import (
 // connection and reads what went over the wire. The BM25 read goes as its own text, by the extended
 // protocol, with its words and the viewer bound as parameters: the viewer goes once, as one bound
 // value, and no statement holds it in its text, where the simple protocol wrote it in every place
-// the read names it. The read goes as the unnamed statement, so the connection keeps no prepared
-// statement of it (pg_prepared_statements holds none).
+// the read names it. The read goes as the unnamed statement in one exchange, so the connection keeps
+// no prepared statement of it (pg_prepared_statements holds none), one statement_timeout covers it
+// on its first run too, and a connection that keeps no statement descriptions
+// (description_cache_capacity=0, as this one) answers a search.
 func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -42,7 +43,8 @@ func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T)
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	read, _ := bm25ReadOf(t, database, parameters)
 	sent := &storetest.SentStatements{}
-	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1),
+		func(config *pgxpool.Config) { config.ConnConfig.DescriptionCacheCapacity = 0 })
 	served := directServer(deps)
 	const runs = 2
 	for run := 1; run <= runs; run++ {
@@ -112,6 +114,57 @@ func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T)
 	}
 	if named != 0 {
 		t.Errorf("the connection keeps %d prepared reads, want none: the read and the broadened read go as the unnamed statement", named)
+	}
+}
+
+// TestAColdBM25ReadBehindLocksEndsWithinOneBound runs the BM25 read as the first statement of its kind
+// on a connection, while another transaction holds search_items for over half of the read's bound and
+// then one index of it until the read ends. Parsing the read waits for the table and planning it for
+// the index. The read goes in one exchange, so one statement_timeout covers both waits. A read that
+// is described first ends the timer between the two, and takes the first wait and then a whole bound.
+func TestAColdBM25ReadBehindLocksEndsWithinOneBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "RLOCK", "orrery survey", "")
+	drainSearchItems(t, ctx, database)
+	const bound = 4 * time.Second
+	const tableHeld = bound * 6 / 10
+	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	sent := &storetest.SentStatements{}
+	deps.Store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+	tx, err := directServer(deps).beginKeywordRead(withHeldViewer(ctx, parameters.viewer), parameters, bound)
+	if err != nil {
+		t.Fatalf("begin the keyword read: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	locks, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the locks: %v", err)
+	}
+	defer func() { _ = locks.Rollback(ctx) }()
+	for _, statement := range []string{"reindex index search_items_kind_written_at", "savepoint table_free", "lock table search_items in access exclusive mode"} {
+		if _, err := locks.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	freed := make(chan error, 1)
+	started := time.Now()
+	time.AfterFunc(tableHeld, func() {
+		_, err := locks.Exec(ctx, "rollback to savepoint table_free")
+		freed <- err
+	})
+	_, err = readBM25(withHeldViewer(ctx, parameters.viewer), tx, parameters, bound)
+	took := time.Since(started)
+	if freeErr := <-freed; freeErr != nil {
+		t.Fatalf("free the table: %v", freeErr)
+	}
+	if !searchStatementEnded(err) {
+		t.Fatalf("the read behind the locks ended after %s with %v, want its statement_timeout", took, err)
+	}
+	if took <= tableHeld || took >= bound+tableHeld/2 {
+		t.Errorf("the read behind the locks ended after %s; want one bound of %s, past the table's wait of %s", took, bound, tableHeld)
 	}
 }
 
@@ -393,45 +446,22 @@ func seedSimpleProtocolCorpus(t *testing.T, database *store.Store) {
 }
 
 type simpleProtocolReads struct {
-	reads      sync.Map
-	parameters atomic.Pointer[searchParameters]
-	sent       atomic.Int64
+	reads sync.Map
+	sent  atomic.Int64
 }
 
 func (r *simpleProtocolReads) watch(parameters searchParameters) {
-	r.parameters.Store(&parameters)
 	statements := parameters.statements()
 	for path := range searchBM25Paths {
 		for _, read := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path], statements.bm25ReadSeveralUntil[path]} {
-			r.reads.Store(read, statements.bm25ReadNames[path])
+			r.reads.Store(read, true)
 		}
 	}
 	for _, windows := range statements.builtinRead {
 		for _, read := range windows {
-			r.reads.Store(read, statements.builtinReadNames)
+			r.reads.Store(read, true)
 		}
 	}
-}
-
-func (r *simpleProtocolReads) arguments(bound []any, names bool) []any {
-	parameters := *r.parameters.Load()
-	bound = slices.DeleteFunc(slices.Clone(bound), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	ranked, _ := bound[0].(string)
-	conditions, _ := bound[2].(string)
-	engine := searchEngine{ranked: ranked, conditions: conditions}
-	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.(json.RawMessage); ok {
-		credential = string(encoded)
-	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
-		credential, string(access.VisibilityArgument(parameters.viewer)))
-	if names {
-		arguments = append(arguments, store.SearchNameWords(engine.ranked))
-	}
-	return arguments
 }
 
 func (r *simpleProtocolReads) storeOn(t *testing.T, database *store.Store) *store.Store {
@@ -465,10 +495,11 @@ type simpleProtocolReadTx struct {
 }
 
 func (tx simpleProtocolReadTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
-	names, read := tx.reads.reads.Load(sql)
-	if !read || sql == "" {
+	if _, read := tx.reads.reads.Load(sql); !read || sql == "" {
 		return tx.Tx.Query(ctx, sql, arguments...)
 	}
 	tx.reads.sent.Add(1)
-	return tx.Tx.Query(ctx, sql, tx.reads.arguments(arguments, names.(bool))...)
+	values := slices.Clone(arguments)
+	values[0] = pgx.QueryExecModeSimpleProtocol
+	return tx.Tx.Query(ctx, sql, values...)
 }
