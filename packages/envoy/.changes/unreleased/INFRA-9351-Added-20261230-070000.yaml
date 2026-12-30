@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The operator's login at the NATS hub may delete the role service's nine stores by their exact names while no hold stands, in the phases `released` and `prepare` (`natsgrant.Operator`).
+  `natsgrant.RoleServiceStores` lists the nine: the streams of the buckets `envoy_role_groups`, `envoy_role_groups_copy`, `envoy_role_leases`, `envoy_role_outcomes` and `envoy_role_succession`, and `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+  In those phases the login may not read, purge, create or change one of them.
+  `packages/envoy/infra/docs/nats-hub.md` says when a person uses this.
+time: 2026-12-30T07:00:00Z
+custom:
+  Issue: INFRA-9351
