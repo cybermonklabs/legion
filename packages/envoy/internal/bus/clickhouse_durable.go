@@ -16,6 +16,7 @@ import (
 
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
+	"private.*.notifications.dispatch.record.>",
 	NotificationTopicPrefix + "legion.*.state",
 	NotificationTopicPrefix + "legion.*.worker",
 	NotificationTopicPrefix + "github.>",
