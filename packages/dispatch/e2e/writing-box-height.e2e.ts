@@ -71,6 +71,32 @@ test.describe("in a window 900 px high, a box whose line has the frame", () => {
   }
 });
 
+test.describe("in a window 280 px wide with the browser's text at twice its size", () => {
+  test.use({ viewport: { height: 900, width: 280 } });
+  for (const box of ["message", "issue page composer"] as const) {
+    // SLOW(>=2s): Seeds a world and opens the box on the issue page.
+    test(`${box}: two lines stand apart and none is cut`, async ({ page }) => {
+      const { field } = await openBox(page, await seedWritingBoxes(), box);
+      await page.addStyleTag({ content: "html { font-size: 32px }" });
+      await field.fill("Ågjp\nÅgjp");
+      const { glyphs, line } = await field.evaluate((element) => {
+        const { font, lineHeight } = getComputedStyle(element);
+        const context = document.createElement("canvas").getContext("2d");
+        if (context === null) throw new Error("the browser gave no canvas to measure the text on");
+        context.font = font;
+        const text = context.measureText("Ågjp");
+        return {
+          glyphs: text.actualBoundingBoxAscent + text.actualBoundingBoxDescent,
+          line: Number.parseFloat(lineHeight),
+        };
+      });
+      expect(glyphs).toBeGreaterThan(24);
+      expect(line).toBeGreaterThanOrEqual(glyphs);
+      expect(await drawn(field)).toEqual({ height: 2 + 2 * line, scrolls: false });
+    });
+  }
+});
+
 test.describe("with a mouse in a window 390 px high", () => {
   test.use({ viewport: { height: 390, width: 1440 } });
   // SLOW(>=2s): Seeds a world and opens the decline dialog from the ask's menu.
