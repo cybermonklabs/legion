@@ -85,7 +85,7 @@ var createProofAuxiliary = []createProofTables{
 		"component_facts", "item_person_mentions",
 	}},
 	{"search and embeddings", []string{
-		"search_*", "embeddings", "embedding_window_states", "meaning_vectors*",
+		"search_*", "embeddings", "embedding_queue", "embedding_window_states", "meaning_vectors*",
 	}},
 	{"a check beside the write, which can come late or not at all", []string{
 		"near_copy_checks", "related_checks", "write_suggestions",
