@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A stop notice of another project's issue no longer gets lost when it reaches an issue whose record
+  still holds it done while its own Dispatch log, before the notice, moves it away from done. The
+  issue worker leaves such a notice untaken; it applies at its own event once the record takes that
+  move, and a newer readmission outdates it as before. A notice to an issue that has stayed done is
+  taken once and applies nothing, as before.
+time: 2026-12-30T17:58:00Z
+custom:
+    Issue: INFRA-6469
