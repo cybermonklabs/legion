@@ -3034,6 +3034,7 @@ render_manifest() {
       case $kind in hex | jwt | pem_b64 | vapid_key) value='<redacted>' ;; esac
       die "render: $key value '$value' is not a valid $kind"
     fi
+    [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
     [ "$key" != NATS_IMAGE ] || script+="s|$NATS_IMAGE_LINE|\\1$value|"$'\n'
   done
@@ -8311,7 +8312,7 @@ cmd_redeploy() {
   redeploy_apply "$commit" "$image"
   install_checker redeploy "$commit" "each step's"
   if "$reset"; then
-    reset_copy "$RUN_DIR/logs/redeploy-$commit-reset.json"
+    reset_from_template "$RUN_DIR/logs/redeploy-$commit-reset.json" dispatch_seed
   else
     start_copy
   fi

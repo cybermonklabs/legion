@@ -82,22 +82,22 @@ await() {
 apply_role_default() {
   local db=$1 setting
   psql_db "$db" -f "$migration"
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '30s|database user|statement_timeout=30s' ] || fail "the migration's role setting reads $setting"
   printf 'migrated role setting of %s: %s\n' "$db" "$setting"
   sql "$db" "alter role current_user in database $db set statement_timeout = '200ms'" >/dev/null
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the shortened role setting reads $setting"
   printf 'shortened role setting of %s: %s\n' "$db" "$setting"
 }
 
 assert_ordinary_bound() {
   local db=$1 status=0 setting check
-  setting=$(psql_db "$db" -At -c "$setting_query")
+  setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the ordinary role setting changed to $setting"
-  check=$(psql_db "$db" -At -c 'show client_connection_check_interval')
+  check=$(superuser_psql "$db" -c 'show client_connection_check_interval')
   [ "$check" = 0 ] || fail "an ordinary session reads client_connection_check_interval $check"
-  psql_db "$db" -At -v VERBOSITY=verbose -c 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
+  superuser_psql "$db" -v VERBOSITY=verbose -c 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
   ((status != 0)) || fail 'an ordinary query outlived the role timeout'
   grep -q '57014: canceling statement due to statement timeout' "$case_dir/ordinary.log" ||
     fail 'the ordinary query did not end with 57014 at the role timeout'
@@ -215,13 +215,16 @@ case_control() {
   apply_role_default "$test_db"
   start_blocker
   local status=0 session
-  psql_db "$test_db" -At -v VERBOSITY=verbose -c 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
+  superuser_psql "$test_db" -v VERBOSITY=verbose -c 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
   ((status != 0)) || fail 'VACUUM through the ordinary session outlived the role timeout'
   grep -q '57014: canceling statement due to statement timeout' "$case_dir/control.log" ||
     fail 'VACUUM through the ordinary session did not end with 57014'
   printf 'VACUUM through the ordinary session behind the lock: exit %s; its output:\n' "$status"
   cat -- "$case_dir/control.log"
   release_blocker
+  session=$(psql_db "$test_db" -At -c "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
+  [ "$session" = '0|client' ] || fail "stack.sh's psql session reads statement_timeout|source '$session', not PGOPTIONS' 0"
+  printf "stack.sh's psql session of %s: statement_timeout|source = %s\n" "$test_db" "$session"
   session=$(maintenance_sql "$test_db" "select current_setting('statement_timeout'),
     current_setting('client_connection_check_interval'), source from pg_settings where name = 'statement_timeout'")
   [ "$session" = '0|1s|session' ] || fail "the maintenance session reads $session"
@@ -236,12 +239,13 @@ case_prepared() {
   mkdir -p -- "$case_dir"
   mkfifo -- "$case_dir/proceed"
   local sha rec status=0 deadline
-  sha=$(printf '%s/%s' "$work" "$mode" | sha256sum | cut -d' ' -f1)
+  printf '#!/bin/sh\n# %s/%s\nexit 99\n' "$work" "$mode" >"$BIN/envoy-dispatch"
+  sha=$(sha256_of "$BIN/envoy-dispatch")
   test_db=dispatch_replay_${sha:0:16}
   rec=$REPLAY_DIR/prepared/${sha:0:16}.json
   databases+=("$test_db")
   jq -n --arg sha "$sha" '{dispatch_commit: "maintenance-fixture", dispatch_binary_sha256: $sha,
-    newest_migration: 20261224031500}' >"$BIN/envoy-dispatch.json"
+    newest_migration: 20261224031500, migrations: [1, 20261224031500]}' >"$BIN/envoy-dispatch.json"
   MAINTENANCE_SEED_DB=$REPLAY_SEED_DB MAINTENANCE_CASE_DIR=$case_dir MAINTENANCE_DB=$test_db MAINTENANCE_MODE=$mode \
     setsid env --default-signal=INT bash "$self" __prepare >"$case_dir/prepare.log" 2>&1 &
   prepare_pid=$!
@@ -331,6 +335,12 @@ case "$*" in
     shift 6
     setsid env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "$PGBIN/psql" "$@"
     ;;
+  'exec -i postgres-0 -c postgres -- sh -c '*' loadtest-exec-start '* | 'exec postgres-0 -c postgres -- sh -c '*' loadtest-exec-look '*)
+    [ "$2" != -i ] || set -- exec "${@:3}"
+    shift 5
+    exec env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "PATH=$PGBIN:$PATH" \
+      "$1" "$2" "${3/'/work /tmp /dev/shm'/"$MAINTENANCE_POD"}" "${@:4}"
+    ;;
   *) echo "kubectl: unexpected call: $*" >&2; exit 2 ;;
 esac
 BASH
@@ -341,12 +351,13 @@ BASH
 
 cluster_checks() {
   export PATH=$case_dir/bin:$PATH MAINTENANCE_RUN=lt-20261226t000000-abcd
-  export MAINTENANCE_PGPORT=$postgres_port MAINTENANCE_PGPASS=$case_dir/dispatch.pgpass
+  export MAINTENANCE_PGPORT=$postgres_port MAINTENANCE_PGPASS=$case_dir/dispatch.pgpass MAINTENANCE_POD=$case_dir/pod
+  mkdir -p -- "$MAINTENANCE_POD"
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   # shellcheck disable=SC1091
   source "$loadtest/cluster/cluster.sh"
-  # shellcheck disable=SC2034 # cluster.sh reads NS and RUN.
-  NS=maintenance RUN=$MAINTENANCE_RUN
+  # shellcheck disable=SC2034 # cluster.sh reads NS, RUN and EXEC_LOOK_SECONDS.
+  NS=maintenance RUN=$MAINTENANCE_RUN EXEC_LOOK_SECONDS=1
   local status setting session
   psql_write "$test_db" "create table public.maintenance_probe (value integer) with (autovacuum_enabled = false);
     insert into public.maintenance_probe select generate_series(1, 16)" >/dev/null
@@ -358,14 +369,17 @@ cluster_checks() {
   setting=$(psql_at "$test_db" "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the shortened role setting for dispatch reads $setting"
   printf 'shortened role setting of dispatch in %s: %s\n' "$test_db" "$setting"
+  session=$(psql_write "$test_db" "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
+  [ "$session" = $'SET\n0|session' ] || fail "psql_write's session reads statement_timeout|source '$session', not its own 0"
+  printf 'cluster psql_write session: statement_timeout|source = %s\n' "${session#SET$'\n'}"
 
   start_blocker
   status=0
-  psql_write "$test_db" 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
-  ((status != 0)) || fail 'psql_write VACUUM outlived the role timeout'
+  psql_at "$test_db" 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
+  ((status != 0)) || fail 'psql_at VACUUM outlived the role timeout'
   grep -q 'ERROR:  canceling statement due to statement timeout' "$case_dir/control.log" ||
-    fail 'psql_write VACUUM did not end at the role timeout'
-  printf 'cluster psql_write VACUUM behind the lock: exit %s, statement timeout\n' "$status"
+    fail 'psql_at VACUUM did not end at the role timeout'
+  printf 'cluster psql_at VACUUM behind the lock: exit %s, statement timeout\n' "$status"
   release_blocker
 
   session=$(psql_maintenance "$test_db" "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
@@ -400,7 +414,7 @@ cluster_checks() {
   setting=$(psql_at "$test_db" "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the ordinary role setting for dispatch changed to $setting"
   status=0
-  psql_write "$test_db" 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
+  psql_at "$test_db" 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
   ((status != 0)) || fail 'an ordinary cluster query outlived the role timeout'
   grep -q 'ERROR:  canceling statement due to statement timeout' "$case_dir/ordinary.log" ||
     fail 'the ordinary cluster query did not end at the role timeout'
