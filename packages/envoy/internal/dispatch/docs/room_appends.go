@@ -220,7 +220,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	var updates []BrowserUpdate
 	var taking []*queuedClass
 	if flush != nil {
-		updates, taking = flush.service.flushRun(flush, through)
+		updates, taking = flush.service.flushRun(prefixRead{ctx: ctx, conn: conn}, flush, through)
 	} else {
 		updates = given
 	}

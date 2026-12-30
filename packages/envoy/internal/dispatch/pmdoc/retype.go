@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var ErrUnknownBlockType = errors.New("unknown typed block")
@@ -10,6 +11,16 @@ var ErrUnknownBlockType = errors.New("unknown typed block")
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
 func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
+	return retypeBlock(doc, blockID, typeName, attributes, func(out *Node) error { return validateTransformed(out, doc) })
+}
+
+// RetypeBlock is RetypeBlock over d's validated tree: it validates only the top-level blocks the
+// retype changed, and takes the elements of d's unread blocks from d's layout.
+func (d ValidDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*Node, error) {
+	return retypeBlock(d.doc, blockID, typeName, attributes, d.validateChangedTransform)
+}
+
+func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any, validate func(out *Node) error) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
 	}
@@ -31,10 +42,9 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
 
-	out := cloneNode(doc)
-	body := nodeAtPath(out, targetPath)
-	children := body.Children
+	children := slices.Clone(target.Children)
 	if !typed {
+		body := shallowCopy(target)
 		body.Attrs = body.Attrs.withoutID()
 		children = []*Node{body}
 	}
@@ -46,8 +56,9 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		attrs[name] = decodeBlockValue(typ.Attributes.Get(name), value, true)
 	}
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
-	replaceNodeAtPath(out, targetPath, retyped)
-	if err := validateTransformed(out, doc); err != nil {
+	out, parent := pathCopy(doc, targetPath[:len(targetPath)-1])
+	parent.Children[targetPath[len(targetPath)-1]] = retyped
+	if err := validate(out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -80,8 +91,8 @@ func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*
 		return nil, err
 	}
 
-	out := cloneNode(doc)
-	patchBlockValues(nodeAtPath(out, targetPath), attributes)
+	out, target := pathCopy(doc, targetPath)
+	patchBlockValues(target, attributes)
 	if err := validateTransformed(out, doc); err != nil {
 		return nil, err
 	}
@@ -94,12 +105,11 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[st
 		return nil, err
 	}
 
-	out := cloneNode(doc)
-	target := nodeAtPath(out, targetPath)
-	target.Children = make([]*Node, len(children))
+	cloned := make([]*Node, len(children))
 	for i, child := range children {
-		target.Children[i] = cloneNode(child)
+		cloned[i] = cloneNode(child)
 	}
+	out, target := pathCopyHolding(doc, targetPath, cloned)
 	patchBlockValues(target, attributes)
 	if err := validateTransformed(out, doc); err != nil {
 		return nil, err

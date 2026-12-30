@@ -4,25 +4,17 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type growth struct {
 	before, after string
 	unchanged     bool
-	margin        *marginWatch
 	anchors       anchorWatch
 	serverState   func() bool
 }
 
 func refuseGrowth(g growth) error {
-	if g.margin != nil {
-		if err := g.margin.refusal(); err != nil {
-			return err
-		}
-	}
 	if g.anchors.after != nil {
 		if err := g.anchors.refusal(); err != nil {
 			return err
@@ -77,31 +69,17 @@ const maxMarginRecordBytes = 256 << 10
 func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 type marginWatch struct {
-	marks *crdt.YMap
-	was   map[string]any
-}
-
-func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
-	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
-	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
-		for key, change := range event.Keys {
-			if _, seen := watch.was[key]; seen {
-				continue
-			}
-			if watch.was == nil {
-				watch.was = map[string]any{}
-			}
-			watch.was[key] = change.OldValue
-		}
-	})
-	return watch, stop
+	was, now map[string]any
+	held     int
 }
 
 func (w *marginWatch) refusal() error {
+	if w == nil {
+		return nil
+	}
 	grew := 0
 	for key, was := range w.was {
-		now, _ := w.marks.Get(key)
-		text, wasText := marginText(now), marginText(was)
+		text, wasText := marginText(w.now[key]), marginText(was)
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
@@ -111,11 +89,9 @@ func (w *marginWatch) refusal() error {
 	if grew <= 0 {
 		return nil
 	}
-	held := 0
-	w.marks.ForEach(func(_ string, record any) { held += marginText(record) })
-	if held > maxMarginBytes {
+	if w.held > maxMarginBytes {
 		return fmt.Errorf("%w: a document's margin holds at most %s (%d bytes) of comment and suggestion text, and this change would make it hold %d bytes (it held %d); shorten the comment or the suggestion. A document keeps every comment it has had, so one whose margin is full takes more once it is split",
-			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, held, held-grew)
+			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, w.held, w.held-grew)
 	}
 	return nil
 }
@@ -225,18 +201,10 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
-func refuseUndecodable(fork *crdt.Doc) error {
-	var clocks uint64
-	for _, clock := range fork.StateVector() {
-		clocks += clock
-	}
-	if clocks <= maxUpdateItems {
+func refuseUndecodable(read speculation) error {
+	if read.clocks <= maxUpdateItems || read.structs <= maxUpdateItems {
 		return nil
 	}
-	state := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
-		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
-			ErrDocumentTooLarge, maxUpdateItems)
-	}
-	return nil
+	return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+		ErrDocumentTooLarge, maxUpdateItems)
 }

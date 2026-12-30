@@ -339,6 +339,18 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 	return live, nil
 }
 
+func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) error {
+	fragment := txn.GetXmlFragment(fragmentName)
+	live, err := treeOfTransaction(txn, fragment)
+	if err != nil {
+		return err
+	}
+	if !edit(live) {
+		return nil
+	}
+	return pmdoc.Update(txn, fragment, live)
+}
+
 func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
 	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
 }

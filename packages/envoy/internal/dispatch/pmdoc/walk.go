@@ -36,7 +36,7 @@ func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit fun
 		return 0, false
 	}
 	index++
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return index, true
 	}
 
@@ -65,6 +65,8 @@ func measure(node *Node, sizes *[]int) int {
 	size := 0
 	switch {
 	case node == nil:
+	case node.unfilled():
+		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
 	default:
@@ -81,13 +83,17 @@ func measure(node *Node, sizes *[]int) int {
 
 func walkedCount(node *Node) int {
 	count := 1
-	if node == nil || isOpaqueNodeType(node.Type) {
+	if node == nil || isOpaqueNode(node) {
 		return count
 	}
 	for _, child := range node.Children {
 		count += walkedCount(child)
 	}
 	return count
+}
+
+func isOpaqueNode(node *Node) bool {
+	return node.unfilled() || isOpaqueNodeType(node.Type)
 }
 
 func isOpaqueNodeType(nodeType string) bool {

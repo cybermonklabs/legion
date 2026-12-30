@@ -160,6 +160,7 @@ type Service struct {
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
 	maxPendingItems             int
+	shadowMeasures              shadowMeasureCounts
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	rooms                       sync.Map
@@ -179,6 +180,7 @@ type Service struct {
 	beforeCaptureMeasure        func(room string)
 	afterCaptureFork            func(room string)
 	afterForkRead               func(room string)
+	afterFirstSpeculation       atomic.Pointer[func()]
 	afterAnchorRefresh          func(artifactID string, refreshed int)
 	checkRendering              func(at string, write *liveWrite)
 	beforePublish               func(write *liveWrite)
@@ -193,6 +195,7 @@ type Service struct {
 	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
+	afterSpeculativeMutation    atomic.Pointer[func()]
 	afterAskedRead              func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
@@ -258,6 +261,7 @@ type Service struct {
 	renderPaths                 renderPathCounts
 	commitHooks                 commitHooks
 	forkTrees                   forkTreeCounts
+	liveWrites                  liveWriteCounts
 	instances                   sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads

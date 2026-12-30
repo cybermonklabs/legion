@@ -338,21 +338,26 @@ func (sh *renderShadow) forkRead() {
 		return
 	}
 	write := joinedLiveWrite(sh.opCtx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		sh.failf("a fork read left the write no fork")
+	if write == nil || !write.opened {
+		sh.failf("a fork read left the write no read point")
 		sh.mu.Unlock()
 		return
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, copyErr := sh.service.writeStateDocument(write)
+	if copyErr != nil {
+		sh.failf("read the state the write's operations left: %v", copyErr)
+		sh.mu.Unlock()
+		return
+	}
 	markdown, _, renderErr := shadowRender(copied)
 	read := shadowRead{err: renderErr}
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkMarkdown != nil {
+	if write.pointRendering != nil && len(write.updates) == 0 {
 		sh.forkMarkdownChecks++
-		if markdown == nil || *write.forkMarkdown != *markdown {
-			sh.failf("forkMarkdown (%d bytes) is not the fork's rendering (%s)", len(*write.forkMarkdown), describeRendering(markdown))
+		if markdown == nil || write.pointRendering.markdown != *markdown {
+			sh.failf("the read point's rendering (%d bytes) is not the state's rendering (%s)", len(write.pointRendering.markdown), describeRendering(markdown))
 		}
 	}
 	if write.tree != nil && (markdown == nil || write.markdown != *markdown) {
@@ -380,8 +385,8 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 		t.Fatalf("operation: %v", err)
 	}
 	write := joinedLiveWrite(ctx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		t.Fatal("the operation left no write with a fork")
+	if write == nil || !write.opened {
+		t.Fatal("the operation left no write with a read point")
 	}
 	var before shadowRead
 	switch {
@@ -392,7 +397,10 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	default:
 		t.Fatal("the operation read no fork")
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, err := sh.service.writeStateDocument(write)
+	if err != nil {
+		t.Fatalf("read the state the operation left: %v", err)
+	}
 	after, _, err := shadowRender(copied)
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
@@ -1065,9 +1073,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-		t.Errorf("the committed write kept fork=%t tree=%t updates=%d renderings=%d forkMarkdown=%t",
-			write.fork != nil, write.tree != nil, len(write.updates), len(write.renderings), write.forkMarkdown != nil)
+	if write.private != nil || write.storedState != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+		t.Errorf("the committed write kept private=%t storedState=%t tree=%t updates=%d renderings=%d pointRendering=%t",
+			write.private != nil, write.storedState != nil, write.tree != nil, len(write.updates), len(write.renderings), write.pointRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
