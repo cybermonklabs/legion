@@ -4394,7 +4394,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerClassifierMarksNoAgent"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerClassifierMarksNoAgent"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainPIDOneHelper"]	300	-
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerDrainRunningHeldPIDOneHelper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestControllerDrainRunningHeldPIDOneHelper"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300	-
@@ -4575,7 +4574,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheControllersLauncherServesTheMetadataEndpoint"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheControllersLauncherServesTheMetadataEndpoint"]]
@@ -12443,7 +12441,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoIssuerAtAllEveryAccountCallerIsOff"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestWithNoProviderThereIsNoMetadata"]	300	-
-//packages/envoy/internal/cistore:cistore_memory_test	go	["TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles"]	300	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileAListNamesItLeavesNoRow"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900	-
