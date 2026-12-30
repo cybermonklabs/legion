@@ -131,7 +131,7 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 						}
 					case "after the linger's expiry":
 						r.board.put(sjsLater, "in_progress", gcParent, true)
-						r.readWithAdmission(r.board.store(sjsLater, "issue.created", gcPerson, map[string]any{"key": sjsLater, "title": sjsLater,
+						r.read(r.board.store(sjsLater, "issue.created", gcPerson, map[string]any{"key": sjsLater, "title": sjsLater,
 							"status": "in_progress", "rank": "Y7", "labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "parent": gcParent}))
 						if claims, open := r.claimsOf(sjsLater), r.openFlowRuns(sjsLater); claims != 0 || open != 0 {
 							t.Errorf("%s: %s, created beneath %s while its tree lingers, holds %d claims and %d open flow runs; want no work started",
