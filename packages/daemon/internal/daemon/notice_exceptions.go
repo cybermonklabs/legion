@@ -247,7 +247,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return fmt.Errorf("the copy is a notice the outbox refuses: %w", err)
 	}
-	row.CreatedAt, row.Refusals = createdAt, refusals
+	row.CreatedAt, row.Refusals = createdAt, min(refusals, 0)
 	superseded, unread := false, false
 	markPublish := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		if notice.CatchUp != nil {
