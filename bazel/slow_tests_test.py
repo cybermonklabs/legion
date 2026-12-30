@@ -483,7 +483,8 @@ class CaseTimes(unittest.TestCase):
                 ]
                 status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
                 self.assertEqual(status, 1)
-                refusals = [line for line in output.splitlines() if line.startswith("slow test case:")]
+                refusals = [line for line in output.splitlines()
+                            if line.removeprefix("::error::").startswith("slow test case: ")]
                 self.assertEqual(len(refusals), 1, output)
                 self.assertIn(f"{label} TestSlow took 61.0 s", refusals[0])
                 self.assertIn(f"{int(cached)} target(s) with at least one attempt from the cache", output)
@@ -658,7 +659,8 @@ class CaseTimes(unittest.TestCase):
                 status, output = self.judge(files, bep=[cached, fresh, summary(label, "PASSED")])
                 self.assertEqual(status, 1)
                 self.assertIn("timed 2 cases", output)
-                refusals = [line for line in output.splitlines() if line.startswith("slow test case: ")]
+                refusals = [line for line in output.splitlines()
+                            if line.removeprefix("::error::").startswith("slow test case: ")]
                 self.assertEqual(len(refusals), 1, output)
                 self.assertIn(f"Test{slow.title()} took 61.0 s", refusals[0])
                 self.assertEqual("(a cached result:" in refusals[0], slow == "cached", output)
