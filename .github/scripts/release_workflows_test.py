@@ -1853,7 +1853,9 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         ]))
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
         self.assertEqual(run.ledger("contract-stamp"), [("contract-stamp", "plan_releases")])
-        self.assertEqual({row[2] for row in run.ledger("checkout")}, {"1"}, run.ledger("checkout"))
+        checkouts = run.ledger("checkout")
+        self.assertEqual({row[2] for row in checkouts if row[1] != "daemon_rollback"}, {"1"}, checkouts)
+        self.assertEqual([row[2:] for row in checkouts if row[1] == "daemon_rollback"], [("0", "blob:none")] * 2, checkouts)
         self.assertEqual(Counter(row[1:] for row in run.ledger("stamp")), Counter([
             *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
         ]))
