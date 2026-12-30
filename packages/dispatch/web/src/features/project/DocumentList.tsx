@@ -116,11 +116,6 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file, the button inside this area */}
           <div
             className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={(event) => {
-              if (!(event.target instanceof Element) || event.target.closest("button") === null) {
-                upload.openPicker();
-              }
-            }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
