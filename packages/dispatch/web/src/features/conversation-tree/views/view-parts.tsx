@@ -245,8 +245,8 @@ export function SaidWords({
 }): ReactNode {
   const line =
     size === "body"
-      ? "border-l-2 border-page-person pl-3"
-      : "border-l-2 border-page-person pl-2 @min-[960px]/view:pl-3";
+      ? "border-l-2 border-page-person pl-2.5"
+      : "border-l-2 border-page-person pl-2 @min-[960px]/view:pl-2.5";
   return (
     <div className={row.person ? line : ""}>
       {row.chosen.length === 0 ? null : (
