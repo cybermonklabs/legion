@@ -29,7 +29,7 @@ func AskEventsAtCut(ids, cut string) string {
 // than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
 // database's, which dates the events. A closed row with no stamp is a candidate at every cut after
 // its creation. scope is a condition on the ask a, its issue i and its document ar that names only
-// their keys, the ask's author, the owner's project and the document's session, each of which the
+// their keys, the ask's author, the owner's project and the document's parties, each of which the
 // shadows take from the row, so it answers of the row what it answers at the cut. The issue and the
 // document are looked up by key for each ask (offset 0 keeps the planner from joining the tables): a
 // hash of a whole table grows with every document and issue, asked about or not, and past the
@@ -53,7 +53,7 @@ const askCandidateMargin = `interval '1 hour'`
 func askCandidates(cut, scope string) string {
 	return `select a.id from public.asks a
 		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true
-		left join lateral (select one.project_key, one.session_id from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
+		left join lateral (select one.project_key, one.parties from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
 		where ` + scope + `
 			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
 }
