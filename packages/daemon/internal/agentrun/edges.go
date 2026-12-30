@@ -189,7 +189,10 @@ type Daemon interface {
 //
 // Background gives the ID and the Name of each background job that runs, always in the same order. When the
 // program dies, the runner tells the agent which jobs these were. A job that started in the turn that runs can
-// be missing until that turn ends. A program that tells the agent itself gives none.
+// be missing until that turn ends.
+//
+// NotesLost says that the program itself writes into the conversation, when it opens it again, which of these
+// jobs did not finish. The runner then only gives the agent a turn.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
@@ -204,6 +207,7 @@ type Program interface {
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
+	NotesLost() bool
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)

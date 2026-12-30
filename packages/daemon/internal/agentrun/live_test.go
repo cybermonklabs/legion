@@ -64,6 +64,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 			}
 			return all
 		},
+		lost: "These background jobs of yours still ran then.",
 	}
 	const task = "with exactly the message \"Run the shell command `%s`, wait until it ends, and answer with its output only.\" "
 	command := liveJob{"a command", "Call your tool exec_command once, with exactly the cmd `%s` and with yield_time_ms 1000. " +
@@ -98,14 +99,15 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 // background job. The launcher adds nothing to the conversation, and tells the daemon of that turn while the
 // agent works in it. A stop ends neither a background command nor a background subagent.
 //
-// After a death, Claude Code only writes into the conversation which jobs ended with it. The launcher's message
-// about them starts the turn.
+// After a death, Claude Code only writes into the conversation which jobs did not finish. The launcher's
+// message points at these notes and starts the turn.
 func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	install, gateway, token := liveSettings(t, "LEGION_TEST_CLAUDE_ACP")
 	program := liveProgram{
 		waits:   "Call your tool Bash, not in the background, with exactly the command `%s` and with the timeout 400000. ",
 		results: notifications,
 		asked:   claudeRows,
+		lost:    "The notes above say which of your commands and subagents had not finished.",
 	}
 	command := liveJob{"a command", "Call your tool Bash once, with exactly the command `%s` and with run_in_background true. "}
 	subagent := liveJob{"a subagent", "Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true and " +
@@ -117,7 +119,21 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, program, r.rig, r.seen) })
 		}
 	}
-	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, program, command, subagent) })
+	t.Run("the launcher dies while jobs run", func(t *testing.T) {
+		r.diesWithTheLauncher(t, program, command, subagent)
+		notes := 0
+		for _, row := range claudeRows(t, r.rig) {
+			if strings.Contains(row, program.lost) {
+				break
+			}
+			if strings.Contains(row, "finish before the previous session ended") {
+				notes++
+			}
+		}
+		if notes != 2 {
+			t.Errorf("%d notes of Claude Code stand above the launcher's message, want one for each of the two jobs", notes)
+		}
+	})
 }
 
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob) {
@@ -128,7 +144,7 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command
 	eventually(t, 3*time.Minute, "the turn did not end", func() bool { return len(r.daemon.ends()) > before })
 	eventually(t, time.Minute, "the model did not leave both jobs running when its turn ended", func() bool { return runs(first) && runs(second) })
 	r.dies(t)
-	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours still ran then.")
+	r.tellsOfTheDeath(t, program, before+2, program.lost)
 }
 
 func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
@@ -182,6 +198,7 @@ type liveProgram struct {
 	waits   string
 	results func(t *testing.T, r *rig, command, output string) int
 	asked   func(t *testing.T, r *rig) []string
+	lost    string
 }
 
 const (

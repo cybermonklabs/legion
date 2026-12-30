@@ -68,7 +68,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost)...)
+	return append(items, r.lostItem(lost)...)
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -83,10 +83,18 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 
 // lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
 // started it.
-func lostItem(jobs []journal.Held) []*item {
+func (r *runner) lostItem(jobs []journal.Held) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
+	text := "Your program stopped and started again. The notes above say which of your commands and subagents had not finished. Go on with your work."
+	if !r.program.NotesLost() {
+		text = lostText(jobs)
+	}
+	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+}
+
+func lostText(jobs []journal.Held) string {
 	var ran, ended string
 	for _, job := range jobs {
 		if job.State == journal.HeldCut {
@@ -102,8 +110,7 @@ func lostItem(jobs []journal.Held) []*item {
 	if ended != "" {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
-	text += "\n\nLook at what each job did before you start it again."
-	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
+	return text + "\n\nLook at what each job did before you start it again."
 }
 
 func (r *runner) hold(jobs ...journal.Held) {
@@ -175,7 +182,7 @@ func (r *runner) lose(items []*item) {
 		lost = append(lost, it.jobs...)
 		r.forget(it)
 	}
-	r.items = append(r.items, lostItem(lost)...)
+	r.items = append(r.items, r.lostItem(lost)...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.

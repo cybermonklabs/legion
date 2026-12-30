@@ -34,6 +34,7 @@ type jobs struct {
 // Codex does. When a prompt fails, the jobs in took run instead of those that an update showed, as when Codex
 // dies in the turn.
 type script struct {
+	notes  bool
 	took   []agentrun.Job
 	failed atomic.Bool
 	untold atomic.Value
@@ -41,6 +42,8 @@ type script struct {
 	unread atomic.Bool
 	silent bool
 }
+
+func (p jobs) NotesLost() bool { return p.notes }
 
 func (p jobs) Background() []agentrun.Job {
 	if p.failed.Load() {
