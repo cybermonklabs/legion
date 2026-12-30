@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +41,35 @@ func TestDispatchViewsTheAgent(t *testing.T) {
 		return err == nil && viewer.Close() == nil
 	})
 	view()
+}
+
+// The program ends with the agent. Who views the agent then still gets its last lines, and then the end.
+func TestAViewerGetsTheAgentsLastLines(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	viewer, err := acprelay.Dial(testwait.Context(t), testnats.Connect(t, p.server.NATSURL()), hubSession)
+	require.NoError(t, err)
+	_, err = io.WriteString(viewer, `{"jsonrpc":"2.0","id":1,"method":"`+acp.AgentMethodInitialize+`","params":{"protocolVersion":1}}`+"\n")
+	require.NoError(t, err)
+	lines := bufio.NewReader(viewer)
+	_, err = lines.ReadString('\n')
+	require.NoError(t, err)
+	last := strings.Repeat(`{"jsonrpc":"2.0","method":"last","params":{"text":"`+strings.Repeat("x", 1<<10)+`"}}`+"\n", 200)
+	p.mu.Lock()
+	for c := range p.clients {
+		if !c.joined {
+			go func() {
+				_, _ = io.WriteString(c.conn, last)
+				_ = c.conn.Close()
+			}()
+		}
+	}
+	p.mu.Unlock()
+	p.sayEnded()
+	got, err := io.ReadAll(lines)
+	require.NoError(t, err)
+	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
+	p.program.WaitExit(t, "the agent's end")
 }
 
 // Dispatch hears first, and Envoy only then: a program that ends in between reports it again.
