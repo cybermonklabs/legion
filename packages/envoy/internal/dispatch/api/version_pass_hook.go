@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -28,7 +29,7 @@ func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 	var answer versionPassHookAnswer
 	var failed []string
 	for {
-		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.log())
+		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, docs.TryLockDocumentRoom, versions.DefaultPassLimits, s.log())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

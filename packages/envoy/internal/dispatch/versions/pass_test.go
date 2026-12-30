@@ -38,7 +38,7 @@ func passLogger(t *testing.T) *slog.Logger {
 
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
-	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, limits, passLogger(t))
+	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, docs.TryLockDocumentRoom, limits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -755,7 +755,7 @@ func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 		}
 		firstDone := make(chan result, 1)
 		go func() {
-			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, passLogger(t))
+			report, err := versions.Pass(ctx, db.Pool, noProcessLacks, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 			firstDone <- result{report, err}
 		}()
 		select {
@@ -806,7 +806,7 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 	lacking := func(context.Context, versions.Querier) ([]string, error) {
 		return []string{"commit before instance 1"}, nil
 	}
-	report, err := versions.Pass(ctx, db.Pool, lacking, versions.DefaultPassLimits, passLogger(t))
+	report, err := versions.Pass(ctx, db.Pool, lacking, docs.TryLockDocumentRoom, versions.DefaultPassLimits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -826,7 +826,8 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 // keeps its rows and an unclaimed mark, the other document is repacked, and the next call after
 // the lock's release repacks the first. A held document the pass has nothing to change in keeps
 // its mark too, since a version written under its room can commit after the pass read its rows,
-// and the call after the release ends that mark.
+// and the call after the release ends that mark. Each room lock the pass takes ends with its
+// transaction, so no connection the pass returned to the pool still holds one.
 func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -872,6 +873,15 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	requireTexts(t, db.Pool, held, texts)
 	if owed, _ := markOf(t, db, single); owed {
 		t.Errorf("the one-version document is still owed once its room is free")
+	}
+	var advisory int
+	if err := db.Pool.QueryRow(ctx, `
+		select count(*) from pg_locks
+		 where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())`).Scan(&advisory); err != nil {
+		t.Fatalf("read the advisory locks held: %v", err)
+	}
+	if advisory != 0 {
+		t.Errorf("%d advisory locks are held once every call has returned; want each room lock ended with the pass's transaction", advisory)
 	}
 }
 

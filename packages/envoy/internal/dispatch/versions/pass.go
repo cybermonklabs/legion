@@ -51,6 +51,11 @@ type DB interface {
 // start of each call, and writes nothing in a call where it names any.
 type Gate func(ctx context.Context, q Querier) (lacking []string, err error)
 
+// RoomTry tries the room lock of document artifactID for tx's transaction without waiting, and
+// answers whether it was granted; the lock ends with tx. docs.TryLockDocumentRoom is the one
+// that a deployment passes.
+type RoomTry func(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error)
+
 // PassLimits bound one call of Pass: the documents it claims, the changes it writes (a repoint
 // counts as one), and the bytes of version text it reads to compute deltas. A document gets at
 // least one change of a call that reaches it.
@@ -97,15 +102,14 @@ const sweepBatch = 500
 //  3. claims up to limits.Documents owed marks, oldest first, and for each claimed document,
 //     while limits.Rows and limits.TextBytes are not spent, reads its rows, computes the deltas
 //     of the changes plan answers outside any transaction, and writes them in one transaction
-//     under the document's room lock (pg_try_advisory_xact_lock(hashtext(id)), the key of
-//     docs.lockDocumentRoom), which it skips the document for when another transaction holds it
-//     or a version was written since its rows were read. The transaction reads each changed
-//     version back through artifact_version_text and checks every member it wrote against its
-//     top, and deletes the mark, where its stamp is the one claimed, once the document has no
-//     change left. An error rolls back that document alone, whose claim then lapses after
-//     claimFor;
+//     under the document's room lock, which tryRoom tries in that transaction, and which it skips
+//     the document for when another transaction holds it or a version was written since its rows
+//     were read. The transaction reads each changed version back through artifact_version_text
+//     and checks every member it wrote against its top, and deletes the mark, where its stamp is
+//     the one claimed, once the document has no change left. An error rolls back that document
+//     alone, whose claim then lapses after claimFor;
 //  4. clears the claim of each document it claimed and did not finish.
-func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog.Logger) (PassReport, error) {
+func Pass(ctx context.Context, db DB, gate Gate, tryRoom RoomTry, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
 	lacking, err := gate(ctx, db)
 	if err != nil {
@@ -134,7 +138,7 @@ func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog
 			continue
 		}
 		report.Documents++
-		outcome, err := passDocument(ctx, db, mark, &budget)
+		outcome, err := passDocument(ctx, db, tryRoom, mark, &budget)
 		switch {
 		case err != nil:
 			report.Failed++
@@ -367,7 +371,7 @@ type demotion struct {
 	length int
 }
 
-func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget) (documentOutcome, error) {
+func passDocument(ctx context.Context, db DB, tryRoom RoomTry, mark ownedMark, budget *passBudget) (documentOutcome, error) {
 	rows, err := readPlanRows(ctx, db, mark.artifactID)
 	if err != nil {
 		return documentOutcome{}, err
@@ -378,7 +382,7 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 		if len(rows) > 0 {
 			newest = rows[len(rows)-1].number
 		}
-		return writeDocument(ctx, db, mark, newest, nil, nil, readBack{}, true)
+		return writeDocument(ctx, db, tryRoom, mark, newest, nil, nil, readBack{}, true)
 	}
 	byNumber := make(map[int]passRow, len(rows))
 	for _, row := range rows {
@@ -407,7 +411,7 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 	if beforeWrite != nil {
 		beforeWrite(mark.artifactID)
 	}
-	return writeDocument(ctx, db, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
+	return writeDocument(ctx, db, tryRoom, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
 }
 
 func takeChanges(ctx context.Context, q Querier, artifactID string, changes []change, rows map[int]passRow, budget *passBudget) ([]change, map[int]string, error) {
@@ -507,15 +511,15 @@ func readBackAfter(rows []passRow, taken []change) readBack {
 	return readBack{starts: starts, members: members}
 }
 
-func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
+func writeDocument(ctx context.Context, db DB, tryRoom RoomTry, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var locked bool
 	var highest int
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {
+	locked, err := tryRoom(ctx, tx, mark.artifactID)
+	if err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
 	}
 	if !locked {
