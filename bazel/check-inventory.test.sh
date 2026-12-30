@@ -168,6 +168,11 @@ printf '%s\n' "$#" > "$RULE_LOG.count"
 python3 -c 'import sys; sys.path.insert(0, "bazel"); import bazel_patterns'
 if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
   printf 'changed\n' >> bazel/query-input.py
+elif [[ -n ${EDIT_DURING_INVENTORY:-} && $(pwd -P) == "$(cd "$INVENTORY_TREE" && pwd -P)" ]]; then
+  # A checkout of the same repository that a build writes into while the candidate's inventory runs.
+  printf 'changed\n' >> "$EDIT_DURING_INVENTORY/bazel/query-input.py"
+  touch "$EDIT_DURING_INVENTORY/build-output"
+  git -C "$EDIT_DURING_INVENTORY" add bazel/query-input.py
 fi
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
@@ -266,6 +271,29 @@ output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel
 check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the checker refuses the stale result" "$(is "$status" 1)"
 check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+
+echo "case: a build writes into another worktree of the repository during the inventory"
+inventory_tree=$work/inventory-tree
+git -C "$root" worktree add --quiet --detach "$inventory_tree" HEAD
+git -C "$root" restore -- bazel/query-input.py
+for edited in "$root" "$inventory_tree"; do
+  : > "$RULE_LOG.count"
+  status=0
+  output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+    EDIT_DURING_INVENTORY="$edited" INVENTORY_TREE="$inventory_tree" bash "$inventory_tree/bazel/check-inventory.sh" 2>&1) ||
+    status=$?
+  check "the inventory's own checkout started with both saved graphs (${edited##*/})" "$(is "$(<"$RULE_LOG.count")" 4)"
+  if [[ $edited == "$root" ]]; then
+    check "edits in the other worktree leave the result valid" "$(is "$status" 0)"
+    check "the other worktree holds the edits" "$(is "$(git -C "$root" status --porcelain | wc -l)" 2)"
+    git -C "$root" restore --staged --worktree -- bazel/query-input.py
+    rm -- "$root/build-output"
+  else
+    check "the same edits in the inventory's own checkout are refused" "$(is "$status" 1)"
+    check "the refusal explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+  fi
+done
+git -C "$root" worktree remove --force "$inventory_tree"
 
 echo "case: the working tree no longer matches the captured candidate"
 printf '# dirty\n' > "$root/bazel/query-input.py"

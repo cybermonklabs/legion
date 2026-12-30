@@ -43,6 +43,8 @@ for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cach
   printf 'trusted helper\n' > "$origin/$helper"
 done
 chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
+# A job with package tests checks the inventory only when the planner says this job checks it.
+printf 'import sys\nsys.exit(0 if sys.argv[1:] == ["inventory"] else 1)\n' > "$origin/.github/scripts/ci-package-parts.py"
 cp "$script_dir/ci-merge.py" "$origin/.github/scripts/ci-merge.py"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
@@ -82,7 +84,8 @@ git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
 adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
 
-job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base')
+job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base'
+  'Check test inventory beside Build and test')
 python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
 import ast
 from pathlib import Path
@@ -119,6 +122,25 @@ if len(ignored) != 1 or Path(path).parts[0] not in ignored[0]:
 (work / "reserve.sh").write_text(reserve["run"])
 for index, name in enumerate(sys.argv[4:]):
     (work / f"step-{index}.sh").write_text(named_step(name)["run"])
+
+# The background inventory is the foreground step's pull request inventory without the comparison:
+# each of its lines is one of the foreground step's, in that order, and each line of the foreground
+# step's pull request checkout, checker swap and inventory is one of its lines.
+foreground = [line.strip() for line in named_step("Check test inventory against the comparison base")["run"].splitlines()]
+beside = [line.strip() for line in named_step("Check test inventory beside Build and test")["run"].splitlines()]
+commands = [line for line in beside[beside.index("fi") + 1:] if line and not line.startswith("#")]
+remaining = iter(foreground)
+extra = [line for line in commands if line not in remaining]
+if extra:
+    sys.exit(f"The background inventory runs a line that the foreground step does not, or out of its order: {extra[0]!r}")
+pull_request_only = {'if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then', "inventory_checkout=$tree"}
+checkout_and_swap = foreground[foreground.index("checker_paths() {"):foreground.index('chmod +x "$inventory_bazel"') + 1]
+missing = [line for line in checkout_and_swap if line and not line.startswith("#") and line not in pull_request_only
+           and line not in commands]
+if missing:
+    sys.exit(f"The background inventory lacks the foreground step's pull request line {missing[0]!r}")
+if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
+    sys.exit("The background inventory must end as the foreground step does, in the subshell that runs the inventory")
 PY
 
 checkout() {
@@ -133,6 +155,7 @@ checkout() {
 cases=()
 run_job() {
   local case=$1 number=$2 event_base=$3 tested=$4 root="$work/$1/root" proposed i name line status=0
+  local given=("${@:5}")
   cases+=("$case")
   proposed=$(git -C "$origin" rev-parse "$tested^2")
   mkdir -p "$work/$case/temp"
@@ -148,6 +171,7 @@ run_job() {
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
       export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
       while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
+      if (( ${#given[@]} > 0 )); then export "${given[@]}"; fi
       cd "$root/.worktrees/source"
       exec bash -e "$work/step-$i.sh"
     ) >> "$work/$case/output" 2>&1 || status=$?
@@ -175,6 +199,12 @@ refused() {
   tested_tree_kept "$case"
 }
 ran='the trusted helper ran with the trusted module on the proposed source'
+inventories() { grep -cF "$ran" "$work/$1/output" || true; }
+in_foreground() {
+  check "the inventory runs once ($1)" "$(is "$(inventories "$1")" 1)"
+  check "the background step leaves it to the foreground step ($1)" \
+    "$(contains "$(<"$work/$1/output")" 'The previous step checked the test inventory.')"
+}
 
 echo "case: the event names a base from before the helper"
 run_job stale 7 "$old_base" "$merge"
@@ -183,12 +213,34 @@ check "the tested base's helpers run on the proposed source" "$(contains "$(<"$w
 check "the root holds the tested base" "$(is "$(root_commit stale)" "$new_base")"
 check "Bazel's version is the tested base's" "$(is "$(grep '^USE_BAZEL_VERSION=' "$work/stale/env")" USE_BAZEL_VERSION=2.0.0)"
 tested_tree_kept stale
+in_foreground stale
 
 echo "case: the event names the tested base"
 run_job current 7 "$new_base" "$merge"
 check "the job passes" "$(is "$(<"$work/current/status")" 0)"
 check "the tested base's helpers run on the proposed source" "$(contains "$(<"$work/current/output")" "$ran")"
 check "the root holds the tested base" "$(is "$(root_commit current)" "$new_base")"
+in_foreground current
+
+echo "case: Build and test runs on the build service"
+run_job beside 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
+  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid
+check "the job passes" "$(is "$(<"$work/beside/status")" 0)"
+check "the foreground step leaves the inventory to the background step" \
+  "$(contains "$(<"$work/beside/output")" 'the next step checks the test inventory beside it.')"
+check "the inventory runs once" "$(is "$(inventories beside)" 1)"
+check "the background step runs it last" "$(is "$(<"$work/beside/last-step")" 'Check test inventory beside Build and test')"
+check "the background step removes its checkout" \
+  "$(is "$(git -C "$work/beside/root/.worktrees/source" worktree list --porcelain | grep -c '^worktree ')" 1)"
+tested_tree_kept beside
+
+for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
+  echo "case: a pull request with package tests, an OIDC token for false only, and $given"
+  run_job "package-${given#*=}" 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required "$given" \
+    "ACTIONS_ID_TOKEN_REQUEST_URL=$([[ $given == *false ]] && echo https://token.invalid)"
+  check "the job passes" "$(is "$(<"$work/package-${given#*=}/status")" 0)"
+  in_foreground "package-${given#*=}"
+done
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"
