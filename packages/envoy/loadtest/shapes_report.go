@@ -633,6 +633,7 @@ type shapeIndexUpkeep struct {
 	TablesSet bool              `json:"tables_set"`
 	Started   []upkeepStatement `json:"started"`
 	Rebuilds  []upkeepStatement `json:"rebuilds"`
+	Passes    []coveragePass    `json:"coverage_passes"`
 }
 
 type shapeUpkeepRebuild struct {
@@ -643,13 +644,59 @@ type shapeUpkeepRebuild struct {
 type shapeUpkeepHour struct {
 	MeasuredHour *reportWindow        `json:"measured_hour"`
 	Rebuilds     []shapeUpkeepRebuild `json:"rebuilds"`
+	Repairs      *shapeRepairs        `json:"repairs,omitempty"`
 	Says         string               `json:"says"`
+}
+
+// shapeRepairs is what the server's coverage passes repaired up to the start of the measured hour, in
+// it, and up to its end.
+type shapeRepairs struct {
+	AtStart int64 `json:"at_start"`
+	InHour  int64 `json:"in_hour"`
+	AtEnd   int64 `json:"at_end"`
+	Passes  int   `json:"passes_in_hour"`
+}
+
+const shapeRepairsMean = "On a copy whose multiply gave its replicas the hash of their own text the number stands near 0. " +
+	"One near the count of the replicas means a copy made without that step, whose texts the server embedded beside the load; " +
+	"a smaller one means issues whose text changed without their hash."
+
+func repairsInHour(passes []coveragePass, w reportWindow) (*shapeRepairs, string) {
+	r := &shapeRepairs{}
+	for _, p := range passes {
+		switch {
+		case p.At.Before(w.From):
+			r.AtStart += p.Repaired
+		case p.At.Before(w.To):
+			r.InHour += p.Repaired
+			r.Passes++
+		}
+	}
+	r.AtEnd = r.AtStart + r.InHour
+	says := fmt.Sprintf("The server's coverage passes had repaired %d issues' hashes at the hour's start and %d at its end (passes logged in the hour: %d).",
+		r.AtStart, r.AtEnd, r.Passes)
+	if r.AtEnd > 0 {
+		says += " " + shapeRepairsMean
+	}
+	return r, says
 }
 
 const shapeUpkeepMultipleUnshown = `This check does not show R20's "at a chosen multiple of today's" for the index upkeep: no copy starts with the work the upkeep owes, ` +
 	"since the restore carries no pg_stat counters and each graph is built fresh at the multiple."
 
+// upkeepInHour names the index upkeep's rebuilds in the measured hour and, where the run's logs were
+// read for coverage passes, what those repaired. Neither changes a verdict.
 func upkeepInHour(u *shapeIndexUpkeep, w reportWindow) *shapeUpkeepHour {
+	h := rebuildsInHour(u, w)
+	if u != nil && u.Passes != nil && h.MeasuredHour != nil {
+		var says string
+		h.Repairs, says = repairsInHour(u.Passes, w)
+		h.Says += " " + says
+	}
+	return h
+}
+
+func rebuildsInHour(u *shapeIndexUpkeep, w reportWindow) *shapeUpkeepHour {
 	h := &shapeUpkeepHour{Rebuilds: []shapeUpkeepRebuild{}}
 	if !w.From.IsZero() && w.To.After(w.From) {
 		h.MeasuredHour = &w
