@@ -6,13 +6,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/answers", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/me/answers"),
+		Sight:      core.SightOpenOnlyForAPI,
+		Read:       s.DeclaredRead("GET /api/v1/me/answers"),
+		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes, store.OwnerReadsOwnAgreementTokenNames},
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first, keyed by kind: an answer item carries the ask.answered event's answer, whether it is still the " +
 			"ask's current one, the id of that event, the personal token it was made through, and the caller's agree " +

@@ -443,23 +443,31 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newest pgmigrate.Migration
+	const heldOptional = 20261222175310
+	var partial pgmigrate.Migration
+	var full []pgmigrate.Migration
 	for _, m := range embedded {
-		if m.Baseline != nil {
-			newest = m
+		switch {
+		case m.Baseline == nil:
+		case slices.ContainsFunc(m.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == heldOptional }):
+			full = append(full, m)
+		default:
+			partial = m
 		}
 	}
+	if partial.Baseline == nil {
+		t.Fatalf("no baseline leaves migration %d outside: this test has no subject", heldOptional)
+	}
 	optional := -1
-	for _, c := range newest.Baseline.Covers {
+	for _, c := range partial.Baseline.Covers {
 		if deferredIndexVersion(c.Version) {
 			optional = c.Version
 			break
 		}
 	}
 	if optional < 0 {
-		t.Fatalf("the newest baseline %s covers no optional index migration: this test has no subject", newest.Name)
+		t.Fatalf("the baseline %s covers no optional index migration: this test has no subject", partial.Name)
 	}
-	const heldOptional = 20261222175310
 	var optionalName, heldName string
 	for _, m := range embedded {
 		switch m.Version {
@@ -469,8 +477,14 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 			heldName = m.Name
 		}
 	}
-	if heldName == "" || heldOptional <= optional || slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == heldOptional }) {
-		t.Fatalf("migration %d must be a later optional build outside baseline %s", heldOptional, newest.Name)
+	if heldName == "" || heldOptional <= optional {
+		t.Fatalf("migration %d must be a later optional build than %d", heldOptional, optional)
+	}
+	deleted := []int64{int64(optional), heldOptional, int64(partial.Version)}
+	var fullNames []string
+	for _, m := range full {
+		deleted = append(deleted, int64(m.Version))
+		fullNames = append(fullNames, m.Name)
 	}
 	for _, tc := range []struct {
 		name         string
@@ -484,8 +498,8 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 			if err := store.Migrate(ctx); err != nil {
 				t.Fatalf("migrate an empty database: %v", err)
 			}
-			if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), heldOptional, int64(newest.Version)}); err != nil {
-				t.Fatalf("delete the rows of %d, %d and %d: %v", optional, heldOptional, newest.Version, err)
+			if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, deleted); err != nil {
+				t.Fatalf("delete the rows of %v: %v", deleted, err)
 			}
 			url := store.Pool.Config().ConnString()
 			readers := func(when string, wantPending []string) {
@@ -514,13 +528,24 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 					t.Errorf("%s: CheckVersions' pending files = %v, want %v", when, check.Pending, wantPending)
 				}
 			}
+			requireRecorded := func(when string, wantOptional, wantPartial, wantRest bool) {
+				t.Helper()
+				got := recordedSet(t, store)
+				want := map[int]bool{optional: wantOptional, partial.Version: wantPartial, heldOptional: wantRest}
+				for _, m := range full {
+					want[m.Version] = wantRest
+				}
+				for version, recorded := range want {
+					if got[version] != recorded {
+						t.Errorf("%s: schema_migrations records %d: %t, want %t", when, version, got[version], recorded)
+					}
+				}
+			}
 			if err := store.MigrateForServing(ctx); err != nil {
 				t.Fatalf("the serving run: %v", err)
 			}
-			if recorded := recordedSet(t, store); recorded[optional] || recorded[heldOptional] || recorded[newest.Version] {
-				t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t, %d: %t; want none", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-			}
-			readers("after the serving run", []string{optionalName, heldName, newest.Name})
+			requireRecorded("after the serving run", false, false, false)
+			readers("after the serving run", append([]string{optionalName, heldName, partial.Name}, fullNames...))
 			builds, releasedKeys := 0, 0
 			store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
 				builds++
@@ -565,15 +590,13 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 				testwait.Receive(t, "the deferred build to stop", done)
 			}()
 			waitForQueuedLock(t, store, deferredIndexKey, "server_processes", "ShareUpdateExclusiveLock")
-			if recorded := recordedSet(t, store); !recorded[optional] || recorded[heldOptional] || !recorded[newest.Version] {
-				t.Errorf("while the later build is held schema_migrations records %d: %t, %d: %t, %d: %t; want the covered build and baseline only", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-			}
-			for _, version := range []int{optional, newest.Version} {
+			requireRecorded("while the later build is held", true, true, false)
+			for _, version := range []int{optional, partial.Version} {
 				if got := baselineRows(t, store, version); got != 1 {
 					t.Errorf("while the later build is held schema_migrations holds %d rows of version %d, want 1", got, version)
 				}
 			}
-			readers("while the later build is held", []string{heldName})
+			readers("while the later build is held", append([]string{heldName}, fullNames...))
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the later build: %v", err)
 			}
@@ -591,9 +614,7 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 			if builds != 2 || releasedKeys != wantReleasedKeys {
 				t.Errorf("the deferred run completed %d builds and released %d keys in its hook, want 2 builds and %d releases", builds, releasedKeys, wantReleasedKeys)
 			}
-			if recorded := recordedSet(t, store); !recorded[optional] || !recorded[heldOptional] || !recorded[newest.Version] {
-				t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t, %d: %t; want all", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
-			}
+			requireRecorded("after the deferred build", true, true, true)
 			readers("after the deferred build", nil)
 			if err := store.MigrateDeferredIndexes(ctx); err != nil {
 				t.Fatalf("repeat the deferred build: %v", err)
@@ -601,8 +622,8 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 			if builds != 2 || releasedKeys != wantReleasedKeys {
 				t.Errorf("the repeated run changed the hook totals to %d builds and %d key releases, want 2 builds and %d releases", builds, releasedKeys, wantReleasedKeys)
 			}
-			for _, version := range []int{optional, heldOptional, newest.Version} {
-				if got := baselineRows(t, store, version); got != 1 {
+			for _, version := range deleted {
+				if got := baselineRows(t, store, int(version)); got != 1 {
 					t.Errorf("after the repeated run schema_migrations holds %d rows of version %d, want 1", got, version)
 				}
 			}

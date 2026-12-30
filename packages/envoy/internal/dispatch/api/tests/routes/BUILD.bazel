@@ -49,6 +49,7 @@ go_test(
         "no_reach_test.go",
         "openapi_layer_codes_test.go",
         "openapi_serve_test.go",
+        "openapi_skip_test.go",
         "openapi_test.go",
         "person_nodes_replaced_test.go",
         "private_project_document_owner_kind_test.go",
@@ -219,6 +220,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/github",
         "//packages/envoy/internal/dispatch/app",
@@ -293,6 +295,6 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
+    capped_parts = ["route_tour_test"],
+    long_parts = ["route_tour_test"],
 )

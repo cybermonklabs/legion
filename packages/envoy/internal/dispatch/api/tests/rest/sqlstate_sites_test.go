@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -20,22 +21,70 @@ func sqlstateSiteError(code string) error {
 	return fmt.Errorf("statement failed: %w", &pgconn.PgError{Code: code})
 }
 
+type refusedSavepointEnd struct {
+	pgx.Tx
+	code string
+	ends int
+}
+
+func (tx *refusedSavepointEnd) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	if !strings.HasPrefix(sql, "rollback to savepoint ") {
+		return pgconn.CommandTag{}, nil
+	}
+	tx.ends++
+	if tx.ends == 1 {
+		return pgconn.CommandTag{}, sqlstateSiteError(tx.code)
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestReadOnSavepointEndsAgainOnlyAfterTheStatementsOwnBound(t *testing.T) {
+	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	for _, tt := range []struct {
+		name  string
+		ctx   context.Context
+		code  string
+		again bool
+	}{
+		{"statement timeout", live, pgerrcode.QueryCanceled, true},
+		{"query canceled after caller left", ended, pgerrcode.QueryCanceled, false},
+		{"different code", live, pgerrcode.UniqueViolation, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tx := &refusedSavepointEnd{code: tt.code}
+			readErr, lostErr := core.ReadOnSavepoint(tt.ctx, tx, func(pgx.Tx) error { return nil })
+			if again := tx.ends == 2; again != tt.again || (readErr != nil) != tt.again || (lostErr == nil) != tt.again {
+				t.Errorf("ReadOnSavepoint whose first rollback answered %s = %v, %v after %d rollbacks, want a second rollback and only the read's error: %v",
+					tt.code, readErr, lostErr, tx.ends, tt.again)
+			}
+		})
+	}
+}
+
 func TestClosureBoundHitReadsTheBound(t *testing.T) {
 	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
 	for _, tt := range []struct {
 		name string
+		ctx  context.Context
 		err  error
 		want bool
 	}{
-		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), true},
-		{"closure budget spent", fmt.Errorf("closure: %w", api.ErrClosureBudgetSpentForTest), true},
-		{"context deadline", context.DeadlineExceeded, true},
-		{"context canceled", context.Canceled, false},
-		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
+		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), true},
+		{"query canceled once the request ended", ended, sqlstateSiteError(pgerrcode.QueryCanceled), false},
+		{"closure budget spent", live, fmt.Errorf("closure: %w", api.ErrClosureBudgetSpentForTest), true},
+		{"context deadline", live, context.DeadlineExceeded, true},
+		{"context canceled", ended, context.Canceled, false},
+		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := api.ClosureBoundHitForTest(tt.err); got != tt.want {
-				t.Errorf("closureBoundHit(%v) = %v, want %v", tt.err, got, tt.want)
+			if got := api.ClosureBoundHitForTest(tt.ctx, tt.err); got != tt.want {
+				t.Errorf("closureBoundHit(%v, %v) = %v, want %v", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})
 	}
@@ -166,20 +215,51 @@ func TestRelatedRecordRetryableKeepsItsClasses(t *testing.T) {
 
 func TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound(t *testing.T) {
 	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	cancelAnswered := fmt.Errorf("statement failed: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
 	for _, tt := range []struct {
 		name string
+		ctx  context.Context
 		err  error
 		want string
 	}{
-		{"query canceled, regardless of caller", sqlstateSiteError(pgerrcode.QueryCanceled), core.NearCopyNotMadeBoundForTest},
-		{"context deadline", context.DeadlineExceeded, core.NearCopyNotMadeBoundForTest},
-		{"context canceled", context.Canceled, core.NearCopyNotMadeBoundForTest},
-		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), core.NearCopyNotMadeFailedForTest},
-		{"no error", nil, ""},
+		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), core.NearCopyNotMadeBoundForTest},
+		{"the cancel's answer once the request ended", ended, cancelAnswered, core.NearCopyNotMadeBoundForTest},
+		{"context deadline", live, context.DeadlineExceeded, core.NearCopyNotMadeBoundForTest},
+		{"context canceled", ended, context.Canceled, core.NearCopyNotMadeBoundForTest},
+		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), core.NearCopyNotMadeFailedForTest},
+		{"no error", live, nil, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := core.NearCopyNotMadeReasonForTest(tt.err); got != tt.want {
-				t.Errorf("nearCopyNotMadeReason(%v) = %q, want %q", tt.err, got, tt.want)
+			if got := core.NearCopyNotMadeReasonForTest(tt.ctx, tt.err); got != tt.want {
+				t.Errorf("nearCopyNotMadeReason(%v, %v) = %q, want %q", tt.ctx.Err(), tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProofStoreFaultReadsAClientsCloseAsCanceled(t *testing.T) {
+	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	cancelAnswered := fmt.Errorf("record the proof: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"the cancel's answer once the request ended", ended, cancelAnswered, "canceled"},
+		{"context canceled", ended, fmt.Errorf("record the proof: %w", context.Canceled), "canceled"},
+		{"the same answer on a live request", live, cancelAnswered, "sqlstate " + pgerrcode.QueryCanceled},
+		{"context deadline", live, context.DeadlineExceeded, "timeout"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := core.ProofStoreFaultForTest(tt.ctx, tt.err); got != tt.want {
+				t.Errorf("proofStoreFault(%v, %v) = %q, want %q", tt.ctx.Err(), tt.err, got, tt.want)
 			}
 		})
 	}
