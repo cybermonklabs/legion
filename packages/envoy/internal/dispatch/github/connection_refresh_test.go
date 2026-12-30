@@ -1,4 +1,4 @@
-package store
+package github
 
 import (
 	"context"
@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -59,13 +61,13 @@ func rotatedPair(int) (githuboauth.Tokens, error) {
 		AccessExpiresIn: 8 * time.Hour, RefreshExpiresIn: 184 * 24 * time.Hour}, nil
 }
 
-func expiredConnection(t *testing.T, database *Store) (*GitHubConnections, GitHubConnection) {
+func expiredConnection(t *testing.T, database *store.Store) (*Connections, Connection) {
 	t.Helper()
-	githubAuthorityExec(t, database, `delete from github_connections`)
-	connections, reader := githubAuthorityConnection(t, database)
-	githubAuthorityExec(t, database, `update github_connections set access_expires_at = now() - interval '1 minute',
+	exec(t, database, `delete from github_connections`)
+	connections, reader := linkedReader(t, database)
+	exec(t, database, `update github_connections set access_expires_at = now() - interval '1 minute',
 		refresh_expires_at = now() + interval '1 day' where subject = 'alice'`)
-	c, err := connections.Get(t.Context(), auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
+	c, err := connections.Account(t.Context(), auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject})
 	if err != nil || c.State != "connected" || !c.Now.After(c.AccessExpiresAt) {
 		t.Fatalf("the expired connection: %+v, %v", c, err)
 	}
@@ -74,13 +76,13 @@ func expiredConnection(t *testing.T, database *Store) (*GitHubConnections, GitHu
 
 func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	first, c := expiredConnection(t, database)
-	second := NewGitHubConnections(database.Pool, testSigningKey)
+	second := NewConnections(database.Pool, testSigningKey)
 	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
-	results := make(chan GitHubConnection, 2)
+	results := make(chan Connection, 2)
 	failures := make(chan error, 2)
-	for _, process := range []*GitHubConnections{first, second} {
+	for _, process := range []*Connections{first, second} {
 		go func() {
 			next, err := process.Refresh(t.Context(), c, provider)
 			failures <- err
@@ -88,7 +90,7 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 		}()
 	}
 	<-provider.arrived
-	time.Sleep(10 * githubRefreshPoll)
+	time.Sleep(10 * refreshPoll)
 	if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
 		t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
 	}
@@ -113,7 +115,7 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 
 func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	for name, row := range map[string]struct {
 		answer    error
 		prepare   string
@@ -129,7 +131,7 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 	} {
 		connections, c := expiredConnection(t, database)
 		if row.prepare != "" {
-			githubAuthorityExec(t, database, row.prepare)
+			exec(t, database, row.prepare)
 		}
 		provider := &heldProvider{answer: func(int) (githuboauth.Tokens, error) { return githuboauth.Tokens{}, row.answer }}
 		next, err := connections.Refresh(t.Context(), c, provider)
@@ -152,10 +154,10 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 
 func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	connections, c := expiredConnection(t, database)
 	provider := &heldProvider{arrived: make(chan struct{}, 1), release: make(chan struct{}), answer: rotatedPair}
-	done := make(chan GitHubConnection, 1)
+	done := make(chan Connection, 1)
 	go func() {
 		next, _ := connections.Refresh(t.Context(), c, provider)
 		done <- next
@@ -182,16 +184,16 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
 	fault := commitfaulttest.New()
 	const write = "token_generation = token_generation + 1"
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
 		fault.Configure(config)
 		config.ConnConfig.Tracer = heldCallWatch{}
 	})
 	const rotated = "rotated_access_not_a_secret"
-	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	connections := NewConnections(database.Pool, testSigningKey)
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
 	var committed atomic.Bool
 	fault.AfterCommit = func() { committed.Store(true) }
-	refresh := func(t *testing.T, mode commitfaulttest.Mode) (GitHubConnection, GitHubConnection, *heldProvider, error) {
+	refresh := func(t *testing.T, mode commitfaulttest.Mode) (Connection, Connection, *heldProvider, error) {
 		t.Helper()
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
@@ -200,9 +202,9 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		next, err := refreshing.Refresh(poolguard.WithTransactionTracking(t.Context()), c, provider)
 		return c, next, provider, err
 	}
-	stored := func(t *testing.T) (GitHubConnection, string, bool) {
+	stored := func(t *testing.T) (Connection, string, bool) {
 		t.Helper()
-		c, err := connections.Get(t.Context(), principal)
+		c, err := connections.Account(t.Context(), principal)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +213,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&claimed); err != nil {
 			t.Fatal(err)
 		}
-		if c.State != GitHubConnected {
+		if c.State != Connected {
 			return c, "", claimed
 		}
 		token, err := connections.AccessToken(t.Context(), c)
@@ -227,13 +229,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
 		held, token, claimed := stored(t)
-		if held.State != GitHubConnected || held.TokenGeneration != c.TokenGeneration+1 || token != rotated || claimed {
+		if held.State != Connected || held.TokenGeneration != c.TokenGeneration+1 || token != rotated || claimed {
 			t.Errorf("the database holds %+v opening to %q, claim held %t; want the rotated pair at token generation %d and no claim", held, token, claimed, c.TokenGeneration+1)
 		}
 		if _, revoked := provider.seen(); len(revoked) != 0 {
 			t.Errorf("revoked %q at GitHub, want nothing: the connection holds the rotated access token", revoked)
 		}
-		if err != nil || next.State != GitHubConnected || next.TokenGeneration != c.TokenGeneration+1 {
+		if err != nil || next.State != Connected || next.TokenGeneration != c.TokenGeneration+1 {
 			t.Errorf("the refresh answered %+v, %v; want the connection its write left and no error", next, err)
 		}
 	})
@@ -241,13 +243,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Run("unsent", func(t *testing.T) {
 		c, next, provider, err := refresh(t, commitfaulttest.Unsent)
 		held, _, claimed := stored(t)
-		if held.State != GitHubReconnectRequired || held.TokenGeneration != c.TokenGeneration || claimed {
+		if held.State != ReconnectRequired || held.TokenGeneration != c.TokenGeneration || claimed {
 			t.Errorf("the database holds %+v, claim held %t; want it reconnect_required at token generation %d and no claim", held, claimed, c.TokenGeneration)
 		}
 		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
 			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
 		}
-		if err == nil || next.State != GitHubReconnectRequired {
+		if err == nil || next.State != ReconnectRequired {
 			t.Errorf("the refresh answered %+v, %v; want reconnect_required and its error", next, err)
 		}
 	})
@@ -298,7 +300,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
 		held, _, _ := stored(t)
-		if held.State != GitHubUnlinked || held.ConnectionGeneration != c.ConnectionGeneration+1 {
+		if held.State != Unlinked || held.ConnectionGeneration != c.ConnectionGeneration+1 {
 			t.Errorf("the database holds %+v, want the unlink's connection at generation %d", held, c.ConnectionGeneration+1)
 		}
 		var tokens bool
@@ -306,7 +308,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&tokens); err != nil || tokens {
 			t.Errorf("the unlinked connection holds a token: %t, %v", tokens, err)
 		}
-		if err == nil || next.State != GitHubUnlinked || next.ConnectionGeneration != held.ConnectionGeneration {
+		if err == nil || next.State != Unlinked || next.ConnectionGeneration != held.ConnectionGeneration {
 			t.Errorf("the refresh answered %+v, %v; want the unlinked connection and its error", next, err)
 		}
 		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
@@ -323,7 +325,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 				return
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := EndGitHubAuthority(t.Context(), tx, GitHubAuthorityChange{GitHubUserID: 10}); err != nil {
+			if _, err := EndAuthority(t.Context(), tx, AuthorityChange{GitHubUserID: 10}); err != nil {
 				t.Errorf("the revocation after the commit: %v", err)
 				return
 			}
@@ -342,13 +344,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject).Scan(&tokens); err != nil || tokens {
 			t.Errorf("the revoked connection holds a token: %t, %v", tokens, err)
 		}
-		if held.State != GitHubReconnectRequired || claimed {
+		if held.State != ReconnectRequired || claimed {
 			t.Errorf("the database holds %+v, claim held %t; want the revocation's reconnect_required and no claim", held, claimed)
 		}
 		if _, revoked := provider.seen(); !slices.Equal(revoked, []string{rotated}) {
 			t.Errorf("revoked %q at GitHub, want the rotated access token, which no row holds", revoked)
 		}
-		if err == nil || next.State != GitHubReconnectRequired {
+		if err == nil || next.State != ReconnectRequired {
 			t.Errorf("the refresh answered %+v, %v; want the revoked connection and its error", next, err)
 		}
 	})
@@ -357,11 +359,11 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		again := githuboauth.Tokens{AccessToken: "relinked_access_not_a_secret", RefreshToken: "relinked_refresh_not_a_secret"}
 		fault.AfterCommit = func() {
 			committed.Store(true)
-			if err := connections.StartLink(t.Context(), "relinked", "alice@example.com", principal, githubLinkLifetime); err != nil {
+			if err := connections.StartLink(t.Context(), "relinked", "alice@example.com", principal, linkLifetime); err != nil {
 				t.Errorf("the relink's start: %v", err)
 				return
 			}
-			claim, err := connections.ClaimLink(t.Context(), "relinked", "alice@example.com", principal, githubLinkLifetime)
+			claim, err := connections.ClaimLink(t.Context(), "relinked", "alice@example.com", principal, linkLifetime)
 			if err != nil {
 				t.Errorf("the relink's claim: %v", err)
 				return
@@ -376,7 +378,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 			t.Fatalf("the fault met no commit of the refresh's write: %+v, %v", next, err)
 		}
 		held, token, _ := stored(t)
-		if held.State != GitHubConnected || held.ConnectionGeneration != c.ConnectionGeneration+1 || token != again.AccessToken {
+		if held.State != Connected || held.ConnectionGeneration != c.ConnectionGeneration+1 || token != again.AccessToken {
 			t.Errorf("the database holds %+v opening to %q, want the relink's connection at generation %d", held, token, c.ConnectionGeneration+1)
 		}
 		if err == nil || next.ConnectionGeneration != held.ConnectionGeneration {

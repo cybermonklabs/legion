@@ -4,6 +4,7 @@ package github_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func seedAgedGitHubState(t *testing.T, database *store.Store) {
 			('https://issuer.example', 'alice', 10, 1, 1, 'acme/gadgets', 0, false, now()),
 			('https://issuer.example', 'bob', 20, 1, 1, 'acme/widgets', 0, true, now())`)
 	apitest.SeedExec(t, database, "pending links", `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
-		values ('first', 'alice', 'https://issuer.example', 'alice', 1), ('second', 'bob', 'https://issuer.example', 'bob', 1)`)
+		values ('first', 'alice', 'https://issuer.example', 'alice-at-the-issuer', 1), ('second', 'bob', 'https://issuer.example', 'bob', 1)`)
 	apitest.SeedExec(t, database, "read claims", `insert into github_read_claims (read_key, repository, claimant, lease_until)
 		values ('first', 'acme/widgets', gen_random_uuid(), now() + interval '1 hour'), ('second', 'acme/gadgets', gen_random_uuid(), now() + interval '1 hour')`)
 }
@@ -93,10 +94,10 @@ func TestEachKindOfTheGitHubAgeHookMovesTheTimeOfItsOwnRowAlone(t *testing.T) {
 			if at := got[kind.moves]; at.Before(from.Add(shift)) || at.After(to.Add(shift)) {
 				t.Errorf("%s: POST %s moved the %s to %s, want %s from the write, between %s and %s", kind.name, path, kind.moves, at, shift, from, to)
 			}
-			for row, at := range want {
-				if row != kind.moves && !got[row].Equal(at) {
-					t.Errorf("%s: POST %s moved the %s from %s to %s, want it untouched", kind.name, path, row, at, got[row])
-				}
+			delete(got, kind.moves)
+			delete(want, kind.moves)
+			if !maps.EqualFunc(got, want, time.Time.Equal) {
+				t.Errorf("%s: POST %s left the other times %v, want %v", kind.name, path, got, want)
 			}
 		}
 	}
@@ -126,6 +127,10 @@ func TestTheGitHubAgeHookRefusesABodyItCannotAgeARowBy(t *testing.T) {
 		{"a repository with no visibility", map[string]any{"kind": "visibility", "repository": "acme/none", "age_ms": 1}, http.StatusNotFound, "NOTHING_TO_AGE"},
 		{"a kind the hook does not have", map[string]any{"kind": "generation", "repository": "acme/widgets", "age_ms": 1}, http.StatusBadRequest, "INVALID_BODY"},
 		{"no age", map[string]any{"kind": "visibility", "repository": "acme/widgets"}, http.StatusBadRequest, "INVALID_BODY"},
+		{"a denial where the reader has a grant", map[string]any{"kind": "denial", "repository": "acme/widgets", "github_user_id": "10", "age_ms": 1}, http.StatusNotFound, "NOTHING_TO_AGE"},
+		{"a proof where the reader has a denial", map[string]any{"kind": "proof", "repository": "acme/gadgets", "github_user_id": "10", "age_ms": 1}, http.StatusNotFound, "NOTHING_TO_AGE"},
+		{"a denial of a repository that has a visibility", map[string]any{"kind": "denial", "repository": "acme/widgets", "age_ms": 1}, http.StatusNotFound, "NOTHING_TO_AGE"},
+		{"a pending link by its subject", map[string]any{"kind": "pending_link", "person": "alice-at-the-issuer", "age_ms": 1}, http.StatusNotFound, "NOTHING_TO_AGE"},
 		{"a proof of no user", map[string]any{"kind": "proof", "repository": "acme/widgets", "age_ms": 1}, http.StatusBadRequest, "INVALID_BODY"},
 		{"a token without its end", map[string]any{"kind": "token", "github_user_id": "10"}, http.StatusBadRequest, "INVALID_BODY"},
 	} {
@@ -136,10 +141,8 @@ func TestTheGitHubAgeHookRefusesABodyItCannotAgeARowBy(t *testing.T) {
 			}
 		}
 	}
-	for row, at := range gitHubAuthorityTimes(t, database) {
-		if !at.Equal(want[row]) {
-			t.Errorf("a refused body moved the %s from %s to %s", row, want[row], at)
-		}
+	if got := gitHubAuthorityTimes(t, database); !maps.EqualFunc(got, want, time.Time.Equal) {
+		t.Errorf("the refused bodies left the times %v, want %v", got, want)
 	}
 }
 
@@ -175,6 +178,7 @@ func TestEachKindOfTheGitHubAuthorityHookAnswersItsRow(t *testing.T) {
 		}{
 			"?kind=visibility&repository=acme/none":                 {http.StatusNotFound, "NOT_FOUND"},
 			"?kind=proof&repository=acme/gadgets&github_user_id=10": {http.StatusNotFound, "NOT_FOUND"},
+			"?kind=proof&repository=acme/widgets&github_user_id=20": {http.StatusNotFound, "NOT_FOUND"},
 			"?kind=proof&repository=acme/widgets":                   {http.StatusBadRequest, "INVALID_QUERY"},
 			"?kind=denial&repository=acme/widgets":                  {http.StatusBadRequest, "INVALID_QUERY"},
 			"?kind=visibility":                                      {http.StatusBadRequest, "INVALID_QUERY"},
