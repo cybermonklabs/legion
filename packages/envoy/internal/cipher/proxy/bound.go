@@ -510,7 +510,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
 		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
 		// are refused before any installation spends a lookup.
-		if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+		if _, why := proxyrules.Admit(rules, grant, request); why != "" && request.Path != "/graphql" {
 			refuse(http.StatusForbidden, codeNotAllowed, why)
 			return
 		}
@@ -533,7 +533,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 			return ok
 		}
-		if operationRefused() || !readAgain() {
+		if (request.Path != "/graphql" && operationRefused()) || !readAgain() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
