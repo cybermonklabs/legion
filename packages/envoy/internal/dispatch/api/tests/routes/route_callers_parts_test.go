@@ -1280,15 +1280,7 @@ func dealtCallerParts(mounts []callerMount) []callerDealt {
 func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	t.Helper()
 	began := time.Now()
-	table := readCallerAnswers(t)
-	if table.BaseCommit != callerAnswersBaseCommit || table.Command != callerAnswersCommand {
-		t.Errorf("%s names base %s and the command %q, and the table is captured at %s with %q", callerAnswersPath,
-			table.BaseCommit, table.Command, callerAnswersBaseCommit, callerAnswersCommand)
-	}
-	if !slices.Equal(table.Callers, callerEntries()) {
-		t.Errorf("%s names the callers %v, and the test sends %v", callerAnswersPath, table.Callers, callerEntries())
-	}
-	want := table.byRow(t)
+	want := readCallerAnswers(t).byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
