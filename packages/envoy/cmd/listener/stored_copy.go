@@ -59,19 +59,22 @@ func readsKeyTaken(r *http.Request) bool {
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
 	own := s.sent(held)
 	switch {
-	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
+	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession):
 		return s.authorization.envelope(held)
 	case own && sameMessage(held, asked):
-		return s.authorization.envelope(storedAs(asked, held))
+		asked.EventID, asked.IssuedAt, asked.ExpiresAt, asked.KeptAt, asked.ExpectsReply = held.EventID, held.IssuedAt, held.ExpiresAt, held.KeptAt, held.ExpectsReply
 	case s.readsKeyTaken:
-		return storedAs(contracts.Envelope{Topic: asked.Topic, DedupeKey: held.DedupeKey}, held)
+		return contracts.Envelope{
+			EventID:      held.EventID,
+			Topic:        asked.Topic,
+			DedupeKey:    held.DedupeKey,
+			IssuedAt:     held.IssuedAt,
+			ExpiresAt:    held.ExpiresAt,
+			KeptAt:       held.KeptAt,
+			ExpectsReply: held.ExpectsReply,
+		}
 	}
 	return s.authorization.envelope(asked)
-}
-
-func storedAs(item, held contracts.Envelope) contracts.Envelope {
-	item.EventID, item.IssuedAt, item.ExpiresAt, item.KeptAt, item.ExpectsReply = held.EventID, held.IssuedAt, held.ExpiresAt, held.KeptAt, held.ExpectsReply
-	return item
 }
 
 func (s requestSender) sent(held contracts.Envelope) bool {
