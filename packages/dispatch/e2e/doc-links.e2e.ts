@@ -261,7 +261,7 @@ interface Run {
   readonly references: ReadonlySet<string>;
   readonly loads: Record<string, Load>;
   readonly loadFailures: string[];
-  nativeLinks: boolean;
+  requiresNativeDestinations: boolean;
   readonly marginStates: Record<string, "absent" | "open" | "shut">;
 }
 
@@ -525,38 +525,32 @@ async function liveFrame(opened: Opened, from: number, type: string, what: strin
     .toContain(type);
 }
 
-function fixtureHref(target: string, link: SeededPage["links"][number]): string {
-  const tail = link.written.slice(link.written.lastIndexOf("/") + 1);
-  switch (link.family) {
-    case "ask":
-      return `/issues/${target}/asks/${tail}`;
-    case "comment":
-      return `/issues/${target}/comments/${tail}`;
-    case "message":
-      return `/issues/${target}/messages/${tail}`;
-    case "summary":
-      return `/issues/${tail}`;
-    case "block":
-    case "document":
-      return `/projects/CORE/documents/${tail}`;
-  }
+function hrefMatches(
+  run: Run,
+  actual: string | null,
+  expected: string | null | undefined,
+  legacy: string | null
+): boolean {
+  return (
+    expected != null &&
+    (actual === expected || (!run.requiresNativeDestinations && actual === legacy))
+  );
 }
 
 function comparableHref(
   run: Run,
   actual: string | null,
-  expected: string,
+  expected: string | null | undefined,
   legacy: string | null
 ) {
-  if (actual === expected || (!run.nativeLinks && actual === legacy)) return legacy;
-  return { actual, expected };
+  return hrefMatches(run, actual, expected, legacy) ? legacy : { actual, expected };
 }
 
 function documentDrawing(run: Run, link: DocLink | undefined, index: number): unknown {
   const seed = run.world.first.links[index];
   if (link === undefined || seed === undefined) return run.normalize(link);
   const { anchor, title, written } = link;
-  const href = comparableHref(run, anchor.href, fixtureHref(run.world.target, seed), "");
+  const href = comparableHref(run, anchor.href, seed.destination, "");
   return run.normalize({ anchor: { ...anchor, href }, title, written });
 }
 
@@ -577,7 +571,7 @@ async function linkObserved(run: Run, page: Page, index: number): Promise<Observ
 function observedPointer(run: Run, reading: readonly Pointer[], block: string): Observed {
   const pointers = pointersByBlock(run, reading)[block] ?? [];
   return {
-    drawing: pointerDrawings(run, block, pointers),
+    drawing: pointerDrawings(run, pointers),
     titles: pointers.map((one) => one.text),
   };
 }
@@ -643,11 +637,18 @@ function pointersByBlock(run: Run, pointers: readonly Pointer[]): Record<string,
   return blocks;
 }
 
-function pointerDrawings(run: Run, block: string, pointers: readonly Pointer[]): unknown[] {
-  const path = `/issues/${run.world.first.issue}/asks/${run.world.first.blockAsks[block]}`;
+function pointerDestination(
+  pointer: Pointer,
+  pointers: readonly Pointer[]
+): string | null | undefined {
+  return pointers.find((one) => one.kind === "link" && one.target === pointer.target)?.href;
+}
+
+function pointerDrawings(run: Run, pointers: readonly Pointer[]): unknown[] {
   return pointers.map((pointer) => {
     if (pointer.kind === "link") return run.normalize(pointer);
-    return run.normalize({ ...pointer, href: comparableHref(run, pointer.href, path, null) });
+    const href = comparableHref(run, pointer.href, pointerDestination(pointer, pointers), null);
+    return run.normalize({ ...pointer, href });
   });
 }
 
@@ -656,7 +657,7 @@ function blockDrawings(
   blocks: Readonly<Record<string, readonly Pointer[]>>
 ): Record<string, unknown[]> {
   return Object.fromEntries(
-    Object.entries(blocks).map(([block, pointers]) => [block, pointerDrawings(run, block, pointers)])
+    Object.entries(blocks).map(([block, pointers]) => [block, pointerDrawings(run, pointers)])
   );
 }
 
@@ -1159,11 +1160,36 @@ async function firstLoad(run: Run): Promise<void> {
       "the first document draws a paragraph of each seeded link, in its order"
     ).toEqual(world.first.links.map((link) => link.written));
     const s3Failures: string[] = [];
-    run.nativeLinks = links.some((link) => link.wrappedTitle);
+    run.requiresNativeDestinations ||=
+      links.some((link) => link.wrappedTitle || Boolean(link.anchor.href)) ||
+      pointers.some((pointer) => pointer.kind === "title" && pointer.href !== null);
+    const wrongLinks = links.filter(
+      (link, index) =>
+        !hrefMatches(run, link.anchor.href, world.first.links[index]?.destination, "")
+    );
+    scoped(
+      run,
+      s3Failures,
+      wrongLinks.length === 0,
+      `each document link keeps its destination (${wrongLinks.length} mismatches)`
+    );
     const titled = links.filter((link) => link.title !== null).length;
     scoped(run, s3Failures, titled > 0, "the document draws a title over at least one link");
     run.written.drawings.document = links.map((link, index) => documentDrawing(run, link, index));
     const blocks = pointersByBlock(run, pointers);
+    const wrongBlocks = Object.entries(blocks).filter(([, drawn]) =>
+      drawn.some(
+        (pointer) =>
+          pointer.kind === "title" &&
+          !hrefMatches(run, pointer.href, pointerDestination(pointer, drawn), null)
+      )
+    );
+    scoped(
+      run,
+      s3Failures,
+      wrongBlocks.length === 0,
+      `each ask block title keeps the destination of its link (${wrongBlocks.length} mismatches)`
+    );
     const unnamed = Object.entries(blocks)
       .filter(([block, drawn]) => !drawn.some((one) => one.text.includes(`block ${block} go`)))
       .map(([block]) => block);
@@ -1247,6 +1273,7 @@ async function firstLoad(run: Run): Promise<void> {
           wrapped_title: wrappedTitle,
           written,
         })),
+        native_destinations_required: run.requiresNativeDestinations,
         pointers: blocks,
       }),
       posts_mounted_once_opened: POST_KINDS.length,
@@ -2039,11 +2066,11 @@ test("c-doc-links: a document's link titles are read together, and a reference a
       loadFailures: [],
       loads,
       marginStates,
-      nativeLinks: false,
       mode: inputs.mode,
       network,
       normalize: normalizerOf(world.tokens),
       references,
+      requiresNativeDestinations: inputs.mode === "head",
       testInfo,
       world,
       written,
