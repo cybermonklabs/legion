@@ -191,8 +191,7 @@ func (e Edit) of(ask asks.Ask) asks.Wording {
 			wording.Question, wording.QuestionRef = QuestionWithRef(question, ref)
 		} else {
 			wording.Question, wording.QuestionRef = questionWithRefBeforePictures(question, ref)
-			cleared := ref == "" && (e.Ref != nil || ask.QuestionRef != nil)
-			if cleared && legacyRefFooter(wording.Question) != nil {
+			if ref == "" && (e.Ref != nil || ask.QuestionRef != nil) {
 				wording.QuestionRef = &model.AskQuestionRef{}
 			}
 		}

@@ -231,10 +231,14 @@ func (s *Server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 }
 
 func uploadKind(input artifactUploadInput, target ArtifactTarget) (kind, storedType string, err error) {
+	return uploadKindOf(input, target, len(input.content))
+}
+
+func uploadKindOf(input artifactUploadInput, target ArtifactTarget, size int) (kind, storedType string, err error) {
 	if input.name == "" {
 		return "", "", InputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
-	if len(input.content) > maxArtifactBlobSize {
+	if size > maxArtifactBlobSize {
 		return "", "", ErrUploadTooLarge
 	}
 	mediaType, _, err := mime.ParseMediaType(input.contentType)
@@ -645,7 +649,7 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	destination, err := s.uploadDestinationOf(r.Context(), tx, target, input.name, kind)
+	destination, err := s.uploadDestinationOf(r.Context(), tx, target, input.name, kind, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -745,13 +749,9 @@ func (s *Server) storeArtifact(
 			}
 		}
 	}
-	if expected := input.expectedPictureRef; expected != "" {
-		actual := fmt.Sprintf("dispatch://%s/artifact/%s@v%d", target.RefPrefix(), artifact.Slug, version.Number)
-		if actual != expected {
-			s.WriteHandlerError(w, r, Errorf(apicode.PreconditionFailed,
-				"the upload would create %s, but the request names %s. Read the artifact versions before uploading again", actual, expected))
-			return
-		}
+	if err := pictureUploadRefusal(target, artifact.Slug, version.Number, input.expectedPictureRef); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return QueueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
@@ -904,8 +904,44 @@ func (destination uploadDestination) standing() model.Version {
 	return model.Version{}
 }
 
-func (s *Server) uploadDestinationOf(ctx context.Context, q Queryer, target ArtifactTarget, name, kind string) (uploadDestination, error) {
-	artifact, err := s.FindArtifactByNameOrSlug(ctx, q, target, name)
+func pictureUploadRefusal(target ArtifactTarget, slug string, version int, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	actual := fmt.Sprintf("dispatch://%s/artifact/%s@v%d", target.RefPrefix(), slug, version)
+	if actual == expected {
+		return nil
+	}
+	return Errorf(apicode.PreconditionFailed,
+		"the upload would create %s, but the request names %s. Read the artifact versions before uploading again", actual, expected)
+}
+
+type plannedArtifacts map[string]model.Artifact
+
+func (planned plannedArtifacts) lookup(name string, stored func() (model.Artifact, error)) (model.Artifact, error) {
+	if artifact, ok := planned[name]; ok {
+		return artifact, nil
+	}
+	artifact, err := stored()
+	if err == nil {
+		if later, ok := planned[artifact.Slug]; ok {
+			return later, nil
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		for _, earlier := range planned {
+			if earlier.Name == name {
+				return earlier, nil
+			}
+		}
+	}
+	return artifact, err
+}
+
+func (s *Server) uploadDestinationOf(ctx context.Context, q Queryer, target ArtifactTarget, name, kind string, planned plannedArtifacts) (uploadDestination, error) {
+	artifact, err := planned.lookup(name, func() (model.Artifact, error) {
+		return s.FindArtifactByNameOrSlug(ctx, q, target, name)
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -914,7 +950,7 @@ func (s *Server) uploadDestinationOf(ctx context.Context, q Queryer, target Arti
 		if refusal := DecisionsAreNodes(target, name); refusal != nil {
 			return uploadDestination{}, refusal
 		}
-		slug, err := s.nextArtifactSlug(ctx, q, target, name)
+		slug, err := s.nextArtifactSlug(ctx, q, target, name, planned)
 		if err != nil {
 			return uploadDestination{}, err
 		}
@@ -3117,12 +3153,15 @@ func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {
 		target.RefPrefix(), key, MaxNewArtifactKeyBytes)
 }
 
-func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (string, error) {
+func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string, planned plannedArtifacts) (string, error) {
 	base := model.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		if _, held := planned[candidate]; held {
+			continue
 		}
 		var taken pgx.Row
 		if target.Session != "" {

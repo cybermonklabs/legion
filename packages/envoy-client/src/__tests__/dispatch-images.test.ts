@@ -90,6 +90,8 @@ function dispatch(
       return answered ?? json({ id: "written-1", issue_key: "DSP-41", in_reply_to: null, ...body });
     }
     if (answered !== undefined) return answered;
+    if (method === "GET" && target.pathname === "/api/v1") return json({ routes: [] });
+    if (method === "GET" && target.pathname === "/api/v2") return json({ items: [] });
     if (method === "GET" && target.pathname.endsWith("/artifacts")) return json([]);
     if (method === "POST" && target.pathname.endsWith("/artifacts")) {
       const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
@@ -265,6 +267,35 @@ describe("sending pictures", () => {
     expect(result.text).toContain(
       `${question}\n\nRef: ${ref}\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)`
     );
+  });
+
+  test("names every committed picture version when the ask is refused after preflight", async () => {
+    const route = "/api/v1/issues/DSP-41/asks";
+    const server = dispatch((pathname, init) => {
+      if (pathname === "/api/v2") {
+        return json({ items: [{ method: "POST", path: "/api/v2/issues/{key}/asks/preflight" }] });
+      }
+      if (init.method !== "POST") return undefined;
+      if (pathname === "/api/v2/issues/DSP-41/asks/preflight") {
+        return new Response(null, { status: 204 });
+      }
+      if (pathname === route) return json({ code: "ISSUE_CLOSED", error: "The issue closed." }, 409);
+      return undefined;
+    });
+    const north = file("ridge-north.png", PNG);
+    const south = file("ridge-south.png", PNG);
+    const error = await refusal(
+      run(
+        "dispatch_ask",
+        { issue: "DSP-41", question: "Which ridge should we cross?", images: [north, south] },
+        server.fetchImpl
+      )
+    );
+    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge-north.png", "ridge-south.png"]);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
+    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-north-png@v1");
+    expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
   });
 
   test("an older v1 server receives a replacement reference with an explicit reword", async () => {

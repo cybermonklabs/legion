@@ -734,7 +734,13 @@ describe("executeDispatchTool", () => {
 
     await executeAsk({ issue: "DSP-41", question, ref }, fetchImpl as typeof fetch);
 
-    expect(requests).toEqual([expect.objectContaining({ question, ref })]);
+    expect(requests).toEqual([
+      expect.objectContaining({
+        question: `${question}\n\nRef: ${ref}`,
+        authored_question: question,
+        ref,
+      }),
+    ]);
   });
 
   test("sends the options alongside the authored question and attached reference", async () => {

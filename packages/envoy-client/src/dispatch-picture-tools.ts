@@ -82,7 +82,7 @@ async function localPicture(
   if (type === undefined) {
     return `images: ${path} is not ${PICTURE_TYPE_NAMES} picture (judged by its bytes, not its name)`;
   }
-  return { path, name: basename(absolute), file: Bun.file(absolute, { type }) };
+  return { path, name: basename(absolute), file: Bun.file(absolute, { type }), size, head };
 }
 
 export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
@@ -133,7 +133,7 @@ export function withUploadedPictures(text: string, pictures: readonly UploadedPi
 }
 
 export async function uploadPictures(
-  pictures: readonly LocalPicture[],
+  pictures: readonly Pick<LocalPicture, "path" | "name" | "file">[],
   owner: string,
   upload: (input: CreateArtifactInput) => Promise<ArtifactUploadResponse>,
   actor: Actor,

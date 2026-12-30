@@ -55,6 +55,32 @@ type AskPictureInput struct {
 	Ref  string `json:"ref" required:"true"`
 }
 
+// CreateAskPreflightInput describes an ask and any images that will be uploaded before it.
+type CreateAskPreflightInput struct {
+	CreateAskInput
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"When planning uploads, one entry for each picture in the same order."`
+}
+
+// AskPictureUpload describes the bytes and media type of a planned image upload.
+type AskPictureUpload struct {
+	Size   int    `json:"size" required:"true" description:"File size in bytes."`
+	MIME   string `json:"mime" required:"true" description:"Media type to declare when uploading the file."`
+	Header string `json:"header" required:"true" format:"byte" description:"Base64-encoded leading bytes used to detect the image type."`
+}
+
+// Preflight checks a new ask and its planned uploads without storing any of them.
+func (h *Routes) Preflight(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskPreflightInput) {
+	ask, actor, err := h.prepareOpen(r, owner, input.CreateAskInput, false)
+	if err == nil {
+		err = h.Kit.Preflight(r.Context(), ask, actor, input.Pictures, input.Uploads)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Create opens an ask on /api/v1.
 func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 	var input CreateAskInput
@@ -91,32 +117,12 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	actor, session, err := h.Kit.Writer(r, input.Actor)
+	ask, actor, err := h.prepareOpen(r, owner, input, true)
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.ChargeWriter(r, session, input.Actor)
-	ask, err := NewAskOf(input, true, false)
-	if err != nil {
-		return refused(err)
-	}
-	ask.Owner, ask.Quote = owner.Owner, input.Anchor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	if input.AskedOf != nil {
-		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
-		})
-		if err != nil {
-			return refused(err)
-		}
-		ask.AskedOf = &login
-	}
-	if owner.Missing != nil {
-		if err := owner.Missing(r.Context()); err != nil {
-			return refused(err)
-		}
-	}
 	opened, err := h.Asks.Open(r.Context(), ask, actor, read)
 	if err != nil {
 		return refused(err)
@@ -124,6 +130,36 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
 	return opened, offered(opened.Ask, committed), true
+}
+
+func (h *Routes) prepareOpen(r *http.Request, owner Owner, input CreateAskInput, charge bool) (asking.NewAsk, model.Actor, error) {
+	actor, session, err := h.Kit.Writer(r, input.Actor)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	if charge {
+		h.Kit.ChargeWriter(r, session, input.Actor)
+	}
+	ask, err := NewAskOf(input, true, false)
+	if err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
+	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	if input.AskedOf != nil {
+		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
+			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
+		})
+		if err != nil {
+			return asking.NewAsk{}, model.Actor{}, err
+		}
+		ask.AskedOf = &login
+	}
+	if owner.Missing != nil {
+		if err := owner.Missing(r.Context()); err != nil {
+			return asking.NewAsk{}, model.Actor{}, err
+		}
+	}
+	return ask, actor, nil
 }
 
 // NewAskOf is the ask that a request opens, or why its form is refused. When a
@@ -150,6 +186,9 @@ func NewAskOf(input CreateAskInput, questionSent, picturesPending bool) (asking.
 		return asking.NewAsk{}, err
 	}
 	ask.Question, ask.QuestionRef = asking.QuestionWithRef(ask.Question, input.Ref)
+	if input.AuthoredQuestion != nil && ask.QuestionRef == nil {
+		ask.QuestionRef = &model.AskQuestionRef{}
+	}
 	if len(input.Pictures) > 0 && !picturesPending {
 		lines, err := askPictureLines(input.Pictures)
 		if err != nil {

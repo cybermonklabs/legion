@@ -87,6 +87,7 @@ export interface DryRunContext {
   readonly pictures: readonly LocalPicture[];
   readonly uploadBytes?: Uint8Array<ArrayBuffer>;
   readonly client: () => DispatchClient;
+  readonly actor: () => Promise<Actor>;
   readonly deadline: AbortSignal;
   readonly deadlineMs: number;
 }

@@ -878,6 +878,7 @@ type Ask struct {
 }
 
 // AskQuestionRef records an explicit reference and the byte offset of its footer when it added one.
+// An empty target records that the author attached no reference.
 type AskQuestionRef struct {
 	Target   string
 	FooterAt *int

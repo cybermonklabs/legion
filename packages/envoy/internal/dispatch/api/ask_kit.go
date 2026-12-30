@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,6 +50,29 @@ func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
 	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Create(w, r, s.AskOwner(owner))
 	}
+}
+
+func (s *server) preflightIssueAsk(w http.ResponseWriter, r *http.Request) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		s.askRoutes().Preflight(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskPreflightInput](r))
+	}
+}
+
+func (s *server) preflightDocumentAsk(w http.ResponseWriter, r *http.Request) {
+	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+		s.askRoutes().Preflight(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskPreflightInput](r))
+	}
+}
+
+func askPreflightRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(core.AskOpenRefusals(more...),
+		apicode.Refusal{Condition: apicode.UploadInvalid, Code: apicode.InvalidArtifact},
+		apicode.Refusal{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
+		apicode.Refusal{Condition: apicode.UploadPinChanged, Code: apicode.PreconditionFailed},
+		apicode.Refusal{Condition: apicode.UploadRetired, Code: apicode.DocumentRetired},
+		apicode.Refusal{Condition: apicode.DecisionsName, Code: apicode.DecisionsAreNodes},
+		roleDocumentNameRefusal,
+	)
 }
 
 func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {

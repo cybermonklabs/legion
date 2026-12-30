@@ -1,5 +1,6 @@
 import type { Actor, ArtifactUploadResponse, CreateArtifactInput } from "@legion/contracts";
-import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd";
+import { goTrimSpace } from "@legion/contracts/go-blank";
+import { defaultExec, resolveOrigin } from "../dispatch-cwd";
 import { DispatchWriteLandedError } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import {
@@ -10,14 +11,21 @@ import {
 } from "../dispatch-picture-tools";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
-import { type CommandContext, optionalString, type SessionContext } from "./context";
+import {
+  type CommandContext,
+  type ExecuteDispatchToolInput,
+  optionalString,
+  type SessionContext,
+} from "./context";
 import { documentTargets } from "./document-targets";
 
-function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
-  const { input, hostSession } = session;
+export async function toolActor(
+  input: Pick<ExecuteDispatchToolInput, "cwd" | "env" | "exec" | "host" | "sessionId" | "sessionTitle">
+): Promise<Actor> {
+  const origin = await resolveOrigin(input.env ?? process.env, input.exec ?? defaultExec, input.cwd);
   return {
     kind: "session",
-    id: hostSession || "unknown",
+    id: goTrimSpace(input.sessionId ?? "") || "unknown",
     origin: {
       ...origin,
       ...(input.host === undefined ? {} : { host: input.host }),
@@ -31,10 +39,7 @@ export async function commandContext(
   reading?: Pick<Reading, "cut">
 ): Promise<CommandContext> {
   const { input, ownerArguments, pictures } = session;
-  const actor = toolActor(
-    await resolveOrigin(input.env ?? process.env, input.exec ?? defaultExec, input.cwd),
-    session
-  );
+  const actor = await toolActor(input);
   const client = session.newClient();
   const { owner, documentOwner, resolveDocument } = await documentTargets(
     client,

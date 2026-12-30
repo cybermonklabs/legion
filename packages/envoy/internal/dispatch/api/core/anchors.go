@@ -68,6 +68,23 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
+func (s *Server) preflightAskAnchor(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput, actor model.Actor) error {
+	artifact, err := s.anchorDocument(ctx, q, owner, input)
+	if err != nil {
+		return err
+	}
+	if input.Quote != nil && artifact.Retired {
+		return readRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
+	}
+	if err := s.Deps.Docs.PreviewAskAnchor(ctx, artifact.ID, *input, actor); err != nil {
+		return err
+	}
+	if artifact.Retired {
+		return readRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
+	}
+	return nil
+}
+
 func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput) (model.Artifact, error) {
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {

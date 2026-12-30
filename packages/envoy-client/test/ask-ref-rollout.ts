@@ -112,13 +112,8 @@ try {
         name: "Dispatch ask rollout fixture",
       });
       const snapshot = async (key: string) => ({
-        asks: await api("GET", `/api/v1/issues/${key}/asks`),
-        artifacts: (await api("GET", `/api/v1/issues/${key}/artifacts?include_deleted=true`))
-          .map(({ slug, versions }: { slug: string; versions: { number: number }[] }) => [
-            slug,
-            versions.map((v) => v.number),
-          ])
-          .sort(),
+        asks: await api("GET", `/api/v1/issues/${key}/asks?state=all`),
+        artifacts: await api("GET", `/api/v1/issues/${key}/artifacts?include_deleted=true`),
       });
       async function check(name: string, probe: () => Promise<void>) {
         count++;
@@ -195,14 +190,66 @@ try {
           }
         );
       }
+      const inlineEditor = previousServer ? candidate : previous;
+      await check(
+        `create with an inline-cited --ref using the candidate CLI, then reword with the ${previousServer ? "candidate" : "previous"} CLI`,
+        async () => {
+          const key = await issue("Reword the ask that cites its chart inline");
+          await api("POST", `/api/v1/issues/${key}/artifacts`, {
+            name: "chart.md",
+            content: "# Chart\n\nThe inlet is east of the pier.\n",
+          });
+          const target = `dispatch://${key}/artifact/chart-md`;
+          const inlineQuestion = `Read ${target} before answering. ${beforeWording}`;
+          const opened = await good(
+            candidate,
+            "ask",
+            "--issue",
+            key,
+            "--question",
+            inlineQuestion,
+            "--ref",
+            target
+          );
+          const id = /^Asked ([0-9a-f-]{36}) on /m.exec(opened)?.[1];
+          assert.ok(id, opened);
+          const readState = async () => {
+            const { ask } = await api("GET", `/api/v1/asks/${id}`);
+            const displayed = await good(candidate, "read", "--ref", `dispatch://${key}/ask/${id}`);
+            assert.match(displayed, /\nLinks:\n/);
+            assert.doesNotMatch(displayed, /\nLinks:\n- unavailable/);
+            const refs = Array.from(displayed.matchAll(/^- mentions artifact (\S+)(?: |$)/gm));
+            return { question: ask.question, refs: refs.map((match) => match[1]) };
+          };
+          const before = await readState();
+          assert.ok(before.question.startsWith(inlineQuestion), before.question);
+          assert.deepEqual(before.refs, [target]);
+
+          const changed = join(work, `${key}-reword.md`);
+          await Bun.write(changed, afterWording);
+          await good(inlineEditor, "edit-ask", "--ask", id, "--question-file", changed);
+          const after = await readState();
+          assert.deepEqual(
+            after,
+            { question: `${afterWording}\n\nRef: ${target}`, refs: [target] },
+            `ask ${id} after reword must keep ${target}; before=${JSON.stringify(before)} after=${JSON.stringify(after)}`
+          );
+          assert.equal(
+            before.question,
+            previousServer ? `${inlineQuestion}\n\nRef: ${target}` : inlineQuestion
+          );
+        }
+      );
       if (previousServer) {
         await check(
-          "older server refuses unsupported long picture ask before uploading or accepts both pictures",
+          "older server refuses a 967-unit ask whose pictures exceed its rendered question limit",
           async () => {
             const key = await issue("Legacy server picture length limit");
-            const before = await snapshot(key);
-            const question = `What changed? ${"q".repeat(953)}`;
+            const question = `What changed? ${"q".repeat(951)}😀`;
             assert.equal(question.length, 967);
+            const before = await snapshot(key);
+            assert.deepEqual(before.asks, []);
+            assert.ok(before.artifacts.some((row: { slug: string }) => row.slug === "spec"));
             const result = await cli(
               candidate,
               "ask",
@@ -216,24 +263,20 @@ try {
               pictureB
             );
             const after = await snapshot(key);
-            if (result.exit === 0) {
-              assert.equal(after.asks.length, before.asks.length + 1);
-              const id = /^Asked ([0-9a-f-]{36}) on /m.exec(result.out)?.[1];
-              assert.ok(id);
-              const { ask } = await api("GET", `/api/v1/asks/${id}`);
-              assert.ok(ask.question.includes(`dispatch://${key}/artifact/north-buoy-png@v1`));
-              assert.ok(ask.question.includes(`dispatch://${key}/artifact/south-buoy-png@v1`));
-            } else {
-              assert.deepEqual(
-                after,
-                before,
-                "a refused old-server ask changed the image or ask inventory"
-              );
-              assert.match(
-                result.out + result.err,
-                /(?:1000|1,000).*?(?:UTF-16|characters)|(?:UTF-16|characters).*?(?:1000|1,000)/s
-              );
-            }
+            const output = result.out + result.err;
+            assert.notEqual(result.exit, 0, output);
+            assert.match(output, /CAP_EXCEEDED/);
+            assert.match(output, /\bpictures?\b.*?\b1,?000 UTF-16\b/s);
+            assert.deepEqual(
+              after.asks,
+              before.asks,
+              "a refused old-server ask changed the ask inventory"
+            );
+            assert.deepEqual(
+              after.artifacts,
+              before.artifacts,
+              "a refused old-server ask changed the artifact inventory"
+            );
           }
         );
       }
@@ -241,7 +284,7 @@ try {
       await stack.stop();
     }
   }
-  assert.equal(count, 5, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 7, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

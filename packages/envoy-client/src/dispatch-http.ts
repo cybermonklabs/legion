@@ -3638,7 +3638,9 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
-    const { writes } = UNKEYED_REQUESTS[method];
+    const askPreflight =
+      method === "POST" && /^\/api\/v2\/(?:issues|artifacts)\/[^/]+\/asks\/preflight$/.test(path);
+    const writes = UNKEYED_REQUESTS[method].writes && !askPreflight;
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };

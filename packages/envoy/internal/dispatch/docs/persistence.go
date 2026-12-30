@@ -193,7 +193,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 	}); err != nil {
 		return DocumentStamp{}, 0, err
 	}
-	if stored.rows > 1 {
+	if stored.rows > 1 && ctx.Value(previewAskAnchorKey{}) == nil {
 		p.noted(room, int64(head))
 	}
 	return stored.stamp, stored.generation, nil

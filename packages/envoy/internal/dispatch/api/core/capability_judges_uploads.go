@@ -41,7 +41,7 @@ func (s *Server) judgeUpload(ctx context.Context, q Queryer, caller RuleCaller, 
 	if err != nil {
 		return nil, err
 	}
-	destination, err := s.judgeUploadDestination(ctx, q, target, input.name, kind)
+	destination, err := s.judgeUploadDestination(ctx, q, target, input.name, kind, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -75,13 +75,13 @@ func (s *Server) judgeUpload(ctx context.Context, q Queryer, caller RuleCaller, 
 		"the document service replaces the live document's text, which only the call itself writes"), nil
 }
 
-func (s *Server) judgeUploadDestination(ctx context.Context, q Queryer, target ArtifactTarget, name, kind string) (uploadDestination, error) {
+func (s *Server) judgeUploadDestination(ctx context.Context, q Queryer, target ArtifactTarget, name, kind string, planned plannedArtifacts) (uploadDestination, error) {
 	if target.IssueKey != nil {
 		if err := OpenOwnerRefusal(ctx, q, IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			return uploadDestination{}, err
 		}
 	}
-	return s.uploadDestinationOf(ctx, q, target, name, kind)
+	return s.uploadDestinationOf(ctx, q, target, name, kind, planned)
 }
 
 func judgeUploadReplacing(ctx context.Context, q Queryer, writer IssueWriter, target ArtifactTarget, destination uploadDestination, input artifactUploadInput, kind string) error {
@@ -153,12 +153,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q Queryer, writer IssueW
 	if err != nil {
 		return err
 	}
-	if kind != "doc" && s.Deps.Files != nil {
-		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
-			return err
-		}
-	}
-	destination, err := s.judgeUploadDestination(ctx, q, target, input.name, kind)
+	destination, err := s.fileUploadDestination(ctx, q, target, input, kind, nil)
 	if err != nil {
 		return err
 	}
@@ -166,6 +161,15 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q Queryer, writer IssueW
 		return err
 	}
 	return fileBaseRefusal(kind, input.name, input.precondition, destination.standing())
+}
+
+func (s *Server) fileUploadDestination(ctx context.Context, q Queryer, target ArtifactTarget, input artifactUploadInput, kind string, planned plannedArtifacts) (uploadDestination, error) {
+	if kind != "doc" && s.Deps.Files != nil {
+		if err := s.refuseUploadBeforeItsObject(ctx, q, target, input, kind, planned); err != nil {
+			return uploadDestination{}, err
+		}
+	}
+	return s.judgeUploadDestination(ctx, q, target, input.name, kind, planned)
 }
 
 func blankUploadAtCall(destination uploadDestination) *RuleAtCall {

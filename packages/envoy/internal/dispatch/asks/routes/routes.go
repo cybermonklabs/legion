@@ -42,6 +42,7 @@ type Kit interface {
 	// Writer is who writes, and the session to charge where the route goes on as them. It charges
 	// nothing, since a route may act as the caller's person instead. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
+	Preflight(ctx context.Context, ask asking.NewAsk, actor model.Actor, pictures []AskPictureInput, uploads []AskPictureUpload) error
 	// ChargeWriter charges the request's database time to the session that Writer returned for supplied.
 	ChargeWriter(r *http.Request, session string, supplied *model.Actor)
 	// ChargeActing charges it to a session that the caller's person acts through, once MayNameSession
