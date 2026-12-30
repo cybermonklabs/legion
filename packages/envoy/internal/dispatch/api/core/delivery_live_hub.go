@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -41,9 +40,18 @@ type DeliverySubscription struct {
 	ReaderEpoch <-chan struct{} `json:"-" dispatch:"private"`
 }
 
+const (
+	limitedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
+	unreadLiveViewMessage      = "this live view could not be read; it is read again until it can be"
+)
+
 func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
-	if refusal == nil && spec.kind == LegionBoardView {
+	switch {
+	case refusal != nil:
+	case spec.classes().Reads == viewReadsDelivery && isLimited(frame.Caller):
+		refusal = invalidLiveView(apicode.RestrictedMember, limitedDeliveryViewMessage)
+	case spec.kind == LegionBoardView:
 		refusal = spec.seenBy(frame.Visible)
 	}
 	if refusal != nil {
@@ -89,24 +97,15 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	if replaced := subs[frame.Sub]; replaced != nil {
 		g.leaveLocked(replaced)
 	}
-	view := g.views[spec.key]
-	if view == nil {
-		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
-		g.views[spec.key] = view
+	sub := &deliverySub{
+		id: frame.Sub, conn: conn, caller: frame.Caller, readerEpoch: frame.ReaderEpoch, needsSnapshot: held == nil, needsVerdict: true,
 	}
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
 		sub.revs = *held
 	}
-	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	switch {
-	case view.body != nil && !view.dirty && !view.computing:
-		h.answerLocked(g, sub)
-	case view.computing || view.dirty:
-	default:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-	}
+	g.joinLocked(sub, spec)
+	h.answerOwedLocked(g, sub, now)
 	return true
 }
 
@@ -146,6 +145,21 @@ func (h *DeliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 		g.stop()
 		h.generation = nil
 	}
+}
+
+func (h *DeliveryHub) refuseLocked(sub *deliverySub, code apicode.Code, message string) {
+	sub.conn.Send(LiveRefusal(sub.id, code, message))
+	h.dropLocked(sub.conn, sub.id)
+}
+
+func (g *hubGeneration) joinLocked(sub *deliverySub, spec deliveryLiveSpec) {
+	view := g.views[spec.key]
+	if view == nil {
+		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
+		g.views[spec.key] = view
+	}
+	sub.view = view
+	view.subs[sub] = struct{}{}
 }
 
 func (g *hubGeneration) leaveLocked(sub *deliverySub) {
@@ -219,6 +233,7 @@ type deliveryView struct {
 	pipe                  pipelinePopulation
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
+	bodyEpoch             <-chan struct{}
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
@@ -237,6 +252,10 @@ type deliverySub struct {
 	needsSnapshot bool
 	needsVerdict  bool
 	told          bool
+	toldUnread    bool
+	readerEpoch   <-chan struct{}
+	rereadAt      time.Time
+	snapshotEpoch <-chan struct{}
 }
 
 type deliveryLiveSpec struct {
@@ -265,13 +284,10 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *dispatchwire.LiveError {
 func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
 	spec.key, _, _ = strings.Cut(spec.key, "\x00")
 	spec.reader, spec.readerEpoch = nil, nil
-	viewer := reader.Viewer
-	if viewer == nil || access.SeesEveryRow(*viewer) {
-		return
+	if key := liveReaderKey(reader); key != "" {
+		spec.key += "\x00" + key
+		spec.reader, spec.readerEpoch = &reader, epoch
 	}
-	key, _ := json.Marshal(viewer)
-	spec.key += "\x00" + string(key) + access.CallerKey(reader)
-	spec.reader, spec.readerEpoch = &reader, epoch
 }
 
 type legionSubCheck struct {
@@ -309,9 +325,10 @@ func (h *DeliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 		}
 		switch {
 		case view.spec.kind == LegionBoardView && !slices.Contains(check.viewer.Sees, view.spec.project):
-			sub.conn.Send(LiveRefusal(sub.id, apicode.ProjectNotFound, "project not found"))
-			h.dropLocked(sub.conn, sub.id)
+			h.Server.SocketAccess.Invalidate()
+			h.refuseLocked(sub, apicode.ProjectNotFound, "project not found")
 		case !view.spec.answers(sub.caller, check.viewer):
+			h.Server.SocketAccess.Invalidate()
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
 		}
 	}
@@ -321,37 +338,28 @@ func (spec deliveryLiveSpec) answers(caller model.Actor, viewer model.Viewer) bo
 	if spec.reader == nil && access.SeesEveryRow(viewer) {
 		return true
 	}
-	return spec.readAs(caller, viewer).key == spec.key
+	return spec.readAs(caller, viewer, nil).key == spec.key
 }
 
-func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) deliveryLiveSpec {
+func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer, epoch <-chan struct{}) deliveryLiveSpec {
 	if spec.kind == LegionBoardView {
 		spec.key, spec.visible = LegionBoardView+"|"+spec.project+"|", nil
 		_ = spec.seenBy(viewer.Sees)
 	}
 	caller.Viewer = &viewer
-	spec.forReader(caller, nil)
+	spec.forReader(caller, epoch)
 	return spec
 }
 
 func (h *DeliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
-	spec := sub.view.spec.readAs(sub.caller, viewer)
+	spec := sub.view.spec.readAs(sub.caller, viewer, sub.readerEpoch)
 	g.leaveLocked(sub)
-	view := g.views[spec.key]
-	if view == nil {
-		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
-		g.views[spec.key] = view
-	}
-	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: sub.caller, needsSnapshot: true, needsVerdict: true}
-	view.subs[moved] = struct{}{}
+	reader := sub.caller
+	reader.Viewer = &viewer
+	moved := &deliverySub{id: sub.id, conn: sub.conn, caller: reader, readerEpoch: sub.readerEpoch, needsSnapshot: true, needsVerdict: true}
 	g.conns[sub.conn][sub.id] = moved
-	switch {
-	case view.body != nil && !view.dirty && !view.computing:
-		h.answerLocked(g, moved)
-	case view.computing || view.dirty:
-	default:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-	}
+	g.joinLocked(moved, spec)
+	h.answerOwedLocked(g, moved, now)
 }
 
 type deliveryFreshnessHeard struct {

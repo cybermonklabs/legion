@@ -483,6 +483,20 @@ The three share one module, which pins their dependency versions, and one image;
   `core.ViewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where and in the order it refuses a missing one, for each kind of caller, so neither the text nor the order of a refusal tells that something is hidden.
 
+- An open live view of Delivery or Legion follows its reader's access.
+  Once an access epoch has ended, the hub reads what a subscriber sees now before it reads a view for that subscriber (`refreshSocketReaders` in `internal/dispatch/api/core/socket_delivery_privacy.go`), and the views, the writer and the event feed of one connection share that read (`LiveSocketReader`).
+  A subscriber whose access gives another key moves to the view of that key and keeps the revisions that its page holds, so the page gets a delta that takes away what the answer for the new access leaves out.
+  A Delivery body that was read for one reader serves only the epoch that it was read in, because a key that stays the same does not show that the rows behind it stayed the same.
+  Readers who see every row share a view that is read as the server, so before the hub keeps such a body it reads what each subscriber sees, and it drops the body and ends the epoch where one of them no longer sees every row.
+  That check stops at the first subscriber whose viewer says that no project is private, so it costs one read while everything is public.
+  A read of a Legion view that finds that a subscriber's access has changed ends the epoch too, so a change that no notice told reaches the other pages of that reader.
+  The writer of a socket checks the epoch of each queued frame, because a frame can wait behind a slow client, and it answers the frames that it discards with one snapshot of the present body.
+  The hub reads the access of its subscribers one after the other, so each read that gets no answer holds up the other subscribers for at most 3 seconds (`liveSocketReaderWait`).
+  A subscriber whose access cannot be read is read again after 5 seconds, and the others go on until then.
+  A page that still waits for its first answer is told once that its view cannot be read, and gets its snapshot from the first read that works.
+  A limited member gets no Delivery view and no freshness frame, because both describe the whole deployment.
+  A reader who misses a project is told of a Legion daemon's batch of events only where the batch lists at least one project and the reader sees each project that it lists, and gets a fixed text for a failed read, whose own text can name any issue.
+
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.

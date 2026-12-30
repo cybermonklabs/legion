@@ -45,6 +45,7 @@ type LiveSocket struct {
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
 	Full         chan struct{}        `json:"-" dispatch:"private"`
 	fullOnce     sync.Once
+	discarding   map[string]bool
 	Shut         LiveSocketShut `json:"-" dispatch:"private"`
 	Closed       chan struct{}  `json:"-" dispatch:"private"`
 	deadline     sync.Mutex
@@ -262,6 +263,12 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 				continue
 			}
 			if !socket.writeStreamFrame(ctx, queued) {
+				return
+			}
+			continue
+		}
+		if queued, ok := frame.(queuedDeliveryFrame); ok {
+			if !socket.writeDeliveryFrame(ctx, queued) {
 				return
 			}
 			continue

@@ -33,6 +33,7 @@ go_test(
         "legion_issue_socket_test.go",
         "legion_issue_test.go",
         "legion_label_test.go",
+        "legion_live_access_test.go",
         "legion_observations_privacy_test.go",
         "legion_outage_test.go",
         "lone_cr_actor_writes_test.go",
@@ -141,6 +142,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/ciphertest",

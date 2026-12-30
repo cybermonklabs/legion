@@ -423,10 +423,11 @@ func TestTheTimelineKeepsAPriorityInheritedFromAHiddenIssue(t *testing.T) {
 	parent := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"project": "HID", "title": "Checkout fails for every cart", "priority": 1})
 	child := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Drain the cart queue", "parent": parent})
 	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-time.Hour), child))
-	testserver.SeedMember(t, rig.Database, rig.Deps, "limited@example.com", "restricted", "HUB")
-	testserver.SeedMember(t, rig.Database, rig.Deps, "full@example.com", "full", "")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HID")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "outsider@example.com", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "full@example.com", "full", "HID")
 	server := api.DeliveryHubServerForTest(rig.Hub)
-	for login, from := range map[string]*string{"full@example.com": &parent, "limited@example.com": nil} {
+	for login, from := range map[string]*string{"full@example.com": &parent, "outsider@example.com": nil} {
 		caller := model.BrowserActor(login)
 		viewer, err := api.ServerViewerOfForTest(server, t.Context(), caller)
 		if err != nil {
