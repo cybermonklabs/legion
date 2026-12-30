@@ -941,6 +941,19 @@ describe("the item's answer", () => {
         name,
         false,
       ]);
+      // One nanosecond is another instant, as one millisecond is, and a tenth fraction digit
+      // names no instant the routes read.
+      for (const [published_at, same] of [
+        [version.replace("Z", ".000000001Z"), false],
+        [version.replace("Z", ".001Z"), false],
+        [version.replace("Z", ".0000000001Z"), false],
+        [version.replace("Z", ".000000000Z"), true],
+      ] as const)
+        expect([name, published_at, sourced(name, { published_at })]).toEqual([
+          name,
+          published_at,
+          same,
+        ]);
     }
     expect(sourced("merges", { published_at: "2026-12-26T23:00:00Z" })).toBe(true);
   });
@@ -979,6 +992,8 @@ describe("the item's answer", () => {
     };
     expect(named(next.at)).toBe(true);
     expect(named("2026-12-26T19:05:02Z")).toBe(false);
+    // A nanosecond after the newest reading is not its time.
+    expect(named("2026-12-26T20:05:02.000000001Z")).toBe(false);
   });
 
   test("a record reading holds only LINUX-3995's six metric keys", () => {

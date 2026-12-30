@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { timestampSchema } from "./contract";
 import { experimentIdRule } from "./experiment-label";
+import { utcNanos } from "./experiment-window";
 import { listSchema } from "./list";
 
 /*
@@ -415,6 +416,15 @@ const sourceSchema = withReasons(
 );
 
 /**
+ * The instant a time of the answer names, read by `utcNanos`, the routes' one parser, so that two
+ * times are the same instant exactly when the routes would read them so; null when it reads none.
+ */
+function instantOf(time: string): bigint | null {
+  const ns = utcNanos(time);
+  return typeof ns === "bigint" ? ns : null;
+}
+
+/**
  * Each source but the merge facts names its publication by a time, and `published_at` is that
  * instant; the merge facts' version is the store's opaque name, beside the publication's run time.
  */
@@ -429,10 +439,11 @@ const sourcesSchema = z
   .superRefine((sources, ctx) => {
     for (const source of ["sessions", "calls", "grades", "record"] as const) {
       const { version, published_at } = sources[source];
+      const instant = version === null ? null : instantOf(version);
       const same =
         version === null
           ? published_at === null
-          : published_at !== null && Date.parse(version) === Date.parse(published_at);
+          : instant !== null && published_at !== null && instant === instantOf(published_at);
       if (!same)
         ctx.addIssue({
           code: "custom",
@@ -648,15 +659,17 @@ export const experimentItemSchema = itemMembers
     // The record's version is the time of its newest reading, and null while it is unknown.
     const { record } = item;
     const readings = record !== null && record.reason === null ? record.readings : [];
-    const newest = readings.reduce<string | null>(
-      (latest, reading) =>
-        latest === null || Date.parse(reading.at) > Date.parse(latest) ? reading.at : latest,
-      null
-    );
+    let newest: bigint | null = null;
+    for (const [index, reading] of readings.entries()) {
+      const at = instantOf(reading.at);
+      if (at === null)
+        refuse(["record", "readings", index, "at"], "a reading's time is not a time");
+      else if (newest === null || at > newest) newest = at;
+    }
     const { version } = item.sources.record;
     if (newest === null && version !== null)
       refuse(["sources", "record", "version"], "the record's version is null while it is unknown");
-    if (newest !== null && (version === null || Date.parse(version) !== Date.parse(newest)))
+    if (newest !== null && (version === null || instantOf(version) !== newest))
       refuse(["sources", "record", "version"], "the record's version is its newest reading's time");
   })
   .meta({ description: rulesBeyondJsonSchema });

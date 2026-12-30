@@ -8,6 +8,7 @@ import {
   workNotMeasuredSource,
   workRemeasurementSource,
 } from "../shared/contract";
+import { nanosPerMs, utcNanos } from "../shared/experiment-window";
 import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
@@ -607,6 +608,22 @@ export function withSelection<T>(
   }
 }
 
+/**
+ * A bound of an exact window in epoch milliseconds, read by `utcNanos`, the routes' one parser, so
+ * that the selection reads each bound as the route that took it did. The read model counts whole
+ * milliseconds, and each caller gives a whole millisecond: `selectionFrom` rounds a page's bounds,
+ * and `withExperimentSelection` widens a finer window to them. A bound that is not such a time is
+ * the caller's fault, and truncating it would read another window.
+ */
+function boundMs(text: string): number {
+  const ns = utcNanos(text);
+  if (typeof ns === "string")
+    throw new TypeError(`The selection bound ${JSON.stringify(text)} is not a time: ${ns}`);
+  if (ns % nanosPerMs !== 0n)
+    throw new TypeError(`The selection bound ${text} falls inside a millisecond.`);
+  return Number(ns / nanosPerMs);
+}
+
 function resolveSelection(
   model: ReadModel,
   { scope, window }: Selection,
@@ -622,8 +639,8 @@ function resolveSelection(
   if (expectedGeneration !== undefined && expectedGeneration !== generation.id)
     throw staleGeneration();
   const rolling = "hours" in window;
-  const requestedTo = rolling ? generation.to : Date.parse(window.to);
-  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : Date.parse(window.from);
+  const requestedTo = rolling ? generation.to : boundMs(window.to);
+  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : boundMs(window.from);
   const from = Math.max(requestedFrom, generation.from);
   const to = Math.min(requestedTo, generation.to);
   if (from >= to) {

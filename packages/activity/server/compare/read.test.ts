@@ -3160,9 +3160,9 @@ describe("readComparison", () => {
         for (const [at, covers] of [
           ["2026-01-01T19:09:00.00025Z", true],
           ["2026-01-01T19:09:00.000250Z", true],
-          ["2026-01-01T19:09:00.000250000001Z", true],
+          ["2026-01-01T19:09:00.000250001Z", true],
           ["2026-01-01T19:09:00.0002Z", false],
-          ["2026-01-01T19:09:00.000249999999Z", false],
+          ["2026-01-01T19:09:00.000249999Z", false],
         ] as const) {
           const answer = await readComparison(
             (_ref, from, to) =>
@@ -3176,6 +3176,16 @@ describe("readComparison", () => {
             covers ? null : short,
             short,
           ]);
+        }
+      });
+
+      test("a time of reading finer than a nanosecond is not a time, as the routes' parser reads it", async () => {
+        // Each is after the compared whole's end, 2026-02-27T08:00:00Z, so only its tenth fraction
+        // digit, which the routes refuse, keeps it from covering the windows.
+        for (const at of ["2026-02-27T08:00:00.0000000001Z", "2026-02-27T09:00:00.1234567891Z"]) {
+          const answer = await readComparison(witness({ merges: readAt(at) }), beforeAfterAt);
+          const said = `The merge facts come with a time of reading that is not a time, "${at}".`;
+          expect([at, answer.selections[1]?.proofs_reason]).toEqual([at, said]);
         }
       });
     });

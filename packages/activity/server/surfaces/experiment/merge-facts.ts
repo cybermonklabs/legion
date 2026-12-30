@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
+import { nanosPerMs, utcNanos } from "../../../shared/experiment-window";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { experimentIdsOf, mergeFactsSurface } from "./merges";
@@ -215,13 +216,20 @@ const whole = z
       .transform(Number),
   ])
   .pipe(z.int());
+/**
+ * A time of the store's answer, as epoch milliseconds or as its `DateTime64(3)` text. The text is
+ * read by `utcNanos`, the routes' one parser, so a date or an hour that the calendar does not have
+ * is a malformed answer rather than another day. The model keeps whole milliseconds, so a finer
+ * time is malformed too rather than cut.
+ */
 const instant = z.union([
   whole,
   z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/)
-    .transform((text) => Date.parse(`${text.replace(" ", "T").replace(/Z$/, "")}Z`))
-    .pipe(z.int()),
+    .transform((text) => utcNanos(`${text.replace(" ", "T").replace(/Z$/, "")}Z`))
+    .pipe(z.bigint().refine((ns) => ns % nanosPerMs === 0n))
+    .transform((ns) => Number(ns / nanosPerMs)),
 ]);
 const text = z.string().nullable().optional();
 const declarationCount = whole.pipe(z.int().nonnegative());

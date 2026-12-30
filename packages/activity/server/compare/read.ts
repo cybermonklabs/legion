@@ -1,4 +1,5 @@
 import { canonicalCost } from "../../shared/canonical-cost";
+import { nanosPerMs, utcNanos } from "../../shared/experiment-window";
 import type { IssueSamples } from "./issues";
 import {
   type Comparison,
@@ -198,54 +199,26 @@ export interface ComparisonAnswer {
 const given = (reason: unknown): string | null =>
   typeof reason === "string" && reason.trim() !== "" ? reason : null;
 
-/** An RFC 3339 time (section 5.6): a date, `T`, a time with any fraction, then `Z` or an offset. */
-const rfc3339Form =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
-
-/**
- * The RFC 3339 time `at` as an exact count of `1 / scale` seconds from 1970-01-01T00:00:00Z; null
- * when it is not such a time. Lowercase `t` and `z` are accepted, and the offset -00:00 is UTC. A
- * date or a time that the calendar does not have, such as 30 February or 24:00, is not a time;
- * neither is a leap second, which a Date cannot hold. No digit of the fraction is lost.
- */
-function instantOf(at: string): { units: bigint; scale: bigint } | null {
-  const fields = rfc3339Form.exec(at);
-  if (fields === null) return null;
-  const field = (i: number) => Number(fields[i] ?? 0);
-  // The fields must come back unchanged from a Date: a field past its range moves another.
-  const date = new Date(0);
-  date.setUTCFullYear(field(1), field(2) - 1, field(3));
-  date.setUTCHours(field(4), field(5), field(6));
-  const kept =
-    date.getUTCFullYear() === field(1) &&
-    date.getUTCMonth() === field(2) - 1 &&
-    date.getUTCDate() === field(3) &&
-    date.getUTCHours() === field(4) &&
-    date.getUTCMinutes() === field(5) &&
-    date.getUTCSeconds() === field(6);
-  if (!kept || field(9) > 23 || field(10) > 59) return null;
-  const offset = (fields[8] === "-" ? -1 : 1) * (field(9) * 60 + field(10)) * 60;
-  const fraction = fields[7] ?? "0";
-  const scale = 10n ** BigInt(fraction.length);
-  return { units: BigInt(date.getTime() / 1000 - offset) * scale + BigInt(fraction), scale };
-}
+/** A quarter of a millisecond in nanoseconds: each bound of a selection or a period is a multiple. */
+const quarterMsNs = nanosPerMs / 4n;
 
 /**
  * Why a source does not cover a window: it was never read, its time of reading is missing or is not
- * an RFC 3339 time (`instantOf`), or it was read before the window's end. A source read at or after
- * the window's end covers it, however old. The end can fall inside a millisecond, so the two times
- * are compared exactly: `4 * to` is a whole number.
+ * a time, or it was read before the window's end. A source read at or after the window's end covers
+ * it, however old. The time is read by `utcNanos`, the routes' one parser, so that the comparison
+ * accepts exactly the times that the routes accept. The end can fall inside a millisecond, so the
+ * two instants are compared in nanoseconds.
  */
 function behind(source: ItemSource | undefined, to: number, what: string): string | null {
   const at = source?.observed_at;
-  const read = typeof at === "string" ? instantOf(at) : null;
-  if (read !== null && read.units * 4000n >= BigInt(4 * to) * read.scale) return null;
+  const read = typeof at === "string" ? utcNanos(at) : null;
+  if (typeof read === "bigint" && read >= BigInt(4 * to) * quarterMsNs) return null;
   const state =
     at === null
       ? "are never read"
       : at === undefined
         ? "come with no time of reading"
-        : read === null
+        : typeof read !== "bigint"
           ? `come with a time of reading that is not a time, ${JSON.stringify(at)}`
           : `are read only through ${at}`;
   const note = given(source?.reason);

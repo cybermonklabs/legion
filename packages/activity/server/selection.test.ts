@@ -200,6 +200,30 @@ test("a selection callback cannot hand back a promise", async () => {
   }
 });
 
+test("a selection reads its bounds as the routes' parser does, and refuses one it would have to cut", async () => {
+  const { reader, close } = await fixture();
+  const window = (to: string) => ({
+    ...selection,
+    window: { from: "1970-01-01T00:00:00.010Z", to },
+  });
+  const read = (to: string) => withSelection(reader, window(to), ({ from, to }) => [from, to]);
+  try {
+    // The same instant in other forms the parser reads.
+    for (const to of ["1970-01-01t00:00:00.09z", "1970-01-01T01:00:00.090000000+01:00"])
+      expect([to, read(to)]).toEqual([to, [10, 90]]);
+    // Text that a lenient parser reads as 90 ms: a fraction finer than a nanosecond, and a bound
+    // inside the millisecond after it.
+    for (const [to, refusal] of [
+      ["1970-01-01T00:00:00.0900000001Z", "is not a time"],
+      ["1970-01-01T00:00:00.090000001Z", "falls inside a millisecond"],
+    ] as const)
+      expect(() => read(to)).toThrow(refusal);
+    expect(reader.db.inTransaction).toBe(false);
+  } finally {
+    close();
+  }
+});
+
 // The caller passes the sessions that belong in the window. Fails if a member without activity
 // points in the window, such as `quiet`, drops out of the count.
 test("a host interval receipt counts each member session once, by cause, activity or not", () => {

@@ -146,6 +146,21 @@ describe("the merge facts step, through a recording store", () => {
     ]).toEqual([{ merges: 1, proofs: 1, unknown: 0 }, [[7, "2026-12-25T10:00:00.000Z"]]]);
   });
 
+  test.each([
+    ["a day the calendar does not have", "2026-02-30 10:00:00.000"],
+    ["the hour 24", "2026-12-25 24:00:00.000"],
+    ["a time inside a millisecond", "2026-12-25 10:00:00.0001"],
+  ])(
+    "an answer whose merge time names %s is malformed, so no merge of it is counted",
+    async (_, time) => {
+      const delivered = await refreshed(
+        model(),
+        answering({ [experiment]: [coverage(), mergeRow("m1", 7, time)] }).store
+      );
+      expect([time, counts(delivered), delivered.pulls]).toEqual([time, unknownCounts, []]);
+    }
+  );
+
   const disagreements: [string, Raw[]][] = [
     [
       "a row names another project",
