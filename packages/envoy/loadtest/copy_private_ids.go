@@ -338,6 +338,27 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 	return out
 }
 
+var copyHeldColumns = map[string][]string{"dashboard_assets": {"content"}}
+
+func copyHeldTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
+	var out []copyIDTable
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
+		if s.parted[table] {
+			continue
+		}
+		var cols []copyRepoColumn
+		for _, c := range byTable[table] {
+			if copyJSONShapes[table][c.name] != nil || slices.Contains(copyPathColumns[table], c.name) || slices.Contains(copyHeldColumns[table], c.name) {
+				cols = append(cols, c)
+			}
+		}
+		if len(cols) > 0 {
+			out = append(out, copyIDTable{name: table, columns: cols})
+		}
+	}
+	return out
+}
+
 func (t copyIDTable) text() string {
 	parts := make([]string, 0, len(t.columns)+1)
 	for _, c := range t.columns {
@@ -648,7 +669,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		x.keys[key] = image
 	}
-	if err := x.avoidHeld(ctx, tx, tables); err != nil {
+	if err := x.avoidHeld(ctx, tx, slices.Concat(tables, copyHeldTables(schema, byTable))); err != nil {
 		return nil, err
 	}
 	keyRenames := make([]copyRename, len(held))

@@ -131,6 +131,53 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 	}
 }
 
+// TestAMadeUpWordStandsInNoColumnThatTheIDRuleKeeps writes the first word that the id rule draws for a private
+// login into a column of which the rule replaces no word: the path of a file in a public pull request, the stored
+// document of a public issue's checks and the server's web build. Each time the login gets another word, so the
+// copy joins the login with nothing that stood there before.
+func TestAMadeUpWordStandsInNoColumnThatTheIDRuleKeeps(t *testing.T) {
+	t.Parallel()
+	const login, seed = "zorblatt", 17
+	first := (&copyPrivateIDs{seed: seed}).imageCandidate(login, 0)
+	for _, c := range []struct{ name, write, read string }{
+		{"a file's path", `insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values ('octo/app', 2, 'head-two', 'main', array[$1 || '/main.go'], '', now())`,
+			`select files::text from pull_request_window_files`},
+		{"a stored document", `insert into check_state_sets (issue_key, repo, head_sha, event_seq, pull_checks) values ('OPEN-1', 'octo/app', repeat('a', 40), 1,
+			jsonb_build_object('event_seq', 1, 'verification_version', 1, 'pulls', jsonb_build_array(
+				jsonb_build_object('repository', 'octo/app', 'number', 2, 'branch', 'main', 'checks', jsonb_build_array('OPEN-1#' || $1)))))`,
+			`select pull_checks::text from check_state_sets`},
+		{"the web build", `insert into dashboard_assets (path, content, size, sha256) values ('assets/code.js', convert_to($1, 'UTF8'), length($1), sha256(convert_to($1, 'UTF8')))`,
+			`select convert_from(content, 'UTF8') from dashboard_assets where path = 'assets/code.js'`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, database := context.Background(), storetest.Open(t)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			exec(`insert into projects (key, name, default_assignee, visibility) values ('OPEN', 'Open', 'alice', 'public'), ('SHUT', 'Shut', 'alice', 'private')`)
+			exec(`insert into issues (key, project_key, number, title, created_by, rank)
+				select p.key || '-1', p.key, 1, 'Issue', '{"kind":"user","id":"alice"}', p.key from projects p where p.key in ('OPEN', 'SHUT')`)
+			exec(`insert into user_issue_state (login, issue_key) values ($1, 'SHUT-1')`, login)
+			exec(c.write, first)
+			_, ids, err := scrubPrivateData(ctx, database, nil, seed, nil)
+			if err != nil {
+				t.Fatalf("scrubPrivateData: %v", err)
+			}
+			var kept string
+			if err := database.Pool.QueryRow(ctx, c.read).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if image := ids.words[login]; image == "" || image == first || !strings.Contains(kept, first) {
+				t.Errorf("the login is drawn as %q, and the kept column holds %q; want a word other than %q, which the column still holds", image, kept, first)
+			}
+		})
+	}
+}
+
 func shortWordValues(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
