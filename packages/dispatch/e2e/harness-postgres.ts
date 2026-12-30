@@ -459,6 +459,11 @@ async function stackOf(
   }
 }
 
+// psql prints no SQLSTATE for a connection it could not open, so this matches the server's own
+// text for SQLSTATE 3D000, a database that does not exist. The bundled PostgreSQL carries no
+// message translations, so that text does not change with the locale.
+const undefinedDatabase = /\bdatabase "([^"]+)" does not exist/;
+
 async function ready(
   url: string,
   what: string,
@@ -487,6 +492,15 @@ async function ready(
           throw new Error(
             `The Dispatch e2e harness cannot start: psql, which asks ${what} for ${asked}, could ` +
               `not be started: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        const stderr =
+          error instanceof Error && "stderr" in error ? String(error.stderr).trim() : "";
+        const missing = undefinedDatabase.exec(stderr);
+        if (missing !== null) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} takes connections but holds no ` +
+              `database ${missing[1]} (SQLSTATE 3D000), and no wait can make one: ${stderr}`
           );
         }
         if (gone()) {
