@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -53,18 +52,18 @@ type askAnswer struct {
 	answered bool
 }
 
-func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[string]model.Ask, sources map[string]copiedSource) (map[string]askAnswer, error) {
+func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[string]asks.Ask, sources map[string]copiedSource) (map[string]askAnswer, error) {
 	shown := make(map[string]string, len(blockIDs))
 	restored := map[string]bool{}
 	ids := make([]string, 0, len(blockIDs))
 	for _, blockID := range blockIDs {
 		if ask, own := rows[blockID]; own {
 			if settlementRetracted(ask) {
-				prior, err := asks.BeforeRemovalUnchecked(ctx, tx, ask.ID)
+				state, _, err := asks.BeforeRemovalUnchecked(ctx, tx, ask.ID)
 				if err != nil {
 					return nil, err
 				}
-				restored[blockID] = prior.State == asks.StateAnswered
+				restored[blockID] = state == asks.StateAnswered
 			}
 			shown[blockID] = ask.ID
 		} else if source, copied := sources[blockID]; copied {
@@ -233,7 +232,7 @@ func readingShownAsks(ctx context.Context, tx pgx.Tx, artifactID string, tree *p
 	return shown, nil
 }
 
-func flagReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, blocks []askBlock, invalid []invalidAskBlock, rows map[string]model.Ask, sources map[string]copiedSource) ([]askBlock, []invalidAskBlock, error) {
+func flagReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, blocks []askBlock, invalid []invalidAskBlock, rows map[string]asks.Ask, sources map[string]copiedSource) ([]askBlock, []invalidAskBlock, error) {
 	closing := map[string][]askReading{}
 	var blockIDs []string
 	for _, block := range blocks {

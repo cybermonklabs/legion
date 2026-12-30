@@ -111,6 +111,52 @@ func TestANativeManagingSessionsTodoReentersTheChildItParkedOnce(t *testing.T) {
 	}
 }
 
+// TestANativeManagingSessionsTodoReleasesAChildNoTaskBinds: a parent whose plan names no role binds
+// none of its children to a task, so Dispatch's workflow read of such a child names no parent task.
+// The managing session's todo of that child reaches the workflow all the same, through the native
+// issue worker: the child enters its parent's tree, as a child a task binds does. Only the todo's
+// own event names that parent, so a person's later move of the child to another parent, or off any
+// parent, supersedes the todo, and the child does not enter the old parent's tree; a later title
+// edit is the control that a later revision alone supersedes nothing.
+func TestANativeManagingSessionsTodoReleasesAChildNoTaskBinds(t *testing.T) {
+	t.Parallel()
+	later := func(parent any, changed string) json.RawMessage {
+		return nativeStatusMove(doorChild, 3, nativePerson, "todo", map[string]any{"parent": parent, "rank": "V", "labels": []string{},
+			"changed": []string{changed}})
+	}
+	for _, tc := range []struct {
+		name   string
+		later  json.RawMessage
+		enters bool
+	}{
+		{name: "read at its own revision", enters: true},
+		{name: "control: a person's later title edit", later: later(doorRoot, "title"), enters: true},
+		{name: "a person's later move of the child under another parent", later: later("LEGION-900", "parent")},
+		{name: "a person's later move of the child off any parent", later: later(nil, "parent")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNativeChildRig(t)
+			rig.board.events[1002] = nativeChildMove(2, doorRootArchitect, "todo", "")
+			revision := int64(2)
+			if tc.later != nil {
+				rig.board.events[1003], revision = tc.later, 3
+			}
+			rig.dispatch.issue = childAt("todo", revision)
+			unbound := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Open: true, Status: "todo", Revision: revision}
+			if _, err := rig.queue.applyLifecycle(t.Context(), unbound, nativeLifecycleHint(doorChild, 2), rig.queue.work.dispatch.IssueEvent); err != nil {
+				t.Fatalf("the native worker's apply of %s at 2: %v", doorChild, err)
+			}
+			rig.drain()
+			got := readIssue(t, rig.pool, doorChild)
+			if entered := got != nil && record.InWorkflow(*got) && got.Tree == doorRoot; entered != tc.enters {
+				t.Fatalf("the managing session's todo of a child no task binds, %s, left it %+v; want it in %s's tree: %t",
+					tc.name, got, doorRoot, tc.enters)
+			}
+		})
+	}
+}
+
 // TestANativeManagingSessionsTodoKeepsAnotherStopAndARunningChild: through the native issue worker
 // the managing session's todo clears no stop that a person's or the controller's park made, so the
 // child stays held, and a running child keeps its run.

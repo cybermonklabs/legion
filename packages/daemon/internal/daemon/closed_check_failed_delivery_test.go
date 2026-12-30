@@ -28,15 +28,16 @@ import (
 )
 
 const (
-	lateFailProject      = "LEGION"
-	lateFailReceipt      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
-	lateFailHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
-	lateFailCheck        = "verify-doc"
-	lateFailCloseID      = 40
-	lateFailCloseSeq     = 7
+	lateFailProject   = "LEGION"
+	lateFailReceipt   = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+	lateFailHead      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	lateFailCheck     = "verify-doc"
+	lateFailCloseID   = 40
+	lateFailCloseSeq  = 7
+	lateFailResultID  = 41
+	lateFailResultSeq = 8
+
 	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
-	lateFailResultID     = 41
-	lateFailResultSeq    = 8
 )
 
 type lateFailEvent struct {
@@ -64,6 +65,19 @@ func lateFailRecorded(key string, at time.Time) lateFailEvent {
 			"verdict": "fail", "commit_sha": lateFailHead}}
 }
 
+// lateFailRow is the issue row that agrees with snapshot, as Dispatch serves both from one record.
+func lateFailRow(snapshot dispatch.WorkflowSnapshot) map[string]any {
+	row := map[string]any{"key": snapshot.Issue, "project": snapshot.Project, "title": snapshot.Issue, "status": snapshot.Status,
+		"last_seq": snapshot.Revision, "resolved_repo": "acme/widgets"}
+	if snapshot.Labeled {
+		row["labels"] = []string{"legion"}
+	}
+	if snapshot.Parent != nil {
+		row["parent"] = snapshot.Parent.Issue
+	}
+	return row
+}
+
 // lateFailRig composes the task worker as configureTaskWorkflow does, over a Dispatch that serves only the
 // reads the worker and the closed-child notice delivery make.
 type lateFailRig struct {
@@ -80,21 +94,41 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.Method == http.MethodGet {
-			for _, snapshot := range snapshots {
-				issueRoute := "/api/v2/issues/" + snapshot.Issue
-				switch {
-				case req.URL.Path == issueRoute+"/workflow":
-					_ = json.NewEncoder(w).Encode(snapshot)
-					return
-				case req.URL.Path == issueRoute && req.URL.Query().Get("exclude") == "artifacts" && snapshot.Parent != nil:
-					_ = json.NewEncoder(w).Encode(map[string]any{"key": snapshot.Issue, "project": snapshot.Project,
-						"status": snapshot.Status, "parent": snapshot.Parent.Issue, "last_seq": snapshot.Revision,
-						"labels": []string{dispatch.LegionLabel}})
-					return
-				case req.URL.Path == issueRoute+"/close" && snapshot.Parent != nil && snapshot.Status == record.DoneStatus:
-					_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "disposition": "verified",
-						"close_sequence": lateFailCloseSeq, "close_request_id": lateFailCloseRequest, "revision": snapshot.Revision})
-					return
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok {
+				if key, ok = strings.CutSuffix(key, "/workflow"); ok {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							_ = json.NewEncoder(w).Encode(snapshot)
+							return
+						}
+					}
+				} else if req.URL.RawQuery == "exclude=artifacts" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key {
+							_ = json.NewEncoder(w).Encode(lateFailRow(snapshot))
+							return
+						}
+					}
+				} else if key, ok = strings.CutSuffix(key, "/close"); ok {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == key && snapshot.Status == record.DoneStatus {
+							_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "disposition": "verified",
+								"close_sequence": lateFailCloseSeq, "close_request_id": lateFailCloseRequest, "revision": snapshot.Revision})
+							return
+						}
+					}
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("after") {
+				if key, ok = strings.CutSuffix(key, "/events"); ok {
+					after, err := strconv.ParseInt(req.URL.Query().Get("after"), 10, 64)
+					later := slices.DeleteFunc(slices.Clone(events), func(event lateFailEvent) bool {
+						return event.IssueKey != key || event.Seq <= after
+					})
+					if err == nil {
+						_ = json.NewEncoder(w).Encode(later)
+						return
+					}
 				}
 			}
 			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
