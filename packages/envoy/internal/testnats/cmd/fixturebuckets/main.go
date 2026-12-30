@@ -1,8 +1,8 @@
 // Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
 // listener copies and marks it as a fixture (bustest.Provision).
 //
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence]
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence] [-role-stores]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence] [-role-stores]
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 )
 
 func main() {
@@ -40,6 +41,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
+	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the listeners")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -50,7 +52,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		*url = getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
+		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence] [-role-stores], or FIXTUREBUCKETS_URL in place of -url")
 	}
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
@@ -76,7 +78,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
-	if *privateProjects || *ciEvidence {
+	if *privateProjects || *ciEvidence || *roleStores {
 		js, err := conn.JetStream()
 		if err != nil {
 			return err
@@ -88,6 +90,11 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		}
 		if *ciEvidence {
 			if err := bustest.ProvisionCIEvidenceWithLimit(js, *replicas, *ciEvidenceMaxBytes); err != nil {
+				return err
+			}
+		}
+		if *roleStores {
+			if err := rolestoretest.ProvisionOn(js); err != nil {
 				return err
 			}
 		}
