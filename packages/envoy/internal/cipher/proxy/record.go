@@ -231,12 +231,13 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 // written, and closes a connection that carries the request alone, which an HTTP/1.1 request is
 // written on, so nothing of the request reaches the service.
 //
-// One window stays open: on a shared HTTP/2 connection the request can still wait for the
-// connection's header lock (cc.reqHeaderMu, and the stream slot taken under it) after this check
-// and before its headers are written, and authority that ends during that wait is not seen. The
-// wait lasts while other requests on the connection write their headers, which is smaller than
-// the window the grant watch already leaves a call the proxy carries: up to watchInterval, 13
-// seconds (proxy.go:71), between the grant's end and the watch's next read.
+// One window stays open: on a shared HTTP/2 connection the request can wait for the connection's
+// header lock (cc.reqHeaderMu, and the stream slot taken under it) after this check, while other
+// streams on that connection write and flush their headers, and authority that ends during that
+// wait is not seen. The proxy sets no write deadline on its upstream transports, so no write
+// deadline bounds that wait. Separately, the watch of carried calls reads the grant again every
+// watchInterval (13 seconds by default, proxy.go:57-71) and ends a carried call whose recipient
+// is gone.
 func recheckedOnConnection(ctx context.Context, verify func() error) context.Context {
 	ctx, refuse := context.WithCancelCause(ctx)
 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
