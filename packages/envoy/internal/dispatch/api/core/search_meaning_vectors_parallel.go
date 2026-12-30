@@ -274,6 +274,7 @@ type meaningQueue struct {
 	causes                  []string
 	coldDrops               searchColdDrops
 	filteredPasses          []*meaningFilteredPassState
+	keptPasses              []*meaningFilteredPassState
 	filteredPlace           bool
 }
 
@@ -1323,6 +1324,7 @@ func (q *meaningQueue) recordFilteredPasses(trace *SearchTrace) {
 				Outcome: pass.outcome.String(), Path: pass.graph})
 		}
 	}
+	trace.steps = append(trace.steps, meaningKeptSteps(q.keptPasses)...)
 }
 
 func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcome string) {

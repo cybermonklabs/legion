@@ -4,8 +4,8 @@ body: |-
   issues, asks and messages of a large project from the items that the filter keeps: it lists them
   first and ranks exactly their vectors, where before it walked the project's graph and, when few
   items passed, read every vector of the project. The list stops at the number of vectors with
-  which such a walk costs as much, and past it the search walks as before. The search record's
-  `filtered_pass` step names these kinds too.
+  which such a walk costs as much, and past it the search walks as before. The search record holds
+  one more `filtered_pass` step, for these lists.
 time: 2026-12-30T03:40:13Z
 custom:
   Issue: INFRA-7302

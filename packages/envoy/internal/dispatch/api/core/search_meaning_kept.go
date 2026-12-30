@@ -23,12 +23,30 @@ func (q *meaningQueue) readsKept(arm *meaningVectorArmKind) bool {
 }
 
 func (q *meaningQueue) queueKept(slice meaningSlice) {
-	at := slices.IndexFunc(q.filteredPasses, func(pass *meaningFilteredPassState) bool { return pass.graph == slice.arm.graph.Key })
+	at := slices.IndexFunc(q.keptPasses, func(pass *meaningFilteredPassState) bool { return pass.graph == slice.arm.graph.Key })
 	if at < 0 {
-		at = len(q.filteredPasses)
-		q.filteredPasses = append(q.filteredPasses, &meaningFilteredPassState{graph: slice.arm.graph.Key})
+		at = len(q.keptPasses)
+		q.keptPasses = append(q.keptPasses, &meaningFilteredPassState{graph: slice.arm.graph.Key})
 	}
-	q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, pass: q.filteredPasses[at], whole: slice})
+	q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, pass: q.keptPasses[at], whole: slice})
+}
+
+func meaningKeptSteps(passes []*meaningFilteredPassState) []SearchStep {
+	var worst meaningFilteredOutcome
+	var slowest time.Duration
+	for _, pass := range passes {
+		worst, slowest = max(worst, pass.outcome), max(slowest, pass.preparation)
+	}
+	if worst == 0 {
+		return nil
+	}
+	var kinds []string
+	for _, pass := range passes {
+		if pass.outcome == worst {
+			kinds = append(kinds, pass.graph)
+		}
+	}
+	return []SearchStep{{Name: searchStepFilteredPass, US: slowest.Microseconds(), Outcome: worst.String(), Path: strings.Join(kinds, ",")}}
 }
 
 func meaningKeptOutcome(answer meaningItemAnswer) meaningFilteredOutcome {
