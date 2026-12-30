@@ -2105,6 +2105,9 @@ func otherWriterRows() []answersWriterRow {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
 			})
+			if comments := undeliveredComments(t, rig.database); len(comments) != 1 || !strings.Contains(comments[0], comment.id) {
+				t.Fatalf("the kept attempt ended with the comments %q, want one about comment %s", comments, comment.id)
+			}
 			rig.checkListing(t, "the keep's expiry", comment, true)
 		}},
 	}

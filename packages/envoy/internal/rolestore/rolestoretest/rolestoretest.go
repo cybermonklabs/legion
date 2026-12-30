@@ -4,6 +4,7 @@ package rolestoretest
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,36 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
 	}
+}
+
+// ProvisionOn makes, on one server, each store of Configs that it does not hold yet, and leaves both groups
+// to the listeners, as a deployment stands before it moves a group.
+func ProvisionOn(js nats.JetStreamContext) error {
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case err == nil:
+			continue
+		case !errors.Is(err, nats.ErrStreamNotFound):
+			return fmt.Errorf("read stream %s: %w", name, err)
+		}
+		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("make stream %s: %w", name, err)
+		}
+	}
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener})
+		if err != nil {
+			return err
+		}
+		if _, err := js.PublishMsg(&nats.Msg{
+			Subject: "$KV." + bus.RoleGroupsBucket + "." + key, Data: value,
+			Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
+		}); err != nil {
+			return fmt.Errorf("write role group %s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // Lose deletes a stream and makes it again, empty.
