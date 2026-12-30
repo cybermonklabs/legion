@@ -8,18 +8,28 @@ import (
 type Copy[V any] struct {
 	rows      Rows[V]
 	entries   map[string]V
-	revisions map[string]uint64
+	revisions map[string]fence
 	marks     marks
 	readEpoch uint64
 	taken     map[string]uint64
 	begun     uint64
 }
 
+type fence struct {
+	revision       uint64
+	decodedCreated int64
+}
+
+func decodedFence(entry Entry) fence {
+	return fence{revision: entry.Revision, decodedCreated: entry.Created.UnixNano()}
+}
+
 type Rows[V any] struct {
-	Decode  func(entry Entry) (value V, keep bool, err error)
-	Stored  func(key string, value, previous V, replaced bool)
-	Removed func(key string, value V)
-	Swept   func(key string, value V)
+	Decode            func(entry Entry) (value V, keep bool, err error)
+	DecodesEntryAlone bool
+	Stored            func(key string, value, previous V, replaced bool)
+	Removed           func(key string, value V)
+	Swept             func(key string, value V)
 }
 
 type Outcome uint8
@@ -31,7 +41,7 @@ const (
 )
 
 func NewCopy[V any](rows Rows[V]) Copy[V] {
-	return Copy[V]{rows: rows, entries: map[string]V{}, revisions: map[string]uint64{}}
+	return Copy[V]{rows: rows, entries: map[string]V{}, revisions: map[string]fence{}}
 }
 
 func (c *Copy[V]) Get(key string) (V, bool) {
@@ -65,7 +75,7 @@ func (c *Copy[V]) BeginRead(read Read) {
 		clear(c.revisions)
 	}
 	for key, at := range c.taken {
-		if at >= read.StreamRead && c.revisions[key] > read.LastSeq {
+		if at >= read.StreamRead && c.revisions[key].revision > read.LastSeq {
 			c.marks.mark(key)
 		}
 	}
@@ -75,6 +85,9 @@ func (c *Copy[V]) BeginRead(read Read) {
 
 func (c *Copy[V]) Delivered(entry Entry) error {
 	c.marks.mark(entry.Key)
+	if c.holdsDecoded(entry) {
+		return nil
+	}
 	_, err := c.apply(entry)
 	return err
 }
@@ -128,7 +141,7 @@ func (c *Copy[V]) FenceFor(epoch uint64, key string) uint64 {
 	if c.readEpoch != epoch {
 		return 0
 	}
-	return c.revisions[key]
+	return c.revisions[key].revision
 }
 
 func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
@@ -149,7 +162,16 @@ func (c *Copy[V]) stamp(w *Watcher, key string) {
 }
 
 func (c *Copy[V]) fenced(key string, revision uint64) bool {
-	return revision < c.revisions[key]
+	return revision < c.revisions[key].revision
+}
+
+func (c *Copy[V]) holdsDecoded(entry Entry) bool {
+	fence := c.revisions[entry.Key]
+	if entry.Op != OpPut || fence.decodedCreated == 0 || fence != decodedFence(entry) {
+		return false
+	}
+	_, held := c.entries[entry.Key]
+	return held
 }
 
 func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
@@ -166,6 +188,9 @@ func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
 		return Applied, err
 	}
 	c.store(entry.Key, value, entry.Revision)
+	if c.rows.DecodesEntryAlone {
+		c.revisions[entry.Key] = decodedFence(entry)
+	}
 	return Applied, nil
 }
 
@@ -196,7 +221,7 @@ func (c *Copy[V]) evict(key string, revision uint64) {
 
 func (c *Copy[V]) setRevision(key string, revision uint64) {
 	if c.revisions == nil {
-		c.revisions = map[string]uint64{}
+		c.revisions = map[string]fence{}
 	}
-	c.revisions[key] = revision
+	c.revisions[key] = fence{revision: revision}
 }

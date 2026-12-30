@@ -48,12 +48,12 @@ var routePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A "+
 		"check block that breaks a ci_check or ci_repo rule gives 400 INVALID_CI_CHECK.\n\n"+
 		"%s"+
-		"If a process may hold an open room, Dispatch instead gives 413 CAP_EXCEEDED and gives the cause and "+
-		"next step. Close the document in all browsers and wait two minutes if a room is open. Wait two "+
-		"minutes if a live process did not answer or could not be asked. Wait for deployment to finish if "+
-		"another build is live. Read the document again before uploading if another rebuild is in progress. A "+
-		"room that starts loading after its process answered is not covered. A stale listener can hide a live "+
-		"process from the count. Edits a room accepts before its replacement close do not reach storage.\n\n"+
+		"If a process holds an open room, Dispatch gives 413 CAP_EXCEEDED with the cause and next step. "+
+		"Close the document in all browsers and wait two minutes. An unanswered or refused room question "+
+		"returns 409 DOCUMENT_LIVE and writes nothing. Wait two minutes before uploading again. Another "+
+		"live build gives 413 CAP_EXCEEDED: wait for deployment to finish. Another rebuild gives 413 "+
+		"CAP_EXCEEDED: read the document again before uploading. A room that starts loading after its "+
+		"process answered is not covered. Edits a room accepts before its replacement closes do not reach storage.\n\n"+
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no "+
 		"version.\n\n"+
 		"A fresh upload to a closed issue gives 409 ISSUE_CLOSED before dispatch spools the body, with or "+

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -99,6 +100,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 		t.Fatalf("broker-only window evaluator running = %t, reconcile running = %t", evaluator, reconcile)
 	}
 	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	process.awaitLinesQueuedSoFar(t)
 	if process.logged(settingsReadLog) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
@@ -349,7 +351,16 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 			env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = startWindowOffWorker(t, func(conflicts.Request) {})
 		}
 	}
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	options := dispatchOptions{NATSURL: natsURL, Env: env}
+	var pipe *fillablePipe
+	if brokerRead && runtime.GOOS == "linux" {
+		pipe = newFillablePipe(t)
+		options.Stderr = pipe.write
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
+	if pipe != nil {
+		pipe.follow(process)
+	}
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -379,9 +390,15 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	if err := database.Pool.QueryRow(t.Context(), `select state, head_sha from pull_request_heads where repo = $1 and number = 7`, windowOffRepo).Scan(&state, &head); err != nil || state != "open" || head != subjectHead {
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v", subjectHead, state, head, err)
 	}
+	if pipe != nil {
+		pipe.block(t)
+	}
 	close(handled)
 	if brokerRead {
 		github.waitForBrokerRead(t, database, publisher)
+	}
+	if pipe != nil {
+		pipe.resume(t, process)
 	}
 	return process, github, database
 }

@@ -13,17 +13,12 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of
-// pg_dump's: no owner, privileges, comments or statistics, which the cut refuses a set to need
-// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and no version table, which each
-// runner creates itself. A plain dump takes dbcompare.RestrictKey besides (dbcompare.Dump), which
-// pg_dump refuses for an archive: PostgreSQL 18's pg_dump opens a plain dump with `\restrict <key>`
-// and draws a random key where none is given, which two dumps of one database would differ on.
 var dumpFlags = []string{
-	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
+	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
 	"--exclude-table=public.schema_migrations",
 }
 
@@ -119,14 +114,29 @@ func withoutSessionLines(dump string) (string, error) {
 	return kept.String(), nil
 }
 
-// roundTrip is the schema of the database databaseURL names, labelled label, after one dump and
-// load: pg_dump --schema-only with dumpFlags (dbcompare.Dump), its own session lines kept,
-// check_function_bodies off among them, loaded whole into a scratch database by psql in one
-// transaction, whose dbcompare.SchemaDump it answers. A load parses back some expressions pg_dump
-// prints in another form of the same meaning (a row-wise `is distinct from` as flat ORs), and a
-// dump of a database loaded from a dump equals that dump, so two databases compare equal after one
-// trip each where they hold the same schema. It logs every line of the database's own SchemaDump
-// the trip absorbed, and every line it added, the version table's among them.
+var (
+	rightsEntry = regexp.MustCompile(`(?m)^--\n-- Name: .*; Type: ACL; `)
+	dumpedRight = regexp.MustCompile(`^(?:GRANT|REVOKE)\b`)
+)
+
+func splitRights(preData string) (objects, rights string, err error) {
+	objects = preData
+	if at := rightsEntry.FindStringIndex(preData); at != nil {
+		objects, rights = preData[:at[0]], preData[at[0]:]
+	}
+	for _, statement := range pgmigrate.Statements(objects) {
+		if dumpedRight.MatchString(statement) {
+			return "", "", fmt.Errorf("pg_dump writes a right before its entries of rights: %s", statement)
+		}
+	}
+	for _, statement := range pgmigrate.Statements(rights) {
+		if !dumpedRight.MatchString(statement) {
+			return "", "", fmt.Errorf("pg_dump writes a statement among its entries of rights: %s", statement)
+		}
+	}
+	return objects, rights, nil
+}
+
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := dbcompare.Dump(ctx, databaseURL, append(slices.Clone(dumpFlags), "--schema-only")...)
 	if err != nil {

@@ -370,7 +370,7 @@ func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
 }
 
 func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
-	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "ambiguous",
+	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "moved_under_another_spelling",
 		"wrong_binding_head", "missing_binding_repository", "missing_binding_pull"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
@@ -407,14 +407,10 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", nil, false)
 			case "fork":
 				f.observePull(t, "acme/fork", preparedFixtureHead, "open", &issue, true)
-			case "ambiguous":
-				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
-				if _, err := f.Database.Pool.Exec(t.Context(), `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, attribution_complete)
-					select upper(repo), number, $3, head_ref, base_ref, state, issue_key, event_at, true
-					from pull_request_heads where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber, preparedMovedHead); err != nil {
-					t.Fatal(err)
-				}
+			case "moved_under_another_spelling":
+				f.observePull(t, apitest.PreparedFixtureRepo, preparedMovedHead, "open", &issue, true)
+				apitest.SeedExec(t, f.Database, "the row holds the moved pull under another spelling of the repository", `update pull_request_heads
+					set repo = upper(repo) where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber)
 			case "wrong_binding_head":
 				binding.Revision = preparedMovedHead
 			case "missing_binding_repository":

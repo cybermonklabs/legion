@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -237,10 +237,9 @@ func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
 	err = locking.Exec(ctx, tx, migration, nil)
 	returned := time.Now()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
-		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
-		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	if state := ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) ||
+		!strings.Contains(state.PgError().Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE %s) naming %s", err, pgerrcode.QueryCanceled, migration.Name)
 	}
 	if at := giveUp.Add(testwait.CleanupShare()); returned.Before(at) {
 		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))

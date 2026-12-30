@@ -41,9 +41,7 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 		{"a daemon's durable in Dispatch's store", DispatchFamily, "legion-go-p-wake"},
 		{"no key in the session store", SessionFamily, ""},
 		{"a key holding a '.' in the session store", SessionFamily, "ses.A"},
-		{"a daemon's durable under DurableKey in the session store", SessionFamily, DurableKey("legion-go-q-wake")},
-		{"Dispatch's durable under DurableKey in the session store", SessionFamily, DurableKey("delivery-events")},
-		{"a durable of the listener prefix alone under DurableKey in the session store", SessionFamily, DurableKey("listener-")},
+		{"an obsolete durable record in the session store", SessionFamily, "durable.listener-m"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			named := fmt.Sprintf("%q", c.logical)
@@ -75,8 +73,6 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 		{"daemon/p", "legion-go-p-answers"},
 		{"daemon/A-B", "legion-go-ab-answers"},
 		{SessionFamily, "ses-A"},
-		{SessionFamily, DurableKey("listener-m")},
-		{SessionFamily, DurableKey("listener-m a")},
 	} {
 		naming, err := FamilyNaming(c.family, c.logical)
 		if err != nil {
@@ -102,21 +98,21 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 		cfg.StreamID = func(context.Context) (string, error) { return "stream-1", nil }
 		return New(cfg)
 	}
-	plant := func(t *testing.T, key, fixed string) *harness {
+	plant := func(t *testing.T, key, fixed, candidate string) *harness {
 		t.Helper()
 		h := newHarness()
 		if _, err := h.server.create(key)(ctx, fixed, Start{Seq: 3}); err != nil {
 			t.Fatal(err)
 		}
-		h.store.put(key, Record{Key: key, Start: 3, Op: &Op{Kind: OpReplace, Old: fixed, Candidate: fixed + "~C", Owner: "planter", ReservedAt: time.Now().Add(-time.Hour)}})
+		h.store.put(key, Record{Key: key, Start: 3, Op: &Op{Kind: OpReplace, Old: fixed, Candidate: candidate, Owner: "planter", ReservedAt: time.Now().Add(-time.Hour)}})
 		return h
 	}
 	for _, c := range []struct {
-		name, family, planted, plantedFixed, own, ownFixed string
+		name, family, planted, plantedFixed, own, ownFixed, ownCandidate string
 	}{
-		{"daemon/p keyed by the listener's durable", "daemon/p", "listener-m", "listener-m", "legion-go-p-wake", "legion-go-p-wake"},
-		{"the session store keyed by a daemon's durable", SessionFamily, DurableKey("legion-go-q-wake"), "legion-go-q-wake", DurableKey("listener-m"), "listener-m"},
-		{"the session store keyed by Dispatch's durable", SessionFamily, DurableKey("delivery-events"), "delivery-events", DurableKey("listener-m"), "listener-m"},
+		{"daemon/p keyed by the listener's durable", "daemon/p", "listener-m", "listener-m", "legion-go-p-wake", "legion-go-p-wake", "legion-go-p-wake~C"},
+		{"the session store keyed by a daemon's durable", SessionFamily, "durable.legion-go-q-wake", "legion-go-q-wake", "ses-A", "s-ses-A", "session~C"},
+		{"the session store keyed by Dispatch's durable", SessionFamily, "durable.delivery-events", "delivery-events", "ses-A", "s-ses-A", "session~C"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			refused := func(t *testing.T, h *harness, err error) {
@@ -128,7 +124,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 			}
 			t.Run("a Names built from the planted key", func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					h := plant(t, c.planted, c.plantedFixed)
+					h := plant(t, c.planted, c.plantedFixed, c.plantedFixed+"~C")
 					naming, err := FamilyNaming(c.family, c.planted)
 					if err == nil {
 						_, _, err = reader(h, naming).Cleanup(ctx, c.planted)
@@ -138,7 +134,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 			})
 			t.Run("a Names built from the reader's own key", func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					h := plant(t, c.planted, c.plantedFixed)
+					h := plant(t, c.planted, c.plantedFixed, c.plantedFixed+"~C")
 					naming, err := FamilyNaming(c.family, c.own)
 					if err != nil {
 						t.Fatal(err)
@@ -149,7 +145,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 			})
 			t.Run("control: the reader's own key", func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					h := plant(t, c.own, c.ownFixed)
+					h := plant(t, c.own, c.ownFixed, c.ownCandidate)
 					naming, err := FamilyNaming(c.family, c.own)
 					if err != nil {
 						t.Fatal(err)

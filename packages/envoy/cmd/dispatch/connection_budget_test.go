@@ -189,6 +189,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	load.Wait()
 	t.Logf("the processes served their load in %v", time.Since(loaded).Round(time.Millisecond))
 
+	processes[0].awaitLinesQueuedSoFar(t)
 	phase = time.Now()
 	if err := processes[0].Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the intakes' holder: %v", err)
@@ -252,6 +253,9 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		if peak > budget {
 			t.Errorf("process %d held %d connections to Postgres at once, over its budget of %d", i, peak, budget)
 		}
+	}
+	for _, survivor := range processes[1:] {
+		survivor.awaitLinesQueuedSoFar(t)
 	}
 	for i, process := range processes {
 		if output := process.Output.String(); outOfConnections(output) {

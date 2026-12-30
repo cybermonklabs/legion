@@ -5,7 +5,6 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,11 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type treeRow struct {
@@ -231,9 +231,8 @@ func TestNoLinkNamesAMissingIssue(t *testing.T) {
 	t.Parallel()
 	rig := treeRig(t, treeGood)
 	_, err := rig.Database.Pool.Exec(context.Background(), `update issues set parent_key = 'ACME-77' where key = 'ACME-2'`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23503" {
-		t.Errorf("a link from ACME-2 to the missing ACME-77 written straight into the database answered %v, want a foreign-key violation (23503)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("a link from ACME-2 to the missing ACME-77 written straight into the database answered %v, want a foreign-key violation (%s)", err, pgerrcode.ForeignKeyViolation)
 	}
 	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": "A new root", "force": true}})
 	if created.Code != http.StatusCreated {

@@ -84,7 +84,7 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-		HandedOver: handed, DaemonActor: true}, admission.engine)
+		HandedOver: handed, DaemonActor: true, StatusChanged: true}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child {
 		t.Fatalf("%s = %#v, want a tree of its own", child, got)
 	}
@@ -120,7 +120,7 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-		HandedOver: handed, DaemonActor: true}, admission.engine)
+		HandedOver: handed, DaemonActor: true, StatusChanged: true}, admission.engine)
 
 	task := architectStartTask(t, pool, child)
 	if !strings.Contains(task, childAsk) {

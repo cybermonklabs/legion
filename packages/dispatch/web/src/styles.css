@@ -878,6 +878,19 @@ html[data-issue-page-drawn]
   color: inherit;
 }
 
+.agent-code-diff .proof-code-token {
+  color: var(--code-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-code-diff .proof-code-token {
+    color: var(--code-light);
+  }
+}
+.agent-code-diff :where([data-kind="added"], [data-kind="removed"]) .proof-code-token {
+  color: inherit;
+}
+
 .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
   font-size: inherit;
   font-weight: 600;

@@ -410,6 +410,10 @@ func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
 }
 
+func unreadable(err error) bool {
+	return errors.Is(err, bus.ErrUnreadableSubject)
+}
+
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
 	return contracts.NormalizeCIObservation(contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),

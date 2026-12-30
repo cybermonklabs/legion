@@ -181,9 +181,11 @@ done
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
-DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, sys, urllib.parse as u; p = u.urlsplit(os.environ["URL"]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[1], p.query, p.fragment)))' \
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; print(re.sub(r"^(\w+://(?:[^/@]*@)?[^/?]*)(?:/[^?]*)?", lambda m: m[1] + "/" + sys.argv[1], os.environ["URL"], count=1))' \
   "$DBNAME")
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
+[ "$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 -c 'SELECT current_database()')" = "$DBNAME" ] ||
+  unknown "DISPATCH_TEST_DATABASE_URL leads to another database than the run's own, $DBNAME; a dbname in its query does that"
 start_dispatch() {
   env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
     XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \

@@ -11,59 +11,6 @@ import (
 )
 
 // kept for one release: stored-ask-state
-type blockWriteReads struct {
-	ledger  *Ledger
-	room    string
-	members *roomMembersRead
-}
-
-// kept for one release: stored-ask-state
-func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*blockWriteReads, error) {
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return nil, nil
-	}
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	if err != nil || owner.Retired {
-		return nil, err
-	}
-	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
-}
-
-func (r *blockWriteReads) queue(b *pgx.Batch) {
-	if r.ledger.liveWriteFor(r.room) == nil {
-		r.members = &roomMembersRead{}
-		queueRoomQueryMembers(b, r.room, true, r.members)
-	}
-}
-
-func (r *blockWriteReads) keep() {
-	if r.members != nil {
-		if r.ledger.membersAhead == nil {
-			r.ledger.membersAhead = make(map[string]roomMembersRead, 1)
-		}
-		r.ledger.membersAhead[r.room] = *r.members
-	}
-}
-
-// kept for one release: stored-ask-state
-func (l *Ledger) takeMembersAhead(room string) (roomMembersRead, bool) {
-	if l == nil || l.writes.Sealed() {
-		return roomMembersRead{}, false
-	}
-	read, ahead := l.membersAhead[room]
-	delete(l.membersAhead, room)
-	return read, ahead
-}
-
-// kept for one release: stored-ask-state
-func (l *Ledger) dropMembersAhead(room string) {
-	if l != nil {
-		delete(l.membersAhead, room)
-	}
-}
-
-// kept for one release: stored-ask-state
 func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 	if ask.State == asks.StateOpen {
 		ask.State = ""

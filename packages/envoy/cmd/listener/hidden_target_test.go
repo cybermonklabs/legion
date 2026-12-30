@@ -81,6 +81,7 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	}
 	requireStatus(t, rig.subscribe(t, rig.personToken(hiddenStopped, "PRIV"), hiddenStopped), http.StatusOK, "the registration of the session that stops")
 	stopSession(t, rig.mux, hiddenStopped, "")
+	awaitConsumerDeletes(t, rig.deps.consumers, "the reads of a session's record are counted")
 	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, hiddenStoppedAgent, hiddenShownAgent)
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, shownHiddenAgent)
 	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, hiddenUndecoded)

@@ -245,6 +245,7 @@ export function InPlaceField({
     node.setSelectionRange(node.value.length, node.value.length);
   }, [opened]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers: each commit of another draft, and the box's opening, fit the heading's box to its text, which the effect reads from the box itself
   useLayoutEffect(() => {
     const node = box.current;
     if (closed !== "heading" || node === null) return;

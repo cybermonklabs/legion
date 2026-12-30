@@ -47,6 +47,7 @@ func (index SearchIndex) bm25() bool {
 
 var searchIndexes = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
+	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -113,23 +112,18 @@ const (
 )
 
 func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, string, error) {
-	if reach != durableRead {
-		if err := openDurableMarker(ctx, client); err != nil {
-			return nil, "subscribe to", err
-		}
-	}
 	info, err := readListenerDurable(ctx, client, consumer, acquisition, own)
 	if err != nil {
 		return nil, "read", err
 	}
 	if info == nil {
-		info, err = createListenerDurable(ctx, client, consumer, acquisition, own)
+		info, err = createListenerDurable(ctx, client, consumer, acquisition)
 		if err != nil {
 			return nil, "create", err
 		}
 	}
 	if reach == durableReceivable && !info.PushBound {
-		info, err = correctListenerDurable(ctx, client, consumer, info)
+		info, err = correctListenerDurable(ctx, client, info)
 		if err != nil {
 			return nil, "correct the policy of", err
 		}
@@ -137,22 +131,7 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 	return info, "", nil
 }
 
-func openDurableMarker(ctx context.Context, client *bus.Client) error {
-	ctx, cancel := boundedContext(ctx)
-	defer cancel()
-	return client.OpenMarker(ctx)
-}
-
-func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, acquisition, own)
-		if err != nil {
-			return nil, err
-		}
-		info, err := client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
-		eventline.APIError("createListenerDurable", "CONSUMER.INFO", err)
-		return info, err
-	}
+func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
 	if acquisition != nil {
 		readCtx, cancel := boundedContext(ctx)
 		defer cancel()
@@ -164,25 +143,16 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	}
 	config := listenerDurableConfig(client, consumer)
 	config.DeliverPolicy = nats.DeliverNewPolicy
-	if err := openDurableMarker(ctx, client); err != nil {
-		return nil, err
-	}
 	info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 	eventline.APIError("createListenerDurable", "CONSUMER.CREATE", err)
 	return info, err
 }
 
-func correctListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		return correctFreshDurable(ctx, client, consumer, info)
-	}
+func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	corrected := info.Config
 	applyListenerConsumerPolicy(&corrected)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return info, nil
-	}
-	if err := client.MarkerUnread(); err != nil {
-		return nil, err
 	}
 	updated, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)
@@ -263,55 +233,24 @@ func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject strin
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
-// per-session forms. Every message on it is the session's own consumer's to deliver, so this
-// listener delivers none of them; what it decides is whether that consumer took the copy.
-//
-// A copy whose session has a cached record that is not past the gone horizon, and whose consumer
-// that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
-// consumer (consumer_hold.go): before this release it was acknowledged here, counting one skipped
-// delivery, which lost the wake of a session whose process had ended while its record still stood.
-// The skip is counted when the hold's own decision acknowledges it. It is held only by the
-// listener the session's cached interest row names, or by each listener where the row names none
-// or none is cached, as agentSubjectDelivery decides a session with no record: every listener's
-// durable reads every copy, and one hold per copy is the owner's. A copy whose row names another
-// listener, and one whose record names no consumer delivery or a consumer that starts past it, is
-// acknowledged as before, counting that skip: the owner holds the first, and no consumer of this
-// session holds the second, which the consumer its next registration starts delivers. A listener
-// that may not read session consumers (readsSessionConsumers) holds nothing and acknowledges every
-// such copy here, as before: an edge listener, which may not report the wake a hold decides, and
-// the listener beside envoy-dispatch, whose user may not read the consumer a hold is decided on
-// (decideConsumerCopy). A shared listener whose cached row names the edge
-// holds none of that edge's sessions' copies either, as a session whose row the edge holds gets
-// no wake from any listener on the gone path (reportNoRecordWake).
-//
-// A copy this listener already held for the consumer is held again - that is, decoded and decided
-// on a read of the consumer (decideConsumerCopy) - whatever its record and its row say now: the
-// record may have gone during the hold, and a copy the consumer took before the session went owes
-// no wake. Neither the record nor the row is read first, so no delete that landed during the hold
-// can turn that decision into a silent acknowledgement.
-//
-// Every other copy is acknowledged with no count when the cached interest row names another
-// listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
-// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
-	interest, cached := cfg.registry.CachedInterest(sessionID)
-	owner := interest.Owner()
-	ours := !cached || owner == "" || owner == cfg.machineID
-	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
-		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
-			return durableHoldForConsumer, 0
-		}
+	interest, _ := cfg.registry.CachedInterest(sessionID)
+	entry, state := cfg.sessions.Lookup(sessionID)
+	recorded := notGone(state)
+	reads := func() bool { return readsSessionConsumers(cfg) }
+	left := session.LeavesAgentMessage(cfg.machineID, &interest, recorded, reads)
+	switch {
+	case recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
+		return durableHoldForConsumer, 0
+	case recorded:
 		return durableAcknowledge, 1
+	case left:
+		return durableAcknowledge, 0
 	}
-	if ours {
-		return durableDeliver, 0
-	}
-	return durableAcknowledge, 0
+	return durableDeliver, 0
 }
 
 func agentSubjectSession(subject string) string {

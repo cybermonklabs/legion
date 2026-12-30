@@ -200,6 +200,10 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				run := startStoredDeliveryThrough(t, harness, spent, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
 				got := acks.answer(t, run.consumer, run.seq, delivered)
 				ended := len(linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN"}))
+				givenUp := len(linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}))
+				if delivered < durableMaxDeliver && givenUp != 0 || delivered == durableMaxDeliver && givenUp != 1 {
+					t.Fatalf("the young term logged %d lane give-ups at delivery %d, want one only at the server's limit", givenUp, delivered)
+				}
 				if delivered < durableMaxDeliver && (!got.waited(durableRetryDelay) || ended != 0) {
 					t.Fatalf("the durable path sent %s and logged %d ends, want the message sent back for %s and no end", got, ended, durableRetryDelay)
 				}
@@ -603,7 +607,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			if woken != own {
 				t.Fatalf("%d wake reports named %s, want %d, one for each writer's message", woken, session, own)
 			}
-			requireNoWake(t, newWakeReporter(t.Context(), client), wakes, wakeKindAgent, session)
+			requireNoWake(t, newTestWakeReporter(t, client), wakes, wakeKindAgent, session)
 			requireLaneRefusals(t, harness.metrics, laneRefusedDurable, stored, false)
 		})
 

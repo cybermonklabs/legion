@@ -70,7 +70,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 	client := harness.client
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
+		client, harness.config.logger, append(heldClient(t, bus.WithConsumerNames(client.ConsumerNames())), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}

@@ -31,6 +31,7 @@ import {
   watchRequest,
 } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
+import { rowWithoutToolFields } from "./codex-tool-fields"
 
 const FIXTURES = join(import.meta.dir, "fixtures")
 const temp = temporaryDirectories("live-view-work-")
@@ -751,14 +752,22 @@ async function codexRows(lines: readonly string[]): Promise<{ live: unknown[]; p
   }
 }
 
-test("a Codex rollout's subagent records draw no row, live or in a page", async () => {
+test("a Codex rollout's subagent records draw no row, live or in a page, and only end the call they name", async () => {
   const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
   const record = /"type":"(CollabAgentToolCall|SubAgentActivity)"/
   expect(lines.filter((line) => record.test(line))).toHaveLength(3)
   const withRecords = await codexRows(lines)
   const withoutRecords = await codexRows(lines.filter((line) => !record.test(line)))
-  expect(withRecords.live).toEqual(withoutRecords.live)
-  expect(withRecords.paged).toEqual(withRecords.live)
+  expect(withRecords.live.map(rowWithoutToolFields)).toEqual(
+    withoutRecords.live.map(rowWithoutToolFields),
+  )
+  expect(withRecords.paged.map(rowWithoutToolFields)).toEqual(
+    withRecords.live.map(rowWithoutToolFields),
+  )
+  const ended = (rows: readonly unknown[]): unknown =>
+    rows.find((row) => (row as { toolCallId?: unknown }).toolCallId === "wait_1")
+  expect(ended(withRecords.live)).toMatchObject({ endedAt: 1_798_493_189_488 })
+  expect(ended(withoutRecords.live)).not.toHaveProperty("endedAt", 1_798_493_189_488)
 })
 
 test("a subagent record among a turn's opening rows changes no row", async () => {

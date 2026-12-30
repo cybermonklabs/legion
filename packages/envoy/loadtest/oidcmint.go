@@ -62,18 +62,12 @@ type oidcMintOptions struct {
 }
 
 func oidcMintArgs(args []string) (oidcMintOptions, error) {
-	fs := flag.NewFlagSet("oidc-mint", flag.ContinueOnError)
+	fs := newCommandFlagSet("oidc-mint", flag.ContinueOnError)
 	issuer := fs.String("issuer", "", "the issuer URL every token names (iss), the listener's ENVOY_OIDC_ISSUER; its discovery document is served at <issuer>/.well-known/openid-configuration (required)")
 	audience := fs.String("audience", "", "the audience every token names (aud), the listener's ENVOY_OIDC_AUDIENCE (required)")
 	lifetime := fs.Duration("lifetime", 0, "how long each token lives from now (exp - iat) (required)")
 	var subjects oidcMintSubjects
 	fs.Var(&subjects, "sub", "system:serviceaccount:<namespace>:<name>=<file>: one token for that subject, written to that file (mode 600); repeatable, at least one")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...")
-		fmt.Fprintln(fs.Output(), "Generates one P-256 key, writes one ES256 token of it for each -sub to that -sub's file, and prints the key's")
-		fmt.Fprintln(fs.Output(), "public half, {\"kid\", \"x\", \"y\"}, which the issuer serves. The private key is never written.")
-		fs.PrintDefaults()
-	}
 	if err := parseArgs(fs, args); err != nil {
 		return oidcMintOptions{}, err
 	}
@@ -103,9 +97,6 @@ func runOIDCMint(args []string) error {
 
 func oidcMintTo(args []string, stdout io.Writer) error {
 	opts, err := oidcMintArgs(args)
-	if errors.Is(err, flag.ErrHelp) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}

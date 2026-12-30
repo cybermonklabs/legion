@@ -324,7 +324,6 @@
 ["TestPriorityMembersFieldsMigrationsLockOneTableEach"]	1800
 ["TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables"]	1800
 ["TestProjectControllerStatusBackfillPreservesBindingsAndManualClears"]	1800
-["TestReadCancellationTellsATimeoutFromACallerThatLeft"]	1800
 ["TestReadSQLStateReadsWhatPostgresAnswers"]	1800
 ["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]	1800
 ["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]	1800
@@ -348,8 +347,6 @@
 ["TestRunnerBuildsAndRepeatsAConcurrentGraphIndex"]	1800
 ["TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt"]	1800
 ["TestRunnerResolvesNamesAfterStoredCodeChangesTheSession"]	1800
-["TestSQLStateIsComparesTheNamedCode"]	1800
-["TestSQLStateReadsEachClassAsThePrefixDid"]	1800
 ["TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum"]	1800
 ["TestScannedTimestampsCarryUTCWhateverTheHostZone"]	1800
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
@@ -365,7 +362,6 @@
 ["TestSearchVectorRunsInAQueryPostgresWouldRunInParallel"]	1800
 ["TestStatementTimeoutSettingWritesWholeMilliseconds"]	1800
 ["TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor"]	1800
-["TestTextNamesSQLStateFindsTheCodeAPrintedErrorNames"]	1800
 ["TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening"]	1800
 ["TestTextTreePartitionBoundsParse"]	1800
 ["TestTextVersionsAtRefusesACutPastTheReach"]	1800

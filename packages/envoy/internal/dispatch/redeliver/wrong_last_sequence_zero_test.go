@@ -22,7 +22,7 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.state, err = OpenState(t.Context(), conn, js, 1); err != nil {
+		if s.state.KeyValue, err = OpenState(t.Context(), conn, js, 1); err != nil {
 			t.Fatal(err)
 		}
 		claim := record{InFlight: true, ClaimedAt: time.Now().UTC(), Delivery: githubapp.Delivery{GUID: guid}}

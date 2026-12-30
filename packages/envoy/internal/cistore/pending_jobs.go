@@ -191,7 +191,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			continue
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kvwatch.ReadListed(ctx, kv, key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -199,7 +199,11 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			return nil, err
 		}
 		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
-		if err != nil || !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
+		if err != nil {
+			s.logger.Warn("ci record of a job's commit does not decode, so the job's attempt is not noted on it", slog.String("key", key), slog.String("error", err.Error()))
+			continue
+		}
+		if !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
 			continue
 		}
 		heads = append(heads, contracts.CIHead{Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA})

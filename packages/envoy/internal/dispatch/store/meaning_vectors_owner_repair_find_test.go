@@ -115,6 +115,42 @@ func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 	}
 }
 
+type readsOfItsOwn struct {
+	t            *testing.T
+	begun, total map[string]int
+}
+
+func (reads *readsOfItsOwn) counted(ctx context.Context, conn *pgx.Conn) map[string]int {
+	reads.t.Helper()
+	rows, err := conn.Query(ctx, `select c.relname || case c.relkind when 'i' then '' else ' one after the other' end, pg_stat_get_xact_tuples_returned(c.oid)
+		from unnest(array['public.embeddings', 'public.meaning_vectors_default']::regclass[]) of_table(id)
+		join pg_class c on c.oid = of_table.id or c.oid in (select indexrelid from pg_index where indrelid = of_table.id)`)
+	if err != nil {
+		reads.t.Fatal(err)
+	}
+	found := map[string]int{}
+	var name string
+	var read int
+	if _, err := pgx.ForEachRow(rows, []any{&name, &read}, func() error { found[name] = read; return nil }); err != nil {
+		reads.t.Fatal(err)
+	}
+	return found
+}
+
+func (reads *readsOfItsOwn) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch data.SQL {
+	case meaningVectorOwnerRepairBounds:
+		reads.begun = reads.counted(ctx, conn)
+	case "commit":
+		for name, read := range reads.counted(ctx, conn) {
+			reads.total[name] += read - reads.begun[name]
+		}
+	}
+	return ctx
+}
+
+func (*readsOfItsOwn) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 	t.Parallel()
 	const others, versionsOfItsWindows = 2000, 2 * windowsOfThreeReads
@@ -133,39 +169,25 @@ func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 				config := db.Pool.Config()
 				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 				config.ConnConfig.RuntimeParams["plan_cache_mode"] = plan
+				reads := &readsOfItsOwn{t: t, total: map[string]int{}}
+				config.ConnConfig.Tracer = reads
 				pool, err := pgxpool.NewWithConfig(ctx, config)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer pool.Close()
-				one := NewPool(pool)
-				reads := func() map[string]int {
-					t.Helper()
-					if _, err := one.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-						t.Fatal(err)
-					}
-					rows, err := db.Pool.Query(ctx, `select relname || ' one after the other', seq_tup_read from pg_stat_user_tables where relname in ('embeddings', 'meaning_vectors_default')
-						union all select indexrelname, idx_tup_read from pg_stat_user_indexes where relname in ('embeddings', 'meaning_vectors_default')`)
-					if err != nil {
-						t.Fatal(err)
-					}
-					found := map[string]int{}
-					var name string
-					var read int
-					if _, err := pgx.ForEachRow(rows, []any{&name, &read}, func() error { found[name] = read; return nil }); err != nil {
-						t.Fatal(err)
-					}
-					return found
-				}
 				repair := claimedRepair(t, ctx, db)
-				before := reads()
-				if _, err := (meaningVectorOwnerRepairs{pool: one, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
+				if _, err := (meaningVectorOwnerRepairs{pool: NewPool(pool), clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
 					t.Fatalf("the read found %d different copies, %v; want %d", len(repair.differ), err, windowsOfThreeReads)
 				}
-				for name, read := range reads() {
-					if read -= before[name]; read > versionsOfItsWindows || read != 0 && strings.HasSuffix(name, "one after the other") {
+				all := 0
+				for name, read := range reads.total {
+					if all += read; read > versionsOfItsWindows || read != 0 && strings.HasSuffix(name, "one after the other") {
 						t.Errorf("the read of an owner of %d windows in two versions read %d rows of %s, want no other owner's", windowsOfThreeReads, read, name)
 					}
+				}
+				if all < versionsOfItsWindows {
+					t.Errorf("control: the read's own transactions counted %d rows, want each source and each copy among them, %d", all, versionsOfItsWindows)
 				}
 			})
 		}

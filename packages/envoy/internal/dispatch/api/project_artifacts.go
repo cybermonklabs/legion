@@ -27,7 +27,7 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		from artifacts` + docs.ArtifactDeletionJoin + `
 		where project_key = $1 and not is_primary and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 	if unlinked {
-		query += ` and issue_key is null`
+		query += ` and issue_key is null and session_id is null`
 	}
 	if !includeDeleted {
 		query += ` and artifact_deletions.deleted_at is null`

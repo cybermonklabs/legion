@@ -1,0 +1,243 @@
+package redeliver_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type askedGitHub struct {
+	redeliver.GitHub
+	before func(call string) error
+}
+
+func (g askedGitHub) DeliveryPage(ctx context.Context, link string) (githubapp.DeliveryPage, error) {
+	if err := g.before("list"); err != nil {
+		return githubapp.DeliveryPage{}, err
+	}
+	return g.GitHub.DeliveryPage(ctx, link)
+}
+
+func (g askedGitHub) Redeliver(ctx context.Context, id int64) error {
+	if err := g.before("ask"); err != nil {
+		return err
+	}
+	return g.GitHub.Redeliver(ctx, id)
+}
+
+type gitHubCalls struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (c *gitHubCalls) add(who string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, who)
+	n := 0
+	for _, call := range c.calls {
+		if call == who {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *gitHubCalls) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.calls)
+}
+
+func (c *gitHubCalls) turns() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Compact(slices.Clone(c.calls))
+}
+
+func runUntilComplete(t *testing.T, sweeper *redeliver.Sweeper, leases duty.Leases) <-chan error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		ended <- sweeper.RunUntilComplete(ctx, leases)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the run to return after cancellation", returned)
+	})
+	return ended
+}
+
+//nolint:paralleltest // it replaces the default logger (captureDefaultLogs), where the server's lease logs.
+func TestAServersSweepAndARunUntilCompleteNeverSweepAtOnce(t *testing.T) {
+	h := newHarness(t)
+	h.sweptUpToNow()
+	for i := range 3 {
+		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+	}
+	leases := storetest.Leases(t, h.database.Pool)
+	serverLogs := captureDefaultLogs(t)
+	skipped := func() int {
+		return serverLogs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease)
+	}
+	calls := &gitHubCalls{}
+
+	serverListing, serverMayGoOn := make(chan struct{}), make(chan struct{})
+	letServerGoOn := sync.OnceFunc(func() { close(serverMayGoOn) })
+	t.Cleanup(letServerGoOn)
+	serverClock := clocktest.New(h.clock.Now())
+	server := h.sweeper()
+	server.Clock = serverClock
+	server.GitHub = askedGitHub{h.client, func(string) error {
+		if calls.add("server") == 1 {
+			close(serverListing)
+			<-serverMayGoOn
+			return errors.New("the server's first listing fails")
+		}
+		return nil
+	}}
+	server.Logger = slog.New(slog.DiscardHandler)
+	startSweep(t, server, redeliver.Interval, leases)
+	testwait.Receive(t, "the server's sweep to list", serverListing)
+
+	run := h.sweeper()
+	run.MaxRequests = 1
+	run.GitHub = askedGitHub{h.client, func(string) error {
+		if calls.add("run") == 1 {
+			return errors.New("the run's first listing fails")
+		}
+		return nil
+	}}
+	ended := runUntilComplete(t, run, leases)
+	h.clock.AwaitArmed(t, "the run to wait for the lease the server holds", 1)
+	if got := calls.turns(); !slices.Equal(got, []string{"server"}) {
+		t.Fatalf("while the server swept, GitHub was called by %q, want the server alone", got)
+	}
+	letServerGoOn()
+	serverClock.AwaitArmed(t, "the server's wait after its pass", 1)
+	h.clock.Advance(5 * time.Second)
+	h.clock.AwaitArmed(t, "the run's wait between two passes", 1)
+	before := skipped()
+	serverClock.Advance(redeliver.Interval)
+	serverClock.AwaitArmed(t, "the server's next wait", 1)
+	if got := skipped(); got != before+1 {
+		t.Errorf("between two passes of the run the server was refused the lease %d times, want once", got-before)
+	}
+	h.clock.Advance(redeliver.Interval)
+	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
+		t.Fatalf("the run answered %v, want nil after a complete pass", err)
+	}
+
+	serverClock.Advance(redeliver.Interval)
+	serverClock.AwaitArmed(t, "the server's wait after the run", 1)
+	if got, want := calls.turns(), []string{"server", "run", "server"}; !slices.Equal(got, want) {
+		t.Errorf("GitHub was called by %q in turn, want %q", got, want)
+	}
+	if got := h.requests(); len(got) != 3 {
+		t.Errorf("%d requests for 3 deliveries: %v", len(got), got)
+	}
+}
+
+func TestARunThatLosesItsLeaseAsksGitHubNothingUntilItHoldsItAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweptUpToNow()
+	for i := range 3 {
+		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+	}
+	other, err := pgx.Connect(t.Context(), h.database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("connect the lease's next holder: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close(context.Background()) })
+	takeOver := func() error {
+		if _, err := other.Exec(testwait.Context(t), `
+			select pg_terminate_backend(pid) from pg_locks
+			where locktype = 'advisory' and granted and objsubid = 2
+			  and database = (select oid from pg_database where datname = current_database())
+			  and classid = $1::oid and objid = hashtext($2)::oid`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+			return err
+		}
+		_, err := other.Exec(testwait.Context(t), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease)
+		return err
+	}
+	calls := &gitHubCalls{}
+	run := h.sweeper()
+	run.GitHub = askedGitHub{h.client, func(call string) error {
+		calls.add("run")
+		if call == "ask" && len(h.requests()) == 1 {
+			return takeOver()
+		}
+		return nil
+	}}
+	ended := runUntilComplete(t, run, storetest.Leases(t, h.database.Pool))
+
+	for try := range 2 {
+		h.clock.AwaitArmed(t, "the run's wait for its lease", 1)
+		if got := h.requests(); len(got) != 2 {
+			t.Fatalf("after try %d the run had sent %d requests, want 2: the one the loss met and none after it", try, len(got))
+		}
+		h.clock.Advance(5 * time.Second)
+	}
+	h.clock.AwaitArmed(t, "the run's third wait for its lease", 1)
+	held := calls.count()
+	if _, err := other.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, webhookRedeliveryLease); err != nil {
+		t.Fatalf("give the lease back: %v", err)
+	}
+	h.clock.Advance(5 * time.Second)
+	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
+		t.Fatalf("the run answered %v, want nil after a complete pass", err)
+	}
+	if calls.count() == held {
+		t.Error("the run called GitHub no more once it held the lease again")
+	}
+	got := h.requests()
+	slices.Sort(got)
+	if len(got) != 3 || len(slices.Compact(slices.Clone(got))) != 3 {
+		t.Errorf("requests %v, want each of the 3 deliveries asked for once", got)
+	}
+}
+
+func TestARunIsNotOverWhileAClaimThatAKilledProcessLeftStillRuns(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweptUpToNow()
+	var failed []int64
+	for i := range 3 {
+		failed = append(failed, h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour).ID)
+	}
+	h.sweepAndDie(false)
+	ended := runUntilComplete(t, h.sweeper(), storetest.Leases(t, h.database.Pool))
+	h.clock.AwaitArmed(t, "the run's wait for the killed process's claim to end", 1)
+	if got := h.requests(); len(got) != 2 {
+		t.Fatalf("while the claim ran the run asked for %v, want the 2 deliveries it does not cover", got)
+	}
+	h.clock.Advance(redeliver.Interval)
+	if err := testwait.Receive(t, "the run to complete", ended); err != nil {
+		t.Fatalf("the run answered %v, want nil", err)
+	}
+	got := h.requests()
+	slices.Sort(got)
+	slices.Sort(failed)
+	if !slices.Equal(got, failed) {
+		t.Errorf("requests %v, want each of %v once", got, failed)
+	}
+}

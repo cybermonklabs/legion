@@ -18,6 +18,8 @@ export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+export const MOD_POST_CHARS_MAX = 4_194_304
+
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409

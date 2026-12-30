@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -227,7 +228,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		rig.requireEndedByTheServer(t, records, 0, "25P04")
+		rig.requireEndedByTheServer(t, records, 0, sqlstate.TransactionTimeout)
 	})
 }
 

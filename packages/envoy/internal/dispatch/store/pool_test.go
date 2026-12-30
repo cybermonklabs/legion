@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -375,11 +376,6 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
-// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
-// connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
-// the property is the same at any size, and holding every connection of the shared pool while
-// the other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -734,8 +730,7 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			},
 			stepFailed: false,
 			want: func(err error) bool {
-				var refused *pgconn.PgError
-				return errors.As(err, &refused) && refused.Code == "23505"
+				return ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 			},
 		},
 	} {

@@ -262,7 +262,7 @@ func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
 	}
-	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour} {
+	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute} {
 		due := duty.LeasePeriod(backoff)
 		h.clock.Advance(due - time.Second)
 		if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Waiting {
@@ -1094,6 +1094,24 @@ func (d diesInRedeliver) Redeliver(ctx context.Context, deliveryID int64) error 
 	return nil
 }
 
+type diesRenewingItsClaim struct {
+	natsgo.KeyValue
+	claimed bool
+}
+
+func (d *diesRenewingItsClaim) Update(key string, value []byte, last uint64) (uint64, error) {
+	revision, err := d.KeyValue.Update(key, value, last)
+	d.claimed = d.claimed || err == nil && strings.HasPrefix(key, "guid.")
+	return revision, err
+}
+
+func (d *diesRenewingItsClaim) Put(key string, value []byte) (uint64, error) {
+	if d.claimed {
+		runtime.Goexit()
+	}
+	return d.KeyValue.Put(key, value)
+}
+
 func (h *harness) sweepAndDie(landed bool) {
 	h.t.Helper()
 	dying := h.sweeper()
@@ -1263,14 +1281,14 @@ func TestFirstSweepLooksBack72HoursThenResumesFromItsCursor(t *testing.T) {
 	recent := h.fail("guid-recent", http.StatusServiceUnavailable, 30*time.Minute)
 
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID}; !slices.Equal(got, want) {
 		t.Fatalf("first sweep requested %v, want the failures inside the 72 hours %v", got, want)
 	}
 
 	h.clock.Advance(3 * time.Hour)
 	inGap := h.fail("guid-in-gap", http.StatusServiceUnavailable, 2*time.Hour)
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID, inGap.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID, inGap.ID}; !slices.Equal(got, want) {
 		t.Fatalf("after a gap requested %v, want %v", got, want)
 	}
 	if h.logs.count("webhook redelivery sweep resuming after a gap") != 1 {
@@ -2117,17 +2135,15 @@ func TestALateRecordWriteNamingAnEntryNoSweepReadsLosesNoDelivery(t *testing.T) 
 			stalled, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			wake := sync.OnceFunc(func() { close(release) })
 			defer wake()
-			former, _ := h.sweeperOver(tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
+			former, _ := h.sweeperOver(&diesRenewingItsClaim{KeyValue: tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
 				close(stalled)
 				<-release
-			})))
-			former.GitHub = diesInRedeliver{GitHub: h.client}
+			}))})
 			claimEnd := h.clock.Now().Add(claimDeadline)
 			go func() {
 				defer close(ended)
-				if _, err := former.Sweep(context.Background(), redeliver.Options{}); err != nil {
-					t.Errorf("the former holder's sweep: %v", err)
-				}
+				_, err := former.Sweep(context.Background(), redeliver.Options{})
+				t.Errorf("the former holder's sweep returned (%v), want it dead before it renewed the claim it wrote late", err)
 			}()
 			testwait.Receive(t, "the former holder to stall inside its claim of guid-retry", stalled)
 			finishFormer := func() {
@@ -2364,8 +2380,8 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
-	h.fail("guid-first", http.StatusServiceUnavailable, time.Minute)
+	h.fail("guid-first", http.StatusServiceUnavailable, 2*time.Minute)
+	h.fail("guid-second", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		h.clock.Advance(time.Minute)
 		return http.StatusOK

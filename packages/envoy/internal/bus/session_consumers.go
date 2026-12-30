@@ -562,9 +562,10 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
+	var cause recreateCause
 	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
-		cause := s.recreateBeforeKeep(info, filters, drops)
+		cause = s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" && pastEnd {
 			cause = recreatePastStreamEnd
 		}
@@ -585,7 +586,17 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		redeliver = info.NumAckPending > 0
 		prior = info
 		dropped := s.droppedFilterSubjects(info.Config, filters)
-		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
+		var startOf string
+		if cause == recreateConsumerGone {
+			s.setPendingStart(name, startSeq)
+			if read, err := stream.wait(ctx); err == nil {
+				startOf = read.id
+			}
+		}
+		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd, startOf); err != nil {
+			if cause == recreateConsumerGone && pastEnd {
+				s.setPendingPastEnd(name)
+			}
 			return SessionConsumerStart{}, err
 		}
 		s.setPendingStart(name, startSeq)

@@ -28,6 +28,19 @@ func clusteredListenerPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any 
 	return deploymentPodTemplate(t, m, clusteredListenerName)["spec"].(map[string]any)
 }
 
+// With streamsOperatorMade the session listener's pod matches its golden, which differs from the
+// committed one by the one ENVOY_STREAMS_OPERATOR_MADE line alone.
+func TestClusteredNatsHubListenerPodWithStreamsOperatorMadeMatchesGolden(t *testing.T) {
+	t.Parallel()
+	const golden = "clustered-hub-listener-pod-with-streams-operator-made.golden"
+	args := clusteredArgs()
+	args.StreamsOperatorMade = pulumi.BoolRef(true)
+	m := runClusteredHub(t, args)
+	requirePodGolden(t, m, clusteredListenerName, golden)
+	require.Equal(t, []string{`"name": "ENVOY_STREAMS_OPERATOR_MADE",`, `"value": "1"`},
+		addedLines(readGolden(t, "clustered-hub-listener-pod.golden"), readGolden(t, golden)))
+}
+
 // If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubListenerDeployment(t *testing.T) {
 	t.Parallel()

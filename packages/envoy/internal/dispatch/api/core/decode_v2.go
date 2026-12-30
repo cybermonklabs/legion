@@ -518,7 +518,7 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
 			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
-		limit.SetInt(int64(includedPageDefault(bounds)))
+		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
 	return nil
 }

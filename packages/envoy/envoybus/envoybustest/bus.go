@@ -70,6 +70,7 @@ var (
 	ErrStreamFull                = bus.ErrStreamFull
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
@@ -196,6 +197,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
 }
 
 func KeptRoleSubject(role string) string {

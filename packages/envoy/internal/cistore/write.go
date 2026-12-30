@@ -51,7 +51,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		kv := s.kv()
 		read := kv.Get
 		if fromLeader {
-			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
 		}
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
 		if !fromLeader {
@@ -436,5 +436,5 @@ var lastingKVErrors = []error{
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

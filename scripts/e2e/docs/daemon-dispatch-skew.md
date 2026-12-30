@@ -8,7 +8,7 @@ scripts/e2e/daemon-dispatch-skew.sh --daemon-ref origin/main --dispatch-ref <com
 scripts/e2e/daemon-dispatch-skew.sh --daemon-ref <tag> --dispatch-ref origin/main --run 'ScratchDispatch'
 ```
 
-`--group <n>` applies only to daemon commits that declare numeric `GROUPS` in `packages/daemon/internal/daemon/test_groups.bzl`.
+`--group <n>` applies only to older daemon commits that declare numeric `GROUPS` in their own `test_groups.bzl`, which the script reads as `<daemon commit>:packages/daemon/internal/daemon/test_groups.bzl`.
 It runs `GROUPS[n-1]` from that selected commit as `^(A|B|...)$`, the pattern that Bazel's `anchored()` gives `daemon_group<n>_test`.
 The script reads that list with Python's `ast.literal_eval`.
 When the selected commit has no such file, the script refuses with exit status 2 before compiling tests or starting services.

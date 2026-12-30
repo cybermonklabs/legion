@@ -132,7 +132,6 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 	pullID := apitest.TestPullID(repositoryID, number)
 	for _, tc := range []struct {
 		name          string
-		ambiguous     bool
 		reused        bool
 		cached        bool
 		outage        bool
@@ -147,7 +146,6 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		{name: "stop during outage", outage: true, stopped: true},
 		{name: "missing original identity", unidentified: true},
 		{name: "replacement returned by GitHub", replaced: true},
-		{name: "ambiguous attribution", ambiguous: true},
 		{name: "different repository at the same name", reused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -300,17 +298,8 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				observedRepositoryID++
 			}
 			recordMerge(repo, observedRepositoryID)
-			if tc.ambiguous {
-				// Use the same name and number with different provider IDs to model duplicate attribution.
-				alternate := strings.ToUpper(repo)
-				apitest.WriteKnownMergeOnBase(t, f.Database, alternate, number, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("d", 40))
-			}
-			wantPulls := 1
-			if tc.ambiguous {
-				wantPulls = 2
-			}
-			if got := len(f.Workflow(t).PullRequests); got != wantPulls {
-				t.Fatalf("workflow sees %d attributed pulls, want %d", got, wantPulls)
+			if got := len(f.Workflow(t).PullRequests); got != 1 {
+				t.Fatalf("workflow sees %d attributed pulls, want 1", got)
 			}
 			readsBeforeReplay := reads.Load()
 			if tc.cached && readsBeforeReplay != 0 {
@@ -368,16 +357,10 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			repositoryID: repositoryID, pullID: pullID}
 	}
 	landed := merged(&middle, &middle, apitest.TaskWorkflowHead, merge)
-	replacementRepository, replacementPull := landed, landed
-	replacementRepository.repositoryID++
-	replacementPull.pullID++
-	// The head also identifies the replacement row in the API's observation order.
-	replacementRepository.head, replacementPull.head = otherHead, otherHead
 	for _, tc := range []struct {
-		name                      string
-		rows                      [2]observation
-		sameName, checkedDelivers bool
-		delivered                 bool
+		name      string
+		rows      [2]observation
+		delivered bool
 	}{
 		{name: "closed before merge", rows: [2]observation{closed(&before), landed}, delivered: true},
 		{name: "closed after merge", rows: [2]observation{closed(&after), landed}},
@@ -403,9 +386,6 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		{name: "stale reported head beside different current head", rows: [2]observation{landed, merged(&after, &middle, otherHead, merge)}},
 		{name: "neither incompatible head is the reported commit", rows: [2]observation{
 			merged(&middle, &middle, otherHead, merge), merged(&after, &middle, strings.Repeat("e", 40), merge)}},
-		{name: "different repository ID at reported name", rows: [2]observation{landed, replacementRepository}, sameName: true, checkedDelivers: true},
-		{name: "different pull ID at reported name", rows: [2]observation{landed, replacementPull}, sameName: true, checkedDelivers: true},
-		{name: "same pull under two spellings of the reported name", rows: [2]observation{landed, landed}, sameName: true, delivered: true},
 	} {
 		for _, input := range []struct {
 			name                      string
@@ -418,7 +398,6 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 		} {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
 				t.Parallel()
-				wantDelivered := tc.delivered || (input.attributedFirst && tc.checkedDelivers)
 				rig := testserver.NewTaskWorkflowRig(t)
 				f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 				f.ServeTaskPullIdentity(repo, number)
@@ -431,18 +410,10 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				attempt := f.Take(t, "source", f.Team)
 				worker := f.Worker(t, "session-0123456789abcdef")
 				binding := f.Confirm(t, attempt, f.Team, worker)
-				record := func(name string, row observation, legacySpelling bool) {
+				record := func(name string, row observation) {
 					t.Helper()
 					checkedAt := time.Now().UTC()
-					if legacySpelling {
-						apitest.SeedExec(t, f.Database, "restore a separately stored repository spelling", `insert into pull_request_heads
-							(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
-							 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id,
-							 verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-							values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, $8, $9, $10, $11, $12, $1, $3, $7)`,
-							name, number, row.head, row.state, f.Issue.Key, delivery.AttributionRuleVersion,
-							row.eventAt, checkedAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
-					} else if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
+					if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, delivery.PullRequestHead{
 						Repo: name, Number: number, HeadSHA: row.head, HeadRef: "legion/work", BaseRef: "main", State: row.state,
 						IssueKey: &f.Issue.Key, AttributionSource: "title", AttributionComplete: true,
 						EventAt: row.eventAt, CheckedAt: &checkedAt, MergeCommitSHA: row.merge, MergedAt: row.mergedAt,
@@ -460,7 +431,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					}
 				}
 				if input.attributedFirst {
-					record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID}, false)
+					record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
 				}
 				receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{
 					Summary: "Finished the source task", Commit: apitest.TaskWorkflowHead, Body: "{}",
@@ -481,15 +452,12 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					apitest.SeedExec(t, f.Database, "replace the acceptance observation with the final evidence", `delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
 				}
 				names := [2]string{repo, renamed}
-				if tc.sameName {
-					names[1] = strings.ToUpper(repo)
-				}
 				if input.reversed {
 					// The reader sorts by repository, so exchange the names to reverse its row order.
 					names[0], names[1] = names[1], names[0]
 				}
 				for i, row := range tc.rows {
-					record(names[i], row, tc.sameName)
+					record(names[i], row)
 				}
 				workflow := f.Workflow(t)
 				if len(workflow.PullRequests) != 2 {
@@ -500,7 +468,6 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 						t.Fatalf("pull %s in state %s has protected=%t before observation agreement is judged", pull.Repository, pull.State, pull.Protected)
 					}
 				}
-				// Case spellings can sort differently under different database collations.
 				var firstName string
 				if err := f.Database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text)`, names[0], names[1]).Scan(&firstName); err != nil {
 					t.Fatal(err)
@@ -541,10 +508,10 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				response := close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t))
 				t.Logf("identity checked=%t, delivered=%t, dependent ready=%t, take=%d, verified close=%d",
 					checked, source.Delivered, ready, take.Code, response.Code)
-				if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != wantDelivered || ready != wantDelivered {
-					t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, wantDelivered)
+				if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != tc.delivered || ready != tc.delivered {
+					t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, tc.delivered)
 				}
-				if wantDelivered {
+				if tc.delivered {
 					testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 					apitest.WantStatus(t, "take the released dependent", take, http.StatusOK)
 					if close.Status(t) != "done" || close.Events(t, "issue.closed") != 1 {

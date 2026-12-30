@@ -725,7 +725,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(cfg.clk(), client, item, reason, recipient) }()
+			go func() { other <- publishTestException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)

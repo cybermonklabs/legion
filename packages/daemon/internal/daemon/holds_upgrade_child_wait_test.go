@@ -93,7 +93,7 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 	}
 	markAt, holdAt := run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
@@ -252,7 +252,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err

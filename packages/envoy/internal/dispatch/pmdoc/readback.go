@@ -86,6 +86,7 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 }
 
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
+	countReadBack(len(markdown))
 	back, err := ParseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }

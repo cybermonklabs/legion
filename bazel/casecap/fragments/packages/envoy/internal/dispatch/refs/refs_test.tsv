@@ -196,7 +196,6 @@
 ["TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed"]	900
 ["TestResolvePrefixRefusesAnAmbiguousPrefixWithItsCandidates"]	900
 ["TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
-["TestResolvePrefixesCarriesAPostsEditAndDeleteMarks"]	900
 ["TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix"]	900
 ["TestRewordingAnAskOptionKeepsItsPartID"]	900
 ["TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCredential"]	900

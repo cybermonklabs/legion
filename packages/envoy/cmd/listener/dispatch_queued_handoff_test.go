@@ -113,5 +113,5 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	}
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 	requireNoException(t, run)
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 }

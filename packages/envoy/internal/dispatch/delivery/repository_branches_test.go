@@ -77,34 +77,6 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 	t.Logf("the refresh waited behind the mixed-case head and appended one protected correction")
 }
 
-func TestRepositoryBranchRefreshCorrectsTwoLegacySpellingsOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	broker := events.NewBroker()
-	issue := seedHeadIssue(t, ctx, pool, 91)
-	head := attributedHeadRow(191, &issue, sourceBranch)
-	head.State, head.MergeCommitSHA = "merged", finalizedMerge
-	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatal(err)
-	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
-		t.Fatalf("the initial merge left %+v, want one unprotected event", found)
-	}
-	tag, err := pool.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source)
-		select 'Acme/Widgets', number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source
-		from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("add the second spelling of the attributed head: %v, %v", tag, err)
-	}
-	if err := recordRepositoryBranch(ctx, pool, broker, head.Repo, "main", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
-		t.Fatalf("the refresh left %+v, want one correction for the pull request stored twice", found)
-	}
-}
-
 func TestRepositoryBranchRefreshSkipsFreshReadsAndRetriesStaleOnes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

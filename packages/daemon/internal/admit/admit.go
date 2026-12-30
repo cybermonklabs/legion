@@ -40,6 +40,7 @@ type Admission struct {
 	project           string
 	log               *slog.Logger
 	now               func() time.Time
+	stalledTreeNotice time.Duration
 	rank              rankReads
 	experiments       []config.Experiment
 	taskReader        func(string)
@@ -92,6 +93,10 @@ type operation struct {
 	pendingRank       intake.Fact
 	rankedStarting    []string
 	rankNeedsTaskRead bool
+}
+
+func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
+	a.stalledTreeNotice = bound
 }
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
@@ -304,7 +309,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		log = slog.Default()
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
-		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
+		stalledTreeNotice: config.DefaultStalledTreeNotice,
+		pending:           make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
 		waitsLogged: make(map[string][]string), answeredReadAfter: afterFunc}
 }
 
@@ -945,13 +951,30 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	live := record.LiveRoots(issues, facts)
 
+	var withoutAdmission map[string]int64
+	if !boot {
+		withoutAdmission, err = a.recoveryListingSequences(ctx, tx, summaries)
+		if err != nil {
+			return nil, err
+		}
+	}
 	caughtUp := position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp)
-		if err != nil {
-			return nil, err
+		var outcome summaryOutcome
+		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
+			switch {
+			case a.summaryOutdated(summary, applied):
+				outcome = summaryStale
+			case !caughtUp && summary.Seq > 0:
+				outcome = summaryHeld
+			}
+		} else {
+			outcome, err = a.applySummary(ctx, tx, summary, live, !caughtUp)
+			if err != nil {
+				return nil, err
+			}
 		}
 		switch outcome {
 		case summaryHeld:
@@ -978,6 +1001,68 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.endFact(ctx)
 	return refused, nil
+}
+
+// summaryNeedsApply answers whether applyListed would do anything for a listed summary that the
+// record holds no issue row for. Recovery reads the applied sequence of every other summary in one
+// query and decides it there, with no read of its own.
+func summaryNeedsApply(summary intake.DispatchIssue) bool {
+	return summaryCanAdmit(summary) || summaryCancelsUnderParent(summary)
+}
+
+func summaryCanAdmit(summary intake.DispatchIssue) bool {
+	return summary.Status == "todo" && (summary.HandedOver || summary.Parent != "") ||
+		summary.LabelledTriageRoot() && summary.LabelSetByPerson() || summary.LinksKnown
+}
+
+// summaryCancelsUnderParent names a closed child whose close cancelled it. applyListed passes it to
+// the workflow engine even with no issue row of its own, and the engine wakes a parent whose last
+// open child has closed, so recovery keeps it on the apply path.
+func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
+	return summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != ""
+}
+
+func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "recovery")
+}
+
+// heldListingSequences reads what the release of the held summaries would otherwise read one key at
+// a time. A consumer that falls far behind can hold every unrecorded closed summary of a listing,
+// and the release runs inside the transaction that holds the project's event-processing lock: at
+// 350,000 held summaries the per-key reads of applySummary are 700,000 queries under that lock.
+// These two queries take their place, and only a summary that can admit or wake a parent still
+// goes through applySummary.
+func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "the release of the held summaries")
+}
+
+// listingSequencesWithoutAdmission answers, for each listed summary that admits nothing and wakes
+// nobody, how far the daemon has applied that issue's facts, and leaves out every summary the
+// record holds an issue row for. Those rows are what applySummary would read key by key; a summary
+// this map names needs no read of its own, since applyListed does nothing for it beyond the
+// comparison with that sequence. It reads issues by key alone, as applySummary's own read does.
+func (a *Admission) listingSequencesWithoutAdmission(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, what string) (map[string]int64, error) {
+	var inactive []string
+	for _, summary := range summaries {
+		if !summaryNeedsApply(summary) {
+			inactive = append(inactive, summary.Key)
+		}
+	}
+	if len(inactive) == 0 {
+		return nil, nil
+	}
+	stored, err := a.store.IssuesByKey(ctx, tx, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read %s's recorded issues: %w", what, err)
+	}
+	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read %s's applied Dispatch sequences: %w", what, err)
+	}
+	for _, issue := range stored {
+		delete(applied, issue.Key)
+	}
+	return applied, nil
 }
 
 func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
@@ -1172,7 +1257,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
 			return err
 		}
@@ -1350,12 +1435,16 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
+	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {
 	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
-		return false, nil
+		return false
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",
 		"issue", summary.Key, "listed", summary.Seq, "applied", applied)
-	return true, nil
+	return true
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
@@ -2461,6 +2550,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
+	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
+		return 0, released, err
+	}
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
@@ -3226,9 +3318,17 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			held = append(held, hold.summary)
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
+		if err != nil {
+			return nil, err
+		}
 		for _, summary := range parentsFirst(held) {
-			outcome, err := a.applySummary(ctx, tx, summary, live, false)
-			if err != nil {
+			var outcome summaryOutcome
+			if applied, found := withoutAdmission[summary.Key]; found {
+				if a.summaryOutdated(summary, applied) {
+					outcome = summaryStale
+				}
+			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return nil, err
 			}
 			if outcome == summaryStale {

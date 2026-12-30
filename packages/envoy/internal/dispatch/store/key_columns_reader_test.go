@@ -20,7 +20,7 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	named := readBusyTables(string(list))
-	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Name < slices.Min(named) })
+	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
 	before := unreadColumns(readColumnCensus(t, st.Pool))
 	withheld := func(q readerQuerier) (unread, fresh []string) {

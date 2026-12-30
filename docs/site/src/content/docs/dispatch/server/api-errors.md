@@ -36,6 +36,10 @@ If the refusal instead says the head moved, read again first because another reb
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
 When an `INSERT_DOES_NOT_FIT` refusal offers no anchor because block IDs are missing or duplicated, read the document again after it settles those IDs.
+A document at its item limit gets its IDs only once it has room again.
+Deleting text makes no room at once: the document keeps the deleted items, and a later compaction only merges neighbouring ones.
+Close it in every browser, wait two minutes, then edit it through the API: an edit that would pass the limit rebuilds the document's history without the deleted items and gives each block its ID.
+Dispatch itself opens such a document every ten minutes to try again, so if the edit is refused because the document is open, wait the two minutes that the refusal names and send the edit again.
 
 ## Closing issues with merged work
 

@@ -727,7 +727,7 @@ test("two readers: deleting each remaining body row keeps a table that still sav
     }).toPass(withinFive);
     await placeCaret(peer, "before", after);
     await peer.keyboard.type("Peerword ");
-    await expect(documentEditor(page)).toContainText("Peerword", withinFive);
+    await expect(documentEditor(page)).toContainText(`Peerword ${after}`, withinFive);
     await placeCaret(page, "before", after);
     await page.keyboard.type("Savedword ");
     await expect(documentEditor(peer)).toContainText("Savedword", withinFive);

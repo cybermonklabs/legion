@@ -2805,9 +2805,10 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
 
 const (
-	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where ` + ArtifactOwnerKey +
-		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
-	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + ArtifactOwnerKey + ` = $1 and slug = $2)`
+	issueArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`
+	projectArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`
 )
 
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
@@ -2825,10 +2826,13 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
-	if target.Session != "" {
+	switch {
+	case target.Session != "":
 		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
+	case target.IssueKey != nil:
+		return docs.ScanArtifact(q.QueryRow(ctx, issueArtifactByNameOrSlugSQL, *target.IssueKey, name))
 	}
-	return docs.ScanArtifact(q.QueryRow(ctx, artifactByNameOrSlugSQL, target.RefPrefix(), name))
+	return docs.ScanArtifact(q.QueryRow(ctx, projectArtifactByNameOrSlugSQL, target.Project, name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
@@ -3118,7 +3122,7 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if target.Session != "" {
 			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
 		} else {
-			taken = q.QueryRow(ctx, artifactSlugTakenSQL, target.RefPrefix(), candidate)
+			taken = q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate)
 		}
 		var inUse bool
 		if err := taken.Scan(&inUse); err != nil {

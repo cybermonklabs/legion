@@ -14,5 +14,5 @@ depends_on:
   envoy: build
   envoy-eventline: build
   workspace: build
-paths: [packages/daemon/cmd/legion, packages/daemon/cmd/legiond, packages/daemon/internal/app, packages/daemon/internal/clicmd, packages/daemon/internal/clikit, packages/daemon/internal/versioninfo, packages/daemon/internal/api, packages/daemon/internal/config, packages/daemon/internal/daemon, packages/daemon/internal/statelock, packages/daemon/internal/control]
+paths: [packages/daemon/cmd/legion, packages/daemon/cmd/legiond, packages/daemon/cmd/legion-state-contract, packages/daemon/internal/app, packages/daemon/internal/clicmd, packages/daemon/internal/clikit, packages/daemon/internal/versioninfo, packages/daemon/internal/api, packages/daemon/internal/config, packages/daemon/internal/daemon, packages/daemon/internal/statelock, packages/daemon/internal/control, packages/daemon/internal/statecontract]
 ---

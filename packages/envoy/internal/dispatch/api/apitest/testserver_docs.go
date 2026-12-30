@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type DocsTestOptions struct {
+	LeavesOwedSettlements bool
 	DocumentTestHooks     docs.TestHooks
 	DeferBlockIndexBlocks int
 	Persistence           func(*store.Store) docs.VersionedStore
@@ -21,6 +23,7 @@ type DocsTestOptions struct {
 	BrowserPeers          bool
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
+	Rooms                 roombus.Transport
 
 	AfterConditionalEditAdmission func(artifactID string)
 	AfterSettleVersionWrite       func(room string) error
@@ -46,6 +49,7 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
+	deps.Rooms = options.Rooms
 	return deps
 }
 

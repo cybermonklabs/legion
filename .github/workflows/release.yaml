@@ -19,7 +19,8 @@ permissions: {}
 cache-mode: read
 
 concurrency:
-  group: release-packages-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  group: >-
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 
 env:
@@ -647,7 +648,12 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
-        run: bun run gen:go
+        run: |
+          generation=$(bun -e '
+            const { scripts } = await Bun.file("package.json").json();
+            process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+          ')
+          bun run "$generation"
         working-directory: packages/contracts
       - name: Build the Listener archive
         if: github.event_name == 'push'

@@ -5,16 +5,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Sight:      core.SightPathForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRankOrder},
+		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
 			"project's delivery-rank revision. " + core.DeliveryRankRule + " Each write that changes the order appends, in its " +
@@ -57,12 +60,26 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// The policy on issues does not hold the keys that the owner reads, so the project is held to the grants of the
+	// snapshot that they are read in: the gate read an earlier one.
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err == nil && !access.SeesEveryRow(viewer) && !viewer.Reads(key) {
+		err = core.ErrProjectNotFound()
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := s.LoadProject(ctx, tx, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	order, err := deliveryrank.ReadProjectOrder(ctx, tx, key)
-	if err != nil {
+	var order deliveryrank.ProjectOrder
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsProjectRankOrder, func(tx pgx.Tx) error {
+		var err error
+		order, err = deliveryrank.ReadProjectOrder(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

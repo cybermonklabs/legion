@@ -229,6 +229,11 @@ func (h *harness) endBound() {
 
 func (h *harness) startListener(options ...cirecordtest.Option) {
 	h.t.Helper()
+	h.startListenerWithPublisher(h.bus, options...)
+}
+
+func (h *harness) startListenerWithPublisher(publisher cirecordtest.Publisher, options ...cirecordtest.Option) {
+	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour),
 		cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cirecordtest.WithVerify(h.verify),
@@ -245,7 +250,7 @@ func (h *harness) startListener(options ...cirecordtest.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	ended := cirecordtest.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cirecordtest.StartSummaryLoop(loop, listener, publisher, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.stopLoop = func() {
 		endLoop()

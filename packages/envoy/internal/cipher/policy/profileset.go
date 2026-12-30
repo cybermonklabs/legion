@@ -437,6 +437,7 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 		MaxGrant:        cmp.Or(profile.MaxGrant, source.MaxGrant),
 		GitHubOwners:    source.GitHubOwners,
 		Requesters:      source.Requesters,
+		RequesterRole:   source.RequesterRole,
 		Scopes:          source.Scopes,
 		Project:         source.Project,
 		ProjectChannels: source.ProjectChannels,
@@ -499,12 +500,12 @@ func (p Profiles) proxied(i int, source Secret, secret *Secret) (reason, detail 
 	}
 	kind := p.fileRules.Kind(ProfileKind(profile, source.Proxy))
 	if kind == nil {
-		secret.ProfileDigest = p.servedDigest(i, servedAs{scopes: scopes})
+		secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{scopes: scopes}), source.RequesterRole)
 		return "", ""
 	}
 	way, _ := WayOf(*kind, source.Type())
 	secret.Proxy, secret.Way, secret.ProxyNarrowed = kind.Name, way, source.ProxyNarrowed
-	secret.ProfileDigest = p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes})
+	secret.ProfileDigest = requesterRoleDigest(p.servedDigest(i, servedAs{kind: kind.Name, kindAllow: p.kindAllowForm(kind.Name), narrowed: source.ProxyNarrowed, judge: source.Judge, scopes: scopes}), source.RequesterRole)
 	return "", ""
 }
 

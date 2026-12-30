@@ -383,7 +383,7 @@ func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit RouteBo
 	if decoded, read := DecodedV2(r); read && decoded.BodyRead {
 		if len(decoded.Raw) > 0 {
 			if err := json.Unmarshal(decoded.Raw, &body); err != nil {
-				s.WriteHandlerError(w, r, Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err))
+				s.WriteHandlerError(w, r, InvalidJSONBody(err))
 				return nil, false
 			}
 		}

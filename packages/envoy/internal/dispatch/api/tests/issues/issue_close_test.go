@@ -968,15 +968,15 @@ func TestAVerifiedCloseUsesTheAcceptanceAfterJoinedPositionalSteps(t *testing.T)
 	}
 }
 
-func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *testing.T) {
+func TestAVerifiedCloseReadsThePullStoredUnderAnotherRepositorySpelling(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, project, oldHead, currentHead string
-		foreign, closes                     bool
+		name, project, head string
+		foreign, closes     bool
 	}{
-		{name: "newer head differs", project: "VCLS0", oldHead: apitest.HeadCommit, currentHead: apitest.NewHeadCommit},
-		{name: "newer attribution names another issue", project: "VCLS1", oldHead: apitest.HeadCommit, currentHead: apitest.HeadCommit, foreign: true},
-		{name: "newer head matches", project: "VCLS2", oldHead: apitest.NewHeadCommit, currentHead: apitest.HeadCommit, closes: true},
+		{name: "head differs", project: "VCLS0", head: apitest.NewHeadCommit},
+		{name: "attribution names another issue", project: "VCLS1", head: apitest.HeadCommit, foreign: true},
+		{name: "head matches", project: "VCLS2", head: apitest.HeadCommit, closes: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -986,28 +986,13 @@ func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *
 			}), http.StatusOK)
 			rig.RecordPositionalPass(t, "work", "acceptance", 2, 70, apitest.HeadCommit)
 
-			write := func(repo, head, issue string, observed time.Time) {
-				t.Helper()
-				apitest.WriteKnownMergeOnBase(t, rig.Database, repo, 70, head, issue, "main", apitest.MergeCommit)
-				apitest.SeedExec(t, rig.Database, "prove the repository at the occurrence's recorded head", `
-					update pull_request_heads set event_at = $2, verified_head_repository = repo,
-						verified_repository_head_sha = head_sha, verified_repository_event_at = $2
-					where repo = $1 and number = 70`, repo, observed)
-			}
 			owner := rig.Issue
 			if test.foreign {
 				owner = rig.RouteTour.Issue(t).Key
 			}
-			var olderSpelling, currentSpelling string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text), greatest($1::text, $2::text)`,
-				apitest.CloseRepo, strings.ToUpper(apitest.CloseRepo)).Scan(&olderSpelling, &currentSpelling); err != nil {
-				t.Fatalf("order the repository spellings: %v", err)
-			}
-			if olderSpelling == currentSpelling {
-				t.Fatalf("the repository spelling fixture needs two distinct spellings, got %q", olderSpelling)
-			}
-			write(olderSpelling, test.oldHead, rig.Issue, apitest.At(5))
-			write(currentSpelling, test.currentHead, owner, apitest.At(15))
+			spelling := strings.ToUpper(apitest.CloseRepo)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, spelling, 70, test.head, owner, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, rig.Database, spelling, 70)
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {

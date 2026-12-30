@@ -218,7 +218,9 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	write.forkMarkdown = nil
 	var renamed []stampedAsk
 	_, err = op.change(func() error {
-		st.reconciled, _, renamed, err = stampBlockIDs(fork, nil, nil, mint)
+		st.reconciled, _, renamed, err = stampBlockIDsWith(fork, nil, mint, func(rewrite func(*crdt.Transaction) error) error {
+			return fork.TransactE(rewrite, nil)
+		})
 		return err
 	})
 	if err != nil {
@@ -245,7 +247,10 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 		return err
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		if _, err := op.change(func() error { return st.reconciliation.writeLive(fork, nil) }); err != nil {
+		if _, err := op.change(func() error {
+			_, err := rewriteLive(fork, st.reconciliation.repairLive)
+			return err
+		}); err != nil {
 			return err
 		}
 	}
@@ -324,9 +329,5 @@ func (prepared *preparedClose) consumeLocked() {
 	}
 	if state.roomGeneration == prepared.generation {
 		state.settleFailures = 0
-		state.unsettled = len(state.inflight) > 0
-		if !state.unsettled {
-			state.lastActor = nil
-		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -43,7 +44,8 @@ func ScanMetaOnly() ScanOption {
 }
 
 // ScanFailOnUnread ends the scan with bus.ErrUnreadableSubject at a key that the stream's leader lists
-// and does not read (ReadListed). A scan without it leaves that key out, as it does a deleted one.
+// and does not read (bus.KeyValue.GetListedFromLeader). A scan without it leaves that key out, as it
+// does a deleted one.
 func ScanFailOnUnread() ScanOption {
 	return func(opts *scanOptions) { opts.failOnUnread = true }
 }
@@ -63,21 +65,60 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 	return scan, err
 }
 
+const lateWatches = 3
+
 // ScanWritesSince hands visitLive each put of keys that the bucket holds from revision from on, in
-// stream order. A watch made while a write replaces a message can end its first delivery before
-// that write, so the scan watches again from the last revision delivered until the stream's leader
-// holds no newer one. The scan ends with bus.ErrUnreadableSubject where the leader lists a write that it
-// cannot read: where it finds no newest revision of listed keys, or where two watches in a row deliver
-// nothing while the newest revision stays the same.
-func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
+// stream order, until the leader holds no newer one. Where writes come faster than that, it ends after
+// lateWatches past the newest write at its start, and a scan from the revision after the last one handed
+// over takes the rest.
+// A watch can end its first delivery before a write that replaced a message as the watch was made, and
+// it delivers nothing past a block that the stream's leader cannot open. So the scan watches again from
+// the last revision delivered, and where a watch delivers nothing, or nothing more for idle, it takes
+// the next write from the leader. It goes on past revisions in which the leader lists a write and reads
+// none: a bus.ErrUnreadableSubject names them, beside the count of what the scan handed over. It looks for
+// the next write that the leader reads in growing steps, one request each, so the revisions it names can
+// hold a few that the leader reads between two blocks that it cannot open. Each other error comes with no
+// count.
+func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...jetstream.WatchOpt) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
 	}
 	var whole KeyScan
-	var undelivered uint64
-	for {
+	var unread []error
+	unreadable := func(from, through uint64) {
+		unread = append(unread, fmt.Errorf("%s: revisions %d to %d: %w", what, from, through,
+			&bus.UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: "$KV." + kv.Bucket() + "." + keys}))
+	}
+	var through uint64
+	newest := func() (unread bool, err error) {
+		through, err = kv.LastRevisionFromLeader(ctx, keys)
+		if unread = errors.Is(err, bus.ErrUnreadableSubject); unread {
+			var state bus.StreamState
+			state, err = kv.ReadStreamState(ctx)
+			eventline.APIError("ScanWritesSince", "STREAM.INFO", err)
+			if err == nil && !state.FromLeader {
+				err = ErrNotFromLeader
+			}
+			through = state.LastSeq
+		}
+		if err != nil {
+			return unread, fmt.Errorf("%s: read the bucket's newest revision: %w", what, err)
+		}
+		return unread, nil
+	}
+	if _, err := newest(); err != nil {
+		return KeyScan{}, err
+	}
+	end := through
+	for missed, late := uint64(0), 0; from <= through; {
+		if from > end {
+			if late == lateWatches {
+				break
+			}
+			late++
+		}
 		watchCtx, cancel := context.WithCancel(ctx)
-		watcher, err := kv.WatchKeys(watchCtx, keys, jetstream.ResumeFromRevision(from))
+		watcher, err := kv.WatchKeys(watchCtx, keys, append([]jetstream.WatchOpt{jetstream.ResumeFromRevision(from)}, opts...)...)
 		if err != nil {
 			cancel()
 			return KeyScan{}, err
@@ -90,28 +131,76 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 			last = live.Revision
 			return true
 		})
-		if err != nil {
+		stalled := errors.Is(err, ErrScanTimedOut)
+		if err != nil && !stalled {
 			return KeyScan{}, err
 		}
 		whole.Puts += scan.Puts
 		whole.Markers += scan.Markers
 		from = max(from, last+1)
-		newest, err := newestRevision(ctx, kv, keys)
+
+		newestUnread, err := newest()
 		if err != nil {
-			return KeyScan{}, fmt.Errorf("%s: read the bucket's newest revision: %w", what, err)
+			return KeyScan{}, err
 		}
-		if newest < from {
-			return whole, nil
+		if through < from {
+			break
 		}
-		if last != 0 {
-			undelivered = 0
+		if last != 0 && !stalled && !newestUnread {
 			continue
 		}
-		if newest == undelivered {
-			return KeyScan{}, fmt.Errorf("%s: two watches from revision %d delivered nothing, and the bucket's newest revision is %d: %w", what, from, newest, unreadable(kv, keys))
+
+		next, first, err := nextWrite(ctx, kv, keys, from, through)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+			if newestUnread || missed == from {
+				unreadable(from, through)
+				return whole, errors.Join(unread...)
+			}
+			missed = from
+			continue
+		case err != nil:
+			return KeyScan{}, fmt.Errorf("%s: %w", what, err)
+		case first > from:
+			unreadable(from, first-1)
 		}
-		undelivered = newest
+		live := LegacyEntry(next)
+		if whole.count(live) {
+			if err := visitLive(live); err != nil {
+				return KeyScan{}, err
+			}
+		}
+		from = live.Revision + 1
 	}
+	return whole, errors.Join(unread...)
+}
+
+func nextWrite(ctx context.Context, kv bus.KeyValue, keys string, from, through uint64) (nats.KeyValueEntry, uint64, error) {
+	var next nats.KeyValueEntry
+	var failed error
+	finds := func(revision uint64) bool {
+		if failed != nil {
+			return true
+		}
+		entry, err := kv.NextFromLeader(ctx, keys, revision)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return false
+		}
+		next, failed = entry, err
+		return true
+	}
+	at, before := from, from
+	for step := uint64(1); !finds(at); step *= 2 {
+		if at >= through {
+			return nil, 0, nats.ErrKeyNotFound
+		}
+		at, before = min(at+step, through), at+1
+	}
+	at = before + uint64(sort.Search(int(at-before), func(i int) bool { return finds(before + uint64(i)) }))
+	if at > from && finds(from) {
+		at = from
+	}
+	return next, at, failed
 }
 
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
@@ -176,7 +265,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 
 	read := kv.GetFromLeader
 	if options.failOnUnread {
-		read = func(ctx context.Context, key string) (nats.KeyValueEntry, error) { return ReadListed(ctx, kv, key) }
+		read = kv.GetListedFromLeader
 	}
 	for _, key := range listed {
 		if settled[key] {
@@ -242,7 +331,7 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 			}
 			timer.Reset(idle)
 			live := JetStreamEntry(entry)
-			if take != nil && !take(live) {
+			if !take(live) {
 				continue
 			}
 			if !scan.count(live) {
@@ -252,7 +341,7 @@ func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, cancel
 				return KeyScan{}, err
 			}
 		case <-timer.C():
-			return KeyScan{}, fmt.Errorf("%s: the bucket's watch delivered nothing for %s after %d entries: %w", what, idle, scan.Puts+scan.Markers, ErrScanTimedOut)
+			return scan, fmt.Errorf("%s: the bucket's watch delivered nothing for %s after %d entries: %w", what, idle, scan.Puts+scan.Markers, ErrScanTimedOut)
 		case <-ctx.Done():
 			return KeyScan{}, fmt.Errorf("%s: the read's context ended after %d entries, before the bucket's watch had delivered them all: %w", what, scan.Puts+scan.Markers, ctx.Err())
 		}

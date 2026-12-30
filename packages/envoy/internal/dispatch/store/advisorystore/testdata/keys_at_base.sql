@@ -694,4 +694,8 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
+\echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
+select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 \endif

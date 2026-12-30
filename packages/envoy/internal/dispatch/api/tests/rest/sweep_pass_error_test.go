@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -54,9 +56,8 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			t.Fatalf("the sweep answered %v, and a timed-out statement moved the pass to its cutoff: %t; "+
 				"want the run's failure joined with the pass's stop", swept, cutoff.crossed.Load())
 		}
-		var timedOut *pgconn.PgError
-		if err := api.SweepPassErrorForTest(pass, swept); !errors.As(err, &timedOut) || timedOut.Code != "57014" || errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("the pass answered %v of the sweep's %q; want the run's statement failure (57014) without the pass's stop", err, swept)
+		if err := api.SweepPassErrorForTest(pass, swept); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the pass answered %v of the sweep's %q; want the run's statement failure (%s) without the pass's stop", err, swept, pgerrcode.QueryCanceled)
 		}
 		var frames int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from going_events where request_id = $1::uuid`, next).Scan(&frames); err != nil {
@@ -93,7 +94,7 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 				t.Errorf("%s answered %v; want nil, the pass's stop alone", shape.name, err)
 			}
 		}
-		failure := &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+		failure := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
 		if err := api.SweepPassErrorForTest(pass, failure); err != failure {
 			t.Errorf("a failure with no stop answered %v; want it as it is", err)
 		}
@@ -123,8 +124,7 @@ func (c *cutoffAtStatementTimeout) TraceBatchStart(ctx context.Context, _ *pgx.C
 }
 
 func (c *cutoffAtStatementTimeout) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	var timedOut *pgconn.PgError
-	if errors.As(data.Err, &timedOut) && timedOut.Code == "57014" && c.crossed.CompareAndSwap(false, true) {
+	if store.ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) && c.crossed.CompareAndSwap(false, true) {
 		c.ticks.Advance(api.MaintenanceSweepInterval)
 	}
 }
@@ -138,13 +138,15 @@ func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 		elapsed time.Duration
 		err     error
 		cutoff  bool
+		left    bool
 	}{
-		{"a statement timeout with time left", time.Second, &pgconn.PgError{Code: "57014"}, false},
-		{"a lock timeout with time left", time.Second, &pgconn.PgError{Code: "55P03"}, false},
-		{"a statement timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: "57014"}, true},
-		{"a lock timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: "55P03"}, true},
-		{"the cutoff's own stop", time.Second, api.ErrSweepCutoffForTest, true},
-		{"another failure at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: "23505"}, false},
+		{"a statement timeout with time left", time.Second, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, false, false},
+		{"a cancelled statement with time left once the pass's caller left", time.Second, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, true, true},
+		{"a lock timeout with time left", time.Second, &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, false, false},
+		{"a statement timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, true, false},
+		{"a lock timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, true, false},
+		{"the cutoff's own stop", time.Second, api.ErrSweepCutoffForTest, true, false},
+		{"another failure at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.UniqueViolation}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -152,6 +154,9 @@ func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 			pass, stop := api.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
 			defer stop()
 			ticks.Advance(row.elapsed)
+			if row.left {
+				stop()
+			}
 			if got := api.SettlementBoundHitForTest(pass, fmt.Errorf("load the comment: %w", row.err)); got != row.cutoff {
 				t.Errorf("settlementBoundHit after %s of %s = %v, want %v", row.elapsed, api.MaintenanceSweepInterval, got, row.cutoff)
 			}

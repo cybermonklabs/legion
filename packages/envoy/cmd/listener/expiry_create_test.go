@@ -39,7 +39,6 @@ type slowReturn struct {
 	answer expiryAnswer
 	began  time.Time
 	create *testnats.Withheld
-	judged *testnats.Withheld
 	called *testnats.Withheld
 	reads  int
 }
@@ -127,12 +126,8 @@ func (r *slowCreateRig) sendSlowly(t *testing.T, back expiryReturn) slowReturn {
 	held := slowReturn{
 		began:  r.fake.Now(),
 		create: r.calls.Withhold("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, ""),
-		judged: r.reads.Withhold(causeInfoSubject(consumer), ""),
 	}
-	t.Cleanup(func() {
-		held.judged.Release()
-		held.create.Release()
-	})
+	t.Cleanup(held.create.Release)
 	body, answers := r.registration(t, back), make(chan *httptest.ResponseRecorder, 1)
 	go func() { answers <- r.send(t, body) }()
 	testwait.Receive(t, "the registration's create to leave the listener", held.create.Held())
@@ -146,7 +141,7 @@ func (r *slowCreateRig) sendSlowly(t *testing.T, back expiryReturn) slowReturn {
 		case held.raw = <-answers:
 		default:
 		}
-		return held.raw != nil || held.judged.Requests() > 0
+		return held.raw != nil || held.called.Requests() > 0
 	})
 	held.requireNoRequest(t, "before the registration's answer")
 	held.reads = r.recordReads(t)
@@ -155,7 +150,7 @@ func (r *slowCreateRig) sendSlowly(t *testing.T, back expiryReturn) slowReturn {
 
 func (held slowReturn) requireNoRequest(t *testing.T, when string) {
 	t.Helper()
-	if sent := held.judged.Requests() + held.called.Requests(); sent > 0 {
+	if sent := held.called.Requests(); sent > 0 {
 		t.Fatalf("%s the listener sent %d requests for the info of the consumer that the server still made, want none", when, sent)
 	}
 }
@@ -181,9 +176,8 @@ func (r *slowCreateRig) recordRead() string {
 	return `$KV.` + bus.KnownSessionBucket + `.` + r.sessionID + `"`
 }
 
-func (r *slowCreateRig) holdJudgement(t *testing.T, held slowReturn) *testnats.Withheld {
+func (r *slowCreateRig) holdJudgement(t *testing.T) *testnats.Withheld {
 	t.Helper()
-	held.judged.Release()
 	judgement := r.reads.Withhold(knownRecordReads, r.recordRead())
 	t.Cleanup(judgement.Release)
 	return judgement
@@ -223,7 +217,6 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	if without.reads == 0 {
 		t.Fatal("UNKNOWN: the server saw no leader read of a registration's known-session record")
 	}
-	without.judged.Release()
 	quiet.land(t, without)
 
 	standIn := rig.attach(t, answerDone)
@@ -242,12 +235,27 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
 	rig.fake.Set(held.began.Add(slowCreate))
 	held.requireNoRequest(t, "in the 5 s of the create")
 
-	held.judged.Release()
 	rig.land(t, held)
 	rig.awaitReport(t)
 	rig.requireToldOnce(t, "once the consumer is made", back, lost)
 	rig.store(t, rig.inbox())
 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+}
+
+func TestAWalkBesideASlowCreateOwesWhatLiesAfterItsStart(t *testing.T) {
+	t.Parallel()
+	rig := newSlowCreateRig(t)
+	read := rig.store(t, rig.inbox())
+	rig.removeConsumer(t)
+	rig.attach(t, answerDone)
+	held := rig.comeBackSlowly(t, expiryReturn{epoch: "epoch-2", resume: &read, confirms: true})
+	if held.answer.start != read+1 {
+		t.Fatalf("UNKNOWN: the new consumer starts at %d, want it after the message at %d that the session has read", held.answer.start, read)
+	}
+	waits := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	held.requireNoRequest(t, "while the walk passes the session's mail")
+	rig.requireOwed(t, "beside the create of its consumer", waits)
 }
 
 func TestALossIsToldWhereTheSessionAnswersNewMailBeforeTheJudgementAfterItsSlowCreate(t *testing.T) {
@@ -259,7 +267,7 @@ func TestALossIsToldWhereTheSessionAnswersNewMailBeforeTheJudgementAfterItsSlowC
 	held := rig.comeBackSlowly(t, back)
 	held.requireSilent(t)
 	next := rig.store(t, rig.inbox())
-	judgement := rig.holdJudgement(t, held)
+	judgement := rig.holdJudgement(t)
 	rig.land(t, held)
 	testwait.Receive(t, "the judgement after the create to read the session's record", judgement.Held())
 	rig.fake.Advance(relayRestartCallBudget())
@@ -294,7 +302,6 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 			given.called.Release()
 			rig.fake.Set(given.began.Add(rig.deps.consumers.createBound()))
 			testwait.Receive(t, "the listener to give the create up", landed)
-			given.judged.Release()
 			serverMakesIt := func() {
 				t.Helper()
 				given.create.Release()
@@ -309,7 +316,6 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
 				rig.leave(t)
 				held := rig.comeBackSlowly(t, back)
 				held.requireSilent(t)
-				held.judged.Release()
 				rig.land(t, held)
 				rig.awaitReport(t)
 			} else {
@@ -329,7 +335,7 @@ func TestALossIsToldOnceWhereTheListenerRestartsBeforeTheJudgementAfterASlowCrea
 	back := expiryReturn{epoch: "epoch-2", confirms: true}
 	held := rig.comeBackSlowly(t, back)
 	held.requireSilent(t)
-	judgement := rig.holdJudgement(t, held)
+	judgement := rig.holdJudgement(t)
 	rig.land(t, held)
 	testwait.Receive(t, "the judgement after the create to read the session's record", judgement.Held())
 	testwait.Returns(t, "the listener's relays to stop", func() { rig.relays.stop(testwait.Context(t)) })
@@ -366,7 +372,6 @@ func TestAConfirmationDuringASlowCreateCounts(t *testing.T) {
 			if named := rig.reported(t, rig.sessionID, *told); named != nil {
 				t.Errorf("after the registration that confirmed %+v the record still holds its notice of %+v", *told, named)
 			}
-			held.judged.Release()
 			rig.land(t, held)
 			rig.requireNoLoss(t, "once the consumer is made", back)
 		})
@@ -382,7 +387,6 @@ func TestAConfirmationOfNoNoticeDuringASlowCreateEndsNone(t *testing.T) {
 	back := expiryReturn{epoch: "epoch-2", confirms: true}
 	held := rig.comeBackSlowly(t, back.confirming(&lossKey{StreamID: told.StreamID, Sequence: told.Sequence + 100}))
 	held.requireSilent(t)
-	held.judged.Release()
 	rig.land(t, held)
 	if again := rig.requireLoss(t, "once the consumer is made", back, lost); *again != *told {
 		t.Errorf("the loss is told under %+v, want the key %+v that the session has not confirmed", *again, *told)
@@ -423,7 +427,6 @@ func TestAConfirmationWhoseWriteFailsDuringASlowCreateCountsAtTheNextRegistratio
 		t.Errorf("after the registration that confirmed %+v again the record still holds its notice of %+v", *told, named)
 	}
 	held.requireNoRequest(t, "until the second registration's answer")
-	held.judged.Release()
 	rig.land(t, held)
 	rig.requireNoLoss(t, "once the consumer is made", back)
 }
@@ -450,7 +453,6 @@ func TestTheFrontsGapDuringASlowCreateIsToldUnderItsKeyLater(t *testing.T) {
 			if notices, want := rig.readExpiry(t, rig.sessionID).Notices, []session.ExpiryKey{rig.frontKey(t, gone)}; !slices.Equal(notices, want) {
 				t.Fatalf("while the consumer is made the record holds the notices %+v, want %+v", notices, want)
 			}
-			held.judged.Release()
 			rig.land(t, held)
 			told := rig.requireFront(t, "once the consumer is made", back, gone)
 			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))

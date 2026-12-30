@@ -256,7 +256,7 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 // this listener starts a relay whose read of the session's consumer the grant refuses.
 //
 // The last subtest is the control of the grant itself: a listener under a shared listener's grant
-// as the auth service answers it sends the marker read on both connections and the grant's probe,
+// as the auth service answers it sends the marker read and the grant's probe,
 // the server answers each and refuses it nothing, and its reaper deletes the gone session's
 // consumer with its record.
 func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
@@ -496,11 +496,11 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			t.Fatalf("the delivery under the listener's grant answered %t, %v; want the grant", holds, err)
 		}
 		sent := map[string]int{}
-		testwait.Until(t, "the listener under the listener's grant to send the marker read on both its connections and the grant's probe", func() (string, bool) {
+		testwait.Until(t, "the listener under the listener's grant to send the marker read and the grant's probe", func() (string, bool) {
 			for len(wire) > 0 {
 				sent[(<-wire).Subject]++
 			}
-			return fmt.Sprint(sent), sent[markerRead] >= 2 && sent[consumerList] >= 1
+			return fmt.Sprint(sent), sent[markerRead] > 0 && sent[consumerList] > 0
 		})
 		const reaped = "ses_granted_reaped"
 		l.reap(t, reaped, func() {

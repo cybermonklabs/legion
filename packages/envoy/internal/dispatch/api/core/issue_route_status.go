@@ -52,6 +52,10 @@ const (
 	RouteRosterSilenceTTL = 5 * time.Second
 )
 
+// RosterCache holds the listener's last answers about its sessions, and the fetch and the stores that
+// run. Reads that need a new answer share one fetch, by a flight of its own and not by singleflight:
+// the fetch ends twice, once when the listener answers and once when that answer is stored, and
+// while one store runs the newest later answer waits for the next.
 type RosterCache struct {
 	Ttl        time.Duration `json:"-" dispatch:"private"`
 	SilenceTTL time.Duration `json:"-" dispatch:"private"`

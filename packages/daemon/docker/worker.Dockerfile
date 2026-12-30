@@ -328,8 +328,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
-COPY tools/moves/cmd tools/moves/cmd
-COPY tools/moves/internal tools/moves/internal
+COPY tools tools
 WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices

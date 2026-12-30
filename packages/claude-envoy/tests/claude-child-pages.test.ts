@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
@@ -9,11 +9,14 @@ import {
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { followClaudeChild } from "../src/claude-child-transcripts"
+import { CHILD_RECORD_READ_FAILED, TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import {
   historyRequest,
   type Running,
   replayRequest,
   running,
+  settle,
   watchRequest,
 } from "./agent-stream-harness"
 
@@ -22,6 +25,7 @@ const temp = temporaryDirectories("claude-child-pages-")
 const FIXTURES = join(import.meta.dir, "fixtures", "claude")
 const SESSION = "6c87e9eb-71fd-4d2e-a0e2-299edbd550f3"
 const AGENT = "af439b32268b713ea"
+const ESCAPING_AGENT = "/../../../escape"
 const STARTED = Date.parse("2026-12-29T05:29:00.000Z")
 
 type Row = Record<string, unknown>
@@ -31,7 +35,7 @@ const lines = (rows: readonly Row[]): string =>
 
 const at = (ms: number): string => new Date(STARTED + ms).toISOString()
 
-const parentRows = (): Row[] => [
+const parentRows = (agentId = AGENT): Row[] => [
   {
     isSidechain: false,
     message: { content: "go", role: "user" },
@@ -73,14 +77,20 @@ const parentRows = (): Row[] => [
     parentUuid: "p-2",
     sessionId: SESSION,
     timestamp: at(30),
-    toolUseResult: { agentId: AGENT, isAsync: true, status: "async_launched" },
+    toolUseResult: { agentId, isAsync: true, status: "async_launched" },
     type: "user",
     uuid: "p-3",
   },
 ]
 
-const childRow = (uuid: string, parentUuid: string | null, ms: number, words: string): Row => ({
-  agentId: AGENT,
+const childRow = (
+  uuid: string,
+  parentUuid: string | null,
+  ms: number,
+  words: string,
+  agentId = AGENT,
+): Row => ({
+  agentId,
   isSidechain: true,
   message: { content: words, role: "user" },
   parentUuid,
@@ -95,6 +105,7 @@ type Options = Parameters<typeof running>[2]
 async function record(
   childText: string,
   answered = true,
+  agentId = AGENT,
 ): Promise<{
   readonly childFile: string
   readonly metaFile: string
@@ -103,13 +114,13 @@ async function record(
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(join(project, SESSION, "subagents"), { recursive: true })
-  const rows = parentRows()
+  const rows = parentRows(agentId)
   await writeFile(join(project, `${SESSION}.jsonl`), lines(answered ? rows : rows.slice(0, -1)))
-  const childFile = join(project, SESSION, "subagents", `agent-${AGENT}.jsonl`)
+  const childFile = join(project, SESSION, "subagents", `agent-${agentId}.jsonl`)
   if (answered) await writeFile(childFile, childText)
   return {
     childFile,
-    metaFile: join(project, SESSION, "subagents", `agent-${AGENT}.meta.json`),
+    metaFile: join(project, SESSION, "subagents", `agent-${agentId}.meta.json`),
     options: { now: () => STARTED, transcript: { configDir, sessionId: SESSION } },
   }
 }
@@ -411,6 +422,81 @@ test("a plugin row the session records with an origin still draws on its own pag
     await live.control(SESSION, replayRequest, "_INBOX.own")
     const answer = await until("the session's own replay", () => live.answered("_INBOX.own"))
     expect(JSON.stringify(answer).includes(HOOK_WORDS)).toBe(true)
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test("an agent id that is not a plain word never becomes a record path", async () => {
+  for (const agentId of [AGENT, ESCAPING_AGENT]) {
+    const plain = agentId === AGENT
+    const { childFile, options } = await record(
+      lines([childRow("c-0", null, 100, "only row", agentId)]),
+      true,
+      agentId,
+    )
+    const opened: string[] = []
+    const live = running(undefined, SESSION, {
+      ...options,
+      followChild: (child) => {
+        opened.push(child.path)
+        return followClaudeChild(child)
+      },
+    })
+    try {
+      await live.control(SESSION, watchRequest)
+      await until("the subagent's row", () => {
+        const frame = live.frames(SESSION).findLast((each) => each.kind === "subagents")
+        return frame?.kind === "subagents" && frame.subagents[0]?.id === "toolu_1"
+      })
+      await live.control(SESSION, watchRequest)
+      await settle()
+      if (plain) {
+        const cursor = await until("the cursor of a plain agent id", () =>
+          cursorOf(live.frames(SESSION)),
+        )
+        expect(opened).toEqual([childFile])
+        expect(drawn(await page(live, cursor, "_INBOX.plain"))).toEqual([said("only row")])
+      } else {
+        expect(opened).toEqual([])
+        expect(cursorOf(live.frames(SESSION))).toBeUndefined()
+        expect(JSON.stringify(live.frames(SESSION)).includes("only row")).toBe(false)
+      }
+    } finally {
+      live.runner.stop()
+    }
+  }
+})
+
+test("a subagent's record that went before its first page was asked for is warned about", async () => {
+  const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
+  const live = running(undefined, SESSION, options)
+  try {
+    const cursor = await cursorFor(live)
+    await rm(childFile)
+    expect(drawn(await page(live, cursor, "_INBOX.gone-first"))).toEqual([])
+    expect(
+      live.warnings.filter((warning) => warning.startsWith(CHILD_RECORD_READ_FAILED)),
+    ).not.toEqual([])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test("the warning for a subagent's record that is gone names that record", async () => {
+  const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
+  const live = running(undefined, SESSION, options)
+  try {
+    const cursor = await cursorFor(live)
+    expect(drawn(await page(live, cursor, "_INBOX.there"))).toEqual([said("only row")])
+    await rm(childFile)
+    expect(drawn(await page(live, cursor, "_INBOX.gone"))).toEqual([])
+    expect(live.warnings.filter((warning) => warning.startsWith(TRANSCRIPT_READ_FAILED))).toEqual(
+      [],
+    )
+    const named = live.warnings.filter((warning) => warning.startsWith(CHILD_RECORD_READ_FAILED))
+    expect(named.length).toBeGreaterThan(0)
+    expect(named[0]).toContain(childFile)
   } finally {
     live.runner.stop()
   }

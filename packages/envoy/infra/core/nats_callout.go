@@ -76,6 +76,11 @@ func (a Authorization) validateCallout() error {
 		if err := a.Callout.validate(a); err != nil {
 			return err
 		}
+		for i, u := range a.Users {
+			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
+				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
+			}
+		}
 	}
 	if !a.PrivateProjects {
 		return nil
@@ -104,6 +109,14 @@ func (a Authorization) validateCallout() error {
 		return InputErrorf("privateProjects", "privateProjects: %s %q: %s while a project is private; every client connects through the auth service, so callout.serviceUser %q is the only user", u.label(i), u.Name, what, a.Callout.ServiceUser)
 	}
 	return nil
+}
+
+func (a Authorization) renderedPublish(u User) *Rules {
+	if a.Callout == nil || !a.StreamsOperatorMade || u.Name == a.Callout.ServiceUser {
+		return u.Publish
+	}
+	narrowed := natsgrant.ForCallout(natsgrant.Permissions{Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny})
+	return &Rules{Allow: narrowed.Publish, Deny: narrowed.PublishDeny}
 }
 
 func serviceGrantRefusal(u User) (field, entry string, wide bool) {

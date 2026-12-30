@@ -385,7 +385,10 @@ const ThreadsListRow = memo(function ThreadsListRow({
   readonly watch: DwellRef | undefined;
 }): ReactNode {
   const id = threadsRowId(row);
-  const rowElement = () => list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
+  const rowElement = useCallback(
+    () => list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`),
+    [id, list]
+  );
   const near = useCardNear(cards, id, first, undefined, () => {
     const drawn = rowElement();
     if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
@@ -398,11 +401,11 @@ const ThreadsListRow = memo(function ThreadsListRow({
     const box = drawn.getBoundingClientRect();
     if (!held) heights.set(id, box.height);
     else if (onScreen(list, box)) cards.keep(id);
-  }, [held, list]);
+  }, [cards, heights, held, id, list, rowElement]);
   useLayoutEffect(() => {
     const drawn = rowElement();
     return watch === undefined || drawn == null ? undefined : watch(drawn);
-  }, [list, watch]);
+  }, [rowElement, watch]);
   const content = held ? (
     <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
   ) : row.kind === "handoff" ? (

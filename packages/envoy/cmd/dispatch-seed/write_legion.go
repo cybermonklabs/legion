@@ -55,7 +55,7 @@ var legionPhaseCycle = []string{
 	legion.PhaseReviewing, legion.PhaseAccepting, legion.PhaseMerging,
 }
 
-var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
+var legionWaitingReasons = []string{"", legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 type legionPlan struct {
 	first   int
@@ -489,21 +489,27 @@ var (
 
 type workflowAttribute struct {
 	name  string
-	value any
+	value json.RawMessage
 	text  string
 }
 
 func textAttribute(name, value string) workflowAttribute {
-	return workflowAttribute{name, value, value}
+	return workflowAttribute{name, jsonString(value), value}
 }
 
 func numberAttribute(name string, value int64) workflowAttribute {
-	return workflowAttribute{name, value, strconv.FormatInt(value, 10)}
+	text := strconv.FormatInt(value, 10)
+	return workflowAttribute{name, json.RawMessage(text), text}
 }
 
 func momentAttribute(name string, value time.Time) workflowAttribute {
 	formatted := value.UTC().Format(time.RFC3339Nano)
-	return workflowAttribute{name, formatted, formatted}
+	return workflowAttribute{name, jsonString(formatted), formatted}
+}
+
+func jsonString(value string) json.RawMessage {
+	encoded, _ := json.Marshal(value)
+	return encoded
 }
 
 type workflowNode struct {
@@ -512,7 +518,7 @@ type workflowNode struct {
 }
 
 func newWorkflowNode(kind, id string, writer []byte, writes []workflowWrite) (workflowNode, error) {
-	attributes := map[string]any{}
+	attributes := map[string]json.RawMessage{}
 	var tuples [][]any
 	for _, write := range writes {
 		for _, attribute := range write.attributes {
@@ -704,11 +710,14 @@ func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts
 	if err != nil {
 		return nil, fmt.Errorf("encode the phase hours of %s: %w", issue.Key, err)
 	}
-	var closedAt, reason any
+	var closedAt *time.Time
+	var reason *string
 	if worked.open {
-		reason = legionWaitingReasons[w%len(legionWaitingReasons)]
+		if waiting := legionWaitingReasons[w%len(legionWaitingReasons)]; waiting != "" {
+			reason = &waiting
+		}
 	} else {
-		closedAt = end
+		closedAt = &end
 	}
 	depth, children := int32(1), int32(0)
 	if tree.root == w {

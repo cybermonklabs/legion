@@ -1121,7 +1121,11 @@ test("a pending margin card keeps its place when a later-started document read m
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const pending = { ...unanchoredAsk, id: "ask-opened-later", question: "Who publishes the notes?" };
+  const pending = {
+    ...unanchoredAsk,
+    id: "ask-opened-later",
+    question: "Who publishes the notes?",
+  };
   const answered: Ask = {
     ...unanchoredAsk,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
@@ -3036,7 +3040,11 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     project: documentArtifact.project,
     slug: documentArtifact.slug,
   });
-  const otherPath = buildProjectPath({ kind: "document", project: other.project, slug: other.slug });
+  const otherPath = buildProjectPath({
+    kind: "document",
+    project: other.project,
+    slug: other.slug,
+  });
   const question = { ...anchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const pending = { ...unanchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const answered: Ask = {
@@ -3098,9 +3106,7 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     expect(screen.getByLabelText("Current path").textContent).toBe(path);
     expect(await marginAskCard(pending.id, "needs-you")).toBeVisible();
     expect(
-      document.querySelector(
-        `[data-margin-item="${question.id}"][data-margin-section="needs-you"]`
-      )
+      document.querySelector(`[data-margin-item="${question.id}"][data-margin-section="needs-you"]`)
     ).toBeNull();
   } finally {
     stale.resolve([answered, pending]);

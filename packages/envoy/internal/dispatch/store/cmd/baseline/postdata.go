@@ -15,24 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// dumpPostData is the post-data section of the database databaseURL names, as dumpSection writes
-// it but in two runs of one archive's entries (pg_restore --use-list), whose list (pg_restore
-// --list) names each entry by its catalog row (splitPostData), with recompute, the baseline's
-// UPDATE statements (recomputeVarying), between them.
-//
-// The first run is each index, and each constraint that builds one, in the order of the indexes'
-// OIDs: the order the replayed files built them in. pg_dump writes them by name, and the planner
-// reads a table's indexes in OID order and keeps the first of two plans of equal cost, so a
-// database the baseline built would plan some queries otherwise than every database the files
-// migrated. The second run is every other entry in pg_dump's order: the check constraints, the
-// triggers, the rules and the foreign keys among them.
-//
-// Before its indexes exist, an UPDATE of a table can be HOT, and an index built later in the same
-// transaction over a row it updated so gets indcheckxmin: the planner leaves that index out of a
-// statement's plans while a transaction that holds a transaction ID older than the index's
-// pg_index row runs, in any database of the server. After the indexes, no index is built over a
-// row the load updated; before the second run, no trigger fires on the UPDATEs, and no constraint
-// NOT VALID, which still holds each row an UPDATE writes, refuses one.
 func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (string, error) {
 	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
 	if err != nil {
@@ -81,7 +63,7 @@ func restoreText(ctx context.Context, archive, listFile, list string) (string, e
 	}
 	text, err := dbcompare.Client(ctx, dbcompare.Command{
 		Program: "pg_restore", Shown: "--use-list=" + filepath.Base(listFile) + " of the post-data archive",
-		Args: []string{"--no-owner", "--no-privileges", "--no-comments", "--restrict-key=" + dbcompare.RestrictKey, "--use-list=" + listFile, "--file=-", archive},
+		Args: []string{"--no-owner", "--no-comments", "--restrict-key=" + dbcompare.RestrictKey, "--use-list=" + listFile, "--file=-", archive},
 	})
 	if err != nil {
 		return "", err
@@ -89,11 +71,6 @@ func restoreText(ctx context.Context, archive, listFile, list string) (string, e
 	return withoutSessionLines(text)
 }
 
-// splitPostData is list, a pg_restore --list, as two lists that each keep every comment line of
-// list: builders, each entry whose catalog row built maps, in the order of the OIDs built maps them
-// to, and rest, every other entry, in list's order. Nothing an index needs is an entry of rest, and
-// whatever needs an index (a foreign key, an attachment) is one, so builders runs whole before it.
-// It refuses an entry line that does not begin `<id>; <catalog> <row>`.
 func splitPostData(list string, built map[catalogRow]uint32) (builders, rest string, err error) {
 	type entry struct {
 		line  string
@@ -125,12 +102,8 @@ func splitPostData(list string, built map[catalogRow]uint32) (builders, rest str
 	return first.String(), second.String(), nil
 }
 
-// catalogRow names a row of a system catalog as pg_restore --list does: the catalog's OID and the
-// row's.
 type catalogRow struct{ catalog, row uint32 }
 
-// indexesBuilt maps each index of the database databaseURL names, and each primary key, unique and
-// exclusion constraint, which builds one, to the OID of its index.
 func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint32, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {

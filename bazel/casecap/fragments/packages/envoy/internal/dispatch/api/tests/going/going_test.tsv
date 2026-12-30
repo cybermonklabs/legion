@@ -13,7 +13,6 @@
 ["TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt"]	300
 ["TestAPatchForARunThatChangesNoFieldNamesNoChange"]	300
 ["TestAProjectScopedCallerAsksAnotherProjectAndEveryProject"]	300
-["TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce"]	300
 ["TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction"]	300
 ["TestARunIsGoneAfterOneHour"]	300
 ["TestARunIsReadByTheWholeCredentialThatAskedIt"]	300

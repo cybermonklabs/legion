@@ -23,3 +23,11 @@ build --sandbox_block_path=/run/docker.sock
 build --sandbox_block_path=/run/dbus/system_bus_socket
 build --sandbox_block_path=/run/systemd/resolve/io.systemd.Resolve
 build --sandbox_block_path=/run/postgresql
+# The mounted /etc/hosts names no runner, so a lookup of the runner's own name goes to a
+# nameserver. Inside a network namespace none answers, and musl's resolver, which Bazel's Alpine
+# git uses, waits out its 5 s timeout each time git, with no identity configured, looks the
+# hostname up for a default identity, as it does to write a reflog entry. So Bazel names every
+# sandboxed action localhost, which the mounted file maps to loopback addresses. The test_env
+# marker tells the sandbox canary which name to check.
+build --sandbox_fake_hostname
+build --test_env=LEGION_SANDBOX_HOSTNAME=localhost

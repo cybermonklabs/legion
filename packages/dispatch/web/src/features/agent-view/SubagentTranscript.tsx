@@ -15,11 +15,12 @@ import { useAgentText } from "../refs/AgentName";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { StateMark, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { keepMessage } from "./AgentRuntimeThread";
-import { AgentTranscript, ThreadTakesReplies } from "./AgentThread";
+import { AgentTranscript } from "./AgentThread";
 import { ranWords } from "./activity";
 import { AgentImagesSession, type PictureSession } from "./agent-images-part";
 import { toThreadMessages } from "./conversation";
 import { dispatchMetadata, messageKey } from "./dispatch-marks";
+import { ThreadTakesReplies } from "./tool-parts";
 import type { LineHold } from "./use-live-follow";
 import { type SubagentRead, useSubagentTranscript } from "./useSubagentTranscript";
 

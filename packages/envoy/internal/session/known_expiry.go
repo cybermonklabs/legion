@@ -152,11 +152,12 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // access facts, and Open the sets of which more can wait. Settled are saved positions, which settle the messages they
 // span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind. One of the stream's
 // front counts as the session's position against the stream's first sequence, and settles nothing. Notices are those
-// still to be confirmed. Told says that the session was told of a loss and has answered no message since, and Stopped
-// that it has stopped since its last notice and its last answer. Judged is the last sequence that had left the stream
-// when a loss was last recorded: each loss through it is on the record, so a message of it that a server hands out all
-// the same is not lost again. Confirming and Returning are only for a registration's
-// request: the notice that it confirms, and that the session is back after a stop.
+// still to be confirmed. ToldUnder is the consumer that the session had when it was last told of a new notice, by the
+// time at which that consumer was made. Told says that the session was told of a loss and has answered no message
+// since, and Stopped that it has stopped since its last notice and its last answer. Judged is the last sequence that
+// had left the stream when a loss was last recorded: each loss through it is on the record, so a message of it that a
+// server hands out all the same is not lost again. Confirming and Returning are only for a registration's request: the
+// notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -169,6 +170,7 @@ type KnownExpiry struct {
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
 	Told            bool              `json:"told,omitempty"`
+	ToldUnder       time.Time         `json:"told_under,omitzero"`
 	Stopped         bool              `json:"stopped,omitempty"`
 	Judged          ExpiryKey         `json:"judged,omitzero"`
 	Confirming      *ExpiryKey        `json:"-"`

@@ -21,7 +21,7 @@ const STILL_PX = 1;
 const AFTER_END_MS = 3_000;
 const DRAWING_MS = 9_000;
 const SIDE_MS = 300;
-const UNMEASURABLE_GAP_MS = 50;
+const FRAME_MS = 16.7;
 
 const PARAGRAPHS = [
   "The flip audit compares each ledger row with its mirror before a move, and it stops the move when a row and its mirror disagree. Today it runs after the nightly export, so a move that starts while the export is still writing is checked against rows that are up to an hour old, and a stale row can pass the check.",
@@ -133,13 +133,23 @@ declare global {
 
 function startSampler(page: Page, opened: Opened): Promise<void> {
   return page.evaluate(
-    ({ cardSelector }) => {
+    ({ cardSelector, frameMs }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
+      const easeOneFrame = (card: Element | null) => {
+        for (const ease of card?.getAnimations({ subtree: true }) ?? []) {
+          if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "height") continue;
+          const at = ease.playState === "paused" ? Number(ease.currentTime) + frameMs : 0;
+          ease.pause();
+          if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
+          else ease.finish();
+        }
+      };
       const sample = (t: number) => {
         const card = document.querySelector(cardSelector);
+        easeOneFrame(card);
         const question = card?.querySelector("[data-ask-question]");
         const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
           (set) => set.querySelector("[data-ask-option]") !== null
@@ -179,7 +189,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
         })
       );
     },
-    { cardSelector: opened.cardSelector }
+    { cardSelector: opened.cardSelector, frameMs: FRAME_MS }
   );
 }
 
@@ -219,25 +229,6 @@ function largestMove(
   return largest;
 }
 
-function expectMeasured(samples: readonly Sample[], from: number, to: number): void {
-  const gaps: { at: number; ms: number }[] = [];
-  for (let index = from + 1; index <= to; index += 1) {
-    const ms = Math.round((samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0));
-    if (ms > UNMEASURABLE_GAP_MS)
-      gaps.push({ at: Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0)), ms });
-  }
-  test.info().annotations.push({
-    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
-    type: "gaps the reading missed",
-  });
-  expect(
-    gaps,
-    `the reading missed frames, so this run measures nothing: ${gaps
-      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
-      .join(", ")}`
-  ).toStrictEqual([]);
-}
-
 function firstWordsAt(samples: readonly Sample[]): number {
   const baseline = samples[0]?.asked ?? "";
   const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
@@ -263,52 +254,39 @@ function savedWordingAt(samples: readonly Sample[], after: number): number {
   return index;
 }
 
-interface Step {
-  readonly px: number;
-  readonly ms: number;
-}
-
 interface HeightRun {
-  readonly steps: Step[];
+  readonly steps: number[];
   readonly px: number;
 }
 
 function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
   const runs: HeightRun[] = [];
-  let steps: Step[] = [];
+  let steps: number[] = [];
   const close = () => {
     if (steps.length > 0) {
-      runs.push({ px: steps.reduce((sum, step) => sum + step.px, 0), steps });
+      runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
     }
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
     if (Math.abs(oneMove(samples, index, "drawing") ?? 0) > 0.5) close();
     const move = oneMove(samples, index, "height");
-    const ms = (samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0);
-    if (move !== null && Math.abs(move) > 0.5 && ms > 0) steps.push({ ms, px: move });
+    if (move !== null && Math.abs(move) > 0.5) steps.push(move);
     else close();
   }
   close();
   return runs;
 }
 
-function speed(step: Step | undefined): number {
-  return step === undefined ? 0 : Math.abs(step.px) / step.ms;
-}
-
-const FASTER_PX_PER_MS = STILL_PX / 16.7;
-
-function easesOut(steps: readonly Step[]): boolean {
-  const grew = steps
-    .map((step, index) => ({ index, speed: speed(step) }))
-    .filter(
-      ({ index, speed: now }) => index >= 1 && now > speed(steps[index - 1]) + FASTER_PX_PER_MS
-    );
+function easesOut(steps: readonly number[]): boolean {
+  const sizes = steps.map((step) => Math.abs(step));
+  const grew = sizes.flatMap((size, index) =>
+    index >= 1 && size > (sizes[index - 1] ?? 0) + STILL_PX ? [index] : []
+  );
   if (grew.length > 1) return false;
   const [opening] = grew;
   if (opening === undefined) return true;
-  return opening.index === 1 && opening.speed <= speed(steps[opening.index + 1]) + FASTER_PX_PER_MS;
+  return opening === 1 && (sizes[1] ?? 0) <= (sizes[2] ?? 0) + STILL_PX;
 }
 
 function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
@@ -355,7 +333,6 @@ function stationaryWindow(samples: readonly Sample[], applied: number): { lo: nu
 
 function expectStationary(samples: readonly Sample[], applied: number): void {
   const { lo, hi } = stationaryWindow(samples, applied);
-  expectMeasured(samples, lo, hi);
   const top = largestMove(samples, lo + 1, hi, ["question"]);
   test.info().annotations.push({
     description: `${top.px} px of ${top.measure}, ${top.at} ms after sampling began`,
@@ -374,7 +351,6 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     Math.abs(below.px),
     `what is below the question moves ${below.px} px of ${below.measure} in one frame`
   ).toBeLessThanOrEqual(STEP_PX);
-  expectMeasured(samples, 1, samples.length - 1);
   const overRun = largestMove(samples, 1, samples.length - 1, ["options", "answer"]);
   test.info().annotations.push({
     description: `${overRun.px} px of ${overRun.measure} at ${overRun.at} ms`,
@@ -414,8 +390,7 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
-    description:
-      changes.map((change) => change.steps.map((step) => step.px).join(" ")).join(" | ") || "none",
+    description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
   expect(
@@ -425,7 +400,7 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   for (const change of changes)
     expect(
       easesOut(change.steps),
-      `the steps ${change.steps.map((step) => `${step.px} px in ${Math.round(step.ms)} ms`).join(", ")} never grow`
+      `the steps ${change.steps.map((step) => `${step} px`).join(", ")} never grow`
     ).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
   test.info().annotations.push({
@@ -518,8 +493,7 @@ function jumpedSamples(jump: number): Sample[] {
   );
 }
 
-function stalledSamples(gap: number): Sample[] {
-  const samples = drawnSamples(0);
+function stalled(samples: readonly Sample[], gap: number): Sample[] {
   const at = 130;
   return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
 }
@@ -537,11 +511,14 @@ function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   });
 }
 
-test("the per-frame rule passes a smooth draft and fails a shrink or a jump", () => {
+test("the per-frame rule passes a smooth draft and fails a shrink or a jump, also where a frame came late", () => {
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  expect(() => expectStationary(stalledSamples(133), 115)).toThrow(/measures nothing/);
+  expect(() => expectStationary(stalled(drawnSamples(0), 133), 115)).not.toThrow();
+  expect(() => expectStationary(stalled(jumpedSamples(24), 133), 115)).toThrow(
+    /below the question moves/
+  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {
@@ -598,7 +575,6 @@ test("a plain card with no Rewrite draws its question once and never moves", asy
     await page.waitForTimeout(DRAWING_MS);
     const samples = await samplesOf(page);
     const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
-    expectMeasured(samples, 0, last);
     const largest = largestMove(samples, 1, last, ["question"]);
     test.info().annotations.push({
       description: `${largest.px} px of ${largest.measure}, ${largest.at} ms after the card was drawn`,

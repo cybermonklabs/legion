@@ -35,6 +35,19 @@ func TestDispatchPayloadIsEventAgreesWithTheHostsReading(t *testing.T) {
 	}
 }
 
+func TestDispatchPayloadIsEventIsOneJSONValue(t *testing.T) {
+	t.Parallel()
+	event := `{"issue_key":"CORE-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`
+	if !DispatchPayloadIsEvent([]byte(event + " \n")) {
+		t.Errorf("DispatchPayloadIsEvent of an event and blanks = false, want true")
+	}
+	for _, tail := range []string{"]", "}", "} garbage", "] " + event, " \n]", "{}", "x"} {
+		if DispatchPayloadIsEvent([]byte(event + tail)) {
+			t.Errorf("DispatchPayloadIsEvent of an event and the tail %q = true, want false", tail)
+		}
+	}
+}
+
 func TestDispatchPayloadIsEventRefusesAPrototypeKey(t *testing.T) {
 	t.Parallel()
 	event := `{"issue_key":"CORE-1","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"}}`

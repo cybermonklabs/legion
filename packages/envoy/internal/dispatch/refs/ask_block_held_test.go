@@ -111,7 +111,7 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 }
 
 // A block of another type carrying the ask's block id does not hold the ask: the rule reads the
-// index for an ask block (AskBlockType), in the read (AskBlockHeldSQL) and in the trigger, so the ask writes its question's edge while its
+// index for a block of a waiting type, in the read (AskBlockHeldSQL) and in the trigger, so the ask writes its question's edge while its
 // own block is gone, whatever block took its id, and the trigger owes the ask nothing for that
 // block's write. The control is the rule that reads the index by id alone: it leaves the ask
 // writing no edge for a question no ask block holds.

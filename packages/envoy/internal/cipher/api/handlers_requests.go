@@ -65,10 +65,10 @@ type gitHubAppAnswer struct {
 // 400 TARGET_REFUSED is a target the profile cannot serve (requests.ErrTargetRefused): outside
 // the profile, on a name with no github block, or missing on a value-token profile of several
 // accounts. Its message names the profile's accounts and repositories, so the caller names a
-// target inside them. 400 TARGET_REPOSITORIES_REFUSED is the one such target that has a code of
-// its own (requests.ErrTargetRepositoriesRefused): a target naming repositories of a profile
-// served from a github-installations secret, whose tokens were minted ahead of the request and
-// cannot be cut to repositories; its message names the account to name instead.
+// target inside them. 400 TARGET_REPOSITORIES_REFUSED (requests.ErrTargetRepositoriesRefused)
+// reports a repository target for a profile served from a github-installations secret when
+// the profile lists no repositories or the target names only a subset for the account.
+// The message names the account and any repositories the profile lists for that account.
 //
 // 422 PROFILE_MINT_REFUSED is a scope the minter refused (secrets.ErrMintNarrowingRefused): its
 // permissions cut to what an installation holds leave none but metadata, a bare token of more
