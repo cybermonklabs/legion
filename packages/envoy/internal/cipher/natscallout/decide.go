@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -30,14 +31,15 @@ import (
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
 // connection gets no label. While Label answers no label but how the last read of the key ended, only
 // the operator is admitted: a connection without its labels could not be found and ended.
-// NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
-// refused.
+// NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
+// (sessionlist.Store.Hold); without either such a session is refused.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects   func(account, issuer string) ([]string, bool)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
+	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Now              func() time.Time
 	Clock            clock.Clock
@@ -94,7 +96,7 @@ const (
 	credentialNone       = "none"
 )
 
-// Refusal is why a connection is refused. Session is set where the session's stored path refuses it,
+// Refusal is why a connection is refused. Session is set where the session's stored path or list refuses it,
 // and names the session for the log alone.
 type Refusal struct {
 	Label, Reason string
@@ -142,6 +144,7 @@ const (
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
+	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 )
 
@@ -326,9 +329,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
-// deadline once more after that read, and again after its path is read, the last step of its decision
-// that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
-// the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// deadline after each later step of its decision that can wait: that read, the read of its path, and
+// on sessionpath.Native the store of its list (answerDeadline). An answer that ran out in one of them
+// admits nobody, since the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
 // account the layout step of req's server gives its occupant (requestLayout).
