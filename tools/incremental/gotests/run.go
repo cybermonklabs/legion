@@ -122,8 +122,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	}
 	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
-	// By its path from the root: a whole one would say that the test knows where the project is.
-	cmd.Dir, cmd.SysProcAttr = r.named, endWithUs()
+	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
 	cmd.Env = append(os.Environ(), hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
 	if _, given := os.LookupEnv(counters); !given {
 		cmd.Env = append(cmd.Env, counters+"="+p.home.counters())
