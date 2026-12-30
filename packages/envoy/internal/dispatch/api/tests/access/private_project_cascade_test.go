@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -130,10 +132,24 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		t.Fatalf("%s has no closed_at after moving to done", closed)
 	}
 	staleSeq := rig.CascadeIssue(t, fenced).LastSeq + 100
+	viewers := make(map[string]context.Context, 2)
+	for _, token := range []string{apitest.ScopedToken, apitest.NamingToken} {
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+open+"/status-change", token, nil)
+		caller, _, err := api.ServerOptionalActorForTest(rig.Served, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), caller)
+		if _, err := api.ServerRequestViewerForTest(rig.Served, ctx); err != nil {
+			t.Fatal(err)
+		}
+		viewers[token] = ctx
+	}
 	rig.MakePrivate(t)
 
 	sendDirect := func(token, key string, body map[string]any) *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
+		request = request.WithContext(viewers[token])
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
 		api.ServerChangeIssueStatusForTest(rig.Served, recorder, testserver.WithAdmittedCaller(t, rig.Served, request))

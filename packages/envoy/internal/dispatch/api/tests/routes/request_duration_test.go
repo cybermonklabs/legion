@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -226,7 +227,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := apitest.DecodeBody[apitest.AskedRun](t, asked)
-			goingRig := testserver.GoingRoutesRig{Handler: rig.handler, Server: rig.server}
+			goingRig := testserver.GoingRoutesRig{Handler: rig.handler, Server: testserver.DirectServer(core.DepsSystemWorkForTest(*api.ServerDepsForTest(rig.server)))}
 			if frames := goingRig.AwaitTerminal(t, run.ID); len(frames) != 1 ||
 				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
 				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)

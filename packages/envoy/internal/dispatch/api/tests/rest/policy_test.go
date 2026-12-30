@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -34,10 +35,11 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{
-		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: core.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
 	}))
-	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
+	for _, field := range []string{"Caller", "Sight", "OwnerRules", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}

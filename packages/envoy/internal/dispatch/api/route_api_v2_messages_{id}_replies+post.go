@@ -6,11 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/messages/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +

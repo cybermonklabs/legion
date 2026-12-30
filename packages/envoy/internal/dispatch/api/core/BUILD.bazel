@@ -237,6 +237,7 @@ go_library(
         "live_socket_nohooks.go",
         "live_socket_testhooks.go",
         "live_subscriptions.go",
+        "lost_reader.go",
         "markdown_round_trip.go",
         "members.go",
         "merge_bot.go",
@@ -284,6 +285,7 @@ go_library(
         "project_scope.go",
         "question_map_etag.go",
         "rank_order.go",
+        "read_again.go",
         "read_classes.go",
         "read_shape.go",
         "reasoning_routes.go",
@@ -378,6 +380,7 @@ go_library(
         "server_writes_state.go",
         "session_moves.go",
         "sight.go",
+        "socket_privacy.go",
         "source_maps.go",
         "spec_form.go",
         "spec_form_carry_people.go",
@@ -559,10 +562,14 @@ go_library(
 go_test(
     name = "core_test",
     size = "small",  # keep
-    srcs = ["refusal_site_test.go"],
+    srcs = [
+        "legion_wait_copies_test.go",
+        "refusal_site_test.go",
+    ],
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/logtest",
     ],
 )

@@ -172,15 +172,16 @@ func againWithoutRefusedRoutes(read func(refused error) error) error {
 	return err
 }
 
-// Snapshot runs read, which shows asks in tx, over one snapshot of the database. Where PostgreSQL
+// Snapshot runs read, which shows asks in tx, over one snapshot of the database, with what caller may
+// see there. Where PostgreSQL
 // does not prepare the look-up of the routes, read runs again over a new snapshot with that refusal,
 // so that all it answers is of one time.
-func (a *Asks) Snapshot(ctx context.Context, read func(tx store.Tx, refused error) (Shown, error)) (Shown, error) {
+func (a *Asks) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer, refused error) (Shown, error)) (Shown, error) {
 	var shown Shown
 	err := againWithoutRefusedRoutes(func(refused error) error {
-		return a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+		return a.Reads.Snapshot(ctx, caller, func(ctx context.Context, tx store.Tx, viewer model.Viewer) error {
 			var err error
-			shown, err = read(tx, refused)
+			shown, err = read(ctx, tx, viewer, refused)
 			return err
 		})
 	})

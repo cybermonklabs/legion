@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -32,6 +33,60 @@ func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
 	}
 	if err := ledger.AfterWrites(step); !errors.Is(err, writequeue.ErrSealed) {
 		t.Fatalf("a step queued after the writes, after Discard: %v, want ErrSealed", err)
+	}
+}
+
+func TestARepairsDeferredWriteKeepsItsOwnerRule(t *testing.T) {
+	t.Parallel()
+	for name, deferWrite := range map[string]func(ctx context.Context, tx pgx.Tx, ledger *Ledger, step writequeue.Step) error{
+		"a queued write": func(_ context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
+			return ledger.Queue(step)
+		},
+		"a write after the queue": func(_ context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
+			return ledger.AfterWrites(step)
+		},
+		"a write of the document's own code": func(ctx context.Context, tx pgx.Tx, _ *Ledger, step writequeue.Step) error {
+			return write(ctx, tx, step)
+		},
+		"a write of the asks, which hold the same queue": func(ctx context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
+			return ledger.writes.Write(ctx, step)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			var issue string
+			if err := service.store.Pool.QueryRow(t.Context(), `select issue_key from artifacts where id = $1`, artifactID).Scan(&issue); err != nil {
+				t.Fatalf("read the document's issue: %v", err)
+			}
+			ctx := store.WithViewer(context.Background(), store.Viewer{})
+			ctx = store.WithOwnerRules(ctx, "the test's route", []store.OwnerRule{store.OwnerRepairsIssueTree})
+			tx, err := storetest.Request(t, service.store).Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if err := ledger.AsOwner(store.OwnerRepairsIssueTree, false, func() error {
+				return deferWrite(joined, tx, ledger, func(b *store.WriteBatch) error {
+					b.Queue("", `update issues set title = 'repaired' where key = $1`, issue)
+					return nil
+				})
+			}); err != nil {
+				t.Fatalf("defer the repair's write: %v", err)
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			var title string
+			if err := service.store.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
+				t.Fatalf("read the repaired issue: %v", err)
+			}
+			if title != "repaired" {
+				t.Errorf("the title of an issue that the caller does not see is %q after its repair, want %q", title, "repaired")
+			}
+		})
 	}
 }
 

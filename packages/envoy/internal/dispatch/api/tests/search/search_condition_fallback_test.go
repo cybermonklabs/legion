@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -275,7 +276,7 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testserver.TestServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := core.WithSearchTraceForTest(t.Context(), core.NewSearchTraceForTest(core.SearchTraceFieldsForTest{Id: recordID}))
+	ctx := core.WithSearchTraceForTest(core.WithRequestViewerForTest(api.ServerRequestContextForTest(w.served, t.Context()), model.BrowserActor("alice")), core.NewSearchTraceForTest(core.SearchTraceFieldsForTest{Id: recordID}))
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})

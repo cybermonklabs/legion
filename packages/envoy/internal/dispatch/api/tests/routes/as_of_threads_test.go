@@ -113,7 +113,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "A message its author withdraws later, corrected: narwhal."}, "alice")
 	quote := world.Message(t, map[string]any{"body": "Bob answers the message.", "in_reply_to": message}, "bob").ID
 	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time())
 	for _, id := range []string{reply, askReply, remark} {
 		apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
 	}
@@ -234,7 +234,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 		t.Fatalf("the edit before the cut answers no edited_at: %+v", edited)
 	}
 	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time())
 	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "The draft as edited after the cut."}, "alice")
 	world.Settle(t)
 
@@ -286,7 +286,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOH")
 	handler := world.Handler
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 
 	legacy := world.Comment(t, map[string]any{"body": "The comment as first written."})
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+legacy, map[string]any{"body": "The comment as an older build edited it."}, "alice")
@@ -374,7 +374,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 		map[string]any{"question": "Which cut does the inbox read?"})).ID
 	world.Comment(t, map[string]any{"body": "Let me look at the cut first.", "ask_id": answered})
 	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
-		map[string]any{"snoozed_until": apitest.DatabaseClock(t, api.ServerDepsForTest(world.Served).Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": apitest.DatabaseClock(t, api.ServerDepsForTest(world.Served).System).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.Settle(t)
 	waitingOn := func(doc any) map[string]any {
 		turns := map[string]any{}
@@ -389,7 +389,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 		t.Fatalf("the ask's waiting_on is %v after the person's reply, want agent", turn)
 	}
 	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time())
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/comments",
 		map[string]any{"body": "The cut is the database's clock.", "ask_id": answered})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "Read it at the cut."}, "alice")
@@ -430,7 +430,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOT")
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 	long := func(word string) string {
 		paragraph := strings.Repeat(word+" ", 2500)
 		return "A long comment.\n\n" + paragraph + "\n\n" + paragraph
@@ -498,7 +498,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOS")
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
 		map[string]any{"question": "Was the mention sent?"})).ID
 	comment := world.Comment(t, map[string]any{"body": "A mention sent before the receipts.", "ask_id": ask})
@@ -676,7 +676,7 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 		if ids := listed(world.ReadNow(t, answers)); !slices.Equal(ids, items) {
 			t.Fatalf("%s, the agent's answers at the present list %v, want %v", name, ids, items)
 		}
-		apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time().Add(time.Millisecond))
+		apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time().Add(time.Millisecond))
 		return moment{name, cut, agent, items}
 	}
 	kept := take("before the reply", "", []string{})
@@ -716,7 +716,7 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOO")
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if tag, err := database.Pool.Exec(t.Context(), statement, args...); err != nil || tag.RowsAffected() == 0 {
@@ -1135,7 +1135,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	}
 	send("Sent before the cut.")
 	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time().Add(time.Millisecond))
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time().Add(time.Millisecond))
 	after := send("Sent after the cut.")
 	world.Settle(t)
 
@@ -1208,7 +1208,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	onKeptAsk := world.Comment(t, map[string]any{"body": "Thursday works.", "ask_id": keptAsk, "reply_to_block": "b2"})
 	world.Settle(t)
 	cut := takeCut()
-	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).System, cut.Time())
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+edited, map[string]any{"body": "Alpha.\n\nBeta, rewritten after the cut."}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "One.\n\nTwo, rewritten after the cut."}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Monday"}}, "alice")
@@ -1285,7 +1285,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOX")
-	handler, database := world.Handler, api.ServerDepsForTest(world.Served).Store
+	handler, database := world.Handler, api.ServerDepsForTest(world.Served).System
 	ctx := context.Background()
 	target := world.Comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
 	onTarget := world.Comment(t, map[string]any{"body": "On beta.", "reply_to": target, "reply_to_block": "b2"})
@@ -1604,7 +1604,7 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOV")
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 	spec := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ASOV", "title": "An approval from before its documents", "spec": "# Spec\n\nApprove this.\n",
 	}).PrimaryArtifactID
@@ -1665,7 +1665,7 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOM")
-	database := api.ServerDepsForTest(world.Served).Store
+	database := api.ServerDepsForTest(world.Served).System
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ASOM", "title": "An old approval moved before the cut", "spec": "# Spec\n\nApprove this.\n",
 	})

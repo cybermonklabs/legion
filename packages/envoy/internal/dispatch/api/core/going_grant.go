@@ -131,7 +131,7 @@ func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.
 
 type RunGrantKey struct{}
 
-func (s *Server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
+func (s *Server) GoingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (ResolvedCaller, error) {
 	return s.goingGrantCallerChecked(ctx, s.Deps.Store.Pool, run, budgetEnds, false, refreshGoingMembership)
 }
 

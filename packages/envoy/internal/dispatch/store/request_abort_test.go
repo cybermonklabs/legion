@@ -1158,7 +1158,8 @@ var abortInventory = map[string]struct {
 	class  abortClass
 	caller string
 }{
-	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch, Acquire and Begin"},
+	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch and Begin, as the request role"},
+	"system":                  {requestStatements, "what a route reads and writes as the owner: its caller's access, and each statement under WithSystemWork"},
 	"rooms":                   {requestStatements, "a document read's stamp (docs' read cache, PgVersioned.DocumentStamp) and the ask texts' stamps (PgVersioned.DocumentStamps)"},
 	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
 	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates under the room's session lock, which closing the connection frees (docs' appendRoomTx)"},
@@ -1216,6 +1217,7 @@ func servingPool(t *testing.T, database *Store) *Pool {
 func openEveryPool(t *testing.T, pool *Pool) {
 	t.Helper()
 	opens := map[string]func() error{
+		"requests":     func() error { _, err := OpenRequestPoolForTest(context.Background(), pool); return err },
 		"rooms":        func() error { _, err := pool.Rooms(); return err },
 		"room-appends": func() error { _, err := pool.RoomAppends(); return err },
 		"health":       func() error { _, err := pool.healthPool(); return err },
@@ -1260,6 +1262,11 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	var err error
 	switch name {
 	case "requests":
+		var requests *Pool
+		if requests, err = OpenRequestPoolForTest(context.Background(), pool); err == nil {
+			opened = requests.pool
+		}
+	case "system":
 		opened = pool.pool
 	case "rooms":
 		opened, err = pool.Rooms()

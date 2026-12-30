@@ -21,13 +21,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:       core.SightPathForAPI,
-		OwnerRules:  []store.OwnerRule{store.OwnerReadsTaskInputs, store.OwnerReadsPlanGraph},
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     (&server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: core.KindItemForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		NoCommand: "program-only:workflow-import",
+		OwnerRules: []store.OwnerRule{store.OwnerReadsPlanGraph, store.OwnerReadsTaskInputs},
+		NoCommand:  "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
@@ -116,7 +116,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return assertPlanDependencyGraph(ctx, tx, caller, &candidate)
+	return assertPlanDependencyGraph(ctx, tx, &candidate)
 }
 
 func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {

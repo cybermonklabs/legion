@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -175,4 +176,45 @@ func TestShortCardStoresTheServerRestartEndingOnShutdown(t *testing.T) {
 		t.Fatal("server shutdown did not stop the card's model")
 	}
 	requireWindowFrame(t, rig, run.ID, "SERVER_RESTARTED")
+}
+
+func shortCardLease(t *testing.T, database *store.Store) *time.Time {
+	t.Helper()
+	var expires *time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select max(expires_at) from duty_holds where name like 'short-card:%'`).Scan(&expires); err != nil {
+		t.Fatalf("read the card's lease: %v", err)
+	}
+	return expires
+}
+
+func TestShortCardKeepsItsLeaseWhileItsModelIsSilent(t *testing.T) {
+	t.Parallel()
+	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	h, db, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model})
+	startWindowCard(t, h, "alice", "When did the ferry leave?")
+	call := testwait.Receive(t, "the card's model call", model.entered)
+	defer close(call.reply)
+	taken := shortCardLease(t, db)
+	if taken == nil {
+		t.Fatal("the card calls its model without a lease")
+	}
+	apitest.WaitUntil(t, "a renewal of the card's lease", func() bool {
+		renewed := shortCardLease(t, db)
+		return renewed != nil && renewed.After(*taken)
+	})
+}
+
+func TestShortCardReleasesItsLeaseWhenItEnds(t *testing.T) {
+	t.Parallel()
+	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
+	h, db, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model})
+	rig := testserver.GoingRoutesRig{Handler: h, Database: db, Server: testserver.DirectServer(deps)}
+	run := startWindowCard(t, h, "alice", "When did the ferry leave?")
+	call := testwait.Receive(t, "the card's model call", model.entered)
+	if shortCardLease(t, db) == nil {
+		t.Fatal("the card calls its model without a lease")
+	}
+	call.reply <- struct{}{}
+	requireWindowFrame(t, rig, run.ID, "The ferry left.")
+	apitest.WaitUntil(t, "the release of the ended card's lease", func() bool { return shortCardLease(t, db) == nil })
 }

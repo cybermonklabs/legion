@@ -60,6 +60,8 @@ type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
 
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
+
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
@@ -219,8 +221,6 @@ var PushWaitingIDsForTest = pushWaitingIDs
 
 func QueryKeyUnknownErrorDeclaredForTest(v *queryKeyUnknownError) []string { return v.declared }
 
-type QueryKeyUnknownErrorForTest = queryKeyUnknownError
-
 func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.key }
 
 var ReadPreparedOpenPullForTest = readPreparedOpenPull
@@ -379,6 +379,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 

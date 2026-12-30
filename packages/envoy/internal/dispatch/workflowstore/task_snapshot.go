@@ -775,8 +775,9 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		if err := row.Scan(&id, &input.Attempt, &input.Attests); err != nil {
 			return err
 		}
-		a := w.Attempt(id)
-		a.Inputs = append(a.Inputs, input)
+		if a := w.Attempt(id); a != nil {
+			a.Inputs = append(a.Inputs, input)
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -843,6 +844,9 @@ func (w *TaskWorkflow) readPreparedTaskPlacements(ctx context.Context, q store.Q
 			return err
 		}
 		attempt := w.Attempt(id)
+		if attempt == nil {
+			continue
+		}
 		task := w.PlanTask(attempt.Task)
 		if task != nil && task.TaskKey() == attempt.TaskKey && w.preparedPlacementMatches(*task, &placement) {
 			attempt.PreparedPlacement = &placement
@@ -865,7 +869,9 @@ func (w *TaskWorkflow) readImportedLegacyReviewIDs(ctx context.Context, q store.
 		if err := row.Scan(&id, &review); err != nil {
 			return err
 		}
-		w.Attempt(id).LegacyReviewID = review
+		if a := w.Attempt(id); a != nil {
+			a.LegacyReviewID = review
+		}
 		return nil
 	})
 }

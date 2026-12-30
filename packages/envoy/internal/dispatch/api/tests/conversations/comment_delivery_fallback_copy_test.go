@@ -110,6 +110,7 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 
 func runOutboxUntilSettled(t *testing.T, deps core.Deps, publisher outbox.Publisher, issueKey string) {
 	t.Helper()
+	deps = core.DepsSystemWorkForTest(deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

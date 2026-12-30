@@ -349,9 +349,9 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 			if err != nil {
 				t.Fatalf("read hidden target kind %d (%s) as %s: %v", kind, pair.hidden, class.Name, err)
 			}
-			if !found || sees {
-				t.Fatalf("hidden target kind %d (%s) for %s: found=%t sees=%t, want found=true sees=false",
-					kind, pair.hidden, class.Name, found, sees)
+			if policed := kind == core.ProjectPathIssueForTest; found == policed || sees {
+				t.Fatalf("hidden target kind %d (%s) for %s: found=%t sees=%t, want found=%t sees=false",
+					kind, pair.hidden, class.Name, found, sees, !policed)
 			}
 			missingFound, missingSees, err := core.ReadSightRowForTest(ctx, tx, kind, core.StepPathForTest{key: pair.missing}, core.RuleCallerViewerForTest(&caller))
 			if err != nil {

@@ -648,6 +648,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if err != nil {
 		return nil, err
 	}
+	ctx = WithAdmittedReads(ctx)
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}
@@ -869,7 +870,13 @@ func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err
 	}
-	return closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+	var blocks []closeBlock
+	err = store.AsOwner(ctx, q, store.OwnerWalksIssueTree, func(q pgx.Tx) error {
+		var err error
+		blocks, err = closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+		return err
+	})
+	return blocks, err
 }
 
 type closeCheckList struct {
@@ -899,8 +906,8 @@ func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending close
 }
 
 func CloseSight(ctx context.Context) func(string) bool {
-	viewer, held := ViewerFrom(ctx)
+	viewer := ViewerFrom(ctx)
 	return func(project string) bool {
-		return !held || access.SeesEveryRow(viewer) || viewer.Reads(project)
+		return access.SeesEveryRow(viewer) || viewer.Reads(project)
 	}
 }

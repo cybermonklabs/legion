@@ -2194,10 +2194,12 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 
 	builtTexts := apitest.BuiltV2IssueListTexts(rig.Served)
+	hidingTexts := v2TextsForAReaderWhoHidesRows()
 	if part == 0 && len(builtTexts) > 0 {
 		listed := map[string]bool{}
 		for _, row := range inventory {
 			listed[row.name] = true
+			listed[hidingTexts[row.name]] = true
 			if _, ok := builtTexts[row.name]; !ok {
 				t.Errorf("inventory row %q names no text in the /api/v2 builder", row.name)
 			}
@@ -2223,7 +2225,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
 	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
-			wantSQL := builtTexts[row.name]
+			wantSQL := builtTexts[cmp.Or(hidingTexts[row.name], row.name)]
 			if row.continued && isKeyStatementName(row.name) {
 				requireKeyStatementReads(t, row.name, readKeyStatementPlan(t, database, wantSQL))
 			}
@@ -2842,6 +2844,18 @@ func totalIssueRowsWithoutHeapFetches(rep issueScanReport, planKind string) floa
 	return total
 }
 
+func v2TextsForAReaderWhoHidesRows() map[string]string {
+	names := map[string]string{}
+	for key := range core.V2IssueListBuiltByKeyForTest {
+		if core.V2IssueListTextKeyFiltersForTest(&key).HidesRows {
+			hiding := core.V2IssueListTextKeyNameForTest(key)
+			core.V2IssueListTextKeyFiltersForTest(&key).HidesRows = false
+			names[core.V2IssueListTextKeyNameForTest(key)] = hiding
+		}
+	}
+	return names
+}
+
 func changedStatement(t *testing.T, rep issueScanReport, texts map[string]string, name string) apitest.SpeedStatement {
 	t.Helper()
 	text, ok := texts[name]
@@ -3311,7 +3325,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.Keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		statement := changedStatement(t, rep, apitest.BuiltV2IssueListTexts(served), "changed_after_paged")
+		statement := changedStatement(t, rep, apitest.BuiltV2IssueListTexts(served), v2TextsForAReaderWhoHidesRows()["changed_after_paged"])
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.Sql, bound, "w.examined < 1000000000", 1)
 		if unbounded == statement.Sql {
@@ -3533,8 +3547,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		requireExaminedAtMost(t, "ref= behind 1,500", rep, 1)
 		for _, kind := range []string{"custom", "generic"} {
-			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
-				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone\n%s",
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 6 {
+				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone, with the read of whether its reader sees it\n%s",
 					kind, start, read, rep.summary())
 			}
 		}
@@ -3756,7 +3770,8 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
 // and as the outsider, who sees every project but PB, with pinned=true (the walking texts) and
-// without it (the stored texts), under
+// without it (the stored texts), and once every project is public with pinned=true (the walk of
+// priority=, which a reader who may not see every issue is not sent), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3777,10 +3792,16 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 	}
 	planned := map[string]bool{}
 	rig := newV2IssueScanRig(t, database, testserver.TestServerOptions{}, false)
-	for _, pinned := range []string{"&pinned=true", ""} {
+	for _, phase := range []struct {
+		pinned string
+		public bool
+	}{{"&pinned=true", false}, {"", false}, {"&pinned=true", true}} {
+		if phase.public {
+			apitest.SeedExec(t, database, "make every project public", `update projects set visibility = 'public'`)
+		}
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
-				target := "/api/v2/issues?limit=50&" + query + pinned
+				target := "/api/v2/issues?limit=50&" + query + phase.pinned
 				rig.trace.Take()
 				request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
 				answer := httptest.NewRecorder()
@@ -3795,7 +3816,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.Sql, []string{"set local enable_nestloop = off"}, statement.Arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s: %s\n%s", target, reader, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s (every project public %t): %s\n%s", target, reader, phase.public, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}
@@ -4056,7 +4077,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	}
 
 	checked := newContinuationRig(t, database, listenerURL)
-	counted := context.WithValue(ctx, apitest.CountedRead{}, true)
+	counted := context.WithValue(testserver.AsRequestOf(checked.served, corpus.Member), apitest.CountedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.Take()
 	core.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
@@ -4064,8 +4085,10 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	if len(statements) == 0 {
 		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")
 	}
-	for _, statement := range statements {
-		checks[statement.Sent] = true
+	for _, sent := range apitest.CallersStatements(nil, listStatements(statements)) {
+		if !apitest.IsViewerResolve(sent) {
+			checks[sent] = true
+		}
 	}
 
 	sentChecks := func(target string) []string {

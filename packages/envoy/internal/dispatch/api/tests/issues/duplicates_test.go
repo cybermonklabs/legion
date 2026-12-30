@@ -231,7 +231,7 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
-	apitest.SettleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
+	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
@@ -930,7 +930,7 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 // create before that is refused naming the issue there, the control that the gate would name it.
 func TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.AfterTheViewerRead{}
+	hook := &testserver.AfterTheViewerRead{}
 	options := testserver.NearCopyVerdictOptions(t)
 	options.Tracer = hook
 	rig := testserver.NewPrivateProjectRig(t, options)

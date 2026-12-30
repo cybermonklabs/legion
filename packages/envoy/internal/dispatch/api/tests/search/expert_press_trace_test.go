@@ -56,37 +56,44 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	apitest.ReplyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, apitest.UnshownText("I **checked** the sample."))
 	apitest.ReplyToAskAs(t, rig.handler, issueKey, askID, "s2", apitest.UnshownText("I **checked** it too."))
 
-	const timeoutBookkeepingStatements = 3
-	const coldLoadStatements = 2
+	rig.openRequestConnections(t)
+
+	const (
+		timeoutBookkeepingStatements = 3
+		viewerStatement              = 1
+		snapshotViewerStatements     = 4
+		snapshotViewerRoundTrips     = 2
+		coldLoadStatements           = 2
+	)
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
-		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
-		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 55 + 6*timeoutBookkeepingStatements + coldLoadStatements,
-		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
-		meInboxCookieCounts:          4,
-		meInboxCookieCountsNoTrees:   4,
+		"cookie-get-ask":             19 + timeoutBookkeepingStatements + 3*viewerStatement,
+		"bearer-get-ask":             17 + timeoutBookkeepingStatements + 2*viewerStatement,
+		expertPressColdComments:      6 + 4*viewerStatement,
+		expertPressKeptComments:      9 + 2*viewerStatement + snapshotViewerStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressSendName:          24 + 2*timeoutBookkeepingStatements + 3*viewerStatement,
+		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements + 4*viewerStatement,
+		expertPressBlockAnswerChange: 55 + 6*timeoutBookkeepingStatements + 4*viewerStatement + coldLoadStatements,
+		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements + 4*viewerStatement,
+		meInboxCookieList:            9 + 2*snapshotViewerStatements,
+		meInboxCookieListNoTrees:     9 + 2*snapshotViewerStatements,
+		meInboxCookieCounts:          4 + 2*viewerStatement,
+		meInboxCookieCountsNoTrees:   4 + 2*viewerStatement,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             5,
 		"bearer-get-ask":             3,
 		expertPressColdComments:      6,
-		expertPressKeptComments:      9,
+		expertPressKeptComments:      9 + snapshotViewerRoundTrips,
 		"cookie-post-answer":         13,
 		"cookie-post-comment":        12,
 		expertPressSendName:          10,
 		expertPressBlockAnswer:       18,
 		expertPressBlockAnswerChange: 22 + coldLoadStatements,
 		expertPressAskReply:          13,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9 + 2*snapshotViewerRoundTrips,
+		meInboxCookieListNoTrees:     9 + 2*snapshotViewerRoundTrips,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -307,6 +314,7 @@ func (rig *expertPressRig) Settle(t *testing.T, artifactID string) {
 
 type expertPressRig struct {
 	database  *store.Store
+	requests  *store.Store
 	handler   http.Handler
 	documents *docs.Service
 	cookie    *http.Cookie
@@ -361,7 +369,26 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
 	}
+	rig.requests = api.ServerDepsForTest(served).Store
 	return rig
+}
+
+func (rig *expertPressRig) openRequestConnections(t *testing.T) {
+	t.Helper()
+	ctx := store.WithViewer(t.Context(), store.Viewer{})
+	held := make([]pgx.Tx, rig.requests.Pool.Config().MaxConns)
+	for index := range held {
+		tx, err := rig.requests.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open request connection %d of %d: %v", index+1, len(held), err)
+		}
+		held[index] = tx
+	}
+	for index, tx := range held {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("give request connection %d of %d back: %v", index+1, len(held), err)
+		}
+	}
 }
 
 func (rig *expertPressRig) signedIn() http.Handler {

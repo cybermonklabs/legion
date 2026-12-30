@@ -443,6 +443,76 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	}
 }
 
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestAVerifiedCloseJudgesAReviewByAnInputItsCallerCannotSee(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	const number = 73
+	var reasons []string
+	for _, closer := range []struct {
+		name string
+		as   func(testserver.TaskWorkflowRig) testserver.TourCaller
+		sees int
+	}{
+		{"a closer who sees the input", func(testserver.TaskWorkflowRig) testserver.TourCaller { return testserver.TourPerson("alice") }, http.StatusOK},
+		{"a closer who cannot see the input", func(rig testserver.TaskWorkflowRig) testserver.TourCaller { return rig.Daemon }, http.StatusNotFound},
+	} {
+		t.Run(closer.name, func(t *testing.T) {
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
+			apitest.ActivateQualifiedNeedFixture(t, f.Database)
+			rig := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			f.ServeRepositoryRead(apitest.CloseRepo)
+			testserver.SetDefaultRepository(t, f.Handler, rig.Project, apitest.CloseRepo)
+			apitest.SeedExec(t, f.Database, "the default branch of "+apitest.CloseRepo, `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, apitest.CloseRepo, apitest.OriginalPullBaseCommit)
+			testserver.ServeOriginalPull(t, f.TaskWorkflowRig, http.StatusOK, apitest.CloseRepo)
+
+			input := f.RouteTour.Issue(t).Key
+			rig.PatchDone(t, input)
+			request := uuid.NewString()
+			markInput := func(disposition string) {
+				t.Helper()
+				apitest.SeedExec(t, f.Database, "mark the input's close "+disposition, `
+					update events set payload = payload || jsonb_build_object(
+						'close', jsonb_build_object('disposition', $2::text, 'request_id', $3::text, 'actor', actor))
+					where issue_key = $1 and type = 'issue.closed'`, input, disposition, request)
+			}
+			markInput(model.IssueCloseVerified)
+			f.SetPlan(t, map[string]any{"id": "review", "role": "reviewer", "needs": []string{"dispatch://" + input},
+				"repository": apitest.CloseRepo, "pull_request": number, "merges": true})
+			slot := apitest.TaskSlotIn(t, f.Workflow(t), "review")
+			take := apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)
+			take["dependency_inputs"] = slot.DependencyInputs
+			review := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the review on the input's verified close",
+				f.Call(t, http.MethodPost, "/tasks/review/take", f.Daemon, take), http.StatusOK)).Attempt
+			reviewer := f.Worker(t, "session-reviewer")
+			f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "pass")
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.CloseRepo, number, apitest.TaskWorkflowHead, rig.Issue, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.CloseRepo, number)
+			testserver.MakeDependencyNoticeProjectPrivate(t, f.RouteTour, core.LegionProjectOfForTest(input))
+			caller := closer.as(f.TaskWorkflowRig)
+			apitest.WantStatus(t, "read the input as the closer",
+				testserver.TaskWorkflowRig{RouteTour: f.RouteTour, Issue: apitest.TourIssue{Key: input}, Daemon: f.Daemon}.Call(t, http.MethodGet, "", caller, nil), closer.sees)
+
+			markInput(model.IssueCloseOrdinary)
+			response := rig.Close(t, caller, uuid.NewString(), rig.Revision(t))
+			refusal := testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, "review")
+			if strings.Contains(response.Body.String(), input) {
+				t.Errorf("the refusal names the input %s: %s", input, response.Body)
+			}
+			reasons = append(reasons, strings.ReplaceAll(refusal.Reason, rig.Issue, "the issue"))
+			markInput(model.IssueCloseVerified)
+			if state := rig.CloseState(t, caller); len(state.Blockers) != 0 {
+				t.Errorf("the closer reads blockers %+v, want none while the review's input stands", state.Blockers)
+			}
+			testserver.WantClosed(t, rig.Close(t, caller, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+		})
+	}
+	if len(reasons) != 2 || reasons[0] != reasons[1] {
+		t.Errorf("the two closers were refused for %q, want one reason for both", reasons)
+	}
+}
+
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLB")
@@ -968,15 +1038,15 @@ func TestAVerifiedCloseUsesTheAcceptanceAfterJoinedPositionalSteps(t *testing.T)
 	}
 }
 
-func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *testing.T) {
+func TestAVerifiedCloseReadsThePullStoredUnderAnotherRepositorySpelling(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, project, oldHead, currentHead string
-		foreign, closes                     bool
+		name, project, head string
+		foreign, closes     bool
 	}{
-		{name: "newer head differs", project: "VCLS0", oldHead: apitest.HeadCommit, currentHead: apitest.NewHeadCommit},
-		{name: "newer attribution names another issue", project: "VCLS1", oldHead: apitest.HeadCommit, currentHead: apitest.HeadCommit, foreign: true},
-		{name: "newer head matches", project: "VCLS2", oldHead: apitest.NewHeadCommit, currentHead: apitest.HeadCommit, closes: true},
+		{name: "head differs", project: "VCLS0", head: apitest.NewHeadCommit},
+		{name: "attribution names another issue", project: "VCLS1", head: apitest.HeadCommit, foreign: true},
+		{name: "head matches", project: "VCLS2", head: apitest.HeadCommit, closes: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -986,28 +1056,13 @@ func TestAVerifiedCloseUsesOnlyTheCurrentOccurrenceAcrossRepositorySpellings(t *
 			}), http.StatusOK)
 			rig.RecordPositionalPass(t, "work", "acceptance", 2, 70, apitest.HeadCommit)
 
-			write := func(repo, head, issue string, observed time.Time) {
-				t.Helper()
-				apitest.WriteKnownMergeOnBase(t, rig.Database, repo, 70, head, issue, "main", apitest.MergeCommit)
-				apitest.SeedExec(t, rig.Database, "prove the repository at the occurrence's recorded head", `
-					update pull_request_heads set event_at = $2, verified_head_repository = repo,
-						verified_repository_head_sha = head_sha, verified_repository_event_at = $2
-					where repo = $1 and number = 70`, repo, observed)
-			}
 			owner := rig.Issue
 			if test.foreign {
 				owner = rig.RouteTour.Issue(t).Key
 			}
-			var olderSpelling, currentSpelling string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text), greatest($1::text, $2::text)`,
-				apitest.CloseRepo, strings.ToUpper(apitest.CloseRepo)).Scan(&olderSpelling, &currentSpelling); err != nil {
-				t.Fatalf("order the repository spellings: %v", err)
-			}
-			if olderSpelling == currentSpelling {
-				t.Fatalf("the repository spelling fixture needs two distinct spellings, got %q", olderSpelling)
-			}
-			write(olderSpelling, test.oldHead, rig.Issue, apitest.At(5))
-			write(currentSpelling, test.currentHead, owner, apitest.At(15))
+			spelling := strings.ToUpper(apitest.CloseRepo)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, spelling, 70, test.head, owner, "main", apitest.MergeCommit)
+			apitest.VerifyFixturePullRepository(t, rig.Database, spelling, 70)
 
 			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 			if test.closes {

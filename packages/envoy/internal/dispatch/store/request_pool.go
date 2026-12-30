@@ -12,8 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+const requestPoolName = "requests"
 
 type requestPart struct {
 	system *Pool
@@ -55,7 +58,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	if system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
 	}
-	config := system.Config()
+	config := system.ConfigNamed(requestPoolName)
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
@@ -307,11 +310,10 @@ func (s txStatement) Exec() (pgconn.CommandTag, error) { return s.tx.Exec(s.ctx,
 
 const (
 	statementCommitTimeout = 5 * time.Second
-	rollbackTimeout        = time.Second
 )
 
 func rollbackBounded(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortedStatementBound)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }
@@ -320,6 +322,10 @@ func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	if failed != nil {
 		rollbackBounded(ctx, tx)
 		return failed
+	}
+	if accesslog.ClientEnded(ctx) {
+		rollbackBounded(ctx, tx)
+		return &CommitNotSentError{Err: ctx.Err()}
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)
 	defer cancel()

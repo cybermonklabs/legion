@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +77,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
+	ctx := core.WithRequestViewer(r.Context(), actor)
 	key := r.PathValue("key")
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -86,7 +85,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	viewer, err := access.Resolve(ctx, tx, actor)
+	_, viewer, err := core.SnapshotViewerOf(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

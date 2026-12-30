@@ -26,6 +26,7 @@ type LegionIssueResponse struct {
 	Read                       *legionIssueRead  `json:"read"`
 	RunsRevision               int64             `json:"runs_revision"`
 	StartWait, StartHoldReason string            `json:"-" dispatch:"private"`
+	readFor                    model.Viewer
 }
 
 type legionIssueState struct {
@@ -67,15 +68,15 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, carried := ViewerFrom(ctx); carried {
-		if ctx, _, err = SnapshotViewerOf(ctx, tx); err != nil {
+	answer := LegionIssueResponse{Issue: key}
+	if _, resolved := ResolvedViewer(ctx, true); resolved {
+		if ctx, answer.readFor, err = SnapshotViewerOf(ctx, tx); err != nil {
 			return LegionIssueResponse{}, err
 		}
 	}
-	answer := LegionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return LegionIssueResponse{}, Errorf(apicode.NotFound, "not found")
+			return answer, Errorf(apicode.NotFound, "not found")
 		}
 		return LegionIssueResponse{}, err
 	}
@@ -207,25 +208,20 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	return nil
 }
 
-type DaemonWait struct {
-	Kind        string     `json:"kind"`
-	Ask         string     `json:"ask,omitempty"`
-	ArtifactID  string     `json:"artifactId,omitempty"`
-	GateVersion *int       `json:"gateVersion,omitempty"`
-	Since       *time.Time `json:"since,omitempty"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	AnsweredBy  string     `json:"answeredBy,omitempty"`
-}
-
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
-	return (*legionIssueWaitingOn)(DaemonWaitOf(key, stored))
+	wait := DaemonWaitOf(key, stored)
+	if wait == nil {
+		return nil
+	}
+	return &legionIssueWaitingOn{Kind: wait.Kind, Ask: wait.Ask, ArtifactID: wait.ArtifactID,
+		GateVersion: wait.GateVersion, Since: wait.Since, AnsweredAt: wait.AnsweredAt, AnsweredBy: wait.AnsweredBy}
 }
 
-func DaemonWaitOf(key string, stored json.RawMessage) *DaemonWait {
+func DaemonWaitOf(key string, stored json.RawMessage) *legion.WaitDetail {
 	if stored == nil {
 		return nil
 	}
-	var daemon DaemonWait
+	var daemon legion.WaitDetail
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {

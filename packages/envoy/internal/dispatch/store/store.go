@@ -186,7 +186,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = int32(sizes[sharedPool])
+	_, system := divideShared(options.roles, sizes[sharedPool])
+	config.MaxConns = int32(system)
 	if options.maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
@@ -420,6 +421,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
+		beforeStep:                     s.beforeStep,
 		inBaseline:                     s.inBaseline,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,

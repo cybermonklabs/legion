@@ -324,8 +324,11 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 		if len(trip.Refused) != 0 {
 			t.Errorf("the check's wire exchange on connection %d was refused before execution: %+v", trip.Connection, trip.Refused)
 		}
-		for _, sent := range trip.Statements {
+		for index, sent := range trip.Statements {
 			completed++
+			if _, begins := store.CutClosedViewerForTest(sent.SQL); begins && index == 1 && trip.Statements[0].SQL == sent.SQL {
+				continue
+			}
 			if sent.SQL == storetest.PoolPing || sent.ConnectionFirst && sent.SQL == store.RecordDefaultStatementTimeoutQuery {
 				continue
 			}

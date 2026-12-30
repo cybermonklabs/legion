@@ -51,6 +51,8 @@ const IssueAskRepairTimeoutForTest = issueAskRepairTimeout
 
 func IssueBlockActorsForTest(v *issueBlock) core.ActorDecodeCache { return v.actors }
 
+type IssueBlockerEvidenceForTest = issueBlockerEvidence
+
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
 var IssueBlocksStatementForTest = issueBlocksStatement
@@ -73,19 +75,19 @@ var IssueFactsQueryForTest = issueFactsQuery
 
 const IssueGatedStepsStatementForTest = issueGatedStepsStatement
 
+type IssueKeySightForTest = issueKeySight
+
+var IssueKeySightHideForTest = issueKeySight.hide
+
+const IssueKeysSeenQueryForTest = issueKeysSeenQuery
+
 const IssueListFiltersForTest = issueListFilters
 
 const IssueListFiltersParametersForTest = issueListFiltersParameters
 
-const IssueListOpenFilterAtCutForTest = issueListOpenFilterAtCut
-
 const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
-
-type IssueListReadFieldsForTest struct {
-	Tx pgx.Tx
-}
 
 const IssueListRowColumnsForTest = issueListRowColumns
 
@@ -129,8 +131,6 @@ var IssuePageHoldingForTest = issuePage.holding
 func IssuePageLimitForTest(v *issuePage) int { return v.limit }
 
 func IssuePageOffsetForTest(v *issuePage) int { return v.offset }
-
-var IssuePriorityFilterTermsAtCutForTest = issuePriorityFilterTermsAtCut
 
 type IssuePullRequestV2ForTest = issuePullRequestV2
 
@@ -209,6 +209,10 @@ func ListingTextsRoutedForTest(v *listingTexts) *listingTextPair { return &v.rou
 
 var ListingTextsV1ForTest = listingTextsV1
 
+var ListingTextsV1LimitedForTest = listingTextsV1Limited
+
+var LoadProjectDeliveryRankForTest = loadProjectDeliveryRank
+
 var LoadTreeIssuesForTest = loadTreeIssues
 
 const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
@@ -220,10 +224,6 @@ func NewEntryJSONForTest(f EntryJSONFieldsForTest) *entryJSON {
 }
 
 var NewIssueBlockForTest = newIssueBlock
-
-func NewIssueListReadForTest(f IssueListReadFieldsForTest) *issueListRead {
-	return &issueListRead{tx: f.Tx}
-}
 
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}
@@ -286,6 +286,8 @@ func PriorityListingTextsCountForTest(v *priorityListingTexts) string { return v
 func PriorityListingTextsKeysForTest(v *priorityListingTexts) string { return v.keys }
 
 var PriorityListingsForTest = priorityListings
+
+var PriorityListingsLimitedForTest = priorityListingsLimited
 
 const PriorityNewestEventTermForTest = priorityNewestEventTerm
 
@@ -351,9 +353,13 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 	return v.getNewIssueSettings
 }
 
+var ServerInContinuationSnapshotForTest = (*server).InContinuationSnapshot
+
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
 
 var ServerInReadSnapshotForTest = (*server).InReadSnapshot
+
+var ServerIssueChildBranchForTest = (*server).issueChildBranch
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
 	return &v.IssueStreamBeforeFetch
@@ -375,7 +381,13 @@ var ServerLoadIssueForTest = (*server).LoadIssue
 
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
+var ServerOpenIssueListReadForTest = (*server).openIssueListRead
+
+var ServerOwnerIssueReadForTest = (*server).OwnerIssueRead
+
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
+
+var ServerProjectStatusChangeKeysForTest = (*server).projectStatusChangeKeys
 
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.putNewIssueSettings
@@ -431,6 +443,10 @@ const TestEventArtifactRemovedForTest = testEventArtifactRemoved
 var TreeCursorEncodeForTest = treeCursor.encode
 
 type TreeCursorForTest = treeCursor
+
+var WorkflowChangesStatementForTest = workflowChangesStatement
+
+var WorkflowRecordVisibilitySQLForTest = workflowRecordVisibilitySQL
 
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 

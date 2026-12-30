@@ -81,6 +81,10 @@ var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
 var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
 
+func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
+
+var ServerGoingGrantCallerForTest = (*server).GoingGrantCaller
+
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
@@ -88,6 +92,8 @@ var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
 
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
+
+func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 

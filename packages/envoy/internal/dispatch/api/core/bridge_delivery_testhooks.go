@@ -3,8 +3,6 @@
 package core
 
 import (
-	"context"
-
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -34,8 +32,6 @@ func DeliveryFreshnessVerdictLastErrorForTest(v *deliveryFreshnessVerdict) *stri
 }
 
 func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
-
-func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 

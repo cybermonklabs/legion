@@ -29,7 +29,7 @@ func managingStopWriters(t *testing.T, rig *testserver.LegionStatusRig) []apites
 
 func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -45,8 +45,8 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 					{contracts.DispatchStopCauseBacklog, map[string]any{"status": "backlog", "include_children": true}, true},
 					{contracts.DispatchStopCauseLabelRemoved, map[string]any{"labels": []string{}}, false},
 				} {
-					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
-						name := stopper.Name + "/" + stop.cause + "/" + route.name
+					for _, route := range []testserver.ChildStatusRoute{testserver.ChildStatusRoutes[0], testserver.ChildStatusRoutes[1], testserver.ChildStatusRoutes[4], testserver.ChildStatusRoutes[5]} {
+						name := stopper.Name + "/" + stop.cause + "/" + route.Name
 						if stop.resumeParent {
 							if stopper.Name != "person" || route != patch {
 								continue
@@ -101,7 +101,7 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 
 func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -110,12 +110,12 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			for _, stopper := range managingStopWriters(t, rig) {
-				for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+				for _, route := range []testserver.ChildStatusRoute{testserver.ChildStatusRoutes[0], testserver.ChildStatusRoutes[1], testserver.ChildStatusRoutes[4], testserver.ChildStatusRoutes[5]} {
 					for _, restore := range []bool{false, true} {
-						if restore && route.marked {
+						if restore && route.Marked {
 							continue
 						}
-						name := stopper.Name + "/" + route.name
+						name := stopper.Name + "/" + route.Name
 						if restore {
 							name += "/restore label"
 						} else {
@@ -141,11 +141,11 @@ func TestManagingArchitectCannotResumeItsParkAfterTheChildsLegionLabelIsRemoved(
 							if restore {
 								body["labels_add"] = []string{"legion"}
 							}
-							if route.marked {
+							if route.Marked {
 								body["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, child)
 								body["write_id"] = uuid.NewString()
 							}
-							resume := architect.Send(t, route.method, "/api/"+route.version+"/issues/"+child+route.suffix, body)
+							resume := architect.Send(t, route.Method, "/api/"+route.Version+"/issues/"+child+route.Suffix, body)
 							requireChildStatusRefusal(t, resume, "STATUS_WRITE_NOT_PERMITTED", "legion label was removed")
 							requireChildStatusUnchanged(t, rig, before, child, parent)
 						})
@@ -162,12 +162,12 @@ func TestManagingArchitectCannotSetAnAlreadyStartedOrPausedChildTodoInAnUnlisted
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
+	for _, route := range []testserver.ChildStatusRoute{testserver.ChildStatusRoutes[0], testserver.ChildStatusRoutes[1], testserver.ChildStatusRoutes[4], testserver.ChildStatusRoutes[5]} {
 		for _, scenario := range []struct{ start, status, reason string }{
 			{"todo", "triage", "paused"},
 			{"in_progress", "in_progress", "already started"},
 		} {
-			t.Run(route.name+"/"+scenario.status, func(t *testing.T) {
+			t.Run(route.Name+"/"+scenario.status, func(t *testing.T) {
 				child := rig.Issue(t, nil, parent, scenario.start)
 				if scenario.status == "triage" {
 					apitest.RequireTaken(t, "the person moves the waiting child back to triage", rig.AsPerson(t, http.MethodPatch,
@@ -190,7 +190,7 @@ func TestManagingArchitectCanAdmitANeverRunChildAfterBacklogPlacement(t *testing
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			patch := childStatusRoutes[1]
+			patch := testserver.ChildStatusRoutes[1]
 			stored := testserver.RuleRig{Database: rig.Database}
 			for _, placer := range managingStopWriters(t, rig) {
 				t.Run(placer.Name, func(t *testing.T) {
@@ -258,7 +258,7 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 
 func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -315,7 +315,7 @@ func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 
 func TestAManagingArchitectCannotStartAPersonOrControllerStoppedChildFromTriage(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -358,7 +358,7 @@ func TestChildHistoryRecordsAReasonedCancellation(t *testing.T) {
 func TestAControllersTodoFromAnActiveStatusClearsTheChildStop(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.UnlistedProject.Serving)
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	child := rig.Issue(t, nil, parent, "in_progress")
@@ -388,7 +388,7 @@ func TestAPersonsBearerTodoClearsTheChildStop(t *testing.T) {
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
-			patch := childStatusRoutes[1]
+			patch := testserver.ChildStatusRoutes[1]
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			child := rig.Issue(t, nil, parent, "in_progress")
@@ -419,7 +419,7 @@ func TestAnUnlistedCancelledChildNeedsAnAuthorizedTodo(t *testing.T) {
 	t.Parallel()
 	f := newFoldRig(t)
 	f.foldChild(t)
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	rig := f.rig
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	controller := rig.ProvenSession(t, apitest.ChildStatusController)
@@ -440,7 +440,7 @@ func TestAnUnlistedCancelledChildNeedsAnAuthorizedTodo(t *testing.T) {
 
 func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -510,7 +510,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 
 func TestRemovingTheChildsLegionLabelAndSettingTodoStillStopsIt(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -561,7 +561,7 @@ func TestRemovingTheChildsLegionLabelAndSettingTodoStillStopsIt(t *testing.T) {
 
 func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 	t.Parallel()
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -624,7 +624,7 @@ func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 func TestAPersonsBearerTodoClearsTheChildStopWithProofOff(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRigOn(t, testserver.ListedProject.Serving)
-	patch := childStatusRoutes[1]
+	patch := testserver.ChildStatusRoutes[1]
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, parent, "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))

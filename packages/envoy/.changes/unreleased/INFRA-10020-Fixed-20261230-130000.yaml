@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A task that needs work its caller may not see is decided on all of its needs. It becomes ready
+  once the hidden work is delivered, and its take, launch, wait and report are judged as for a
+  caller who sees every project. The answer to that caller leaves the hidden inputs out, and the
+  attempt stores all of them. A plan that would close a dependency cycle through an issue its
+  writer may not see is refused with "would create a dependency cycle" alone, without the cycle's
+  path or length.
+time: 2026-12-30T13:00:00Z
+custom:
+  Issue: INFRA-10020

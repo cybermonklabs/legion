@@ -97,6 +97,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
+		HidesRows: core.ViewerHidesRows(ctx),
 	}
 	if artifact != nil {
 		request.Artifact = *artifact

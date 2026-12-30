@@ -17,7 +17,7 @@ func (s *Server) SettleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return
 	}
-	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(s.Deps.Store.Pool)); err != nil || !open {
+	if _, open, err := admittedIssueStatus(ctx, s.Deps.Store.Pool, issueKey); err != nil || !open {
 		return
 	}
 	if err := s.Deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {

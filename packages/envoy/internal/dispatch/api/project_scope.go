@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bool) {
@@ -48,19 +50,27 @@ func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResol
 	return nil
 }
 
-func (s *server) projectOfIssue(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfIssue(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return core.IssueProject(ctx, q, path.PathValue("key"))
 }
 
-func (s *server) projectOfProject(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func resolveProjectScope(ctx context.Context, q store.Queryer, path core.PathValues, resolve core.ProjectResolver) (project string, private bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		project, private, err = resolve(ctx, q, path)
+		return err
+	})
+	return project, private, err
+}
+
+func (s *server) projectOfProject(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return core.ScanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
 }
 
-func (s *server) projectOfArtifact(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfArtifact(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
-func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
+func artifactProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	if _, ok := access.CanonicalID(id); !ok {
 		return "", false, nil
 	}
@@ -72,18 +82,18 @@ func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bo
 	`, id))
 }
 
-func (s *server) projectOfMarkedDocument(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfMarkedDocument(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	if path.PathValue("kind") != "document" {
 		return "", false, nil
 	}
 	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
-func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfAsk(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return askProject(ctx, q, path.PathValue("id"))
 }
 
-func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
+func askProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
@@ -96,11 +106,11 @@ func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	`, id))
 }
 
-func (s *server) projectOfComment(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfComment(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return commentProject(ctx, q, path.PathValue("id"))
 }
 
-func commentProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
+func commentProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
@@ -114,11 +124,11 @@ func commentProject(ctx context.Context, q core.Queryer, id string) (string, boo
 	`, id))
 }
 
-func (s *server) projectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfMessage(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	return messageProject(ctx, q, path.PathValue("id"))
 }
 
-func messageProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
+func messageProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
@@ -132,7 +142,7 @@ func messageProject(ctx context.Context, q core.Queryer, id string) (string, boo
 	`, id))
 }
 
-func (s *server) projectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+func (s *server) projectOfCheckResult(ctx context.Context, q store.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil
@@ -208,11 +218,10 @@ func (s *server) projectScopeRefusal(
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
-	belongsTo, private, err := resolve(ctx, q, path)
+	belongsTo, private, err := resolveProjectScope(ctx, q, path, resolve)
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
@@ -220,7 +229,7 @@ func (s *server) projectScopeRefusal(
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
-		checkProject, checkPrivate, err := second(ctx, q, path)
+		checkProject, checkPrivate, err := resolveProjectScope(ctx, q, path, second)
 		if err != nil {
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}

@@ -39,7 +39,7 @@ var issueMapWalkStatement = `
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
-	` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
+	` + refs.IssuePriorityTerms + `
 	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
 	from subjects s join issues i on i.key = s.key
 	` + refs.IssuePriorityJoinOn("i.key")
@@ -81,6 +81,10 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		return issueMapRows{}, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, _, err = core.SnapshotViewerOf(ctx, tx)
+	if err != nil {
+		return issueMapRows{}, err
+	}
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
@@ -126,7 +130,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(core.PriorityStatement(ctx, issueMapPrioritiesStatement), drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int
@@ -143,8 +147,10 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
-	second.Queue(`select issue_key, target_key from issue_links
-		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
+	second.Queue(`select l.issue_key, l.target_key from issue_links l
+		join issues source on source.key=l.issue_key
+		join issues target on target.key=l.target_key
+		where l.kind = 'blocked_by' and l.issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var link issueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
@@ -201,6 +207,13 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		if err := rows.Err(); err != nil {
 			return issueMapRows{}, err
 		}
+	}
+	fields := make([]**string, 0, len(nodes))
+	for i := range nodes {
+		fields = append(fields, &nodes[i].PriorityFrom)
+	}
+	if err := (core.IssueKeyProjection{Fields: fields}).Apply(ctx, tx, false); err != nil {
+		return issueMapRows{}, err
 	}
 	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
 }

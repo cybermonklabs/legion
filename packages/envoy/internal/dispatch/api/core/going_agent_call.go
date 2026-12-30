@@ -79,7 +79,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (ResolvedCaller, *agentwire.Error) {
-	return a.authorizeCallWith(ctx, a.S.Deps.Store.Pool, request, a.S.goingGrantCaller)
+	return a.authorizeCallWith(ctx, a.S.Deps.Store.Pool, request, a.S.GoingGrantCaller)
 }
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q Queryer, request agentwire.CallRequest, hold bool) (ResolvedCaller, *agentwire.Error) {

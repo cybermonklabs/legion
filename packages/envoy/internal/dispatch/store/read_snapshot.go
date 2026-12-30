@@ -64,7 +64,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 }
 
 func (p *Pool) requestReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapshot, error) {
-	tx, err := p.conn.BeginTx(WithoutBeforeCommit(ctx), readSnapshotOptions)
+	tx, err := p.conn.BeginTx(WithFenceStep(WithoutBeforeCommit(ctx), nil), readSnapshotOptions)
 	if err != nil {
 		return nil, err
 	}

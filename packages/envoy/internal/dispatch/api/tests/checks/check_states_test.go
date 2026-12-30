@@ -50,7 +50,7 @@ func markIDs(marks []apitest.CheckStateMark) []int64 {
 func settleBy(t *testing.T, rig *testserver.CheckStatesRig, settler *api.CheckStatesSettlerForTest) []apitest.CheckStatesEvent {
 	t.Helper()
 	after := apitest.LastEventID(t, rig.Database)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.Issue, ran, failed, owed)
 	}
@@ -96,7 +96,7 @@ func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head st
 
 func computedState(t *testing.T, settler *api.CheckStatesSettlerForTest, issue, repo, head, check string) (api.CheckStateAtForTest, bool) {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,7 +32,7 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, time.Now().Add(time.Hour), false)
+	caller, err := api.ServerGoingGrantCallerOnForTest(served, store.WithSystemWork(t.Context()), api.ServerDepsForTest(served).Store.Pool, run, time.Now().Add(time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
-	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
+	if _, err := api.ServerKeepGoingReviewForTest(w.Server, store.WithSystemWork(ctx), core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
 		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
@@ -95,11 +96,11 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	}
 	run := apitest.DecodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
-	caller, err := api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
+	ctx := store.WithSystemWork(t.Context())
+	caller, err := api.ServerGoingGrantCallerOnForTest(served, ctx, api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
 	if err != nil || core.ResolvedCallerActorForTest(&caller).Credential == nil || core.ResolvedCallerActorForTest(&caller).Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
-	ctx := t.Context()
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +123,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
+	_, err = api.ServerGoingGrantCallerOnForTest(served, ctx, api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
 	var ended core.GoingGrantEndedForTest
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)

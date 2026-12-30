@@ -7,8 +7,6 @@
 ["TestACommentPostedAgainUnderItsKeyLandsOnce"]	300
 ["TestACommitThatFailsAfterTheMarkLeavesNoMark"]	300
 ["TestACommittedWriteWhoseAnswerWasLostIsNeverRunAgain"]	300
-["TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot"]	300
-["TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID"]	300
 ["TestADeliveryWhoseStateNoEventDatesIsNamedAbsent"]	300
 ["TestADirectThreadAtACutIsReadByTheSessionRuleThen"]	300
@@ -30,7 +28,6 @@
 ["TestAKeyedWriteNeverRunsUnkeyed"]	300
 ["TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed"]	300
 ["TestALapsedHolderIsTakenOver"]	300
-["TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot"]	300
 ["TestALegionSettingIsRefusedToAProjectScopedToken"]	300
 ["TestALegionSettingRoundTripsAndIsRemoved"]	300
 ["TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes"]	300
@@ -52,12 +49,10 @@
 ["TestAPostsHistoryAtACutHoldsTheEntriesThen"]	300
 ["TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt"]	300
 ["TestAProjectsIssuesAreTheIssuesItsProjectFilterLists"]	300
-["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]	300
 ["TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey"]	300
 ["TestAReadOnlyTransactionMarksNothing"]	300
 ["TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec"]	300
 ["TestARecoveredReplayKeepsAnUnknownAudience"]	300
-["TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval"]	300
 ["TestARepeatOfACommentDeliversItsOwedMentionOnce"]	300
 ["TestARepeatOfADeliveredCommentSendsNothingMore"]	300
@@ -75,10 +70,8 @@
 ["TestARouteAwaitingItsV2RouteLinksV2"]	300
 ["TestARunPastItsLimitStopsRenewingItsLease"]	300
 ["TestARunningHandlerRenewsItsKeyPastTheLease"]	300
-["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession"]	300
 ["TestASlugRowLinksTheValueItsHandlerResolved"]	300
-["TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld"]	300
 ["TestAThreadReadWaitsForAWritersReadPhase"]	300
 ["TestAV1AnswerLinksTheV2RouteThatAnswersForIt"]	300
 ["TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore"]	300

@@ -378,15 +378,11 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var visibility []byte
-	if wantReply || after != nil {
-		var viewer model.Viewer
-		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		visibility = access.VisibilityArgument(viewer)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err != nil {
+		return displaymodel.MyRepliesResponse{}, err
 	}
+	visibility := access.VisibilityArgument(viewer)
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
 			return displaymodel.MyRepliesResponse{}, err
@@ -426,7 +422,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			})
 		}
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
-		first.Queue(pageQuery, replyArgs...).Query(func(rows pgx.Rows) error {
+		first.Queue(core.PriorityStatement(ctx, pageQuery), replyArgs...).Query(func(rows pgx.Rows) error {
 			var err error
 			replyRows, answered, err = s.scanMyReplyRows(ctx, rows)
 			return err

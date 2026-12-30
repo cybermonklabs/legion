@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,4 +36,9 @@ func CreateComponentIssue(t *testing.T, handler http.Handler, title string, pare
 		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
 	}
 	return DecodeBody[model.Issue](t, response)
+}
+
+func PatchComponents(t *testing.T, handler http.Handler, key string, components any) *httptest.ResponseRecorder {
+	t.Helper()
+	return DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"components": components}, "alice")
 }

@@ -23,8 +23,6 @@ import (
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CheckResultDryRunForTest = checkResultDryRun
-
 var CheckResultLineForTest = checkResultLine
 
 func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
@@ -187,8 +185,6 @@ var SameStringSetForTest = sameStringSet
 var ServerBranchWriteForTest = (*server).BranchWrite
 
 func ServerBranchesForTest(v *server) *delivery.Branches { return &v.Branches }
-
-func ServerCheckStatesHooksForTest(v *server) *core.CheckStatesHooks { return &v.CheckStatesHooks }
 
 func ServerCheckStatesScheduleForTest(v *server) *core.CheckStatesSchedule {
 	return &v.CheckStatesSchedule

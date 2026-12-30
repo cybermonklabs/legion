@@ -409,6 +409,14 @@ func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
+func KeptRefusalCode(body []byte) string {
+	var refusal ErrorBody
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
+}
+
 func OutlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
 		return r.Context()
@@ -519,15 +527,7 @@ func (a *KeyedAnswer) RefusalCode() string {
 	if a.Passed {
 		return a.passedCode
 	}
-	return keptRefusalCode(a.Body.Bytes())
-}
-
-func keptRefusalCode(body []byte) string {
-	var refusal ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
-		return ""
-	}
-	return refusal.Code
+	return KeptRefusalCode(a.Body.Bytes())
 }
 
 func (a *KeyedAnswer) Header() http.Header {
@@ -555,7 +555,7 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	}
 	a.Passed = true
 	if a.status >= http.StatusBadRequest {
-		a.passedCode = keptRefusalCode(slices.Concat(a.Body.Bytes(), p))
+		a.passedCode = KeptRefusalCode(slices.Concat(a.Body.Bytes(), p))
 	}
 	if a.Recipients != nil {
 		body := append(a.Body.Bytes(), p...)

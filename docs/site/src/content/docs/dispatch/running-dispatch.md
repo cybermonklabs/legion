@@ -1429,7 +1429,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared: the request pool and the system pool | Every role | 51 | 4 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1449,6 +1449,12 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
+
+The server divides the shared pool's connections into two pools.
+The request pool runs the statements of callers under row security, and the system pool runs the server's own work as the owner of the tables.
+Of each 51 connections, 13 go to the system pool, so the default gives 38 and 13, and each pool gets at least 2.
+A process that runs `worker` alone serves no caller, so its request pool gets 2 and its system pool the rest.
+At boot, `dispatch: roles` logs the two sizes as `shared_requests` and `shared_system`, and the gauges `dispatch_db_pool_*` carry them under the pools `requests` and `system`.
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
@@ -1650,10 +1656,10 @@ files and configuration that its servers will use:
    to change it). It does not wait for server registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
-Concurrent migration runners take turns so a migration applies once.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
 The files a baseline covers stay in the release.
+Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.

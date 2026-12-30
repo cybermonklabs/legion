@@ -475,7 +475,7 @@ func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	for _, index := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, index.Name)
 	}
-	ctx := context.Background()
+	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(w.served, t.Context()), model.BrowserActor("alice"))
 	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)

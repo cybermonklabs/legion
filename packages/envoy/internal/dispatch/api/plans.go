@@ -36,7 +36,9 @@ func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	key := r.PathValue("key")
-	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+	if err := s.ReadIssueWritePreflight(r.Context(), func(q core.Queryer) error {
+		return core.RequireTaskPlanSelection(r.Context(), q, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession)
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -107,21 +109,25 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	}
 	graphWrite := false
 	if taskForm || textEdit {
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		err := s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
+			return q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project)
+		})
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		var err error
 		writer, err = s.RequestWriter(r, input.Actor)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if err := core.RequireTaskPlanSelection(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		holder, err = core.ReadTaskPlanHolder(ctx, s.Deps.Store.Pool, key)
+		err = s.ReadIssueWritePreflight(ctx, func(q core.Queryer) error {
+			if err := core.RequireTaskPlanSelection(ctx, q, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+				return err
+			}
+			holder, err = core.ReadTaskPlanHolder(ctx, q, key)
+			return err
+		})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -210,7 +216,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			}
 		}
 		if taskForm {
-			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, core.IssueEligibilityActor)
+			eligibility, err = core.ReadEligibilityNotices(ctx, tx, []string{key})
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -512,7 +518,7 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if write.taskForm && write.graphWrite {
-		if err := assertPlanDependencyGraph(ctx, tx, write.callerProject, write.written); err != nil {
+		if err := assertPlanDependencyGraph(ctx, tx, write.written); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -532,8 +538,15 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
 		return nil, nil, err
 	}
-	for i := range eligibility {
-		if eligibility[i], err = s.AppendEvent(ctx, tx, eligibility[i]); err != nil {
+	if len(eligibility) > 0 {
+		if err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
+			for i := range eligibility {
+				if eligibility[i], err = s.AppendEvent(ctx, tx, eligibility[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			return nil, nil, err
 		}
 	}

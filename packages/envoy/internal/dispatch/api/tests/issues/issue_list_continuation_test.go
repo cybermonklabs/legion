@@ -213,51 +213,6 @@ func requireNoNextLink(t testing.TB, label string, resp *httptest.ResponseRecord
 	}
 }
 
-type storedContinuation struct {
-	owner, route, path, filters string
-	projects                    []string
-	total                       int
-	createdAt, expiresAt        time.Time
-	chunks                      [][]string
-}
-
-func readStoredContinuation(t testing.TB, database *store.Store, id uuid.UUID) storedContinuation {
-	t.Helper()
-	ctx := context.Background()
-	var stored storedContinuation
-	if err := database.Pool.QueryRow(ctx, `
-		select owner, route, path, filters, projects, total, created_at, expires_at
-		from issue_continuations where id = $1::uuid
-	`, id.String()).Scan(&stored.owner, &stored.route, &stored.path, &stored.filters, &stored.projects, &stored.total,
-		&stored.createdAt, &stored.expiresAt); err != nil {
-		t.Fatalf("read the continuation %s: %v", id, err)
-	}
-	rows, err := database.Pool.Query(ctx, `select chunk, keys from issue_continuation_keys where continuation_id = $1::uuid order by chunk`, id.String())
-	if err != nil {
-		t.Fatalf("read the key rows of %s: %v", id, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var chunk int
-		var keys []string
-		if err := rows.Scan(&chunk, &keys); err != nil {
-			t.Fatalf("scan a key row of %s: %v", id, err)
-		}
-		if chunk != len(stored.chunks) {
-			t.Fatalf("the key rows of %s skip from chunk %d to %d", id, len(stored.chunks)-1, chunk)
-		}
-		stored.chunks = append(stored.chunks, keys)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the key rows of %s: %v", id, err)
-	}
-	return stored
-}
-
-func (stored storedContinuation) keptKeys() []string {
-	return slices.Concat(stored.chunks...)
-}
-
 func readContinuedList(t *testing.T, database *store.Store, send func(target string) *httptest.ResponseRecorder, first string) ([]apitest.V2IssueListTestItem, int) {
 	t.Helper()
 	resp := send(first)
@@ -272,7 +227,7 @@ func readContinuedList(t *testing.T, database *store.Store, send func(target str
 		return page.Items, *page.Total
 	}
 	_, token := apitest.NextLinkOf(t, resp)
-	kept := readStoredContinuation(t, database, token.ID).keptKeys()
+	kept := apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys()
 	items := slices.Clone(page.Items)
 	for hasNextLink(resp) {
 		next, _ := apitest.NextTargetOf(t, resp)
@@ -298,7 +253,7 @@ func continuedKeys(t *testing.T, database *store.Store, send func(target string)
 		return pageKeys(apitest.DecodeV2IssueListPage(t, resp))
 	}
 	_, token := apitest.NextLinkOf(t, resp)
-	return readStoredContinuation(t, database, token.ID).keptKeys()
+	return apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys()
 }
 
 func requireNoContinuationRows(t testing.TB, label string, database *store.Store) {
@@ -694,6 +649,15 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	}
 }
 
+func textsForAReaderWhoHidesRows(built map[string]string) map[string]string {
+	texts := maps.Clone(built)
+	for name, hiding := range v2TextsForAReaderWhoHidesRows() {
+		texts[name] = built[hiding]
+		delete(texts, hiding)
+	}
+	return texts
+}
+
 func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatement, want []string, routeStatus bool) {
 	t.Helper()
 	begin := slices.IndexFunc(statements, func(s apitest.SpeedStatement) bool { return isBeginStatement(s.Sent) })
@@ -702,9 +666,9 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 		t.Errorf("%s: sent no BEGIN before a COMMIT:\n%s", label, abbreviatedAll(listStatements(statements)))
 		return
 	}
-	var between []string
+	var sent []string
 	for _, statement := range statements[begin+1 : commit] {
-		between = append(between, statement.Sent)
+		sent = append(sent, statement.Sent)
 		writes, readable := apitest.DriveWritesOf(statement.Sent)
 		for _, write := range writes {
 			if write != "insert issue_continuations" && write != "insert issue_continuation_keys" {
@@ -712,11 +676,13 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 			}
 		}
 	}
-	if want = append([]string{transactionSettingsText}, want...); !slices.Equal(between, want) {
+	between := apitest.CallersStatements(nil, sent)
+	if want = append([]string{access.VisibleProjectsSQL, transactionSettingsText}, want...); !slices.Equal(between, want) {
 		t.Errorf("%s: between its BEGIN and its COMMIT the first page sent\n%s\nwant\n%s", label, abbreviatedAll(between), abbreviatedAll(want))
 	}
 	for index, statement := range statements {
-		if (index < begin || index > commit) && (strings.Contains(statement.Sent, "issues") || namesContinuationTable(statement.Sent)) {
+		if (index < begin || index > commit) && statement.Sent != core.IssueRefKeysQueryForTest &&
+			(strings.Contains(statement.Sent, "issues") || namesContinuationTable(statement.Sent)) {
 			t.Errorf("%s: statement %d, outside its transaction (%d to %d), reads the list: %s", label, index, begin, commit, abbreviatedStatement(statement.Sent))
 		}
 	}
@@ -828,7 +794,7 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 	corpus := newContinuationCorpus(t, database)
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := apitest.BuiltV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(apitest.BuiltV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader, owner := corpus.Member, model.CanonicalLogin(corpus.Member)
 	advanced := func(priority string) bool { return priority == corpus.advanced }
@@ -1171,9 +1137,9 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 			}
 
 			link, token := apitest.NextLinkOf(t, answer.resp)
-			stored := readStoredContinuation(t, database, token.ID)
+			stored := apitest.ReadStoredContinuation(t, database, token.ID)
 			wantLink := "<" + r.path + "?" + r.query.Encode() + "&page_token=" +
-				continuation.Token{ID: token.ID, Place: uint32(r.limit), Expires: stored.expiresAt}.Encode() + `>; rel="next"`
+				continuation.Token{ID: token.ID, Place: uint32(r.limit), Expires: stored.ExpiresAt}.Encode() + `>; rel="next"`
 			if link != wantLink {
 				t.Errorf("Link %q, want %q", link, wantLink)
 			}
@@ -1183,29 +1149,29 @@ func everyFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T, part i
 				path = corpus.PublicProject
 			}
 			switch {
-			case stored.owner != owner:
-				t.Errorf("owner %q, want %q", stored.owner, owner)
-			case stored.route != r.route || stored.path != path:
-				t.Errorf("route %q path %q, want %q and %q", stored.route, stored.path, r.route, path)
-			case stored.filters != continuation.FilterDigest(r.query):
-				t.Errorf("filters %q, want the digest of %s, %q", stored.filters, r.query.Encode(), continuation.FilterDigest(r.query))
-			case !slices.Equal(stored.projects, sees):
-				t.Errorf("projects %v, want each project the reader sees %v", stored.projects, sees)
-			case stored.total != len(want):
-				t.Errorf("total %d, want %d", stored.total, len(want))
-			case stored.expiresAt.Sub(stored.createdAt) != 15*time.Minute:
-				t.Errorf("expires_at %s is %s after created_at %s, want the spec's 15 minutes", stored.expiresAt, stored.expiresAt.Sub(stored.createdAt), stored.createdAt)
+			case stored.Owner != owner:
+				t.Errorf("owner %q, want %q", stored.Owner, owner)
+			case stored.Route != r.route || stored.Path != path:
+				t.Errorf("route %q path %q, want %q and %q", stored.Route, stored.Path, r.route, path)
+			case stored.Filters != continuation.FilterDigest(r.query):
+				t.Errorf("filters %q, want the digest of %s, %q", stored.Filters, r.query.Encode(), continuation.FilterDigest(r.query))
+			case !slices.Equal(stored.Projects, sees):
+				t.Errorf("projects %v, want each project the reader sees %v", stored.Projects, sees)
+			case stored.Total != len(want):
+				t.Errorf("total %d, want %d", stored.Total, len(want))
+			case stored.ExpiresAt.Sub(stored.CreatedAt) != 15*time.Minute:
+				t.Errorf("expires_at %s is %s after created_at %s, want the spec's 15 minutes", stored.ExpiresAt, stored.ExpiresAt.Sub(stored.CreatedAt), stored.CreatedAt)
 			}
-			for chunk, keys := range stored.chunks {
+			for chunk, keys := range stored.Chunks {
 				if wantKeys := want[chunk*continuation.ChunkSize : min(len(want), (chunk+1)*continuation.ChunkSize)]; !slices.Equal(keys, wantKeys) {
 					t.Errorf("chunk %d holds %d keys %v, want the oracle's places %d to %d", chunk, len(keys), keys, chunk*continuation.ChunkSize, chunk*continuation.ChunkSize+len(wantKeys)-1)
 				}
 			}
-			if got := stored.keptKeys(); !slices.Equal(got, v2ItemKeys(listed)) {
-				t.Errorf("the key rows hold %d keys in %d chunks, want the %d the list without continuation=true answers, in its order", len(got), len(stored.chunks), len(listed))
+			if got := stored.KeptKeys(); !slices.Equal(got, v2ItemKeys(listed)) {
+				t.Errorf("the key rows hold %d keys in %d chunks, want the %d the list without continuation=true answers, in its order", len(got), len(stored.Chunks), len(listed))
 			}
-			if r.crossesChunk && len(stored.chunks) < 2 {
-				t.Errorf("the list of %d issues wrote %d chunk, want at least two so the row crosses a chunk boundary", len(want), len(stored.chunks))
+			if r.crossesChunk && len(stored.Chunks) < 2 {
+				t.Errorf("the list of %d issues wrote %d chunk, want at least two so the row crosses a chunk boundary", len(want), len(stored.Chunks))
 			}
 
 			inTransaction := aroundKeyStatement(texts, r.name)
@@ -1370,8 +1336,8 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := apitest.BuiltV2IssueListTexts(rig.served)
-	keyStatements := keyStatementTexts(texts)
+	built := apitest.BuiltV2IssueListTexts(rig.served)
+	texts, keyStatements := textsForAReaderWhoHidesRows(built), keyStatementTexts(built)
 	reader := corpus.Member
 
 	paths := []string{"/api/v2/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"}
@@ -1481,7 +1447,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
 		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
-		routesText := core.V2IssueListBuiltByKeyForTest[(*core.NewV2IssueListTextKeyForTest(core.V2IssueListTextKeyFieldsForTest{Filters: core.V2IssueFilterSetForTest{Ancestor: true}, Routes: true}))]
+		routesText := core.V2IssueListBuiltByKeyForTest[(*core.NewV2IssueListTextKeyForTest(core.V2IssueListTextKeyFieldsForTest{Filters: core.V2IssueFilterSetForTest{Ancestor: true, HidesRows: true}, Routes: true}))]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
 		rig.trace.setHook(func(_ context.Context, _ *pgx.Conn, sql string, arguments []any) {
@@ -1494,7 +1460,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			var total int
 			var pageKeys []string
 			var expires *time.Time
-			counted := context.WithValue(t.Context(), apitest.CountedRead{}, true)
+			counted := context.WithValue(testserver.AsRequestOf(rig.served, reader), apitest.CountedRead{}, true)
 			if err := api.ServerDepsForTest(rig.served).Store.Pool.QueryRow(counted, keyText, keyArguments...).Scan(&total, &pageKeys, &expires); err != nil {
 				t.Errorf("the control's key statement: %v", err)
 				return
@@ -1599,7 +1565,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, held.URL)
-	texts := apitest.BuiltV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(apitest.BuiltV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
 	const limit = 50
@@ -1643,7 +1609,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			t.Errorf("total=%v, want %d, the list as the page's snapshot holds it", page.Total, len(want))
 		}
 		_, token := apitest.NextLinkOf(t, answer.resp)
-		if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(kept, want) {
+		if kept := apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys(); !slices.Equal(kept, want) {
 			t.Errorf("the kept keys are %d keys %v, want the %d of the page's snapshot %v", len(kept), kept, len(want), want)
 		}
 		if changed != "" {
@@ -2054,7 +2020,7 @@ func TestALaterPageMayChangeItsLimit(t *testing.T) {
 		t.Fatalf("the first page answers %d items of total %v, want 200 of %d", len(page.Items), page.Total, total)
 	}
 	target, token := apitest.NextTargetOf(t, first.resp)
-	kept := readStoredContinuation(t, database, token.ID).keptKeys()
+	kept := apitest.ReadStoredContinuation(t, database, token.ID).KeptKeys()
 	got := pageKeys(apitest.DecodeV2IssueListPage(t, first.resp))
 	for _, limit := range []int{100, 250, 250} {
 		place := len(got)
@@ -2134,7 +2100,7 @@ func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
 		t.Fatalf("the first page answers total %v, want 2600", page.Total)
 	}
 	second, token := apitest.NextTargetOf(t, first.resp)
-	if chunks := len(readStoredContinuation(t, database, token.ID).chunks); token.Place != 250 || chunks != 11 {
+	if chunks := len(apitest.ReadStoredContinuation(t, database, token.ID).Chunks); token.Place != 250 || chunks != 11 {
 		t.Fatalf("the first page's token names place %d of a continuation of %d chunks, want 250 and 11", token.Place, chunks)
 	}
 	byKeyText := apitest.BuiltV2IssueListTexts(rig.served)["key_paged"]
@@ -2590,12 +2556,12 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			t.Fatalf("the second page before the loss: status=%d body=%s", second.Code, second.Body.String())
 		}
 		thirdTarget, _ := apitest.NextTargetOf(t, second)
-		kept := readStoredContinuation(t, database, token.ID)
-		if !slices.Contains(kept.projects, corpus.PrivateProject) {
-			t.Fatalf("the list keeps the projects %v, none of them %s", kept.projects, corpus.PrivateProject)
+		kept := apitest.ReadStoredContinuation(t, database, token.ID)
+		if !slices.Contains(kept.Projects, corpus.PrivateProject) {
+			t.Fatalf("the list keeps the projects %v, none of them %s", kept.Projects, corpus.PrivateProject)
 		}
 		issues := apitest.LoadStoredIssues(t, database)
-		keys := kept.keptKeys()
+		keys := kept.KeptKeys()
 		elsewhere := -1
 		for place := 6; place+3 <= len(keys) && elsewhere < 0; place++ {
 			if !slices.ContainsFunc(keys[place:place+3], func(key string) bool { return issues[key].Project == corpus.PrivateProject }) {
@@ -2638,17 +2604,17 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			if token.ID == gone.ID {
 				t.Fatalf("the new first page on %s names the continuation %s that answered 410", route.name, gone.ID)
 			}
-			kept := readStoredContinuation(t, database, token.ID)
-			if len(kept.chunks) == 0 || slices.Contains(kept.projects, corpus.PrivateProject) {
+			kept := apitest.ReadStoredContinuation(t, database, token.ID)
+			if len(kept.Chunks) == 0 || slices.Contains(kept.Projects, corpus.PrivateProject) {
 				t.Errorf("the new continuation on %s holds %d key rows of the projects %v, want key rows of none of %s's issues",
-					route.name, len(kept.chunks), kept.projects, corpus.PrivateProject)
+					route.name, len(kept.Chunks), kept.Projects, corpus.PrivateProject)
 			}
 			var beside int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from issue_continuations where id = $1::uuid`, gone.ID.String()).Scan(&beside); err != nil || beside != 1 {
 				t.Errorf("the continuation that answered 410 on %s holds %d rows (%v), want it still beside the new one", route.name, beside, err)
 			}
 			t.Logf("row 16 on %s: GET %s?limit=3&continuation=true as %s answered %d with a new continuation of %d keys in %d key rows and rel=\"next\", beside the one %s answered 410",
-				route.name, route.path, member, resp.Code, kept.total, len(kept.chunks), goneTarget)
+				route.name, route.path, member, resp.Code, kept.Total, len(kept.Chunks), goneTarget)
 		}
 	})
 
@@ -2697,8 +2663,8 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 			t.Fatalf("the first page: status=%d body=%s", resp.Code, resp.Body.String())
 		}
 		target, token := apitest.NextTargetOf(t, resp)
-		if stored := readStoredContinuation(t, rig.Database, token.ID); stored.owner != owner {
-			t.Errorf("the continuation's owner is %q, want %q", stored.owner, owner)
+		if stored := apitest.ReadStoredContinuation(t, rig.Database, token.ID); stored.Owner != owner {
+			t.Errorf("the continuation's owner is %q, want %q", stored.Owner, owner)
 		}
 		return target
 	}
@@ -2868,7 +2834,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 		t.Run(row.name, func(t *testing.T) {
 			readSetting := func(query func(context.Context, string, ...any) pgx.Row) (string, error) {
 				var value string
-				err := query(ctx, `select current_setting($1)`, row.name).Scan(&value)
+				err := query(testserver.AsRequest(rig.served), `select current_setting($1)`, row.name).Scan(&value)
 				return value, err
 			}
 			if got, err := readSetting(pool.QueryRow); err != nil || got != row.baseline {
@@ -2903,27 +2869,30 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 			}
 			requireRestored := func(t testing.TB, pid uint32) {
 				t.Helper()
-				idle := pool.AcquireAllIdle(ctx)
-				defer func() {
-					for _, connection := range idle {
-						connection.Release()
+				const connections = 8
+				for range connections {
+					tx, err := beginAsRequest(rig.served)
+					if err != nil {
+						t.Fatalf("begin on a connection of the request's pool: %v", err)
 					}
-				}()
-				for _, connection := range idle {
-					if connection.Conn().PgConn().PID() != pid {
+					defer func() { _ = tx.Rollback(ctx) }()
+					if tx.Conn().PgConn().PID() != pid {
 						continue
 					}
-					if got, err := readSetting(connection.QueryRow); err != nil {
+					if got, err := readSetting(tx.QueryRow); err != nil {
 						t.Errorf("read %s after the page on backend %d: %v", row.name, pid, err)
 					} else if got != row.baseline {
 						t.Errorf("%s=%q after the page on backend %d, want %q: the setting outlived its transaction", row.name, got, pid, row.baseline)
 					}
-					if _, err := connection.Exec(ctx, `select set_config($1, $2, false)`, row.name, row.baseline); err != nil {
+					if _, err := tx.Exec(ctx, `select set_config($1, $2, false)`, row.name, row.baseline); err != nil {
 						t.Errorf("restore the control's session value: %v", err)
+					}
+					if err := tx.Commit(ctx); err != nil {
+						t.Errorf("keep the control's session value restored: %v", err)
 					}
 					return
 				}
-				t.Errorf("backend %d is not idle in the request's pool", pid)
+				t.Errorf("none of %d connections of the request's pool is backend %d, which served the page", connections, pid)
 			}
 			requireRestored(t, serve(t, false))
 			t.Run("a session setting leaks into the next request", func(t *testing.T) {
@@ -2984,7 +2953,7 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 		t.Errorf("%s: sent\n%s\nwant, in this order,\n%s", label, abbreviatedAll(texts), abbreviatedAll(want))
 	} else {
 		for index, text := range texts {
-			if (index < from || index >= from+len(want)) && strings.Contains(text, "set_config") {
+			if (index < from || index >= from+len(want)) && !isBeginStatement(text) && slices.ContainsFunc(apitest.CallersStatements(nil, []string{text}), func(sent string) bool { return strings.Contains(sent, "set_config") }) {
 				t.Errorf("%s: statement %d sent a settings statement outside the key statement's (%s)", label, index, abbreviatedStatement(text))
 			}
 		}
@@ -3021,7 +2990,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	rig := newContinuationRig(t, database, listenerURL)
-	texts := apitest.BuiltV2IssueListTexts(rig.served)
+	texts := textsForAReaderWhoHidesRows(apitest.BuiltV2IssueListTexts(rig.served))
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
 

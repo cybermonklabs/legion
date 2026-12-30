@@ -11,12 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/delivery-rank", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility},
+		Method:     http.MethodPost, Pattern: "/delivery-rank", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:    core.SightFilteredForAPI,
 		Resource: "delivery-rank", Kind: core.KindComputationForAPI, DelegationRead: true,
 		NoRequestKey: true,

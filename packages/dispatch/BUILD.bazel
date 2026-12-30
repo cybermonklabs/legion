@@ -496,9 +496,16 @@ _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e
     "e2e/tsconfig.json",
 ]
 
-_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
+_BUILD_LABELS = [
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
 ]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 
 bun_script_test(
     name = "build",
@@ -515,13 +522,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "package.json",
     "tsconfig.base.json",
     "tsconfig.json",
-    "//packages/contracts:srcs",
-    "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/proof-editor:LICENSE",
-    "//packages/proof-editor:srcs",
-    "//scripts:third-party-notices.ts",
-]
+] + _BUILD_LABELS
 
 bun_build(
     name = "route_budget_web_dist",

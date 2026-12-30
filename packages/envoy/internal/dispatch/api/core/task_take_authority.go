@@ -36,9 +36,13 @@ func TaskRunAuthority(ctx context.Context, q store.Queryer, issue, run string) (
 	return
 }
 
-func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue string) error {
-	project, private, err := IssueProject(ctx, q, issue)
-	if err != nil {
+func TaskSourceScope(ctx context.Context, q store.Queryer, writer IssueWriter, issue string) error {
+	var project string
+	var private bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) (err error) {
+		project, private, err = IssueProject(ctx, q, issue)
+		return err
+	}); err != nil {
 		return err
 	}
 	if private && writer.CallerProject != "" && writer.CallerProject != project {

@@ -123,12 +123,13 @@ type RouteDecl struct {
 
 	HandlerKey HandlerKey
 
-	BodyLimit         RouteBodyLimit
-	Replay            func(*Server) KeyedReplay
-	Resumes           bool
-	RefuseKey         func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	Reread            keyedReread
-	AnswerHoldsSecret bool
+	BodyLimit              RouteBodyLimit
+	Replay                 func(*Server) KeyedReplay
+	Resumes                bool
+	RefuseKey              func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	Reread                 keyedReread
+	AnswerHoldsSecret      bool
+	AuthorizeStoredSuccess func(s *Server, w http.ResponseWriter, r *http.Request, stored []byte) bool
 
 	StatusChangeForm    bool
 	AnswersLatency      bool

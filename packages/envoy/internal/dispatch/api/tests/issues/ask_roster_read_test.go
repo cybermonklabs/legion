@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -130,7 +131,7 @@ func TestAQueuedRosterReadAnswersTheRosterItsQueryNamed(t *testing.T) {
 	var batch pgx.Batch
 	read := served.QueueRouteRoster(&batch)
 	core.RosterCacheKeepForTest(&served.Rosters, core.RouteRosterSentAtForTest(core.BuildRouteRosterForTest(nil), core.RouteRosterSentForTest(stored).Add(time.Second)))
-	if err := served.Deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+	if err := served.Deps.Store.Pool.SendBatchInOneTrip(store.WithSystemWork(t.Context()), &batch).Close(); err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}
 	got, err := core.QueuedRouteRosterFinishForTest(read, t.Context(), served.Server, true)

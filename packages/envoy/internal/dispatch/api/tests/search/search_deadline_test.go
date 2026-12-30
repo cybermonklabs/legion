@@ -279,12 +279,17 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	}
 }
 
-type batchTimeoutKey struct{}
+type batchSettingsKey struct{}
+
+type batchSettings struct {
+	timeout  time.Duration
+	readOnly bool
+}
 
 type planReadBounds struct {
 	*pageEndsPastTheDeadline
 	mu   sync.Mutex
-	sent map[string]time.Duration
+	sent map[string]batchSettings
 }
 
 var planHitReads = map[string]string{
@@ -293,23 +298,26 @@ var planHitReads = map[string]string{
 }
 
 func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
+	return context.WithValue(ctx, batchSettingsKey{}, &batchSettings{})
 }
 
 func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
-	if timeout == nil {
+	settings, _ := ctx.Value(batchSettingsKey{}).(*batchSettings)
+	if settings == nil {
 		return
+	}
+	if strings.Contains(data.SQL, "set_config('transaction_read_only', 'on', true)") && data.Err == nil {
+		settings.readOnly = true
 	}
 	if strings.Contains(data.SQL, "set_config('statement_timeout'") && len(data.Args) > 0 {
 		if ms, err := strconv.Atoi(fmt.Sprint(data.Args[0])); err == nil {
-			*timeout = time.Duration(ms) * time.Millisecond
+			settings.timeout = time.Duration(ms) * time.Millisecond
 		}
 	}
 	for name, fragment := range planHitReads {
 		if strings.Contains(data.SQL, fragment) {
 			p.mu.Lock()
-			p.sent[name] = *timeout
+			p.sent[name] = *settings
 			p.mu.Unlock()
 		}
 	}
@@ -319,8 +327,9 @@ func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatc
 
 // A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
 // headline of the text he may read. Each is sent under a statement_timeout of at most
-// searchAfterPageBound, now and at a past time, and a page that ends as the search's deadline passes
-// (pageEndsPastTheDeadline) still answers, its snippet without the need its reader may not see.
+// searchAfterPageBound, now in the search's own read-only transaction and at a past time read-only in
+// one of its own, and a page that ends as the search's deadline passes (pageEndsPastTheDeadline) still
+// answers, its snippet without the need its reader may not see.
 //
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
@@ -345,10 +354,13 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 
 	const path = "/api/v1/search/results?q=orrery&kind=document&keywords_only=true"
-	for _, at := range []struct{ name, path string }{{"now", path}, {"at a past time", testserver.WithAsOf(t, path, cut)}} {
+	for _, at := range []struct {
+		name, path   string
+		ownReadsOnly bool
+	}{{"now", path, false}, {"at a past time", testserver.WithAsOf(t, path, cut), true}} {
 		t.Run(at.name, func(t *testing.T) {
 			reads.ahead.Store(0)
-			reads.sent = map[string]time.Duration{}
+			reads.sent = map[string]batchSettings{}
 			reads.armed.Store(true)
 			response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, at.path, apitest.ScopedToken, nil))
 			reads.armed.Store(false)
@@ -361,8 +373,12 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
 			}
 			for name := range planHitReads {
-				if bound := reads.sent[name]; bound <= 0 || bound > core.SearchAfterPageBoundForTest {
-					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, core.SearchAfterPageBoundForTest)
+				sent := reads.sent[name]
+				if sent.timeout <= 0 || sent.timeout > core.SearchAfterPageBoundForTest {
+					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, sent.timeout, core.SearchAfterPageBoundForTest)
+				}
+				if sent.readOnly != at.ownReadsOnly {
+					t.Errorf("the read of %s made its own transaction read-only: %t, want %t", name, sent.readOnly, at.ownReadsOnly)
 				}
 			}
 		})

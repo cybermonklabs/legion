@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,7 +77,7 @@ func DecodeIssueWaits(members IssueDependencyMembers, body []byte) (IssueWaitsIn
 	var err error
 	input.targets, err = decodeBlockedByJSON(body, members.Owner)
 	if err != nil {
-		return input, invalidJSONBody(err)
+		return input, InvalidJSONBody(err)
 	}
 	input.Provided = !absentOrNull(members.BlockedBy)
 	return input, nil
@@ -111,8 +112,8 @@ func FirstDependencyFault(members IssueDependencyMembers, body []byte, decodeErr
 	return decodeErr
 }
 
-func resolveIssueWaits(input IssueWaitsInput) (IssueWaitsInput, error) {
-	targets, err := boundedIssueKeys(input.code(), input.field, input.targets)
+func resolveIssueWaits(input IssueWaitsInput, seenBlockers ...string) (IssueWaitsInput, error) {
+	targets, err := boundedIssueKeys(input.code(), input.field, input.targets, seenBlockers)
 	if err != nil {
 		return input, err
 	}
@@ -120,10 +121,12 @@ func resolveIssueWaits(input IssueWaitsInput) (IssueWaitsInput, error) {
 	return input, nil
 }
 
-func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
-	if len(keys) > contracts.MaxIssueBlockers {
+func boundedIssueKeys(code apicode.Code, field string, keys, seenBlockers []string) ([]string, error) {
+	unseen := func(key string) bool { return !slices.Contains(seenBlockers, key) }
+	if len(keys) > contracts.MaxIssueBlockers && slices.ContainsFunc(keys, unseen) {
 		return nil, apiform.CountExceeded(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
+	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	return slices.Compact(keys), nil
 }

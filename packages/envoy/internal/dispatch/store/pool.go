@@ -268,12 +268,13 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // raising either. The pool table counts every pool and every production listener.
 const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - 2*githubGraphQLLanePoolSize
 
-// defaultSystemPoolSize is what divideShared leaves the owner's pool of the shared pool's default
-// size, for what runs as the tables' owner: the background loops, the document service and the
-// grant read of each request's caller.
+// defaultSystemPoolSize is the system pool's part of the shared pool at its default size. Every
+// request statement runs on the request pool, so that pool takes most of the connections. The
+// system pool runs what runs as the tables' owner: the background loops, the document service and
+// the grant read of each request's caller.
 const defaultSystemPoolSize = 13
 
-// sharedPartFloor is the fewest connections of each part of a shared pool of at least twice as many.
+// sharedPartFloor is the fewest connections that either part of the shared pool holds.
 const sharedPartFloor = 2
 
 // divideShared divides the shared pool of a process that runs set into the request pool and the
@@ -288,8 +289,7 @@ func divideShared(set roles.Set, shared int) (request, system int) {
 	return shared - system, system
 }
 
-// SharedParts is how many connections of p's shared pool a request pool and the owner's pool beside
-// it would each take. Open does not divide the shared pool: it gives the owner's pool the whole size.
+// SharedParts is how many connections the request pool and the system pool of p's process may hold.
 func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
 }
@@ -760,7 +760,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
-// shared pool, which a connection of the shared pool held that long could not do
+// system pool, which a connection of the system pool held that long could not do
 // (poolguard.ErrNestedAcquire). Its passes run one at a time on its one goroutine, the pass after
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
@@ -783,10 +783,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
 // reported lost at the loss deadline and the durable's delivery stop, so the next caller added
 // here - a leased loop, or another hold - takes a connection of its own in this count. They
-// cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
-// compaction, and the shared pool's sharedPoolSize connections are what every request reads
-// through. The document compaction holds only its lease here: each document it compacts reads and
-// writes on the compaction pool (Pool.Compaction).
+// cannot come from the system pool: their long-lived holds must leave its connections available.
+// Document compaction keeps only its lease here and reads and writes on Pool.Compaction.
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
@@ -822,9 +820,10 @@ const LeasePoolSize = 52
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
 // (duty.Exclusive): the lease is a session-level advisory lock, so it lives on one connection for
-// the length of the pass and dies with it; a connection of the shared pool held that long would
-// be one fewer for every request, and a pass that then read through the shared pool - which is
-// what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
+// the length of the pass and dies with it; a connection of the system pool held that long would be
+// one fewer for the server's own work and the owner operations of every request, and a pass that
+// then read through the system pool - which is what a pass does - would be a caller holding two of
+// its connections (poolguard.ErrNestedAcquire). The
 // intakes - the delivery intakes and the Legion state intake - and the keyword fill take and renew
 // their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
 // connection, and the keyword fill writes its batches here beside its hold.
@@ -1141,8 +1140,8 @@ const HNSWFreezeConnections = 1
 const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
-// sizes, ConnectionsFor of all roles: every pool's size - the shared, rooms, room-appends, health,
-// lease, outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the
+// sizes, ConnectionsFor of all roles: every pool's size - the shared, which divideShared divides, rooms, room-appends,
+// health, lease, outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the
 // registry's own pool (processes.Register) and the event horizon's (Horizon) - the one-backend
 // health retirement allowance (healthRetirementAllowance) for a retiring health backend
 // overlapping a replacement, the listener connections it may hold at once (ListenerConnections),
@@ -1194,14 +1193,17 @@ var productionPoolSizes = PoolLimits{
 // minimumPoolSizes is the smallest size at which each pool still serves every caller without a
 // deadlock, the floor ScaledPoolSizes keeps it at:
 //
-//   - Shared, 2: a caller that holds a connection asks for no second one on the same context
-//     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
-//     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
-//     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
+//   - Shared, 4: two for each of its parts (divideShared). On the request pool, independent
+//     parallel reads take turns without holding another connection. On the system pool, a caller
+//     that holds a connection asks for no second one on the same context
+//     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session
+//     lock while its pass's statements and transactions take another, one at a time
+//     (docs.DecisionStep, acquireStepConn), and the two index builds, the search index build and
+//     the meaning-vector index build (BuildMeaningVectorIndexes), whose lock watch reads on a
+//     second while their builds run on the first. The watch runs independently while a build's
+//     statement runs, and a holder's diagnosis after a timed-out wait acquires the second only
+//     within a bound (searchIndexWatchConn, which both builds use), so two connections serve
+//     every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -1222,8 +1224,8 @@ var productionPoolSizes = PoolLimits{
 //     for no second connection and wait for no caller. Production's second connection is what lets
 //     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
-//     uses the separate shared request pool to check or record a GitHub cooldown.
-var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+//     uses the system pool to check or record a GitHub cooldown.
+var minimumPoolSizes = PoolLimits{Shared: 2 * sharedPartFloor, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
 // ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
@@ -1877,22 +1879,19 @@ type PoolStats struct {
 	Stat *pgxpool.Stat
 }
 
-// Stats reports the connection counts of p, of each request pool beside it and of every opened
-// separate pool, in one fixed order. An unopened separate pool is omitted and never opened by
-// reading Stats, so scraping it opens no connection. A pool that serves the requests itself is named
-// "requests"; beside a request pool, which then has that name, p is "system".
+// Stats reports the system, request and opened separate pools without opening any pool.
 func (p *Pool) Stats() []PoolStats {
 	p.mu.Lock()
 	type entry struct {
 		name string
 		pool *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 14), "requests"
+	entries := make([]entry, 0, 14)
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", request.pool}), "system"
+		entries = append(entries, entry{requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
-		{own, p.pool},
+		{"system", p.pool},
 		{"rooms", p.rooms},
 		{"room-appends", p.roomAppends},
 		{"health", p.health},

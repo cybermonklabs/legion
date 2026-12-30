@@ -149,22 +149,6 @@ func countedMapRequest(ctx context.Context, handler http.Handler, login, target 
 	return response, read
 }
 
-func withoutViewerResolves(t *testing.T, statements []storetest.SentStatement, resolves int) []storetest.SentStatement {
-	t.Helper()
-	sent := 0
-	for _, statement := range statements {
-		if apitest.IsViewerResolve(statement.SQL) {
-			sent++
-		}
-	}
-	if sent != resolves {
-		t.Fatalf("the request resolved its caller's viewer %d times, want %d", sent, resolves)
-	}
-	return slices.DeleteFunc(slices.Clone(statements), func(statement storetest.SentStatement) bool {
-		return apitest.IsViewerResolve(statement.SQL)
-	})
-}
-
 type sentQuestionMapServer struct {
 	handler  http.Handler
 	counted  http.Handler
@@ -196,7 +180,7 @@ func (s sentQuestionMapServer) Read(t *testing.T, login, kind, id string, resolv
 	statements := slices.DeleteFunc(ranStatements(t, s.sent, before, read), func(statement storetest.SentStatement) bool {
 		return transactionControl(statement.SQL)
 	})
-	return response, withoutViewerResolves(t, statements, resolves)
+	return response, apitest.WithoutViewerResolves(t, statements, resolves)
 }
 
 func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, questionMapReadCost) {
@@ -421,7 +405,7 @@ func questionMapReadOf(ctx context.Context) *questionMapRead {
 func (r *questionMapRead) sql() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.statements)
+	return apitest.CallersStatements(nil, r.statements)
 }
 
 func (r *questionMapRead) ran(sql string) {

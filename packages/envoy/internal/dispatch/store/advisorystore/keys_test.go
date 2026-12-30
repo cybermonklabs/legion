@@ -447,7 +447,11 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	pooled, err := pool.Acquire(ctx)
 	must(t, err)
 	conn := pooled.Hijack()
-	defer func() { _ = conn.Close(context.Background()); ReportClosed(conn) }()
+	defer func() {
+		_, _ = conn.Exec(context.Background(), `select pg_advisory_unlock_all()`)
+		_ = conn.Close(context.Background())
+		ReportClosed(conn)
+	}()
 	var q fixtureRunner = conn
 	if statement.Scope == Transaction {
 		tx, err := conn.Begin(ctx)
