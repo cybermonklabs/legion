@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -81,9 +83,9 @@ type ResultsView struct {
 	resultBases    bool
 }
 
-func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
 	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
@@ -95,7 +97,10 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader,
+	view ResultsView, projection *IssueStateVerification,
+) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -120,7 +125,7 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -160,6 +165,9 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
 		reader.resultBases = view.resultBases
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
