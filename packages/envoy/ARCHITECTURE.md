@@ -18,6 +18,9 @@ The three share one module, which pins their dependency versions, and one image;
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
+- Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `internal/contracts/keyshape` leaf.
+  The pull-request text reader and Dispatch's text and SQL readers compose their existing matching boundaries from that leaf without importing contracts normalization.
+
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
   It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.
@@ -100,6 +103,12 @@ The three share one module, which pins their dependency versions, and one image;
   The rollback comes before the second gate, so a create never holds two pool connections.
   Only failure to confirm a refusal's record lets a create past that refusal.
 
+- A display response takes one effective schema before selecting its schema-dependent inputs.
+  Its complete preparation includes contextual block spelling, tree fields, page bounds and conditional validators.
+  An install repeats that preparation once; a second install returns the read-again refusal before output.
+  Nested document, footnote-parse and tree reads share the preparation's captured schema and retry budget.
+  Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
+
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement overtaken before its stamp keeps its pending row and schedules another pass without counting a failure.
   After a stamp but without repairs, an overtaken version stores the stamp alone and schedules that pass.
@@ -125,6 +134,10 @@ The three share one module, which pins their dependency versions, and one image;
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
+  Stored display trees and version-text shortcuts carry the effective schema's content identity, never a process-local serial.
+  An immutable database snapshot of the deployment's schema assigns legacy trees and unstamped versions to that schema; each build projects the snapshot by the same rules as its current schema.
+  Only that baseline uses legacy display keys, so a later schema cannot read a tree an older process writes under those keys during a roll.
+  Later schemas qualify the text sum with their effective digest, leaving display-tree partitions and retention unchanged and requiring no eager rebuild.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
@@ -331,6 +344,23 @@ The three share one module, which pins their dependency versions, and one image;
   A continued list (`continuation=true`) holds the rule at its first page, which keeps the keys it read under it, and every project its reader saw, for 15 minutes; a later page reads only those keys, and is refused where its reader does not see one of those projects: with `410 PAGE_TOKEN_EXPIRED`, judged before the token's place and filters, so that no answer tells of the list, or with the `404 PROJECT_NOT_FOUND` of a project route whose own project it is.
   The filters are judged before the place, so that a credential that may not send `pinned=true` or `unread=true` cannot find the length of its person's list by changing the place.
   `/api/v1` does not hold the access rule.
+
+- A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.
+  Recording parses neither the new text nor an earlier version's.
+  A version's task runs continue those of the version before it alone, stored or queued by the same write; after a version with text that stores no task runs, it stores none.
+
+- An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
+  A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
+  Current reference reads keep serving their retained indexed blocks during a rebuild, so their container reads do not require the issue-tree read's non-null revision marker.
+  Forward children, their counts and branch authorization share qualified placement through current graph edges and relational document or item ownership.
+  An owner identity alone grants no branch access: each reached owner must satisfy the reader's visibility, access and lifecycle rules.
+  Direct container branches and their descendants can be authorized through visible stored block ancestry even when the default typed-block projection omits them.
+  Ordinary, Plan-view and child-issue pages prepare one candidate's complete display fields only when admission reaches it, within the remaining serialized allowance.
+  The allowance charges every tree occurrence and cursor; a rejected candidate stops later display preparation.
+  Uncached trees are size-checked before full JSON-shape expansion, and cached trees are length-checked before assignment.
+  These bounded reads construct cold display trees within the transaction instead of acquiring another pooled connection for stored trees.
+  Footnote stand-ins use checked exact escaped input length before construction, separately from the final emitted tree's allowance.
+  That temporary bound includes the indexed revision's actual labels, including legacy readable documents, rather than the current write-growth limit.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
@@ -792,7 +822,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
-  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports only the standard library and the generated `internal/contracts/keyshape` leaf so intake links no Dispatch implementation.
   The public package defines its own input type and converts it by value at the parser boundary.
   The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 

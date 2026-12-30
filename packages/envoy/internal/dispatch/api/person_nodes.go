@@ -190,7 +190,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+	personNodeTitleTrees(r.Context(), read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -298,12 +298,12 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+	personNodeTitleTrees(r.Context(), read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
 }
 
-func personNodeTitleTrees(rows []personNode, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func personNodeTitleTrees(ctx context.Context, rows []personNode, trees bool) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
 			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)

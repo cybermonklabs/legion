@@ -37,16 +37,13 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 	if markdown == "" {
 		return nil
 	}
-	key := displayCacheKey{sum: sum, mode: mode}
-	if tree, held := displayCache().Get(key); held {
-		return tree
-	}
-	displayTreeBuilds.Add(1)
-	tree := encodeDisplayTree(markdown, mode)
-	if tree == nil {
+	tree, schema, err := UnderOneSchema(func(schema Schema) (json.RawMessage, error) {
+		return DisplayJSONUnder(schema, sum, markdown, mode), nil
+	})
+	if err != nil {
 		return nil
 	}
-	keepDisplayTree(key, tree)
+	PutStoredDisplayTreeUnder(schema, sum, mode, tree)
 	return tree
 }
 
@@ -54,10 +51,16 @@ func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
 	if markdown == "" {
 		return nil
 	}
-	if tree, held := displayCache().Get(displayCacheKey{sum: TextSum(markdown), mode: mode}); held {
-		return tree
+	tree, _, err := UnderOneSchema(func(schema Schema) (json.RawMessage, error) {
+		if tree, held := HeldDisplayTreeUnder(schema, TextSum(markdown), mode); held {
+			return tree, nil
+		}
+		return encodeDisplayTree(markdown, mode), nil
+	})
+	if err != nil {
+		return nil
 	}
-	return encodeDisplayTree(markdown, mode)
+	return tree
 }
 
 func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
@@ -70,14 +73,38 @@ func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
 }
 
 func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
-	return displayCache().Get(displayCacheKey{sum: sum, mode: mode})
+	return HeldDisplayTreeUnder(ServedSchema(), sum, mode)
+}
+
+// HeldDisplayTreeUnder reads only a tree made under the captured effective schema.
+func HeldDisplayTreeUnder(schema Schema, sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
+	return displayCache().Get(displayCacheKey{sum: schema.DisplaySum(sum), mode: mode})
 }
 
 func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) {
-	if len(tree) == 0 {
+	PutStoredDisplayTreeUnder(ServedSchema(), sum, mode, tree)
+}
+
+// PutStoredDisplayTreeUnder labels a stored reading with the schema used to find it.
+func PutStoredDisplayTreeUnder(schema Schema, sum [32]byte, mode DisplayMode, tree json.RawMessage) {
+	if len(tree) == 0 || ServedSchema() != schema {
 		return
 	}
-	keepDisplayTree(displayCacheKey{sum: sum, mode: mode}, tree)
+	keepDisplayTree(displayCacheKey{sum: schema.DisplaySum(sum), mode: mode}, tree)
+}
+
+// DisplayJSONUnder builds under the current manifest without keeping its result. The caller
+// checks its captured schema before publishing or keeping the resulting bytes.
+func DisplayJSONUnder(schema Schema, sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
+	if markdown == "" || ServedSchema() != schema {
+		return nil
+	}
+	if tree, held := HeldDisplayTreeUnder(schema, sum, mode); held {
+		return tree
+	}
+	displayTreeBuilds.Add(1)
+	tree := encodeDisplayTree(markdown, mode)
+	return tree
 }
 
 var displayTreeBuilds atomic.Uint64

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Issue-tree pages, search snippets, requirement coverage and check views prepare their
+  schema-dependent fields together. A schema install repeats the complete preparation
+  once without repeating search recording or CI observations; a second install refuses
+  the read instead of returning a partial page.
+time: 2026-12-29T10:00:00Z

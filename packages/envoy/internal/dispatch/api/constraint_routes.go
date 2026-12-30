@@ -182,7 +182,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	shapeBuilt(ctx, wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }

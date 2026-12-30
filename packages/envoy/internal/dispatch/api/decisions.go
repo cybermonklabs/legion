@@ -44,39 +44,46 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "view must be given once, as spec-marks")
 		return
 	}
+	prepare := s.prepareIssueDecisions
 	if len(view) == 1 {
-		s.readSpecMarkDecisions(w, r, who, key)
-		return
+		prepare = s.prepareSpecMarkDecisions
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
-	var err error
-	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
+	trees := wantsDisplayTrees(r)
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (issueDecisions, error) {
+		return prepare(ctx, who, key, trees)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if specFound {
-		if answer.OpenQuestions, err = s.specOpenQuestions(r.Context(), who, key, spec.ID, reader); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// kept for one release: compat-objects
-	if answer.Document, err = s.standingDecisionsDocument(r.Context(), key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
-	ctx := r.Context()
+func (s *server) prepareIssueDecisions(ctx context.Context, who model.Actor, key string, trees bool) (issueDecisions, error) {
+	reader := s.readDisplayTrees(ctx, trees)
+	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
+	var err error
+	if answer.Entries, answer.Decisions, err = s.decisionEntries(ctx, who, key, reader); err != nil {
+		return issueDecisions{}, err
+	}
+	spec, specFound, err := s.issueSpecDocument(ctx, key)
+	if err != nil {
+		return issueDecisions{}, err
+	}
+	if specFound {
+		if answer.OpenQuestions, err = s.specOpenQuestions(ctx, who, key, spec.ID, reader); err != nil {
+			return issueDecisions{}, err
+		}
+	}
+	// kept for one release: compat-objects
+	if answer.Document, err = s.standingDecisionsDocument(ctx, key); err != nil {
+		return issueDecisions{}, err
+	}
+	reader.resolve()
+	return answer, nil
+}
+
+func (s *server) prepareSpecMarkDecisions(ctx context.Context, who model.Actor, key string, trees bool) (issueDecisions, error) {
 	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []issueAskRow{}}
 	var refKey string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -85,18 +92,15 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		WriteJSON(w, http.StatusOK, answer)
-		return
+		return answer, nil
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return issueDecisions{}, err
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(ctx, trees)
 	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return issueDecisions{}, err
 	}
 	reader.resolve()
 	prefix := refKey + "#"
@@ -104,13 +108,13 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
 			continue
 		}
-		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+		if slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
 			return strings.HasPrefix(link.To.ID, prefix)
 		}) {
 			answer.Entries = append(answer.Entries, entry)
 		}
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 // kept for one release: compat-objects

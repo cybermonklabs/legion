@@ -916,7 +916,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			shapeBuilt(wantsDisplayTrees(r), read.shape)
+			shapeBuilt(r.Context(), wantsDisplayTrees(r), read.shape)
 		}
 		response = read
 		if posted != nil {
@@ -972,7 +972,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+		response, events, status = replyRead{shapedMessage: newShapedMessage(r.Context(), reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
@@ -1019,7 +1019,7 @@ func (s *server) replyAfterAnswer(
 	plan messageReplyPlan, trees bool,
 ) (replyRead, *model.Event, error) {
 	if !post {
-		return replyRead{shapedMessage: newShapedMessage(answer, trees), Duplicate: true}, nil, nil
+		return replyRead{shapedMessage: newShapedMessage(ctx, answer, trees), Duplicate: true}, nil, nil
 	}
 	if answer.DeletedAt != nil {
 		return replyRead{}, nil, deletedPostError(refs.ItemMessage)
@@ -1032,7 +1032,7 @@ func (s *server) replyAfterAnswer(
 		order by created_at desc limit 1
 	`, answer.ID, plan.body, actor.ID))
 	if err == nil {
-		return replyRead{shapedMessage: newShapedMessage(posted, trees), Duplicate: true}, nil, nil
+		return replyRead{shapedMessage: newShapedMessage(ctx, posted, trees), Duplicate: true}, nil, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return replyRead{}, nil, err
@@ -1041,7 +1041,7 @@ func (s *server) replyAfterAnswer(
 	if err != nil {
 		return replyRead{}, nil, err
 	}
-	return replyRead{shapedMessage: newShapedMessage(followUpReply, trees)}, &event, nil
+	return replyRead{shapedMessage: newShapedMessage(ctx, followUpReply, trees)}, &event, nil
 }
 
 type replyRead struct {

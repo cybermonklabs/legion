@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
@@ -31,14 +33,14 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 
 	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 2, lists: 10})
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
-		kept := served.commentLists.get(commentListKey{owner: key, trees: true}) != nil
+		kept := served.commentLists.get(commentListKey{owner: key, trees: true, schema: pmdoc.ServedSchema().Digest()}) != nil
 		if kept != want {
 			t.Fatalf("after the warm-up, the list of %s is kept: %t, want %t", key, kept, want)
 		}
 	}
 
 	target := commentListOf(large)
-	key := commentListKey{owner: large, trees: true}
+	key := commentListKey{owner: large, trees: true, schema: pmdoc.ServedSchema().Digest()}
 	warmed := served.commentLists.get(key)
 	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
 	if !sharesRows(warmed, served.commentLists.get(key)) {

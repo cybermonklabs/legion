@@ -2,12 +2,14 @@
 title: Dispatch Going answers
 parent: dispatch-server
 depends_on:
+  contracts: build
   dispatch-documents: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
   dispatch-search: build
   dispatch-store: build
+  dispatch-text: build
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingplan

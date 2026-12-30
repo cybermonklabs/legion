@@ -22,6 +22,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -52,65 +53,99 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 	}
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (commentListResponse, error) {
+		return s.readCommentListResponse(r.WithContext(ctx), who, owner, artifactFilter, name, page, schema)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if answer.etag != "" {
+		w.Header().Set("ETag", answer.etag)
+	}
+	switch {
+	case answer.notModified:
+		w.WriteHeader(http.StatusNotModified)
+	case answer.cached != nil:
+		s.listAnswers.writes.Add(1)
+		writeListAnswerBytes(w, answer.key.gzip, answer.cached)
+	case answer.rows != nil:
+		s.writeCommentListAnswer(w, answer.key, answer.rows, answer.keep)
+	case answer.atCut:
+		writeListAnswerBytes(w, false, answer.encoded)
+	default:
+		s.writeListAnswer(w, answer.key, answer.encoded, answer.keep)
+	}
+}
+
+type commentListResponse struct {
+	key         listAnswerKey
+	etag        string
+	notModified bool
+	cached      listAnswerBytes
+	rows        *commentList
+	encoded     listAnswerBytes
+	keep        bool
+	atCut       bool
+}
+
+func (s *server) readCommentListResponse(r *http.Request, who model.Actor, owner owner, artifactFilter, name string, page *threadPage, schema pmdoc.Schema) (commentListResponse, error) {
+	ctx := r.Context()
 	trees := wantsDisplayTrees(r)
-	cut, atCut := asof.CutFrom(r.Context())
-	var key listAnswerKey
-	var basis commentListBasis
+	cut, atCut := asof.CutFrom(ctx)
+	answer := commentListResponse{atCut: atCut}
 	if !atCut {
-		var err error
-		basis, err = s.readCommentListBasis(r.Context(), owner)
+		basis, err := s.readCommentListBasis(ctx, owner)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return commentListResponse{}, err
 		}
-		etag := s.commentListETag(who, owner, artifactFilter, basis, trees, page)
-		if answerNotModified(w, r, etag) {
-			return
+		answer.keep = basis.keeps()
+		answer.etag = s.commentListETag(who, owner, artifactFilter, basis, trees, page, schema)
+		if requestETagMatches(r, answer.etag) {
+			answer.notModified = true
+			return answer, nil
 		}
-		key = listAnswerKeyFor(r, commentListRoute, name, etag)
-		if s.listAnswers.answer(w, key) {
-			return
+		answer.key = listAnswerKeyFor(r, commentListRoute, name, answer.etag)
+		if s.listAnswers != nil {
+			if cached, held := s.listAnswers.Get(answer.key); held {
+				answer.cached = cached
+				return answer, nil
+			}
 		}
 		if page == nil {
-			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.writeCommentListAnswer(w, key, answer, basis.keeps())
-			return
+			answer.rows, err = s.commentListAnswer(ctx, who, owner, artifactFilter, name, trees, basis)
+			return answer, err
 		}
 	}
 	var reads any
-	var err error
 	if page == nil {
-		var comments []model.Comment
-		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, who, owner, artifactFilter)
-		if err == nil {
-			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
+		comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, who, owner, artifactFilter)
+		if err != nil {
+			return commentListResponse{}, err
 		}
-		if err == nil {
-			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
-			reader.resolve()
+		if _, err := s.commentsAtTheCut(ctx, comments, elementsOf(""), trees); err != nil {
+			return commentListResponse{}, err
 		}
+		reader := s.readDisplayTrees(ctx, trees)
+		reads = shapedComments(comments, reader)
+		reader.resolve()
 	} else {
-		reads, err = s.readCommentThreadPage(r.Context(), who, *owner.IssueKey, artifactFilter, *page, trees)
+		var err error
+		reads, err = s.readCommentThreadPage(ctx, who, *owner.IssueKey, artifactFilter, *page, trees)
+		if err != nil {
+			return commentListResponse{}, err
+		}
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := displayError(ctx); err != nil {
+		return commentListResponse{}, err
 	}
-	encoded, err := encodeListAnswer(reads)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var err error
+	answer.encoded, err = encodeListAnswer(reads)
+	if err == nil && atCut {
+		answer.etag = s.pastListETag(cut, answer.encoded, trees, schema)
+		answer.notModified = requestETagMatches(r, answer.etag)
 	}
-	if atCut {
-		s.writePastListAnswer(w, r, cut, encoded, trees)
-		return
-	}
-	s.writeListAnswer(w, key, encoded, basis.keeps())
+	return answer, err
 }
 
 type commentListBasis struct {
@@ -167,7 +202,7 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return basis, nil
 }
 
-func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
+func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
@@ -184,7 +219,7 @@ func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter st
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
 			page.limit, before, page.author, page.person)
 	}
-	return s.listETag(hash, trees)
+	return s.listETagUnder(hash, trees, schema)
 }
 
 func (s *server) loadOwnerComments(ctx context.Context, q queryer, who, scopeFor model.Actor, owner owner, artifactFilter string) ([]model.Comment, error) {
@@ -355,6 +390,18 @@ func commentNotFoundV2(id string) error {
 }
 
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
+	type threadRead struct {
+		comment commentRead
+		blocks  *displaymodel.ItemBlocks
+	}
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (threadRead, error) {
+		read, blocks, err := s.readCommentThreadUnder(ctx, who, id, opts)
+		return threadRead{comment: read, blocks: blocks}, err
+	})
+	return answer.comment, answer.blocks, err
+}
+
+func (s *server) readCommentThreadUnder(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)
 	first.Queue(commentRowQuery, id).QueryRow(func(row pgx.Row) error {
@@ -799,7 +846,7 @@ func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedComment(comment, wantsDisplayTrees(r)))
+	s.writeRefreshed(w, r, status, stored, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {

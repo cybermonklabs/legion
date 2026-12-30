@@ -1374,6 +1374,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler = s.gateCallerScopes(route, handler)
 	handler = s.refuseLimitedToken(route, handler)
 	handler = varyOnDisplayTrees(handler)
+	handler = s.guardDisplayAnswer(handler)
 	if route.Method != http.MethodGet {
 		// Every layer above may answer before the body is read; the answer waits for the body.
 		//

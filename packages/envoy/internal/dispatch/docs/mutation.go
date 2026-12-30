@@ -722,6 +722,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if held && ran {
 			return seedWrite{}, ErrSeedOvertaken
 		}
+		schema := pmdoc.ServedSchema()
 		ran = true
 		seeded, read, err := seedRendering(markdown)
 		if err != nil {
@@ -743,7 +744,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return seedWrite{
 			rendered: seeded, read: read, update: update, askBlocks: askBlockIDs(seeded.tree),
 			owes:  !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree),
-			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree)},
+			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree, schema)},
 		}, nil
 	})
 	if err != nil {
@@ -759,7 +760,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	seeded := made.rendered
 	ledgerFrom(ctx).seeded(artifactID, seeded, made.askBlocks, actor, made.owes)
 	ledgerFrom(ctx).wroteReadBack(artifactID, made.read)
-	ledgerFrom(ctx).wroteWholeText(artifactID, made.whole)
+	if err := ledgerFrom(ctx).wroteWholeText(ctx, tx, artifactID, made.whole, seeded.tree); err != nil {
+		return Stored{}, err
+	}
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
 }
 
@@ -806,6 +809,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var whole wholeText
 	var roomRemovals map[string]map[string]heldRemoval
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		schema := pmdoc.ServedSchema()
 		unchanged, roomRemovals = false, nil
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
@@ -867,7 +871,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
-		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), stamp: renderStampOf(s.logger, artifactID, target), repaired: repairing}
+		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), stamp: renderStampOf(s.logger, artifactID, target, schema), repaired: repairing}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -951,7 +955,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger := ledgerFrom(ctx)
 	ledger.stageRemovals(roomRemovals)
 	ledger.wroteReadBack(artifactID, read)
-	ledger.wroteWholeText(artifactID, whole)
+	if err := ledger.wroteWholeText(ctx, tx, artifactID, whole, written.tree); err != nil {
+		return Stored{}, err
+	}
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
@@ -1254,6 +1260,18 @@ func (s *Service) TextWithSchemaVersion(ctx context.Context, artifactID string) 
 }
 
 func (s *Service) latestText(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
+	type latestRead struct {
+		stored versions.Stored
+		token  string
+	}
+	read, err := underOneSchema(ctx, func(ctx context.Context, _ pmdoc.Schema) (latestRead, error) {
+		stored, token, err := s.latestTextUnder(ctx, artifactID, withToken)
+		return latestRead{stored: stored, token: token}, err
+	})
+	return read.stored, read.token, err
+}
+
+func (s *Service) latestTextUnder(ctx context.Context, artifactID string, withToken bool) (versions.Stored, string, error) {
 	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
 		return stored, token, err
@@ -2614,7 +2632,11 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	rendered = staged.rendered
 	markdown, tree := rendered.markdown, rendered.tree
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since)
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, planTaskIDs(tree))
+	if err != nil {
+		return versionWriteResult{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2649,6 +2671,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func() error) (stagedVersion, error) {
 	again := false
 	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+		schema := pmdoc.ServedSchema()
 		if removals != nil {
 			if err := removals(); err != nil {
 				return stagedVersion{}, err
@@ -2663,11 +2686,40 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 			}
 		}
 		again = true
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree), since: pmdoc.DocumentSince(made.tree)}, nil
+		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree, schema), since: pmdoc.DocumentSince(made.tree)}, nil
 	})
 }
 
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {
+func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (versionTaskRuns, error) {
+	if len(ids) == 0 {
+		return versionTaskRuns{starts: map[string]int{}}, nil
+	}
+	var runs versionTaskRuns
+	var pending *map[string]int
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		if number, numbered := ledger.numbers[artifactID]; numbered {
+			runs.number = number + 1
+			if previous, queued := ledger.latest[artifactID]; queued && previous.Number == number {
+				pending = &previous.taskRunStarts
+			}
+		}
+	}
+	if runs.number == 0 {
+		previous, _, err := latestStoredVersion(ctx, tx, artifactID)
+		if err != nil {
+			return versionTaskRuns{}, err
+		}
+		runs.number = previous + 1
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, runs.number, ids, pending)
+	if err != nil {
+		return versionTaskRuns{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, runs.number, err)
+	}
+	runs.starts = starts
+	return runs, nil
+}
+
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -2682,18 +2734,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		}
 		cursor = stored.head
 	}
+	if runs.number != 0 && runs.number != number {
+		return model.Version{}, fmt.Errorf("queue document %s version %d: task runs were prepared for version %d", artifactID, number, runs.number)
+	}
 	ledger := queueFor(ctx, tx)
-	var pending *map[string]int
-	if ledger != nil {
-		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
-			pending = &previous.taskRunStarts
-		}
-	}
-	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)
-	if err != nil {
-		return model.Version{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, number, err)
-	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, starts)
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -2703,7 +2748,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
-			schemaVersion: schemaVersion, taskRunStarts: starts,
+			schemaVersion: schemaVersion, taskRunStarts: runs.starts,
 		})
 	}
 	return version, nil
@@ -2726,6 +2771,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		SchemaDigest:  stamp.SchemaDigest,
 		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {

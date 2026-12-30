@@ -55,14 +55,17 @@ func walkedTexts(walk func(textVisit)) []string {
 }
 
 type displayTreeReader struct {
-	server *server
-	ctx    context.Context
-	mode   pmdoc.DisplayMode
-	texts  []readDisplayText
-	at     map[texttrees.Key]int
-	read   map[texttrees.Key]json.RawMessage
-	primed bool
-	reads  store.Queryer
+	server     *server
+	ctx        context.Context
+	mode       pmdoc.DisplayMode
+	texts      []readDisplayText
+	at         map[texttrees.Key]int
+	read       map[texttrees.Key]json.RawMessage
+	primed     bool
+	schema     pmdoc.Schema
+	readSchema pmdoc.Schema
+	err        error
+	reads      store.Queryer
 }
 
 func (r *displayTreeReader) readingOn(q store.Queryer) *displayTreeReader {
@@ -72,21 +75,28 @@ func (r *displayTreeReader) readingOn(q store.Queryer) *displayTreeReader {
 	return r
 }
 
-func (r *displayTreeReader) primeDisplayTrees(stored map[texttrees.Key]json.RawMessage) {
+func (r *displayTreeReader) primeDisplayTrees(schema pmdoc.Schema, stored map[texttrees.Key]json.RawMessage) {
 	if r == nil {
 		return
 	}
-	r.read, r.primed = stored, true
+	r.read, r.primed, r.readSchema = stored, true, schema
 }
 
 type readDisplayText struct {
-	text    string
-	key     texttrees.Key
-	tree    json.RawMessage
-	fields  []*displaymodel.DisplayTree
-	into    []func(json.RawMessage)
-	exact   []**bool
-	verdict bool
+	text      string
+	key       texttrees.Key
+	tree      json.RawMessage
+	fields    []*displaymodel.DisplayTree
+	into      []func(json.RawMessage)
+	exact     []**bool
+	projected []displayProjection
+	verdict   bool
+}
+
+type displayProjection struct {
+	field *displaymodel.DisplayTree
+	build func(pmdoc.Schema, json.RawMessage) json.RawMessage
+	tree  json.RawMessage
 }
 
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
@@ -104,11 +114,11 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 	return &displayTreeReader{server: s, ctx: ctx, mode: mode}
 }
 
-func builtDisplayTrees(trees bool) *displayTreeReader {
+func builtDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	if !trees {
 		return nil
 	}
-	return &displayTreeReader{mode: pmdoc.DisplayLatest}
+	return &displayTreeReader{ctx: ctx, mode: pmdoc.DisplayLatest}
 }
 
 func (r *displayTreeReader) text(field *displaymodel.DisplayTree, markdown string) {
@@ -171,6 +181,11 @@ func (r *displayTreeReader) into(mode pmdoc.DisplayMode, assign func(json.RawMes
 	slot.into = append(slot.into, assign)
 }
 
+func (r *displayTreeReader) project(mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, build func(pmdoc.Schema, json.RawMessage) json.RawMessage) {
+	slot := r.slotOf(markdown, mode)
+	slot.projected = append(slot.projected, displayProjection{field: field, build: build})
+}
+
 func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *readDisplayText {
 	key := texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: mode}
 	if index, held := r.at[key]; held {
@@ -188,10 +203,63 @@ func (r *displayTreeReader) resolve() {
 	if r == nil || len(r.texts) == 0 {
 		return
 	}
+	ctx := r.ctx
+	_, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, schema pmdoc.Schema) (struct{}, error) {
+		r.schema, r.ctx = schema, ctx
+		for index := range r.texts {
+			r.texts[index].tree = nil
+		}
+		missing := r.resolveUnder(schema)
+		for index := range r.texts {
+			slot := &r.texts[index]
+			for at := range slot.projected {
+				projected := &slot.projected[at]
+				projected.tree = projected.build(schema, slot.tree)
+			}
+		}
+		keepDisplayAnswer(ctx, func() {
+			for index := range r.texts {
+				slot := &r.texts[index]
+				pmdoc.PutStoredDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode, slot.tree)
+				if len(slot.exact) > 0 {
+					pmdoc.PutDisplayExactUnder(schema, slot.key.Sum, slot.verdict)
+				}
+			}
+		})
+		r.storeOf(missing)
+		return struct{}{}, nil
+	})
+	r.ctx = ctx
+	if err != nil {
+		r.err = err
+		displayFailure(r.ctx, err)
+		return
+	}
+	for index := range r.texts {
+		slot := &r.texts[index]
+		if slot.tree == nil {
+			continue
+		}
+		for _, field := range slot.fields {
+			*field = displaymodel.DisplayTree(slot.tree)
+		}
+		for _, assign := range slot.into {
+			assign(slot.tree)
+		}
+		for _, exact := range slot.exact {
+			*exact = &slot.verdict
+		}
+		for _, projected := range slot.projected {
+			*projected.field = displaymodel.DisplayTree(projected.tree)
+		}
+	}
+}
+
+func (r *displayTreeReader) resolveUnder(schema pmdoc.Schema) []int {
 	var ask []texttrees.Key
 	for index := range r.texts {
 		slot := &r.texts[index]
-		if tree, held := pmdoc.HeldDisplayTree(slot.key.Sum, slot.key.Mode); held {
+		if tree, held := pmdoc.HeldDisplayTreeUnder(schema, slot.key.Sum, slot.key.Mode); held {
 			slot.tree = tree
 			continue
 		}
@@ -210,7 +278,6 @@ func (r *displayTreeReader) resolve() {
 			}
 			if tree, held := stored[slot.key]; held {
 				slot.tree = tree
-				pmdoc.PutStoredDisplayTree(slot.key.Sum, slot.key.Mode, tree)
 				continue
 			}
 			missing = append(missing, index)
@@ -218,7 +285,7 @@ func (r *displayTreeReader) resolve() {
 	}
 	buildDisplayTrees(len(missing), func(at int) {
 		slot := &r.texts[missing[at]]
-		slot.tree = builtDisplayTree(slot.key.Sum, slot.text, slot.key.Mode)
+		slot.tree = builtDisplayTreeUnder(schema, slot.key.Sum, slot.text, slot.key.Mode)
 	})
 	var judged []int
 	for index := range r.texts {
@@ -226,7 +293,7 @@ func (r *displayTreeReader) resolve() {
 		if len(slot.exact) == 0 || slot.tree == nil {
 			continue
 		}
-		if exact, held := pmdoc.HeldDisplayExact(slot.key.Sum); held {
+		if exact, held := pmdoc.HeldDisplayExactUnder(schema, slot.key.Sum); held {
 			slot.verdict = exact
 			continue
 		}
@@ -234,40 +301,25 @@ func (r *displayTreeReader) resolve() {
 	}
 	buildDisplayTrees(len(judged), func(at int) {
 		slot := &r.texts[judged[at]]
-		slot.verdict = judgedDisplayExact(slot.key.Sum, slot.text)
+		slot.verdict = judgedDisplayExactUnder(schema, slot.key.Sum, slot.text)
 	})
-	for index := range r.texts {
-		slot := &r.texts[index]
-		if slot.tree == nil {
-			continue
-		}
-		for _, field := range slot.fields {
-			*field = displaymodel.DisplayTree(slot.tree)
-		}
-		for _, assign := range slot.into {
-			assign(slot.tree)
-		}
-		for _, exact := range slot.exact {
-			*exact = &slot.verdict
-		}
-	}
-	r.storeOf(missing)
+	return missing
 }
 
 func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]json.RawMessage {
-	if r.primed {
+	if r.primed && r.readSchema == r.schema {
 		return r.read
 	}
 	if r.server == nil || len(keys) == 0 || poolguard.HoldsPooledConnection(r.ctx) {
 		return nil
 	}
-	read := texttrees.For(r.server.deps.Store).ReadKeys
+	read := texttrees.For(r.server.deps.Store).ReadKeysUnder
 	if r.reads != nil {
-		read = func(ctx context.Context, keys []texttrees.Key) (map[texttrees.Key]json.RawMessage, error) {
-			return texttrees.ReadKeysOn(ctx, r.reads, keys)
+		read = func(ctx context.Context, schema pmdoc.Schema, keys []texttrees.Key) (map[texttrees.Key]json.RawMessage, error) {
+			return texttrees.ReadKeysOn(ctx, r.reads, schema, keys)
 		}
 	}
-	stored, err := read(r.ctx, keys)
+	stored, err := read(r.ctx, r.schema, keys)
 	if err != nil {
 		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
 		return nil
@@ -285,7 +337,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		if slot.tree == nil {
 			continue
 		}
-		built = append(built, texttrees.ModeTree{Key: slot.key, Tree: slot.tree})
+		built = append(built, texttrees.ModeTree{Key: slot.key, Schema: r.schema, Tree: slot.tree})
 	}
 	if len(built) == 0 {
 		return
@@ -309,15 +361,17 @@ func (s *server) storeTreesDetached(ctx context.Context, write func(context.Cont
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(ctx))
 	table, hold := texttrees.For(s.deps.Store), s.beforeTreeStore
-	s.detached.Go(func() {
-		if hold != nil {
-			hold()
-		}
-		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
-		defer cancel()
-		if err := write(ctx, table); err != nil {
-			s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
-		}
+	keepDisplayAnswer(ctx, func() {
+		s.detached.Go(func() {
+			if hold != nil {
+				hold()
+			}
+			ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
+			defer cancel()
+			if err := write(ctx, table); err != nil {
+				s.log().Warn("dispatch: store display trees failed", append(slices.Clip(attrs), "error", err)...)
+			}
+		})
 	})
 }
 

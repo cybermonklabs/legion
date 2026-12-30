@@ -182,7 +182,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.publish(r.Context(), *event)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 type editCommentInput struct {
@@ -247,6 +247,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		input.BaseRevision = &present.revision
 		if commentBodyUnchanged(actor, comment, input, present) {
+			shapeBuilt(r.Context(), wantsDisplayTrees(r), present.shape)
 			writeCommentBody(w, present)
 			return
 		}
@@ -393,6 +394,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		s.publish(r.Context(), *event)
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		shapeBuilt(r.Context(), wantsDisplayTrees(r), written.shape)
 		writeCommentBody(w, written)
 		return
 	}
@@ -424,7 +426,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 // (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
@@ -532,7 +534,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+			WriteJSON(w, http.StatusOK, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
@@ -632,7 +634,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						s.writeHandlerError(w, r, err)
 						return
 					}
-					WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+					WriteJSON(w, http.StatusOK, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -767,7 +769,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	s.publish(r.Context(), appendedEvents(events...)...)
 	if action == "accept" {
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := acceptedComment{shapedComment: newShapedComment(r.Context(), comment, wantsDisplayTrees(r))}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
@@ -775,7 +777,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedComment(r.Context(), comment, wantsDisplayTrees(r)))
 }
 
 type acceptedComment struct {

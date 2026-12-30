@@ -1403,7 +1403,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 							}
 						}
 
-						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, false, newCIGate(repo, joinPull), nil)
+						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, false, newCIGate(repo, joinPull))
 						if err != nil {
 							t.Fatal(err)
 						}

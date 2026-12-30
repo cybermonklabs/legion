@@ -186,6 +186,41 @@ func TestAnAskedTextReadAnInstallOvertakesAnswersTheInstalledSchemasRead(t *test
 	}
 }
 
+//nolint:paralleltest // it installs the process-wide schema while the nested read runs.
+func TestCapturedSchemaLeavesTheOuterReadItsOnlyRetryBudget(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newResidentReadService(t, calloutsDocument+"\n:::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n")
+	for _, read := range []func(context.Context, string, bool) (AskedText, error){service.TextWithAsks, service.KeptText} {
+		plain, err := read(t.Context(), id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured, err := read(WithCapturedSchema(t.Context(), pmdoc.ServedSchema()), id, true)
+		if err != nil || !reflect.DeepEqual(captured, plain) {
+			t.Fatalf("an unchanged captured schema answered %+v (%v), want %+v", captured, err, plain)
+		}
+	}
+	reads, attempts := 0, 0
+	service.afterAskedRead = func(string) {
+		reads++
+		since := 1
+		if reads%2 == 0 {
+			since = pmdoc.BuiltSchemaVersion() + 1
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { service.afterAskedRead = nil })
+	made, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (AskedText, error) {
+		attempts++
+		return service.TextWithAsks(WithCapturedSchema(t.Context(), schema), id, true)
+	})
+	if !errors.Is(err, pmdoc.ErrSchemaChangedTwice) || attempts != 2 || reads != 2 || made.Markdown != "" {
+		t.Fatalf("outer attempts=%d nested reads=%d result=%+v error=%v, want two total reads and no answer", attempts, reads, made, err)
+	}
+}
+
 // A commit that leaves the document outside the schema leaves the room no rendering, so the next
 // commit, which brings the document back inside the schema, renders it whole rather than taking the
 // rendering from before the failed commit.

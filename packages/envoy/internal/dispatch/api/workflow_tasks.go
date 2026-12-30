@@ -36,8 +36,14 @@ type issueWorkflowSnapshot struct {
 
 type issueWorkflowRead struct {
 	issueWorkflowSnapshot
-	People workflowPeopleRead     `json:"people"`
-	Asks   []workflowIssueAskRead `json:"asks" nullable:"false"`
+	Attempts []workflowAttemptRead  `json:"attempts" nullable:"false"`
+	People   workflowPeopleRead     `json:"people"`
+	Asks     []workflowIssueAskRead `json:"asks" nullable:"false"`
+}
+
+type workflowAttemptRead struct {
+	report.TaskAttempt
+	Report *runReportRead `json:"report,omitempty"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -81,11 +87,20 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if wantsDisplayTrees(r) {
-		trees := builtDisplayTrees(true)
+		trees := builtDisplayTrees(r.Context(), true)
 		read := issueWorkflowRead{
 			issueWorkflowSnapshot: answer,
+			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
+		}
+		for index, attempt := range answer.Attempts {
+			read.Attempts[index].TaskAttempt = attempt
+			if attempt.Report != nil {
+				shaped := &runReportRead{Receipt: *attempt.Report}
+				shapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
+				read.Attempts[index].Report = shaped
+			}
 		}
 		for index, ask := range answer.Asks {
 			if wait := ask.Wait; wait != nil {

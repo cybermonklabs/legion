@@ -588,7 +588,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	if settled {
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
-			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
+			Approval:       newArtifactApprovalRead(r.Context(), *artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
@@ -667,13 +667,24 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			break
 		}
 	}
-	var askAnswer *shapedAsk
-	if ask != nil {
-		read := newShapedAsk(*ask, trees)
-		askAnswer = &read
+	type shapedApproval struct {
+		ask      *shapedAsk
+		approval displaymodel.ArtifactApprovalWithTree
 	}
-	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(approval, trees),
+	prepared, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (shapedApproval, error) {
+		var askAnswer *shapedAsk
+		if ask != nil {
+			read := newShapedAsk(ctx, *ask, trees)
+			askAnswer = &read
+		}
+		return shapedApproval{ask: askAnswer, approval: newArtifactApprovalRead(ctx, approval, trees)}, nil
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, approvalRequestResponse{}, false
+	}
+	return status, approvalRequestResponse{Ask: prepared.ask, ArtifactID: artifact.ID, Version: version,
+		Approval:       prepared.approval,
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       formSummary}, true

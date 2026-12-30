@@ -9,8 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -366,6 +370,7 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	parent := rig.issue(t, brokerTestProject, "Visible repaired issue", nil)
 	child := rig.issue(t, privateTestProject, "Private issue named in repair", nil)
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	rig.makePrivate(t)
 	for _, body := range []string{
 		fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child),
@@ -383,5 +388,122 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		if got := decodeBody[commentRead](t, limited).Comment.Body; got != "Dispatch changed this issue because of an issue." {
 			t.Errorf("restricted repair text: %q", got)
 		}
+		requireTaken(t, "a person answers the repair comment", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments",
+			map[string]any{"body": "Which issue is it?", "reply_to": id}), http.StatusCreated)
+		requireTaken(t, "a person who may not see the issue answers it too", dispatchRequest(t, rig.handler, http.MethodPost,
+			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, unlistedPerson), http.StatusCreated)
+		sessionComment(t, rig.handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
+		if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+			const session = "the-unlisted-persons-session"
+			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
+			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+					ToID: unlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+			})
+		}); err != nil {
+			t.Fatalf("deliver the repair comment to a session of %s: %v", unlistedPerson, err)
+		}
+		twin := id[:8] + "-0000-4000-8000-000000000001"
+		seedExec(t, rig.database, "a comment whose id starts as the repair comment's does", `
+			insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A twin.')`, twin, parent)
+		for _, read := range []struct {
+			path string
+			code int
+		}{
+			{"/api/v1/me/replies", http.StatusOK},
+			{"/api/v2/me/threads", http.StatusOK},
+			{"/api/v2/me/inbox", http.StatusOK},
+			{"/api/v1/comments/" + id[:8], http.StatusConflict},
+			{"/api/v1/people/" + unlistedPerson + "/nodes", http.StatusOK},
+			{"/api/v2/nodes?person=" + unlistedPerson, http.StatusOK},
+		} {
+			inside := rig.asPerson(t, http.MethodGet, read.path, nil)
+			requireTaken(t, "read "+read.path+" with both projects", inside, read.code)
+			if !strings.Contains(inside.Body.String(), child) {
+				t.Fatalf("%s does not name the private issue to its reader, so this case reads nothing: %s", read.path, inside.Body)
+			}
+			outside := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, unlistedPerson)
+			requireTaken(t, "read "+read.path+" without the named project", outside, read.code)
+			if strings.Contains(outside.Body.String(), child) || !strings.Contains(outside.Body.String(), "because of an issue") {
+				t.Errorf("%s: want the repair comment without the private issue: %s", read.path, outside.Body)
+			}
+		}
+	}
+}
+
+func TestAReferenceToAStatusCommentConcealsAPrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
+	child := rig.issue(t, privateTestProject, "Private child", map[string]any{"parent": parent})
+	local := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": parent})
+	const privateMove, visibleMove = "moved from `triage` to `done`", "moved from `in_progress` to `done`"
+	comment := storeLegacyStatusComment(t, rig, parent, fmt.Sprintf(
+		"Dispatch changed these issues.\n\n- %s %s\n- %s %s", child, privateMove, local, visibleMove))
+	rig.makePrivate(t)
+	bodyResponse := rig.asPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
+	requireTaken(t, "read the comment's blocks", bodyResponse, http.StatusOK)
+	blocks := decodeBody[commentBodyV2](t, bodyResponse).Blocks
+	if len(blocks) != 2 {
+		t.Fatalf("want the moves in a block of their own: %s", bodyResponse.Body)
+	}
+	address := "dispatch://" + parent + "/comment/" + comment
+	block := address + "#b-" + blocks[1].ID
+	for _, route := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
+		t.Run(route, func(t *testing.T) {
+			path := route + "?" + url.Values{"ref": {address, block}}.Encode()
+			read := func(request *http.Request) []displaymodel.ReferenceTarget {
+				request.Header.Set(displayTreesHeader, "1")
+				response := rig.serve(request)
+				requireTaken(t, "read "+path, response, http.StatusOK)
+				targets := referenceTargetMembers(t, response)
+				if len(targets) != 2 || targets[0].Gone || targets[1].Gone || targets[0].NameTree == nil || targets[1].TextTree == nil {
+					t.Fatalf("%s names the comment and its block without their trees: %s", path, response.Body)
+				}
+				return targets
+			}
+			for _, target := range read(newDispatchRequest(t, http.MethodGet, path, nil, brokerTestPerson)) {
+				for _, words := range []string{target.Name, string(target.NameTree) + string(target.TextTree)} {
+					if !strings.Contains(words, child) || !strings.Contains(words, "triage") || !strings.Contains(words, local) {
+						t.Errorf("a reader who may see the child reads %s as %q, want both moves", target.Ref, words)
+					}
+				}
+			}
+			for _, target := range read(rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)) {
+				for _, words := range []string{target.Name, string(target.NameTree) + string(target.TextTree)} {
+					if strings.Contains(words, child) || strings.Contains(words, "triage") || !strings.Contains(words, local) {
+						t.Errorf("a reader who may not see the child reads %s as %q, want the visible move alone", target.Ref, words)
+					}
+				}
+			}
+		})
+	}
+	seedSearchRecords(t, rig.database, seededSearchRecord{
+		callerID: brokerTestPerson, kinds: []string{"comment"}, ids: []string{comment},
+		filters: fmt.Sprintf(`{"projects": [%q], "project_count": 1}`, brokerTestProject),
+	})
+	now := time.Now().UTC()
+	for _, path := range []string{
+		"/api/v1/issues/" + local + "/references",
+		"/api/v2/issues/" + local + "/references?relation=linked_from",
+		"/api/v2/search-records?" + url.Values{
+			"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)},
+		}.Encode(),
+	} {
+		t.Run(path, func(t *testing.T) {
+			inside := rig.asPerson(t, http.MethodGet, path, nil)
+			requireTaken(t, "read "+path+" with the child", inside, http.StatusOK)
+			if !strings.Contains(inside.Body.String(), child) {
+				t.Fatalf("%s does not list the comment that names the child, so this case reads nothing: %s", path, inside.Body)
+			}
+			outside := rig.send(t, scopedToken, http.MethodGet, path, nil)
+			requireTaken(t, "read "+path+" without the child", outside, http.StatusOK)
+			if strings.Contains(outside.Body.String(), child) || strings.Contains(outside.Body.String(), "triage") ||
+				!strings.Contains(outside.Body.String(), local+" moved from") {
+				t.Errorf("%s: want the visible move alone for a reader who may not see the child: %s", path, outside.Body)
+			}
+		})
 	}
 }

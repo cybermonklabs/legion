@@ -167,7 +167,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people,
 	}, advice, suggestions))
 }
 
@@ -455,7 +455,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
@@ -999,29 +999,36 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	ctx, trees := r.Context(), wantsDisplayTrees(r)
-	key := r.PathValue("key")
+	rows, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]issueAskRow, error) {
+		return s.readIssueAskRows(ctx, who, r.PathValue("key"), document, state, len(open) == 1, withThread, wantsDisplayTrees(r))
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, rows)
+}
+
+func (s *server) readIssueAskRows(ctx context.Context, who model.Actor, key string, document []string, state string, withOpen, withThread, trees bool) ([]issueAskRow, error) {
 	var asks []model.Ask
 	var lastReplies map[string]model.AskLastReply
+	var err error
 	if len(document) == 1 {
-		asks, lastReplies, err = s.readDocumentIssueAskRows(ctx, who, key, document[0], state, len(open) == 1)
+		asks, lastReplies, err = s.readDocumentIssueAskRows(ctx, who, key, document[0], state, withOpen)
 	} else {
 		asks, lastReplies, err = s.readOwnerAskRows(ctx, who, issueOwner(key), state)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	var threads *listedAskThreadRows
 	if withThread {
 		threads = &listedAskThreadRows{includeAnswers: true}
 	}
 	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), threads, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	rows := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
-	WriteJSON(w, http.StatusOK, rows)
+	return s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees), nil
 }
 
 func (s *server) readDocumentIssueAskRows(ctx context.Context, who model.Actor, key, document, state string, withOpen bool) ([]model.Ask, map[string]model.AskLastReply, error) {
@@ -1084,12 +1091,20 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	ctx, id := r.Context(), r.PathValue("id")
-	if hidesID(ctx, id) {
-		s.writeHandlerError(w, r, pgx.ErrNoRows)
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (askRead, error) {
+		return s.readAsk(ctx, who, r.PathValue("id"), wantsDisplayTrees(r))
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) readAsk(ctx context.Context, who model.Actor, id string, trees bool) (askRead, error) {
+	if hidesID(ctx, id) {
+		return askRead{}, pgx.ErrNoRows
+	}
 	ids := []string{id}
 	var first pgx.Batch
 	var ask model.Ask
@@ -1104,33 +1119,29 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	queueSingleAskThread(ctx, &first, id, &thread)
 	applyCut := queueSingleAskAtTheCut(ctx, &first, ids, trees)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
 	ask.Scope = model.ScopeNamed(scope)
 	if err := applyFields([]*model.Ask{&ask}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
 	ask.Rewrite = thread.rewrite
 	if !anchorAtTheCut(ctx, ask.Anchor, "/ask", applyCut(&ask)) {
 		position, err := s.anchorBlock(ctx, ask.Anchor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return askRead{}, err
 		}
 		ask.AnchorPosition = position
 	}
 	if err := s.completeSingleAskThread(ctx, who, ask.ID, &thread, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askRead{}, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	read := askRead{askThread: thread.shape(ask.ID, reader)}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
-	WriteJSON(w, http.StatusOK, read)
+	return read, nil
 }
 
 const (

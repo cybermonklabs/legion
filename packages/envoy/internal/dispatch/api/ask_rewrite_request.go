@@ -140,7 +140,7 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 		return
 	}
 	answer := askRewriteAnswer{AskID: start.askID, Started: start.started, Rewrite: askRewriteReadOf(start.rewrite)}
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		answer.Rewrite.register(reader, start.rewrite.Original)
 	})
 	WriteJSON(w, http.StatusAccepted, answer)

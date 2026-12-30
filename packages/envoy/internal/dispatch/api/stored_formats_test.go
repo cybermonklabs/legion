@@ -134,10 +134,14 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 	form := `delete from artifact_version_forms f using version where f.version_id = version.id`
 	formColumns := storedColumns(t, database, "artifact_version_forms", "version_id")
 	if slices.ContainsFunc(formColumns, func(column string) bool { _, held := row[column]; return held }) {
-		names, values, updates := make([]string, len(formColumns)), make([]string, len(formColumns)), make([]string, len(formColumns))
+		names, values := make([]string, 0, len(formColumns)), make([]string, 0, len(formColumns))
+		updates := make([]string, len(formColumns))
 		for index, column := range formColumns {
 			name := pgx.Identifier{column}.Sanitize()
-			names[index], values[index], updates[index] = name, "captured."+name, name+" = excluded."+name
+			if _, held := row[column]; held {
+				names, values = append(names, name), append(values, "captured."+name)
+			}
+			updates[index] = name + " = excluded." + name
 		}
 		form = `insert into artifact_version_forms (version_id, ` + strings.Join(names, ", ") + `)
 			select version.id, ` + strings.Join(values, ", ") + `

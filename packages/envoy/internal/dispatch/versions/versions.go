@@ -198,6 +198,12 @@ func (f Form) TextOf(alias string) string {
 	return colPrefix(alias) + "markdown"
 }
 
+// SchemaDigestOf reads the effective schema that produced a stored version's spelling.
+// An empty legacy stamp belongs to the immutable deployment baseline.
+func SchemaDigestOf(alias string) string {
+	return "coalesce((select version_form.schema_digest " + formRowOf(alias) + "), '')"
+}
+
 func (f Form) SizeOf(alias string) string {
 	if f.head() {
 		return SizeOf(alias)
@@ -514,6 +520,7 @@ type InsertParams struct {
 	Args          []any
 	Markdown      string
 	SchemaVersion int
+	SchemaDigest  string
 	TaskRunStarts map[string]int
 }
 
@@ -556,8 +563,10 @@ func Insert(p InsertParams) (string, []any, error) {
 		statement.WriteString(" from ")
 		statement.WriteString(p.From)
 	}
-	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)\nselect id, " +
-		schemaVersion + ", " + taskRunStarts + "::jsonb from " + insertedVersion
+	schemaDigest := "$" + strconv.Itoa(len(args)+1)
+	args = append(args, p.SchemaDigest)
+	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
+		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion
 	if p.Returning == "" {
 		statement.WriteString("\nreturning id\n)\n")
 		statement.WriteString(form)

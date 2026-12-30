@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The bootstrap-stop test fixture waits for measured queue completion instead of a fixed
+  number of duty ticks. It observes new structured errors for the selected drain before
+  checking recovery.
+time: 2026-12-29T11:00:00Z
+custom:
+  Issue: INFRA-7366

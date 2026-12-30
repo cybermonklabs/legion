@@ -135,7 +135,7 @@ var historicalTreeShapes = map[string]historicalTreeShape{
 	}},
 	"DecisionLink": {members: map[string]historicalTreeMember{
 		"from_block":         {class: contracts.HistoricalTreeMemberUnknown, reason: "No original shaped event and version proves the decision's links or this member of one."},
-		"to":                 {class: contracts.HistoricalTreeMemberRequired, shape: "GraphNode"},
+		"to":                 {class: contracts.HistoricalTreeMemberRequired, shape: "GraphNodeWithTree"},
 		"created_version":    {class: contracts.HistoricalTreeMemberUnknown, reason: "No original shaped event and version proves the decision's links or this member of one."},
 		"created_at":         {class: contracts.HistoricalTreeMemberUnknown, reason: "No original shaped event and version proves the decision's links or this member of one."},
 		"stale":              {class: contracts.HistoricalTreeMemberUnknown, reason: "No original shaped event and version proves the decision's links or this member of one."},
@@ -144,7 +144,7 @@ var historicalTreeShapes = map[string]historicalTreeShape{
 		"text_changed_event": {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, reason: "No original shaped event and version proves the decision's links or this member of one."},
 		"text_changed_at":    {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, reason: "No original shaped event and version proves the decision's links or this member of one."},
 	}},
-	"GraphNode": {members: map[string]historicalTreeMember{
+	"GraphNodeWithTree": {members: map[string]historicalTreeMember{
 		"kind":              {class: contracts.HistoricalTreeMemberRequired},
 		"id":                {class: contracts.HistoricalTreeMemberRequired},
 		"block_id":          {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, reason: "No original record, event or version gives this member of the linked node at the version."},
@@ -165,6 +165,7 @@ var historicalTreeShapes = map[string]historicalTreeShape{
 		"state":             {class: contracts.HistoricalTreeMemberUnknown, reason: "No original record, event or version gives this member of the linked node at the version."},
 		"visibility":        {class: contracts.HistoricalTreeMemberUnknown, reason: "No original record, event or version gives this member of the linked node at the version."},
 		"text":              {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, reason: "No original record, event or version gives this member of the linked node at the version."},
+		"text_tree":         {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, reason: "No original record, event or version gives this member of the linked node at the version."},
 		"pin":               {class: contracts.HistoricalTreeMemberUnknownOrInapplicable, shape: "BlockPin", reason: "No comparison of the pinned version with the version's cut is proved."},
 		"frames":            {class: contracts.HistoricalTreeMemberExcluded, reason: "Only a run of the command bar carries frames, and no run is a decision's link target."},
 		"question_document": {class: contracts.HistoricalTreeMemberExcluded, reason: "The historical contract never carries a current read's reader-specific question-map document binding."},

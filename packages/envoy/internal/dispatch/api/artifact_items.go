@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
@@ -36,19 +39,24 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.readOwnerAskRows(ctx, who, documentOwner(id), state)
+	reads, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]shapedAsk, error) {
+		asks, _, err := s.readOwnerAskRows(ctx, who, documentOwner(id), state)
+		if err != nil {
+			return nil, err
+		}
+		trees := wantsDisplayTrees(r)
+		if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
+			return nil, err
+		}
+		reader := s.readDisplayTrees(ctx, trees)
+		reads := shapedAsks(asks, reader)
+		reader.resolve()
+		return reads, nil
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(asks, reader)
-	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
 

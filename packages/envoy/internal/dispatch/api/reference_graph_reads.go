@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -30,7 +31,7 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 	}
 	registerGraphText(reader, n.GraphNode, "", &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
 	if reader != nil {
-		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
+		n.GraphNode.Frames = framesWithAnswerTree(reader.ctx, n.GraphNode.Frames)
 	}
 }
 
@@ -70,8 +71,8 @@ type artifactReferencesRead struct {
 	ReferencedBy []displaymodel.ReferencedByWithTree `json:"referenced_by"`
 }
 
-func registerBacklinkExcerpts(rows []displaymodel.ReferencedByWithTree, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func registerBacklinkExcerpts(ctx context.Context, rows []displaymodel.ReferencedByWithTree, trees bool) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
 		}
@@ -94,12 +95,12 @@ type graphEdgeRead struct {
 	SourceSeq      *int64            `json:"source_seq"`
 }
 
-func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
+func graphEdgeReads(ctx context.Context, edges []refs.Edge, trees bool, excerpts map[int]blockTreeSource, hidden map[int][]int) []graphEdgeRead {
 	if edges == nil {
 		return nil
 	}
 	reads := make([]graphEdgeRead, len(edges))
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
@@ -142,9 +143,9 @@ type issueReferencesRead struct {
 	LinkedFrom []referenceLinkRead     `json:"linked_from"`
 }
 
-func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
+func newIssueReferencesRead(ctx context.Context, references model.IssueReferences, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		read.Links = referenceLinkReads(references.Links, reader)
 		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})

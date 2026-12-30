@@ -84,3 +84,58 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	requireFootnotedTree(t, "the unchanged retry's node.text_tree", tree,
 		&footnotedReference{label: "k1", follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
 }
+
+//nolint:paralleltest // It installs the process-wide block schema during a document read.
+func TestAFootnoteDocumentReadRetriesOnceBeforePublishingItsTree(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	createReferenceAPIProject(t, handler, "FNONE")
+	issue := createReferenceAPIIssue(t, handler, "FNONE")
+	const paragraph = "One complete read calls this note[^one]."
+	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md", "A lead.\n\n"+paragraph+"\n\n[^one]: A definition outside the block.\n")
+	paragraphID := blockIDsByText(t, handler, notes.ID)[paragraph]
+	if paragraphID == "" {
+		t.Fatal("the document lists no footnote-calling paragraph")
+	}
+	service := deps.Docs.(*docs.Service)
+	peer := connectBrowserPeer(t, service, notes.ID)
+	testcleanup.Add(t, peer.close)
+	if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = null where artifact_id = $1`, notes.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatal(err)
+	}
+	builds := 0
+	service.OnResidentBuildForTest(func(room string) {
+		if room != notes.ID {
+			return
+		}
+		builds++
+		if builds == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	target := "/api/v1/references?" + url.Values{
+		"to": {refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID)}, "view": {"node"},
+	}.Encode()
+	response := listRead(t, handler, target, listReadOptions{trees: true})
+	if response.Code != http.StatusOK || builds != 2 {
+		t.Fatalf("one install: builds=%d status=%d body=%s, want two builds and one complete response", builds, response.Code, response.Body.Bytes())
+	}
+	tree, held := valueAt(t, response, "node.text_tree")
+	if !held {
+		t.Fatal("the accepted read carries no node.text_tree")
+	}
+	requireFootnotedTree(t, "the accepted node tree", tree,
+		&footnotedReference{label: "one", follows: "One complete read calls this note"}, "One complete read calls this note", ".")
+	service.OnResidentBuildForTest(nil)
+	if again := listRead(t, handler, target, listReadOptions{trees: true}); again.Code != http.StatusOK {
+		t.Fatalf("unchanged read: %d %s, want 200", again.Code, again.Body.Bytes())
+	} else if next, held := valueAt(t, again, "node.text_tree"); !held || string(next) != string(tree) || builds != 2 {
+		t.Fatalf("unchanged read: builds=%d tree=%s, want the accepted tree without another build", builds, next)
+	}
+}

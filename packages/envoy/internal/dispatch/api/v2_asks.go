@@ -275,12 +275,29 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 }
 
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread bool) error {
-	trees := wantsDisplayTrees(r)
-	threads, err := s.readAsksV2Details(ctx, nil, who, rows, thread, trees)
-	if err != nil {
-		return err
+	completed, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]askV2, error) {
+		staged := slices.Clone(rows)
+		for index := range staged {
+			staged[index].Ask.Options = slices.Clone(staged[index].Ask.Options)
+			if answer := staged[index].Ask.Answer; answer != nil {
+				copied := *answer
+				staged[index].Ask.Answer = &copied
+			}
+		}
+		trees := wantsDisplayTrees(r)
+		threads, err := s.readAsksV2Details(ctx, nil, who, staged, thread, trees)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.finishAsksV2Read(ctx, staged, threads, trees); err != nil {
+			return nil, err
+		}
+		return staged, nil
+	})
+	if err == nil {
+		copy(rows, completed)
 	}
-	return s.finishAsksV2Read(ctx, rows, threads, trees)
+	return err
 }
 
 func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool) (*listedAskThreadRows, error) {
@@ -307,15 +324,20 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, threads *li
 }
 
 func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows []askV2) (askWriteV2, error) {
-	if err := s.anchorAsksV2(ctx, rows); err != nil {
-		return askWriteV2{}, err
-	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	if err := finishAsksV2(rows, reader); err != nil {
-		return askWriteV2{}, err
-	}
-	reader.resolve()
-	return rows[0].askWriteV2, nil
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (askWriteV2, error) {
+		row := rows[0]
+		staged := []askV2{row}
+		if err := s.anchorAsksV2(ctx, staged); err != nil {
+			return askWriteV2{}, err
+		}
+		reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+		if err := finishAsksV2(staged, reader); err != nil {
+			return askWriteV2{}, err
+		}
+		reader.resolve()
+		return staged[0].askWriteV2, nil
+	})
+	return answer, err
 }
 
 func askV2Pointers(rows []askV2) []*model.Ask {
@@ -366,6 +388,13 @@ func askNotFoundV2(id string) *apiError {
 }
 
 func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (askV2, error) {
+		return s.readAskV2Under(r.WithContext(ctx), who, id, include)
+	})
+	return answer, err
+}
+
+func (s *server) readAskV2Under(r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
 	ctx := r.Context()
 	if hidesID(ctx, id) {
 		return askV2{}, askNotFoundV2(id)
@@ -579,7 +608,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	who := actor.Recorded()
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -635,6 +663,20 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (askListV2, error) {
+		return s.readAskListV2(r.WithContext(ctx), actor, read, query, include, sourceKind, sourceID)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) readAskListV2(r *http.Request, actor model.Actor, read askV2Read, query askListV2Query, include askV2Include, sourceKind, sourceID string) (askListV2, error) {
+	who := actor.Recorded()
+	read.conditions = slices.Clone(read.conditions)
+	read.arguments = slices.Clone(read.arguments)
 	read.scopeFor = &who
 	answer := askListV2{}
 	var questions *referenceQuestions
@@ -698,19 +740,16 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil && !threads.routeLookup().failed() {
-		s.writeHandlerError(w, r, err)
-		return
+		return askListV2{}, err
 	}
 	threads.routeLookup().resolve(ctx, s)
 	if err := s.finishAsksV2Read(ctx, rows, threads, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return askListV2{}, err
 	}
 	answer.AsOf = timestampValue(asOf)
 	if questions == nil {
 		answer.page = newPage(rows, answer.Count, query.pageQuery)
-		WriteJSON(w, http.StatusOK, answer)
-		return
+		return answer, nil
 	}
 	blocks := map[string][]string{}
 	for _, question := range questions.Questions {
@@ -735,7 +774,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer.page = pageOf(items, query.pageQuery)
 	answer.Count = answer.Total
 	answer.Document = &questions.Document
-	WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {

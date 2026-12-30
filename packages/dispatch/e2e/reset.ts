@@ -375,6 +375,8 @@ const kept: Readonly<Record<string, string>> = {
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
+  block_schema_baseline:
+    "the deployment's block schema, the one row that its migration inserts and no process writes (migration 20261229070415_render_schema_identity): it names the schema of each display tree and version text stored without a schema digest. Emptied, a server that starts cannot install the block schema and exits, and a running one keeps the schema it has (internal/dispatch/pmdoc/schemanodes/baseline.go)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",

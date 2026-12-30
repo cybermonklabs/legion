@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -152,7 +153,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.publish(r.Context(), events...)
-	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
@@ -413,7 +414,7 @@ func (s *server) writeBroadcast(
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
+			SessionID: recipient.sessionID, Message: newShapedMessage(ctx, message, false), Replies: []shapedMessage{},
 		})
 	}
 	if s.beforeDeliveryCommit != nil {
@@ -512,6 +513,13 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (broadcastRead, error) {
+		return s.readBroadcastUnder(ctx, who, id, trees, scopeFor)
+	})
+	return answer, err
+}
+
+func (s *server) readBroadcastUnder(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
 	if err := s.deps.Store.Pool.QueryRow(ctx, `

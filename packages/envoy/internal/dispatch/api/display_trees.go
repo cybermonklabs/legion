@@ -39,7 +39,7 @@ var (
 	bodyDisplayTreeBuilds singleflight.Group
 )
 
-func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
+func builtDisplayTreeUnder(schema pmdoc.Schema, sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
 	var builds *singleflight.Group
 	switch mode {
 	case pmdoc.DisplayLatest:
@@ -47,10 +47,10 @@ func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) jso
 	case pmdoc.DisplayBody:
 		builds = &bodyDisplayTreeBuilds
 	default:
-		return pmdoc.DisplayJSONOf(sum, markdown, mode)
+		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode)
 	}
-	built, _, _ := builds.Do(markdown, func() (any, error) {
-		return pmdoc.DisplayJSONOf(sum, markdown, mode), nil
+	built, _, _ := builds.Do(schema.Digest()+markdown, func() (any, error) {
+		return pmdoc.DisplayJSONUnder(schema, sum, markdown, mode), nil
 	})
 	tree, _ := built.(json.RawMessage)
 	return tree
@@ -58,9 +58,9 @@ func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) jso
 
 var displayExactJudgements singleflight.Group
 
-func judgedDisplayExact(sum [32]byte, markdown string) bool {
-	judged, _, _ := displayExactJudgements.Do(string(sum[:]), func() (any, error) {
-		return pmdoc.DisplayExact(sum, markdown), nil
+func judgedDisplayExactUnder(schema pmdoc.Schema, sum [32]byte, markdown string) bool {
+	judged, _, _ := displayExactJudgements.Do(schema.Digest()+string(sum[:]), func() (any, error) {
+		return pmdoc.DisplayExactUnder(schema, sum, markdown), nil
 	})
 	exact, _ := judged.(bool)
 	return exact
@@ -95,8 +95,8 @@ func buildDisplayTrees(count int, build func(index int)) {
 	wait.Wait()
 }
 
-func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
-	reader := builtDisplayTrees(trees)
+func shapeBuilt(ctx context.Context, trees bool, shape func(reader *displayTreeReader)) {
+	reader := builtDisplayTrees(ctx, trees)
 	shape(reader)
 	reader.resolve()
 }
@@ -240,9 +240,9 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-func newShapedAsk(ask model.Ask, trees bool) shapedAsk {
+func newShapedAsk(ctx context.Context, ask model.Ask, trees bool) shapedAsk {
 	read := shapedAsk{Ask: ask}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -309,30 +309,51 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
+	excerpt, mode := replyBlockMarkdown(*block)
+	reader.textIn(mode, &read.TextTree, excerpt)
+	return read
+}
+
+func replyBlockMarkdown(block model.ReplyBlock) (string, pmdoc.DisplayMode) {
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
 	}
-	reader.textIn(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt)
+	return excerpt, texttrees.ModeOfKind(string(owner))
+}
+
+type suggestionRead struct {
+	model.Suggestion
+	ReplaceWithTree displaymodel.DisplayTree `json:"replace_with_tree,omitempty"`
+}
+
+func newSuggestionRead(suggestion *model.Suggestion, reader *displayTreeReader) *suggestionRead {
+	if suggestion == nil {
+		return nil
+	}
+	read := &suggestionRead{Suggestion: *suggestion}
+	reader.body(&read.ReplaceWithTree, suggestion.ReplaceWith)
 	return read
 }
 
 type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Suggestion *suggestionRead          `json:"suggestion"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
 	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
+	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
-func newShapedComment(comment model.Comment, trees bool) shapedComment {
+func newShapedComment(ctx context.Context, comment model.Comment, trees bool) shapedComment {
 	read := shapedComment{Comment: comment}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -361,9 +382,9 @@ func (m *shapedMessage) shape(reader *displayTreeReader) {
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 
-func newShapedMessage(message model.Message, trees bool) shapedMessage {
+func newShapedMessage(ctx context.Context, message model.Message, trees bool) shapedMessage {
 	read := shapedMessage{Message: message}
-	shapeBuilt(trees, read.shape)
+	shapeBuilt(ctx, trees, read.shape)
 	return read
 }
 
@@ -413,9 +434,9 @@ func (a *artifactRead) shape(reader *displayTreeReader) {
 	}
 }
 
-func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
+func newArtifactApprovalRead(ctx context.Context, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
 	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		reader.textOf(&read.ReasonTree, approval.Reason)
 	})
 	return read

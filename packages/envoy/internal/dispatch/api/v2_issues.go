@@ -498,7 +498,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
@@ -1039,13 +1039,11 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
@@ -1055,33 +1053,37 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueDecisionsV2Query](r)
-	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	document, err := s.standingDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
-	if slices.Contains(query.Include, "open_questions") {
-		questions := []askV2{}
-		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (issueDecisionsV2, error) {
+		attempt := r.WithContext(ctx)
+		spec, specFound, err := s.issueSpecDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
 		}
-		answer.OpenQuestions = &questions
+		reader := s.readDisplayTrees(ctx, wantsDisplayTrees(attempt))
+		_, decisions, err := s.decisionEntries(ctx, s.requestReader(attempt), key, reader)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		document, err := s.standingDecisionsDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		reader.resolve()
+		answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+		if slices.Contains(query.Include, "open_questions") {
+			questions := []askV2{}
+			if specFound {
+				if questions, err = s.openIssueAsksV2(ctx, attempt, key, spec.ID); err != nil {
+					return issueDecisionsV2{}, err
+				}
+			}
+			answer.OpenQuestions = &questions
+		}
+		return answer, nil
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -1190,13 +1192,11 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
+	read, reader, err := s.readIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, wantsDisplayTrees(r), resultsView{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

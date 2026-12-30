@@ -71,11 +71,26 @@ func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 	}
 }
 
-func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func priorityAnswer(ctx context.Context, priority displaymodel.Priority, trees bool) displaymodel.Priority {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
 	return priority
+}
+
+func (s *server) preparePriorityRows(r *http.Request, rows []displaymodel.PriorityRow) error {
+	_, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (struct{}, error) {
+		for index := range rows {
+			rows[index].DescriptionTree = nil
+			rows[index].DescriptionTreeExact = nil
+			rows[index].DescriptionReferences = nil
+		}
+		attempt := r.WithContext(ctx)
+		s.readPriorityTrees(attempt, rows)
+		s.readPriorityReferences(attempt, rows)
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
@@ -116,10 +131,7 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	actor, _, ok := admittedCallerOf(r)
 	err := errNoAdmittedCaller
 	if ok {
-		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
-			trees.resolve()
-		}
+		answers, err = s.prepareReferenceTargets(r.Context(), actor, actor.Reader(), distinct, true)
 	}
 	if err != nil {
 		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
@@ -193,8 +205,10 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.readPriorityTrees(r, body.Priorities)
-	s.readPriorityReferences(r, body.Priorities)
+	if err := s.preparePriorityRows(r, body.Priorities); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, body)
 }
 
@@ -275,7 +289,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(displaymodel.Priority{
+	answer := priorityAnswer(r.Context(), displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,
@@ -443,7 +457,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
+	answer := priorityAnswer(r.Context(), priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
 	}

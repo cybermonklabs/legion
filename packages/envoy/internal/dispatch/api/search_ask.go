@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -29,56 +31,111 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 // readAfterPage completes a page's hits with what their asks, comments and messages hold beyond
 // the page's own statement: the marks of edited and deleted posts and, for a route
 // (parameters.display), the asks' states and answers and the authors. All of it comes from the one
-// snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
-// named by the hash of a text that the hits hold by then.
+// snapshot of openPageItems. A route's page is then drawn under one block schema. A draw that an
+// install overtakes is made again from what the first one read, never from a second snapshot, which
+// could hold other access than the first.
 func (s *server) readAfterPage(ctx context.Context, reads searchReads, parameters searchParameters, results []displaymodel.SearchResult) error {
 	if len(results) == 0 {
 		return nil
 	}
-	trace := searchTraceOf(ctx)
-	display := parameters.display
-	var trees *displayTreeReader
-	if display {
-		nameSearchHitDocuments(results)
-		trees = s.readDisplayTrees(ctx, parameters.trees).readingOn(reads)
+	if parameters.display == nil {
+		_, _, err := s.readPageItems(ctx, reads, parameters, results)
+		return err
 	}
-	step := trace.start(searchStepPostMarks)
-	items, err := s.openPageItems(ctx, reads, parameters, results, display, trees)
+	captured := parameters.display.forResults(results)
+	nameSearchHitDocuments(results)
+	var items *pageItems
+	var step searchStepClock
+	var readErr error
+	repeat := false
+	drawn, _, err := prepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) ([]displaymodel.SearchResult, error) {
+		if !repeat {
+			repeat = true
+			items, step, readErr = s.readPageItems(attempt, reads, parameters, results)
+		} else if s.beforeSearchAskStates != nil {
+			if err := s.beforeSearchAskStates(attempt); err != nil {
+				return nil, err
+			}
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+		return s.drawPage(attempt, reads, parameters, captured, items, results)
+	})
 	step.endWith(ctx, searchFailed(ctx, err))
 	if err != nil {
 		return err
 	}
+	copy(results, drawn)
+	return nil
+}
+
+func (s *server) readPageItems(ctx context.Context, reads searchReads, parameters searchParameters, results []displaymodel.SearchResult) (_ *pageItems, display searchStepClock, _ error) {
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepPostMarks)
+	items, err := s.openPageItems(ctx, reads, parameters, results)
+	step.endWith(ctx, searchFailed(ctx, err))
+	if err != nil {
+		return nil, display, err
+	}
 	defer items.reads.end(ctx)
-	if !display {
-		return nil
+	if parameters.display == nil {
+		return items, display, nil
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		step = trace.start(searchStepAsksAtCut)
 		err = s.searchAsksAtTheCut(ctx, items.reads, results, items.asksRead, parameters.trees)
 		step.endWith(ctx, searchFailed(ctx, err))
 		if err != nil {
-			return err
+			return nil, display, err
 		}
 	}
-	step = trace.start(searchStepDisplay)
-	err = s.attachResolvedAnswers(ctx, items, trees)
-	items.reads.end(ctx)
-	if err == nil {
-		trees.resolve()
+	display = trace.start(searchStepDisplay)
+	return items, display, s.readResolvedAnswers(ctx, items)
+}
+
+func (s *server) drawPage(ctx context.Context, reads searchReads, parameters searchParameters, captured searchDisplayRead, items *pageItems, results []displaymodel.SearchResult) ([]displaymodel.SearchResult, error) {
+	drawn := slices.Clone(results)
+	if err := s.drawSearchCapture(ctx, reads, captured, parameters, drawn); err != nil {
+		return nil, err
 	}
-	step.endWith(ctx, searchFailed(ctx, err))
-	return err
+	if captured.scanned != nil && s.searchScanned != nil {
+		scanned := *captured.scanned
+		scanned.Results = slices.Clone(scanned.Results)
+		for index := range scanned.Results {
+			hit, from := &scanned.Results[index], &drawn[index]
+			hit.Snippet, hit.SnippetTree, hit.SnippetTreeTaskComments = from.Snippet, from.SnippetTree, from.SnippetTreeTaskComments
+		}
+		keepDisplayAnswer(ctx, func() { s.searchScanned(scanned) })
+	}
+	trees := s.readDisplayTrees(ctx, parameters.trees).readingOn(reads)
+	for index := range drawn {
+		hit := &drawn[index]
+		if hit.Kind != "ask" {
+			continue
+		}
+		if ask, read := items.askStates[hit.ID]; read {
+			hit.Ask = &displaymodel.SearchAsk{
+				State:      ask.State,
+				Answer:     newAskAnswerWithTree(ask.Answer, trees),
+				Resolution: newAskResolutionWithTree(ask.Resolution, trees),
+			}
+		}
+	}
+	trees.resolve()
+	return drawn, nil
 }
 
 type pageItems struct {
 	hits                     map[[2]string]*displaymodel.SearchResult
 	asks, comments, messages []string
 	asksRead, asksResolved   []string
+	askStates                map[string]*model.Ask
 	reads                    searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
-	items := &pageItems{hits: map[[2]string]*displaymodel.SearchResult{}}
+	items := &pageItems{hits: map[[2]string]*displaymodel.SearchResult{}, askStates: map[string]*model.Ask{}}
 	for index := range results {
 		hit := &results[index]
 		switch hit.Kind {
@@ -99,7 +156,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // openPageItems reads the items of a page's hits in one read-only snapshot that reads the reader's
 // access again, and leaves the snapshot open for the reads that depend on what it found. An item
 // the reader may no longer read keeps what the page had and gets nothing newer.
-func (s *server) openPageItems(ctx context.Context, reads searchReads, parameters searchParameters, results []displaymodel.SearchResult, display bool, trees *displayTreeReader) (*pageItems, error) {
+func (s *server) openPageItems(ctx context.Context, reads searchReads, parameters searchParameters, results []displaymodel.SearchResult) (*pageItems, error) {
+	display := parameters.display != nil
 	if display && s.beforeSearchAskStates != nil {
 		if err := s.beforeSearchAskStates(ctx); err != nil {
 			return nil, err
@@ -122,9 +180,7 @@ func (s *server) openPageItems(ctx context.Context, reads searchReads, parameter
 			batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
 		}
 		if asks {
-			batch.Queue(searchAskStatesQuery, items.asks, credential, sees).Query(func(rows pgx.Rows) error {
-				return items.attachAskStates(rows, trees)
-			})
+			batch.Queue(searchAskStatesQuery, items.asks, credential, sees).Query(items.attachAskStates)
 		}
 		if posts && display {
 			batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
@@ -160,7 +216,7 @@ func (p *pageItems) stampSearchPostMarks(rows pgx.Rows) error {
 	return nil
 }
 
-func (p *pageItems) attachAskStates(rows pgx.Rows, trees *displayTreeReader) error {
+func (p *pageItems) attachAskStates(rows pgx.Rows) error {
 	for rows.Next() {
 		var nodeAnswer []byte
 		var scope *string
@@ -177,12 +233,8 @@ func (p *pageItems) attachAskStates(rows pgx.Rows, trees *displayTreeReader) err
 		if ask.State == "resolved" {
 			p.asksResolved = append(p.asksResolved, ask.ID)
 		}
+		p.askStates[ask.ID] = &ask
 		hit := p.hits[[2]string{"ask", ask.ID}]
-		hit.Ask = &displaymodel.SearchAsk{
-			State:      ask.State,
-			Answer:     newAskAnswerWithTree(ask.Answer, trees),
-			Resolution: newAskResolutionWithTree(ask.Resolution, trees),
-		}
 		hit.Author = &ask.Author
 		hit.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 	}
@@ -210,7 +262,7 @@ func (p *pageItems) attachItemAuthors(rows pgx.Rows) error {
 	return nil
 }
 
-func (s *server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *displayTreeReader) error {
+func (s *server) readResolvedAnswers(ctx context.Context, items *pageItems) error {
 	if len(items.asksResolved) == 0 {
 		return nil
 	}
@@ -220,7 +272,7 @@ func (s *server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 	}
 	for _, id := range items.asksResolved {
 		if history := answers[id]; len(history) > 0 {
-			items.hits[[2]string{"ask", id}].Ask.Answer = newAskAnswerWithTree(&history[len(history)-1], trees)
+			items.askStates[id].Answer = &history[len(history)-1]
 		}
 	}
 	return nil

@@ -201,6 +201,13 @@ func newArtifactV2(ctx context.Context, artifact model.Artifact, head artifactHe
 }
 
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
+	rows, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]artifactV2, error) {
+		return s.artifactRowsV2Under(ctx, r.WithContext(ctx), artifacts, heads, include)
+	})
+	return rows, err
+}
+
+func (s *server) artifactRowsV2Under(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
 	var textRows []int
 	var ids []string
@@ -619,12 +626,12 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
 	writeReader(hash, who)
-	return s.listETag(hash, trees)
+	return s.listETagUnder(hash, trees, schema)
 }
 
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -638,34 +645,40 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (preparedListAnswer, error) {
+		return s.readArtifactCommentsV2Response(r.WithContext(ctx), who, artifact.ID, owner, query, schema)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	if answerNotModified(w, r, etag) {
-		return
+	s.writePreparedListAnswer(w, answer)
+}
+
+func (s *server) readArtifactCommentsV2Response(r *http.Request, who model.Actor, artifactID string, owner owner, query pageQuery, schema pmdoc.Schema) (preparedListAnswer, error) {
+	basis, err := s.readCommentListBasis(r.Context(), owner)
+	if err != nil {
+		return preparedListAnswer{}, err
 	}
-	kept := listAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
+	trees := wantsDisplayTrees(r)
+	etag := s.artifactCommentsV2ETag(who, artifactID, basis, query, trees, schema)
+	answer, held := s.prepareListAnswer(r, listAnswerKeyFor(r, artifactCommentsV2Route, artifactID, etag))
+	if held {
+		return answer, nil
 	}
 	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, "", query)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := displayError(r.Context()); err != nil {
+		return preparedListAnswer{}, err
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
+	answer.body, err = encodeListAnswer(newPage(reads, listed.Total, query))
+	answer.keep = basis.keeps()
+	return answer, err
 }
 
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -763,7 +776,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := pageOf(items, query.pageQuery)
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
 			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)

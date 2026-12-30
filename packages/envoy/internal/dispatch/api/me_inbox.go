@@ -119,16 +119,24 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		shape.members = append(shape.members, readShapeMember{"shape", meInboxShapeCounts})
 	}
 	noteReadShape(ctx, shape)
-	page, err := inbox.Read(ctx, s.deps.Store.Pool, request)
+	type inboxRead struct {
+		page inbox.Page
+		body meInbox
+	}
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, schema pmdoc.Schema) (inboxRead, error) {
+		request.Schema = schema
+		page, err := inbox.Read(ctx, s.deps.Store.Pool, request)
+		if err != nil {
+			return inboxRead{}, err
+		}
+		body, err := s.shapeMeInbox(ctx, page, request)
+		return inboxRead{page: page, body: body}, err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	body, err := s.shapeMeInbox(ctx, page, request)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	page, body := answer.page, answer.body
 	w.Header().Set(contracts.DispatchAsOfHeader, page.AsOf.UTC().Format(time.RFC3339Nano))
 	if page.Absent != nil {
 		leaveOut(ctx, page.Absent...)
@@ -217,7 +225,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
-	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, request.Trees, func(reader *displayTreeReader) {
 		for _, gate := range gates {
 			registerApprovalGateTrees(reader, gate)
 		}
@@ -252,7 +260,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			reader.primeDisplayTrees(stored)
+			reader.primeDisplayTrees(request.Schema, stored)
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
@@ -266,7 +274,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 				return err
 			}
 		}
-		shapeMyReplyRows(shaped, nil, titles, request.Trees)
+		shapeMyReplyRows(groupCtx, shaped, nil, titles, request.Trees)
 		agents = shaped
 		return nil
 	})
@@ -277,7 +285,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			shapeMyReplyRows(decoded, threadGates, titles, request.Trees)
+			shapeMyReplyRows(groupCtx, decoded, threadGates, titles, request.Trees)
 			copy(threads[start:end], decoded)
 			copy(threadRanks[start:end], ranks)
 			return nil
@@ -406,10 +414,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if viewerHidesRows(ctx) {
-		seesStatusProject = projectSeen(ctx)
-	}
+	seesStatusProject := statusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

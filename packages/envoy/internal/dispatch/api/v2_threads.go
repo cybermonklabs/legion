@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -469,7 +470,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if goingMutation(r.Context()) == nil && unchanged(current, commentStateSetter(comment)) {
 		comment.Body = shownCommentBody(r.Context(), comment.Author, comment.Body)
-		shaped := newShapedComment(comment, wantsDisplayTrees(r))
+		shaped := newShapedComment(r.Context(), comment, wantsDisplayTrees(r))
 		if state == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
@@ -495,7 +496,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
+func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
@@ -503,7 +504,7 @@ func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 	if basis.sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
 	}
-	return s.listETag(hash, trees)
+	return s.listETagUnder(hash, trees, schema)
 }
 
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -514,39 +515,44 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (preparedListAnswer, error) {
+		return s.readIssueCommentsV2Response(r.WithContext(ctx), who, key, artifact, query.pageQuery, schema)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writePreparedListAnswer(w, answer)
+}
+
+func (s *server) readIssueCommentsV2Response(r *http.Request, who model.Actor, key, artifact string, query pageQuery, schema pmdoc.Schema) (preparedListAnswer, error) {
 	owner := issueOwner(key)
 	basis, err := s.readCommentListBasis(r.Context(), owner)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	if !basis.ownerHeld {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-		return
+		return preparedListAnswer{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
-	if answerNotModified(w, r, etag) {
-		return
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query, trees, schema)
+	answer, held := s.prepareListAnswer(r, listAnswerKeyFor(r, commentListV2Route, key, etag))
+	if held {
+		return answer, nil
 	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
-	}
-	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
+	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return preparedListAnswer{}, err
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := displayError(r.Context()); err != nil {
+		return preparedListAnswer{}, err
 	}
-	s.writeListAnswer(w, kept, encoded, basis.keeps())
+	answer.body, err = encodeListAnswer(newPage(reads, listed.Total, query))
+	answer.keep = basis.keeps()
+	return answer, err
 }
 
 func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
@@ -872,7 +878,7 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if withBody && wantsDisplayTrees(r) {
-		shapeBuilt(true, func(reader *displayTreeReader) {
+		shapeBuilt(r.Context(), true, func(reader *displayTreeReader) {
 			for index := range handoffs {
 				shapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}

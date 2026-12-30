@@ -28,6 +28,12 @@ var errSchemaMoved = errors.New("an install changed the served block schema duri
 
 type pinnedSchemaKey struct{}
 
+// WithCapturedSchema lets a surrounding read own the schema check and retry budget of nested
+// document reads. Its caller must discard the complete result if the captured schema moves.
+func WithCapturedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
+	return withPinnedSchema(ctx, schema)
+}
+
 func withPinnedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
 	return context.WithValue(ctx, pinnedSchemaKey{}, schema)
 }

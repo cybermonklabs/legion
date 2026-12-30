@@ -469,8 +469,8 @@ var CutReadTables = map[string]string{
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
-		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
-		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
+		"at the display-tree version and the schema this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeysUnder and ReadKeysOn): " +
+		"a tree is a function of its text and that schema alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
 		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
 		"api's replyBlocksAtTheCut).",
 }

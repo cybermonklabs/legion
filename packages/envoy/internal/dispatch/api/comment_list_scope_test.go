@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -164,7 +165,7 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		if updated.Code != http.StatusOK {
 			t.Fatalf("GET %s of %d comments after one more: status=%d, want 200", target, list.held, updated.Code)
 		}
-		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true}) == nil {
+		if list.served.commentLists.get(commentListKey{owner: list.world.issue, trees: true, schema: pmdoc.ServedSchema().Digest()}) == nil {
 			t.Fatalf("GET %s of %d comments kept no list, so no update was measured", target, list.held)
 		}
 		measured.update = readBuffers(t, pool, list.recorder.take())

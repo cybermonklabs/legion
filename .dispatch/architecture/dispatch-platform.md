@@ -9,6 +9,7 @@ depends_on:
   dispatch-events: build
   dispatch-lib: build
   dispatch-store: build
+  dispatch-text: build
   dispatch-versions: build
   dispatch-web: runtime
   envoy-client: runtime

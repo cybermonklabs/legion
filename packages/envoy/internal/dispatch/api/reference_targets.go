@@ -32,18 +32,29 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := s.prepareReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	etag := referenceTargetsETag(targets)
 	if answerNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
+}
+
+func (s *server) prepareReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees bool) ([]displaymodel.ReferenceTarget, error) {
+	targets, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.ReferenceTarget, error) {
+		reader := s.readDisplayTrees(ctx, trees)
+		targets, err := s.referenceTargets(ctx, caller, who, raw, reader)
+		if err != nil {
+			return nil, err
+		}
+		reader.resolve()
+		return targets, nil
+	})
+	return targets, err
 }
 
 func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *displayTreeReader) ([]displaymodel.ReferenceTarget, error) {
@@ -74,6 +85,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	answers := make([]displaymodel.ReferenceTarget, len(raw))
 	named := make([]refs.Target, len(raw))
+	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
@@ -101,6 +113,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			pieces[index] = name.Piece
 			continue
 		}
 		if target.Kind == "block" {
@@ -121,7 +134,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
-	referenceTargetNameTrees(answers, trees != nil)
+	referenceTargetNameTrees(ctx, answers, pieces, trees != nil)
 	return answers, nil
 }
 
@@ -153,14 +166,15 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 }
 
 var nameTreeKinds = []string{
+	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+func referenceTargetNameTrees(ctx context.Context, answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				reader.firstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
 			}
 		}
 	})
@@ -231,7 +245,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	var placing, held []refs.DocumentBlock
+	var placing []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string
 	for _, target := range blocks {
@@ -240,16 +254,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			continue
 		}
 		placing, targets, wholes = append(placing, block), append(targets, target), append(wholes, texts[target])
-		if strings.Contains(texts[target], "\n") {
-			held = append(held, block)
-		}
 	}
-	outermost, err := refs.OutermostContainers(ctx, s.deps.Store.Pool, held)
+	placements, err := s.documentBlockPlacements(ctx, placing, wholes)
 	if err != nil {
 		return err
 	}
-	left := placementWorkMax
-	placements := containerPlacements(outermost, placing, wholes, &left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {

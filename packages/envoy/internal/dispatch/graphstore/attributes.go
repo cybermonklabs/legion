@@ -7,6 +7,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -175,10 +176,10 @@ type AttributeReadOption uint8
 // It does not allow a known attribute to change type.
 const AllowUnknownAttributes AttributeReadOption = 1
 
-// DecodeAttributes reads a stored object without accepting unknown names or null in
-// non-nullable fields. Attribute structs use exact JSON names.
-func DecodeAttributes[A Attributes](raw []byte, into *A) error {
-	return decodeAttributes(raw, into, false)
+// DecodeAttributes reads a stored object, refusing null in non-nullable fields and unknown
+// names unless AllowUnknownAttributes is set. Attribute structs use exact JSON names.
+func DecodeAttributes[A Attributes](raw []byte, into *A, options ...AttributeReadOption) error {
+	return decodeAttributes(raw, into, slices.Contains(options, AllowUnknownAttributes))
 }
 
 func decodeAttributes[A Attributes](raw []byte, into *A, allowUnknown bool) error {

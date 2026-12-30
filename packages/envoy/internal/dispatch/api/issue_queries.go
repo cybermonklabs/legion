@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1542,6 +1543,13 @@ type issueRead struct {
 }
 
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
+	answer, _, err := prepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (issueDetail, error) {
+		return s.readIssueUnder(ctx, who, key, trees, requested)
+	})
+	return answer, err
+}
+
+func (s *server) readIssueUnder(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
 	parts, err := s.readIssueParts(ctx, who, key, requested)
 	if err != nil {
 		return issueDetail{}, err

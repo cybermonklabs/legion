@@ -339,6 +339,11 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "A reply, so alice's Inbox has the thread.", "reply_to": decodeBody[model.Comment](t, rooted).ID,
 	})
+	ledger := strings.Repeat("The **ledger** is one table, and each page reads it. ", 12)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "ledgers.md", ":::callout{#ledger kind=\"note\" title=\"\"}\n"+ledger+"\n:::\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md",
+		":::decision{#one shaped=\"dispatch://"+issue.Key+"/artifact/ledgers-md#b-ledger\"}\nKeep one ledger.\n:::\n")
+	awaitSettledDocuments(t, database)
 	awaitBackgroundWrites(t, served)
 	rowsOf := func() int {
 		t.Helper()
@@ -356,12 +361,15 @@ func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
 	if after := rowsOf(); after != before {
 		t.Errorf("the two reads left %d text_trees rows, want the %d before them", after, before)
 	}
+	decisions := treesRequest(t, handler, "/api/v2/issues/"+issue.Key+"/decisions", true)
+	awaitBackgroundWrites(t, served)
 	for _, read := range []struct {
 		name, textPath, treePath, whole string
 		response                        *httptest.ResponseRecorder
 	}{
 		{"a backlink's excerpt", "edges.0.excerpt.text", "edges.0.excerpt.text_tree", question, references},
 		{"an Inbox row's subject", "rows.0.subject", "rows.0.subject_tree", strings.TrimSpace(root), replies},
+		{"the target of a decision's link", "items.0.links.0.to.text", "items.0.links.0.to.text_tree", strings.TrimSpace(ledger), decisions},
 	} {
 		raw, held := valueAt(t, read.response, read.textPath)
 		var text string

@@ -304,7 +304,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
 			defer cancel()
-			parameters := searchParameters{who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, trees: true, display: true,
+			parameters := searchParameters{who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, trees: true, display: &searchDisplayCapture{},
 				deadline: time.Now().Add(time.Minute), clock: clock.Real()}
 			reads := w.served.searchReads(parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")

@@ -35,17 +35,28 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, issueKey, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees.resolve()
 	WriteJSON(w, http.StatusOK, coverage)
 }
 
-func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
+func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, issueKey string, trees bool) (displaymodel.IssueCoverage, error) {
+	coverage, _, err := prepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueCoverage, error) {
+		reader := s.readDisplayTrees(attempt, trees)
+		coverage, err := s.issueCoverageUnder(attempt, q, who, issueKey, reader)
+		if err != nil {
+			return displaymodel.IssueCoverage{}, err
+		}
+		reader.resolve()
+		return coverage, nil
+	})
+	return coverage, err
+}
+
+func (s *server) issueCoverageUnder(ctx context.Context, q queryer, who model.Actor, issueKey string, trees *displayTreeReader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -309,7 +320,7 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, err := s.issueCoverageUnder(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true, nil

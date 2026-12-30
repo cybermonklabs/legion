@@ -357,6 +357,13 @@ type myRepliesRead struct {
 }
 
 func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
+	response, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (displaymodel.MyRepliesResponse, error) {
+		return s.readMyRepliesUnder(r.WithContext(ctx), caller, read)
+	})
+	return response, err
+}
+
+func (s *server) readMyRepliesUnder(r *http.Request, caller model.Actor, read myRepliesRead) (displaymodel.MyRepliesResponse, error) {
 	ctx := r.Context()
 	limit, offset, from, after, state := read.limit, read.offset, read.from, read.after, read.state
 	forward := state == myRepliesStateDismissed && after != nil
@@ -494,11 +501,11 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		registerApprovalGateTrees(reader, gate)
 	}
 	reader.resolve()
-	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
+	shapeMyReplyRows(ctx, response.Rows, gates, titles, read.trees)
 	return response, nil
 }
 
-func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {
+func shapeMyReplyRows(ctx context.Context, rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {
 	for index := range rows {
 		row := &rows[index]
 		if issue := row.Issue; issue != nil && gates != nil {
@@ -508,7 +515,7 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 			session.Name = delivery.SessionTitle(titles, session.ID)
 		}
 	}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	shapeBuilt(ctx, trees, func(reader *displayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
 			kind := row.Kind

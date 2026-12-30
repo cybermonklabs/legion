@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,6 +41,7 @@ type commentListKey struct {
 	filter   string
 	trees    bool
 	sight    string
+	schema   string
 }
 
 type commentListRow struct {
@@ -142,7 +144,7 @@ func newCommentListCache(limit int64) *commentListCache {
 }
 
 func commentListEntrySize(key commentListKey, kept *commentList) int64 {
-	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)) + commentListEntryBytes
+	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)+len(key.schema)) + commentListEntryBytes
 }
 
 func (c *commentListCache) get(key commentListKey) *commentList {
@@ -212,22 +214,30 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
-	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
-	var answer *commentList
-	var err error
-	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
-		kept.storage == basis.storage && kept.epoch == basis.epoch {
-		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
-	} else {
-		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
+	type readAnswer struct {
+		key  commentListKey
+		list *commentList
 	}
+	made, _, err := underDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (readAnswer, error) {
+		key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight, schema: schema.Digest()}
+		var answer *commentList
+		var err error
+		if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
+			kept.storage == basis.storage && kept.epoch == basis.epoch {
+			answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		} else {
+			answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
+		}
+		return readAnswer{key: key, list: answer}, err
+	})
 	if err != nil {
+		displayFailure(ctx, err)
 		return nil, err
 	}
-	if basis.keeps() && !answer.unstored {
-		s.commentLists.put(key, answer)
+	if basis.keeps() && !made.list.unstored {
+		keepDisplayAnswer(ctx, func() { s.commentLists.put(made.key, made.list) })
 	}
-	return answer, nil
+	return made.list, nil
 }
 
 func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {

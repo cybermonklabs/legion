@@ -649,6 +649,13 @@ func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) que
 }
 
 func encodeLiveEvent(event model.Event) ([]byte, error) {
-	event.Trees = eventDisplayTrees(event)
+	reader := builtDisplayTrees(context.Background(), true)
+	events := []model.Event{event}
+	attachEventTrees(events, reader)
+	reader.resolve()
+	if reader.err != nil {
+		return nil, reader.err
+	}
+	event.Trees = events[0].Trees
 	return json.Marshal(event)
 }

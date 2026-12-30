@@ -212,7 +212,7 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	read.HandoffSummary = summary
-	shapeBuilt(wantsDisplayTrees(r), read.shape)
+	shapeBuilt(r.Context(), wantsDisplayTrees(r), read.shape)
 	WriteJSON(w, http.StatusOK, read)
 }
 

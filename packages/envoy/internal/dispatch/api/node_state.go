@@ -392,7 +392,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
+	shapeBuilt(ctx, wantsTrees, func(trees *displayTreeReader) {
 		for _, target := range targets {
 			if node, found := resolved[target]; found {
 				proposed := proposedNode{Node: node.Node}
