@@ -746,7 +746,11 @@ impl<'a> Engine<'a> {
         if up.is_empty() {
             return None;
         }
+        // The looks of the pass are forgotten first: what is there now is asked, not what was there before the pass wrote.
+        // Many units ask for the same path, so each question is looked at once in this call and its answer serves all of
+        // them. Whether the unit ran while the path changed is asked from its own moment, so that stays one look for each.
         self.world.moved();
+        let mut now_of: Map<QuestionNo, Option<Answer>> = Map::default();
         // One that ran and stays has its word already: the next run starts it.
         for unit in units.filter(|unit| !self.later.contains_key(*unit)) {
             let Some(record) = self.used(unit).or_else(|| self.of_last(unit).cloned()) else { continue };
@@ -764,7 +768,7 @@ impl<'a> Engine<'a> {
             for (note, seen) in asked.chain(in_part) {
                 let Some(path) = up.get(&note.question) else { continue };
                 let question = facts.questions.get(note.question);
-                let now = self.world.answer(question);
+                let now = &*now_of.entry(note.question).or_insert_with(|| self.world.answer(question));
                 let ran_unseen = held.is_some_and(|held| {
                     held.ended && seen.is_none() && self.world.since(question, held.at, false) != Since::Same
                 });
