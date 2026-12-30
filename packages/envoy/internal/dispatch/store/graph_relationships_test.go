@@ -201,7 +201,7 @@ func TestGraphValueCopiesKeepTheirStampedProjectWhenLiveOwnershipMoves(t *testin
 		values ('00000000-0000-4000-8000-000000000042', 2, 'Replacement project words',
 			'[{"kind":"user","id":"alice","project":"GCNEW"}]')
 	`)
-	if err := CopyKeys(ctx, tx, "artifacts", map[string]any{"id": "00000000-0000-4000-8000-000000000042"}); err != nil {
+	if err := CopyKeys(ctx, tx, "artifacts", map[string]string{"id": "00000000-0000-4000-8000-000000000042"}); err != nil {
 		t.Fatal(err)
 	}
 	graphRelationshipExec(t, tx, `

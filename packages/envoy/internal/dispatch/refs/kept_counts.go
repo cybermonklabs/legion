@@ -47,7 +47,7 @@ var keptCountSchemaHelperCalled = []string{
 	"dispatch_viewer_block_type_pointer_targets(text[], text)",
 }
 
-var keptCountCalled = slices.Sorted(slices.Values(slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled, []string{"dispatch_viewer_open()"})))
+var keptCountCalled = slices.Concat(keptCountCoreCalled, keptCountSchemaHelperCalled)
 
 var keptCountStorage = func() string {
 	relations := make([]string, len(keptCountedRelations))

@@ -18,14 +18,14 @@ import (
 // later migration takes them away.
 var stillOpenToRequests = []string{
 	"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered",
-	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_runner_events",
-	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
+	"delivery_owed_envelopes", "merge_bot_runner_events",
+	"merge_bot_runner_events_parked", "merge_group_cancel_calls",
 	"merge_group_cancel_events", "merge_group_cancel_runs", "merge_window_base_moves_owed",
 	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",
-	"merge_window_file_failures", "merge_window_mergeable_attempts", "merge_window_passes",
+	"merge_window_file_failures", "merge_window_mergeable_attempts",
 	"merge_window_post_attempts", "merge_window_readiness_check_runs", "merge_window_readiness_policy_fences",
 	"merge_window_reconcile_attempts", "merge_window_repairs", "merge_window_verdicts", "pull_request_closes",
-	"pull_request_texts", "refs_one_source_seed_cursor",
+	"refs_one_source_seed_cursor",
 }
 
 // openRoleRules are the policies that reach dispatch_open, by name or as a member of another role.
