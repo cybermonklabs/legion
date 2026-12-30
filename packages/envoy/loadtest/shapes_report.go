@@ -821,6 +821,9 @@ type shapeRun struct {
 	Lost               []string                `json:"lost,omitempty"`
 	ReadFrom           string                  `json:"read_from,omitempty"`
 	ForLost            string                  `json:"for_lost,omitempty"`
+	Planned            []string                `json:"planned_records,omitempty"`
+	Lacks              []string                `json:"planned_records_lacking,omitempty"`
+	JobRunning         bool                    `json:"job_running,omitempty"`
 	env                map[string]string
 	owesLost           bool
 	neighbourCPU       *neighbourCPUFile
@@ -1049,6 +1052,7 @@ type judgeOptions struct {
 	sqlProxyVersion string
 	spread          *replaySpread
 	rehearsal       bool
+	running         bool
 }
 
 const shapeRecordFile = "shape.json"
@@ -1295,6 +1299,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			return run, price, where(err)
 		}
 	}
+	run.JobRunning = opts.running
 	settings, haveSettings, err := readStepFile[shapeSettings](filepath.Join(arg.Dir, shapeRecordFile), "shape record", "a shape record", true)
 	if err != nil {
 		return run, price, where(err)
@@ -1454,7 +1459,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		}
 		run.Lines = append(run.Lines, shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State})
 	}
-	judgeWindow(&run, rep.Measures, void)
+	if err := judgeWindow(&run, arg.Dir, rep.Measures, void); err != nil {
+		return run, price, where(err)
+	}
 	if arg.Case == shapeShared && neighbours && load.ScheduleLowestMinuteShare < neighbourMinuteSentFloor {
 		short = append(short, fmt.Sprintf("the neighbour load sent %.3f of its calibrated schedule in its lowest measured minute, under %.2f",
 			load.ScheduleLowestMinuteShare, neighbourMinuteSentFloor))
@@ -1524,12 +1531,56 @@ const shapeJudgeStartTolerance = 60 * time.Second
 
 const (
 	shapeWindowFromJudge  = "the judge's copy.snapshot_to_build_hours and run.ready_to_start_hours"
-	shapeWindowFromRecord = "shape.json's times alone: the judge left copy.snapshot_to_build_hours and run.ready_to_start_hours unmeasured"
+	shapeWindowNoJudge    = ": the judge left copy.snapshot_to_build_hours and run.ready_to_start_hours unmeasured"
+	shapeWindowFromRecord = shapeTimes + " alone" + shapeWindowNoJudge
+	shapeTimes            = "shape.json's times"
 )
 
 const shapeSeedCopyBound = "no copy-build bound from a dump's snapshot: its copy is of the replay seed (copy_source_kind seed), which only its own window from its copy's ready time bounds"
 
-func judgeWindow(run *shapeRun, measures []measure, void func(class, reason string)) {
+// startTimes fills the copy's ready time and the replay's start where shape.json does not give them, and
+// says what gave them. A run writes shape.json at its very end, and a campaign judges it once its measured
+// step has ended. A run that lacks a time is void only where its record is whole: until then its log may
+// still give it, so the run is pending.
+func (run *shapeRun) startTimes(dir string, void func(class, reason string)) (string, error) {
+	if run.CopyReadyAt != nil && run.RunStartedAt != nil {
+		return shapeTimes, nil
+	}
+	copied, found, err := readStepFile[struct {
+		ReadyAt *time.Time `json:"ready_at"`
+		Source  struct {
+			Kind string `json:"kind"`
+		} `json:"source"`
+	}](filepath.Join(dir, copyRecordFile), "copy", "a copy's "+copyRecordFile, true)
+	if err != nil {
+		return "", err
+	}
+	run.CopySourceKind = cmp.Or(run.CopySourceKind, copied.Source.Kind)
+	ready, start := shapeRecordFile+"'s copy_ready_at", shapeRecordFile+"'s run_started_at"
+	var lacks []string
+	if run.CopyReadyAt == nil {
+		if run.CopyReadyAt, ready = copied.ReadyAt, copyRecordFile+"'s ready_at"; run.CopyReadyAt == nil {
+			lacks = append(lacks, "its copy's ready time (shape.json's copy_ready_at, copy.json's ready_at)")
+		}
+	}
+	if run.RunStartedAt == nil {
+		if run.RunStartedAt, start = run.Record.ReplayStart, shapeRunRecordFile+"'s replay_start"; run.RunStartedAt == nil {
+			lacks = append(lacks, "its replay's start (shape.json's run_started_at, run.json's replay_start)")
+		}
+	}
+	if len(lacks) == 0 {
+		return ready + " and " + start, nil
+	}
+	why := "no file gives " + strings.Join(lacks, " or ") + ", so nothing shows that it started within 24 hours of its copy's ready time"
+	if run.JobRunning && !found {
+		run.Pending = "pending: its Job had not ended when its files were last read, copy.json is not among them, and " + why
+	} else {
+		void(voidNoReading, why)
+	}
+	return "nothing, as " + why, nil
+}
+
+func judgeWindow(run *shapeRun, dir string, measures []measure, void func(class, reason string)) error {
 	line := func(id string) *shapeLine {
 		i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == id })
 		if i < 0 {
@@ -1539,13 +1590,20 @@ func judgeWindow(run *shapeRun, measures []measure, void func(class, reason stri
 		return &shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State}
 	}
 	run.JudgeCopyBuild, run.JudgeRunStart = line(measureCopySnapshotToBuild), line(measureRunReadyToStart)
+	times := shapeTimes
+	if !run.JudgeRunStart.measured() {
+		var err error
+		if times, err = run.startTimes(dir, void); err != nil {
+			return err
+		}
+	}
 	start, ready := run.RunStartedAt, run.CopyReadyAt
 	switch j := run.JudgeRunStart; {
 	case !j.measured():
 		if start != nil && ready != nil {
 			if _, end := runWindow(*ready); start.After(end) {
-				void(voidRunStart, fmt.Sprintf("it started at %s, %s after its copy was ready at %s, past 24 hours (shape.json's times: the judge left %s unmeasured)",
-					start.UTC().Format(time.RFC3339), start.Sub(*ready), ready.UTC().Format(time.RFC3339), measureRunReadyToStart))
+				void(voidRunStart, fmt.Sprintf("it started at %s, %s after its copy was ready at %s, past 24 hours (%s: the judge left %s unmeasured)",
+					start.UTC().Format(time.RFC3339), start.Sub(*ready), ready.UTC().Format(time.RFC3339), times, measureRunReadyToStart))
 			}
 		}
 	case start != nil && ready != nil && (time.Duration(*j.Value*float64(time.Hour))-start.Sub(*ready)).Abs() > shapeJudgeStartTolerance:
@@ -1558,16 +1616,19 @@ func judgeWindow(run *shapeRun, measures []measure, void func(class, reason stri
 	switch build, begin := run.JudgeCopyBuild.measured(), run.JudgeRunStart.measured(); {
 	case build && begin:
 		run.WindowFrom = shapeWindowFromJudge
-	case !build && !begin:
+	case !build && !begin && times == shapeTimes:
 		run.WindowFrom = shapeWindowFromRecord
+	case !build && !begin:
+		run.WindowFrom = times + shapeWindowNoJudge
 	case build:
-		run.WindowFrom = "the judge's " + measureCopySnapshotToBuild + " for its copy's build, shape.json's times for its start: the judge left " + measureRunReadyToStart + " unmeasured"
+		run.WindowFrom = "the judge's " + measureCopySnapshotToBuild + " for its copy's build, " + times + " for its start: the judge left " + measureRunReadyToStart + " unmeasured"
 	default:
 		run.WindowFrom = "shape.json's times for its copy's build, the judge's " + measureRunReadyToStart + " for its start: the judge left " + measureCopySnapshotToBuild + " unmeasured"
 	}
 	if run.CopySourceKind == copySourceSeed {
 		run.WindowFrom += "; " + shapeSeedCopyBound
 	}
+	return nil
 }
 
 func (l *shapeLine) measured() bool { return l != nil && l.Value != nil }
@@ -1685,7 +1746,8 @@ type shapesInputs struct {
 	spread                                       *replaySpread
 	rehearsal                                    bool
 	cloneOf                                      map[string]string
-	stopped, stopResolutions, jobEnded           map[string]string
+	stopped, stopResolutions, jobEnded, planned  map[string]string
+	running                                      []string
 	caseNone                                     map[shapeCase]string
 	table                                        *shapeTable
 	limits                                       shapeLimits
@@ -1750,7 +1812,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	judged := make([]judgedRun, 0, len(args))
 	for _, arg := range args {
-		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion, spread: in.spread, rehearsal: in.rehearsal})
+		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion, spread: in.spread, rehearsal: in.rehearsal, running: slices.Contains(in.running, arg.Dir)})
 		if err != nil {
 			return sum, err
 		}
@@ -1765,15 +1827,20 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 			}
 			run.JobEnded = why
 		}
+		if in.recallNotGating {
+			run.holdPlan(arg, in.planned[arg.Dir], in.table)
+		}
 		run.Record.CloneOf = in.cloneOf[run.Record.Copy]
 		judged = append(judged, judgedRun{arg: arg, run: run, price: price})
 		if run.HarnessFault != "" {
 			sum.HarnessFaults = append(sum.HarnessFaults, fmt.Sprintf("%s, run %s: %s", arg.Name, arg.Dir, run.HarnessFault))
 		}
 	}
-	for dir := range in.jobEnded {
-		if !slices.ContainsFunc(judged, func(j judgedRun) bool { return j.arg.Dir == dir }) {
-			return sum, fmt.Errorf("-job-ended names %s, which no -run gives", dir)
+	for flag, dirs := range map[string][]string{"job-ended": sortedKeys(in.jobEnded), "planned-records": sortedKeys(in.planned), "running": in.running} {
+		for _, dir := range dirs {
+			if !slices.ContainsFunc(judged, func(j judgedRun) bool { return j.arg.Dir == dir }) {
+				return sum, fmt.Errorf("-%s names %s, which no -run gives", flag, dir)
+			}
 		}
 	}
 	recalls, err := readRecalls(in.recalls, judged, in.recallNotGating)
@@ -2428,7 +2495,7 @@ func firstPassWave(s shapeResult, hosts map[string]shapeVerdictWave) (shapeVerdi
 	return first, found
 }
 
-func tableReadings(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
+func tableRestarts(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
 	var want []string
 	if shape, ok := tableShapeOf(t, arg, kind); ok && kind.firstSteps() {
 		nth := map[string]int{}
@@ -2441,7 +2508,52 @@ func tableReadings(t shapeTable, arg shapeRunArg, kind shapeRunKind) []string {
 			want = append(want, "prewarm-"+id+".json")
 		}
 	}
-	return append(want, relatedChecksFile)
+	return want
+}
+
+// holdPlan names the records that each planned step of a dry run's run leaves, from -planned-records or
+// else -table's restarts, and those that the run does not hold. Its verdict stays as it is: a dry run is
+// complete by its steps, and a run counts by its measured hour.
+func (run *shapeRun) holdPlan(arg shapeRunArg, planned string, table *shapeTable) {
+	if run.Late || !run.Record.Kind.firstSteps() {
+		return
+	}
+	switch {
+	case planned != "":
+		run.Planned = strings.Split(planned, ",")
+	case table != nil:
+		run.Planned = append([]string{shapeRecordFile}, tableRestarts(*table, arg, run.Record.Kind)...)
+	}
+	for _, name := range run.Planned {
+		if _, err := os.Stat(filepath.Join(arg.Dir, name)); errors.Is(err, os.ErrNotExist) {
+			run.Lacks = append(run.Lacks, name)
+		}
+	}
+}
+
+// stepsNotShown is why no counted run of a dry run's shape is shown to have gone through every planned
+// step, "" where one has.
+func (s shapeResult) stepsNotShown() string {
+	var why []string
+	for _, r := range s.Runs {
+		if !r.counted() || !r.Record.Kind.firstSteps() {
+			continue
+		}
+		lacks := strings.Join(r.Lacks, ", ")
+		switch {
+		case len(r.Planned) == 0:
+			why = append(why, "for its run "+r.Dir+" nothing names its planned steps")
+		case lacks == "":
+			return ""
+		case r.JobRunning && slices.ContainsFunc(r.Lacks, shapePrewarmStepFile.MatchString):
+			why = append(why, "its run "+r.Dir+" had not ended when its files were last read: restarts not run yet, no record yet of "+lacks)
+		case r.JobRunning:
+			why = append(why, "its run "+r.Dir+" had not ended when its files were last read: no record yet of "+lacks)
+		default:
+			why = append(why, "its run "+r.Dir+" holds no record of "+lacks)
+		}
+	}
+	return cmp.Or(strings.Join(why, "; "), "none of its runs that take the steps after the hour counts")
 }
 
 type shapeHold struct {
@@ -2469,7 +2581,7 @@ func ruleLostReadings(runs []judgedRun, t *shapeTable) map[string][]shapeHold {
 		k := key{j.arg.Name, j.run.Record.Kind}
 		o, owed := owing[k]
 		if j.run.JobEnded != "" {
-			want := tableReadings(*t, j.arg, k.kind)
+			want := append(tableRestarts(*t, j.arg, k.kind), relatedChecksFile)
 			if owed {
 				want = runs[o].run.Lost
 			}
@@ -2793,7 +2905,20 @@ func dryRunDecision(sum shapesSummary) string {
 		}
 		ended = strings.Join(cases, "; ")
 	}
-	return dryRunWords(sum) + "; " + ended
+	var incomplete []string
+	for _, s := range sum.Shapes {
+		if len(s.Runs) == 0 {
+			continue
+		}
+		if why := s.stepsNotShown(); why != "" {
+			incomplete = append(incomplete, s.Name+": "+why)
+		}
+	}
+	text := dryRunWords(sum)
+	if len(incomplete) > 0 {
+		text += "; it is not complete, since of each shape one counted run must show every planned step: " + strings.Join(incomplete, "; ")
+	}
+	return text + "; " + ended
 }
 
 func shapesDecision(sum shapesSummary) string {
@@ -2863,7 +2988,7 @@ func nextShapeRuns(sum shapesSummary) string {
 		next = append(next, strings.Join(sum.Rerun, ", ")+" has no counted run yet, so each runs again")
 	}
 	if len(sum.Pending) > 0 {
-		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check, or on the architect for a harness fault, before it runs again")
+		next = append(next, strings.Join(sum.Pending, ", ")+" waits on its copy's recall check, on the rest of a run's record, or on the architect for a harness fault, before it runs again")
 	}
 	var owed []string
 	for _, n := range sum.NextDump {
@@ -3090,7 +3215,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			}
 		}
 	}
-	b.WriteString("\n## Each run's window\n\nEach run's own start and start-by (shape.json's run_started_at and start_by) beside the judge's two lines, measured or not, and what judged each bound.\n\n")
+	b.WriteString("\n## Each run's window\n\nEach run's own start and start-by (shape.json's run_started_at and start_by; run.json's replay_start where shape.json gives no start) beside the judge's two lines, measured or not, and what judged each bound.\n\n")
 	b.WriteString("| Shape | Run | Copy ready | Run start | Start by | copy.snapshot_to_build_hours | run.ready_to_start_hours | Judged from |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	when := func(t *time.Time) string {
 		if t == nil {
@@ -3269,7 +3394,10 @@ A run is void, and counts for nothing, when:
     (harness_fault, and harness_faults posted for the architect) and the run stays pending (its
     shape in pending) with no verdict on its start until the records, judged again after the
     fix, agree; where the judge left the line unmeasured (a seed's dry run), by shape.json's
-    times alone (window_from says which judged each bound; judge_copy_build and judge_run_start
+    times alone, or, for a run that has not written it yet, by copy.json's ready_at and run.json's
+    replay_start. A run whose record is whole and gives no such time is void; one whose Job still
+    runs (-running) and that holds no copy.json yet is pending
+    (window_from says which judged each bound; judge_copy_build and judge_run_start
     post the judge's lines, measured or unmeasured, beside the run's own run_started_at and
     start_by from shape.json, all of which SHAPES.md's window table posts too);
   - its graphs-warm.json says the wait gave up (a graph above the bound not walkable, so nothing
@@ -3505,6 +3633,10 @@ none is.`)
 	jobEnded := shapeTexts{flag: "job-ended", key: "DIR", text: "REASON", by: map[string]string{}}
 	fs.Var(&jobEnded, "job-ended", "a -run's directory whose Job ended after its step 2, before its verdict or after it, as DIR=REASON: the run keeps its verdict, taken once its copy's recall check is done, counts toward no stop and posts the readings it lost (lost; needs -table), and a run of the taken shape that lost some is owed once more on the next dump, of its kind, on steps 1, 2 and the lost steps; repeated for each")
 	taken := fs.String("taken", "", "the shape the database owner took for the layout and search-load runs, where it took another than the named one (default: the named shape); where that shape failed a counted second run or a run owed for its lost readings, or is stopped, take_again says the owner takes a shape again")
+	planned := shapeTexts{flag: "planned-records", key: "DIR", text: "FILE,FILE", by: map[string]string{}}
+	fs.Var(&planned, "planned-records", "the files that the planned steps of a -run leave in its directory, as DIR=FILE,FILE: a dry run's report (-recall-not-gating) names those that the run does not hold (planned_records_lacking) and says that the dry run is not complete without them (default: shape.json and the restarts that -table gives the shape)")
+	var running repeatedValues
+	fs.Var(&running, "running", "a -run's directory whose Job's files are not all read, since it still runs: a run whose start no file gives yet is pending, not void, and a dry run's report (-recall-not-gating) says that the steps with no record have not run yet; repeated for each (default: every run's record is whole)")
 	var rehearsal string
 	fs.Func("rehearsal", "why the report is of a rehearsal (`WHY`), which writes no counted run and whose records are not the dry run's record: shapes.json carries it as rehearsal and SHAPES.md opens with a line saying so (default: none, a report of counted runs)", func(v string) error {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
@@ -3564,6 +3696,8 @@ none is.`)
 	}
 	if *recallNotGating {
 		*sqlProxyVersion = ""
+	} else if len(planned.by) > 0 {
+		return errors.New("-planned-records belongs to a dry run's report (-recall-not-gating): a campaign's run counts before its later steps have run")
 	}
 	specNone := map[shapeCase]string{}
 	for c, ref := range caseNone.by {
@@ -3577,7 +3711,7 @@ none is.`)
 		return err
 	}
 	in := shapesInputs{spread: spread, aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
-		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits, awaited: awaited.by,
+		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, planned: planned.by, running: running, caseNone: specNone, limits: limits, awaited: awaited.by,
 		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied, rehearsal: rehearsal != ""}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)

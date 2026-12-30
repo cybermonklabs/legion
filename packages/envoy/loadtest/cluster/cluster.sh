@@ -2019,8 +2019,10 @@
 # Replay steps also keep replay-prepared.json, last-reset.json and envoy-dispatch.json; stored-order
 # and browser typing files are described above.
 # A replay-mix step also keeps layout.json: {layout, deployments: [{name, roles, replicas, cpu,
-# memory, pools}], pods: [{pod, deployment, roles}]}, each Dispatch Deployment with its pod size and
-# the pool sizes the run set (by setting), and each Dispatch pod the step saw; background-start.json
+# memory, pools}], pods: [{pod, deployment, roles}], version_pass: {flag, value, set}}, each Dispatch
+# Deployment with its pod size and the pool sizes the run set (by setting), each Dispatch pod the step
+# saw, and the DISPATCH_VERSION_PASS that the servers got: the flag that gave it, its value and whether
+# the build took it, with why where it did not or no flag gave it; background-start.json
 # and background-end.json, loadgen background's counts of each loop's owed work (see `loadgen
 # background -h`), and for a run of --background-multiple the pre-window phase's phase.json
 # ({multiple, duration, embed_pending, stub_embed, pods: [{pod, deployment, scaled_at,
@@ -4481,6 +4483,11 @@ dispatch_env_split() {
     die "$CMD: comparing --dispatch-env with --production-env failed"
   [ -z "$key" ] || die "$CMD: --dispatch-env and --production-env both name $key; give it once"
   dispatch_env_compatible "$(jq -c --argjson p "$PRODUCTION_ENV_JSON" '. + $p' <<<"$DISPATCH_ENV_JSON")" "$CMD"
+}
+
+version_pass_said() {
+  jq -en --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '$d + $p | has("DISPATCH_VERSION_PASS")' >/dev/null ||
+    note "$CMD: neither --production-env nor --dispatch-env gives DISPATCH_VERSION_PASS, so the run's record will hold no value of DISPATCH_VERSION_PASS; its servers run the default of their build"
 }
 
 dispatch_env_compatible() {
@@ -9133,7 +9140,10 @@ replay_layout_json() {
   local name=$1 dir=$2 pod
   # shellcheck disable=SC2016 # $seen, $p and $d are jq's variables
   for pod in $REPLAY_LOG_SEEN; do printf '%s\t%s\n' "$pod" "${REPLAY_POD_DEPLOYMENT[$pod]:-}"; done |
-    deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}]}
+    deployments_jq '{layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}],
+        version_pass: ("DISPATCH_VERSION_PASS" as $n | (.production_env // {})[$n] as $p | (.dispatch_env // {})[$n] as $e
+          | if $p != null then {flag: "--production-env"} + $p elif $e != null then {flag: "--dispatch-env", value: $e, set: true}
+            else {flag: null, value: null, set: false, why: "neither --production-env nor --dispatch-env gives \($n), so the servers run the default of their build"} end)}
       | .deployments as $d | . + {pods: [$seen | split("\n")[] | select(. != "") | split("\t") | {pod: .[0], deployment: .[1]} as $p
         | $p + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}]}' \
       --rawfile seen /dev/stdin >"$dir/layout.json"
@@ -10361,6 +10371,7 @@ cmd_tenfold() {
   HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
   hub_claim_given tenfold "$HUB_NEED_GI" "$HUB_NEED_WORDS"
   note "tenfold: each hub claim is ${HUB_CLAIM_GI}Gi: $HUB_NEED_WORDS"
+  version_pass_said
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   exit_on_signal
