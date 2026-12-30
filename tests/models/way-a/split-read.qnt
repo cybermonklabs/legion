@@ -244,6 +244,9 @@ module wayAReadService {
       .expect(AtLeastOnce and bkt.pseq == 3 and log.last == 5 and not(ghost.unanswered.contains("s1"))
         and ghost.told.contains(("s1", 1, 3)))
 
+
+  run rsNoListAfterLogBackCaseTest =
+    initProfile("repairLists").then(logRestore(1)).then(rsConfirmRecovery).then(follow("s2", Set("A")).fail())
   run rsListBesideLostFaultControl =
     rsStartedBehind.then(follow("s1", Set("A", "B"))).then(rsHeartbeat("r1", 1, "s1", false, true)).then(rsBeatArrives)
       .expect(not(AtLeastOnce))
@@ -597,6 +600,13 @@ module wayAReadService {
       .expect(RSRoomByRightPair and RSGapHasCause and RSGapStart and RSLossKept
         and rsGapsBy == Set((1, Set(("log", 2))), (2, Set(("mailbox", 2)))))
 
+  action rsMailAfterRestore: bool =
+    initProfile("readFull").then(takeBackup).then(rsRestoreMailbox).then(rsMail("r1", "s1a", 1))
+  run rsRecordNamesNewMailboxCaseTest =
+    rsMailAfterRestore.expect(RSRoomByRightPair and rs.records.get("s1").mailboxId == 2
+      and rs.records.get("s1").gaps.map(g => g.mailboxId) == Set(2))
+  run rsOldMailboxIdKeptFaultControl = rsMailAfterRestore.expect(not(RSRoomByRightPair))
+
 
   run rsRoomMadeBeforeRestoreCaseTest =
     rsFullRecord.then(rsRestoreMailbox).then(logRestore(2)).then(rsConfirmRecovery).then(rsNoteAfterRestore)
@@ -911,9 +921,13 @@ module wayAReadService {
     and rs.last.answer.gaps.map(g => (rsCauses(g), g.since, g.openStart)) == Set((Set(("log", 2)), 5000, false))
     and rsSaid("s2a") == Set(1)
   run rsNewEntryAtThroughCaseTest =
-    rsNewEntryAtThrough.then(rsS2Hears).expect(rs.logRecovery.through == 1 and rsNewEntryHeard)
+    rsNewEntryAtThrough.then(rsS2Hears)
+      .expect(rs.logRecovery.through == 1 and rsNewEntryHeard and RSRecoveryStartAccepted)
   run rsNewEntryBelowThroughCaseTest =
     rsNewEntryBelowThrough.then(rsS2Hears).expect(rs.logRecovery.through == 2 and rsNewEntryHeard)
+
+  run rsNewEntryBelowThroughCounterexample =
+    rsNewEntryBelowThrough.expect(RSRecoveryStart and not(RSRecoveryStartAccepted))
 
 
   action rsOneLossNewEntry: bool =
@@ -1221,7 +1235,7 @@ module wayAReadService {
 
   run rsListMissingAfterBucketLossCaseTest =
     rsStartAfterBucketLoss.then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
-      .expect(GapEntryCaused and bkt.bid == 2 and bkt.beganSeq == 1
+      .expect(GapEntryCaused and bkt.bid == 2 and bkt.began == (1, 1)
         and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("list_missing", 3))
         and copiesOf("s2").map(c => (c.seq, c.gapTo)) == Set((3, 0)))
 
@@ -1375,6 +1389,17 @@ module wayAReadService {
     rsListBack.expect(rsListChecks and RSGapHasCause and RSGapStart and rs.last.answer.status == "unavailable"
       and rs.copies.get("s1").newest.seq == 4 and rsLastEntry("s1").topics == Set("A")
       and rs.records.get("s1").gaps.size() == 1)
+
+
+  action rsRenewalLost: bool =
+    rsListAtThree("listLoss").then(rsListOpen("r1", "s1", true)).then(rsListWork("r1", "s1"))
+      .then(rsListGiveUp("r1", "s1")).then(logCut(3)).then(publish("A"))
+      .then(rsListCall("r1", "s1a", 2, rsSignsOn("s1a")))
+  run rsRenewedListBackCaseTest =
+    rsRenewalLost.then(rsListCall("r1", "s1a", 3, rsSignsOn("s1a")))
+      .expect(rsListChecks and ent(5).fw == 5 and ent(5).firstWrite == ent(3).write
+        and rs.last.answer.status == "changed" and rsHostOf("s1a").base.seq == 5
+        and rsHostOf("s1a").base.write == ent(3).write)
 
 
 
@@ -1645,6 +1670,31 @@ module wayAReadService {
   run rsListBetweenPresenceCaseTest =
     rsListBetweenWrites.expect(rsListChecks and rs.last.answer.status == "changed"
       and rs.last.answer.list.entry.topics == Set("A") and log.last == 3 and rs.presence.get("s1") == 1)
+
+  action rsPresenceWritten(profile: str): bool =
+    initProfile(profile).then(rsListBegins("r1", "s1a", 1, rsSignsOn("s1a"))).then(rsListStep("r1", "s1a"))
+  run rsEndBesidePresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsListCall("r2", "s1b", 2, rsEndsItself("s1b")))
+      .then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
+      .expect(rsListChecks and rs.last.answer.status == "no_list" and log.last == 3 and rsLastEntry("s1").ended
+        and rs.presence.get("s1") == 1)
+
+  run rsNewLogBesidePresenceCaseTest =
+    rsPresenceWritten("listRestore").then(logRestore(2)).then(rsConfirmRecovery).then(r1Again).then(wk("r1"))
+      .then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
+      .expect(rsListChecks and rs.last.answer.status == "stored" and log.last == 3 and rsLastEntry("s1").write
+        == ent(3).write and rs.copies.get("s1").logId == 2 and rs.presence.get("s1") == 1)
+
+  run rsTakenUpBesidePresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsListStep("r1", "s1a")).then(rsCrash("r1")).then(tick(RSTAKEUP))
+      .then(rsListCall("r2", "s1b", 2, rsLeavesOut("s1b", "B")))
+      .expect(rsListChecks and rs.last.answer.status == "changed" and log.last == 3
+        and rsLastEntry("s1").topics == Set("A", "B") and rs.presence.get("s1") == 1)
+
+  run rsStopAfterPresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsCrash("r1")).then(rsGiveUp("s1a", "list"))
+      .then(rsListCall("r2", "s1a", 2, rsSignsOn("s1a")))
+      .expect(rsListChecks and rs.last.answer.status == "stored" and log.last == 3 and rs.presence.get("s1") == 2)
   action rsPresenceUnheard: bool =
     initProfile("listChange").then(rsListBegins("r1", "s1a", 1, rsSignsOn("s1a")))
       .then(rsListPresence("r1", "s1a", false)).then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
@@ -1668,6 +1718,14 @@ module wayAReadService {
       .then(rsListOpen("r1", "s1", true)).then(rsListWork("r1", "s1"))
   run rsEndNotRenewedCaseTest =
     rsEndDueForRenewal.expect(rsListChecks and log.last == 3 and rsOwnEnd(ent(3)))
+
+  action rsEndGoesBack: bool =
+    initProfile("listLoss").then(rsListCall("r1", "s1a", 1, rsEndsItself("s1a"))).then(logCut(2)).then(publish("A"))
+      .then(rsPass("s1")).then(rsPass("s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsPass("s2"))
+      .then(rsCopy("s2")).then(wk("r1")).then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1"))
+  run rsEndGoesBackCaseTest =
+    rsEndGoesBack.expect(rsListChecks and log.last == 4 and rsOwnEnd(ent(4)) and ent(4).fw == 4)
+  run rsListKeepsFirstFaultControl = rsEndGoesBack.expect(not(RSEndIsFirstWriting) and ent(4).fw == 3)
   run rsOwnEndRenewedFaultControl = rsEndDueForRenewal.expect(not(RSEndIsFirstWriting) and log.last == 4)
 
 
@@ -1768,7 +1826,7 @@ module wayAReadService {
         and rs.last.answer.gaps.exists(g => g.lastLost == 1 and g.openStart))
 
   action rsBeganAt(l: int, n: int): bool = all {
-    bkt' = { ...bkt, beganLog: l, beganSeq: n },
+    bkt' = { ...bkt, began: (l, n) },
     env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
   }
   action rsRowStored(l: int, n: int): bool =
@@ -1788,7 +1846,7 @@ module wayAReadService {
   action rsRowAbsent(l: int, n: int): bool =
     rsListAtThree("listRows").then(rsThreePassed).then(wk("r1")).then(all {
       bkt' = {
-        ...bkt, beganLog: l, beganSeq: n, lists: bkt.lists.set("s1", NOROW), keys: bkt.keys.set("s1", ZERO),
+        ...bkt, began: (l, n), lists: bkt.lists.set("s1", NOROW), keys: bkt.keys.set("s1", ZERO),
       },
       env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
     })
@@ -1841,7 +1899,7 @@ module wayAReadService {
         else if (q == 120) { ...ent(1), uid: q, fw: 90, ro: 90, before: 90, built: 90, write: 120, firstWrite: 90 }
         else msgEntry(q, if (q == 110) "B" else "C")) },
       bkt' = {
-        ...bkt, pseq: 120, m: 1, beganLog: l, beganSeq: n,
+        ...bkt, pseq: 120, m: 1, began: (l, n),
         keys: bkt.keys.set("s1", { num: 1, mlog: 1, mseq: 110 }),
         lists: bkt.lists.set("s1", { logId: 1, seq: 120, write: 120 }).set("s2", { logId: 1, seq: 91, write: 91 }),
       },
@@ -1883,6 +1941,101 @@ module wayAReadService {
   run rsBeganMissingFaultControl = rsNinetyRowGone(0, 0).then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold))
   run rsBeganUnreadableFaultControl = rsNinetyRowGone(-1, 0).then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold))
   run rsBeganFromLogFaultControl = rsNinetyNextList.then(rsNinetyListPassed).expect(not(RSRowLossTold))
+
+
+
+  action rsSecondPasses: bool = handle("r2", "s1", false).then(handle("r2", "s2", false))
+  action rsPlaceLost: bool = rsListAtThree("listRows").then(rsThreePassed).then(wk("r1")).then(rsPlaceGone)
+
+  action rsPlaceLostNewOwner: bool = rsPlaceLost.then(takeover("r2")).then(rsSecondPasses).then(wk("r2"))
+  run rsPlaceLostKeepsRowsCaseTest =
+    rsPlaceLostNewOwner.expect(rsListChecks and GapEntryCaused and bkt.pseq == 1 and bkt.began == (1, 0)
+      and bkt.lists.get("s1").seq == 3 and bkt.lists.get("s2").seq == 2 and mbox.last == 0)
+  run rsRowGoesBackFaultControl = rsPlaceLostNewOwner.expect(bkt.lists.get("s1").seq == 1)
+
+  run rsPlaceLostRunningOwnerCaseTest =
+    rsPlaceLost.then(wk("r1")).expect(rsListChecks and bkt.pseq == 3 and bkt.began == (1, 0) and ghost.beganNew)
+
+  action rsFirstRows: bool =
+    initProfile("listRows").then(rsPass("s1")).then(rsPass("s1")).then(rsPass("s2")).then(rsPass("s2")).then(wk("r1"))
+  action rsFirstRowsAndMail: bool =
+    rsFirstRows.then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+  run rsPlaceLostNoCopyTwiceCaseTest =
+    rsFirstRowsAndMail.then(rsPlaceGone).then(takeover("r2")).then(rsSecondPasses).then(rsSecondPasses)
+      .then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and AtLeastOnce and GapEntryCaused and bkt.pseq == 3 and mbox.last == 2)
+
+
+  action rsRowAndPlaceGone: bool = rsRowGone("s1").then(rsPlaceGone).then(takeover("r2"))
+  run rsRowAndPlaceLostCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsRowGap("r2", "s1")).then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and GapEntryCaused and rsRowEntries == Set(("row_lost", 1))
+        and bkt.lists.get("s1").seq == 1 and bkt.keys.get("s1").num == natsLast("s1") and natsLast("s1") == 3)
+
+  run rsRowAndPlaceLostNewCaseTest =
+    rsFirstRows.then(rsRowAndPlaceGone).then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and GapEntryCaused and mbox.last == 0 and bkt.lists.get("s1").seq == 1
+        and ghost.newAgain == Set(1))
+  run rsNewDespiteMailboxFaultControl =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsSecondPasses).then(wk("r2")).expect(not(RSRowLossTold))
+
+
+  run rsNoneBeforeOtherLogCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsBeganAt(9, 7)).expect(rsRowWord("r2", "s1") == "row_lost")
+  run rsNoneBeforeLaterBeganCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsBeganAt(1, 1)).expect(rsRowWord("r2", "s1") == "")
+
+
+  action rsNinetyPlaceLost: bool =
+    rsLogNinety(1, 100).then(rsRowGone("s1")).then(rsPlaceGone).then(all {
+      log' = { ...log, first: 121, last: 121, ents: log.ents.put(121, {
+        ...ent(120), uid: 121, fw: 121, ro: 90, before: 90, built: 90, write: 121, firstWrite: 121 }) },
+      env' = env, bkt' = bkt, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+    }).then(takeover("r2"))
+  run rsNinetyPlaceLostCaseTest =
+    rsNinetyPlaceLost.expect(bkt.pseq == 120 and bkt.began == (1, 0) and rsRowWord("r2", "s1") == "row_lost"
+      and rsRowLostAt("s1", 121, true) == 90)
+  run rsBeganFromNewPlaceFaultControl =
+    rsNinetyPlaceLost.then(rsNinetyListPassed).expect(not(RSRowLossTold) and bkt.began == (1, 120))
+
+
+
+  action rsBeganSetAnew: bool = publish("B").then(rsPass("s1")).then(rsCopy("s2")).then(wk("r1"))
+  action rsBeganResetThenRowLost: bool =
+    rsRowStored(0, 0).then(rsBeganSetAnew).then(rsRowGone("s1")).then(takeover("r2"))
+  run rsBeganResetToZeroCaseTest =
+    rsBeganResetThenRowLost.expect(bkt.began == (1, 0) and bkt.pseq == 4 and rsRowWord("r2", "s1") == "row_lost")
+  run rsBeganResetEachHourCaseTest =
+    rsRowStored(-1, 0).then(tick(HOUR)).expect(bkt.began == (1, 0) and ghost.beganNew and bkt.pseq == 3)
+
+  run rsBeganSetAnewIsCauseCaseTest =
+    rsRowAbsent(0, 0).then(rsBeganSetAnew).then(takeover("r2")).then(rsRowGap("r2", "s1")).then(rsRowAnew("r2", "s1"))
+      .expect(GapEntryCaused and bkt.began == (1, 0) and rsRowReasons == Set("row_lost"))
+  run rsBeganResetToPlaceFaultControl =
+    rsBeganResetThenRowLost.then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold) and bkt.began == (1, 4))
+
+
+
+
+  action rsBackInEmptyLog: bool =
+    logRestore(0).then(rsConfirmRecovery).then(r1Again).then(wk("r1")).then(rsListOpen("r1", "s1", false))
+      .then(rsListWork("r1", "s1"))
+
+  action rsRenewedBackInEmptyLog: bool = initProfile("listHandover").then(rsRenewed).then(rsBackInEmptyLog)
+  run rsRenewedBackNotNewCaseTest =
+    rsRenewedBackInEmptyLog.expect(rsListChecks and log.last == 1 and ent(1).before == 0 and ent(1).fw == 1
+      and ent(1).firstWrite != ent(1).write and rsRowWord("r1", "s1") == "row_lost")
+  run rsWrittenBackIsNewFaultControl = rsRenewedBackInEmptyLog.expect(log.last == 1 and rsRowWord("r1", "s1") == "")
+
+  run rsFirstListBackIsNewCaseTest =
+    initProfile("listHandover").then(rsBackInEmptyLog)
+      .expect(rsListChecks and log.last == 1 and ent(1).firstWrite == ent(1).write and rsRowWord("r1", "s1") == "")
+  action rsEndBackInEmptyLog: bool =
+    initProfile("listRestore").then(rsListCall("r1", "s1a", 1, rsEndsItself("s1a"))).then(rsBackInEmptyLog)
+  run rsEndBackNotNewCaseTest =
+    rsEndBackInEmptyLog.expect(rsListChecks and log.last == 1 and rsOwnEnd(ent(1))
+      and rsRowWord("r1", "s1") == "row_lost")
+  run rsEndCountsAsNewFaultControl = rsEndBackInEmptyLog.expect(rsOwnEnd(ent(1)) and rsRowWord("r1", "s1") == "")
 
 
 
@@ -2067,6 +2220,49 @@ module wayAReadService {
   run rsHandoverGoesBackCaseTest =
     rsHandoverLost.expect(rsListChecks and log.last == 3 and ent(3).topic == "s2" and rsLastEntry("s1").since == 0
       and rs.records.get("s1").logId == 2 and rs.records.get("s1").gaps.size() == 1)
+
+
+  action rsHandoverTwice(profile: str): bool =
+    initProfile(profile).then(rsAdoptS1).then(rsThreePassed).then(wk("r1")).then(rsRenewed)
+  action rsHandoverBack: bool = tick(4).then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1"))
+  action rsHandoverBackNewLog: bool =
+    rsHandoverTwice("listHandover").then(logRestore(3)).then(rsConfirmRecovery).then(r1Again).then(wk("r1"))
+      .then(rsHandoverBack)
+  run rsHandoverKeepsNumberNewLogCaseTest =
+    rsHandoverBackNewLog.expect(rsListChecks and log.id == 2 and log.last == 4 and ent(4).topic == "s2"
+      and ent(4).fw == 3 and ent(4).ofSeq == 3)
+
+  action rsHandoverBackSameLog: bool =
+    rsHandoverTwice("listHandoverCut").then(logCut(3)).then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2"))
+      .then(wk("r1")).then(rsHandoverBack)
+  run rsHandoverKeepsNumberSameLogCaseTest =
+    rsHandoverBackSameLog.expect(rsListChecks and log.last == 5 and ent(5).topic == "s2" and ent(5).fw == 3
+      and ent(5).ofSeq == 1)
+
+  action rsHandoverNumberTaken: bool =
+    initProfile("listHandoverCut").then(rsAdoptS1).then(logCut(2)).then(publish("A")).then(rsBothPassAndCopy)
+      .then(rsHandoverBack)
+  run rsHandoverNumberTakenCaseTest =
+    rsHandoverNumberTaken.expect(rsListChecks and log.last == 4 and ent(4).topic == "s2" and ent(4).fw == 4
+      and ent(4).ofSeq == 1)
+  run rsHandoverLosesNumberFaultControl = rsHandoverBackNewLog.expect(ent(4).topic == "s2" and ent(4).fw == 4)
+  run rsHandoverTakenNumberFaultControl =
+    rsHandoverNumberTaken.expect(ent(3).kind == "msg" and ent(4).topic == "s2" and ent(4).fw == 3)
+
+
+
+
+  action rsBothPassAndCopy: bool =
+    rsPass("s1").then(rsPass("s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsPass("s2")).then(rsCopy("s2"))
+      .then(wk("r1"))
+  action rsLostHandoverRead: bool =
+    initProfile("listHandoverCut").then(rsAdoptS1).then(logCut(2)).then(publish("A")).then(rsBothPassAndCopy)
+      .then(rsMail("r1", "s2a", 1)).then(rsReceipt("r1", "s2a", 2, rs.programs.get("s2a").places))
+      .then(rsFinish("s1", "s2")).then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+      .then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1")).then(rsMail("r1", "s2a", 3))
+  run rsLostHandoverReadCounterexample =
+    rsLostHandoverRead.expect(not(RSRestoredPredecessorRead) and log.last == 5 and ent(5).topic == "s2"
+      and copiesOf("s1").size() == 2 and rs.records.get("s2").unfinished == Set())
   run rsHandoverNotBackFaultControl = rsHandoverLost.expect(log.last == 2)
   run rsHandoverBackAsListFaultControl = rsHandoverLost.expect(log.last == 3 and ent(3).topic == "")
   run rsCopyBeforeGapFaultControl =
@@ -2119,7 +2315,7 @@ module wayAReadServiceSim {
 
 module wayAListSim {
   import wayA.* from "./way_a"
-  action init = nondet p = RSLISTPROFILES.oneOf() initProfile(p)
+  action init = nondet p = RSLISTSEARCHED.oneOf() initProfile(p)
   action step = systemStep
   val checks: bool = wayAChecks and rsChecks
 }

@@ -53,6 +53,9 @@ all_green() { # TAG, items on stdin: each run must pass
   echo "$1: green=$(grep -c ' green$' "$work/$1.got") red=$(grep -c ' red$' "$work/$1.got") none=$(grep -c ' none$' "$work/$1.got")"
   grep -qE ' (red|none)$' "$work/$1.got" && { why "$1"; return 1; }; return 0; }
 export -f items work_off why all_green
+items_green() { items "$m" "$1" wayAReadService "$2" | all_green "$1"; }
+# The controls of the faults: with no fault planted, each has to fail.
+formred() { items "$m" "$1" wayAReadService "$2" | work_off > "$work/$1.got" 2>&1; sort "$work/$1.got"; ! grep -qE ' (green|none)$' "$work/$1.got"; }
 cases() { items "$m" cases wayAReadService '^rs.*CaseTest$' | all_green cases; }
 rig() { # FILE TAG: the literal cases of the other modules, then those of one session and of the single writes
   local mod mode
@@ -70,7 +73,7 @@ table() { # FILE TABLE
 # The form of two files, and that form with three sessions. The faulty copies are of the core file.
 split_form() { mkdir -p "$1" && cp $d/split-core.qnt "$1/way_a.qnt" && cp $d/split-read.qnt "$1/way_a_read_service.qnt"; }
 splitform() { split_form "$work/split" && timeout -k 10 "$LIMIT" "$q" typecheck "$work/split/way_a.qnt" && timeout -k 10 "$LIMIT" "$q" typecheck "$work/split/way_a_read_service.qnt" &&
-  one "$work/split/way_a_read_service.qnt" wayAReadService "$new"; }
+  items "$work/split/way_a_read_service.qnt" splitnew wayAReadService "$new" | all_green splitnew; }
 three() {
   local t=$work/three f n run want got bad=0
   split_form "$t" && cp $d/way_a_chain_runs.qnt "$t/" && variant three-core 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1", "s2", "s3")/' "$t/way_a.qnt" && cp "$work/v/three-core/way_a.qnt" "$t/way_a.qnt" || return 1
@@ -90,7 +93,7 @@ export -f search
 conjuncts() { awk -v v="$1" '$0 ~ "^  val " v ": bool" {on = 1; sub(/.*bool = */, "")} on && /^ *(val|\/\/)|^$/ {on = 0} on' "$m" | grep -oE '\w+' | grep -vx and; }
 export m; core=$(conjuncts wayAChecks); reader="$(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -vE '^rs')"
 # The new steps, each counted by the samples that reached it.
-export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen"
+export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen openStartSeen beganNewSeen newAgainSeen"
 # peel MAIN INVARIANTS...: finds each invariant that some trace breaks. A broken one leaves the list, and the search goes on.
 peel() { local main=$1 n bad t; shift; local left=" $* "
   for n in $(seq 1 "${PEEL:-10}"); do t=$SECONDS
@@ -123,15 +126,16 @@ near() { export file=$d/way_a_near.qnt; "$q" typecheck "$file" || return 1; rm -
   sort -u "$work/broken" | xargs -P "${P:-6}" -L 1 bash -c 'short "$@"' _; cat "$work"/brief.* | head -"${TRACE:-4000}"; return 1; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall)CaseTest$'
+new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|NoneBeforeLaterBegan|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
-    new) step new one "$m" wayAReadService "$new" || rc=1 ;;
+    new) step new items_green new "$new" || rc=1 ;;
     cases) step cases cases || rc=1 ;;
     rig) step rig rig "$m" rig || rc=1 ;;
     rigbase) step rigbase rig $d/base.qnt rigbase ;;
-    controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer)FaultControl$' ;;
+    controls) step controls formred controls '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
+    broken) step broken items_green broken '^rs.*Counterexample$' || rc=1 ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;

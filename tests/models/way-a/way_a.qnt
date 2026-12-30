@@ -76,7 +76,7 @@ module wayA {
     "qstart", "logRestore", "backup", "mboxRestore", "damage", "noindex", "expire", "age", "full", "lag", "unreadable",
     "cut", "ageLog", "tick", "startLoss", "bucketLoss", "heartbeat", "rowBack", "landNoNum",
     "adopt", "giveAgain", "crash", "renewLogin", "refuse", "copyLoss", "renewal", "recordCut", "recordRestore", "move",
-    "tailDraw", "rowLoss", "silent",
+    "tailDraw", "rowLoss", "silent", "placeLoss",
   )
 
 
@@ -96,7 +96,10 @@ module wayA {
 
 
   pure val RSLISTPROFILES: Set[str] = Set("listChange", "listLoss", "listRestore", "listStay", "listHandover",
-    "listRows", "listLate")
+    "listRows", "listLate", "listHandoverCut")
+
+
+  pure val RSLISTSEARCHED: Set[str] = RSLISTPROFILES.exclude(Set("listHandoverCut"))
 
   pure val RSKEPT: Set[str] = RSPROFILES.union(RSLISTPROFILES)
 
@@ -162,7 +165,7 @@ module wayA {
 
   type Bucket = {
     rev: int, owner: str, keys: str -> Key, krev: str -> int, m: int, plog: int, pseq: int, pw: int, sign: bool,
-    hi: MRec, bid: int, pat: int, logAt: int, mid: int, lists: str -> Row, beganLog: int, beganSeq: int,
+    hi: MRec, bid: int, pat: int, logAt: int, mid: int, lists: str -> Row, began: (int, int),
   }
 
 
@@ -194,12 +197,14 @@ module wayA {
 
 
 
+
+
   type Rep = {
     role: str, paused: bool, conn: int, end: int, late: int, up: bool, idRead: bool, rev: int, knownLog: int,
     knownMbox: int, lk: bool, lpriv: bool, lat: int,
     sc: str -> int, lst: str -> Entry, key: str -> Key, krev: str -> int, pend: str -> Pend, dirty: Set[str], mseen: int,
     fpos: int, funtil: int, rowNum: str -> int, gto: str -> int,
-    mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str],
+    mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str], placed: int,
   }
 
 
@@ -354,7 +359,8 @@ module wayA {
     stage: str, session: str, connection: int, renews: bool, copy: RSListCopy, next: RSListCopy, record: RSRecord,
     cause: (str, int), owns: int, change: bool, landed: RSListed, refused: bool, dropped: bool, noted: bool,
     baseNoted: bool, wholeNoted: bool, gaps: Set[RSGap], status: str, list: RSListed,
-    was: { owns: int, change: bool, dropped: bool }, recordRev: int, seenLog: int, seenRecords: int, full: bool,
+    was: { owns: int, change: bool, dropped: bool }, recordRev: int, seenLog: int, seenRecords: int, seenMbox: int,
+    full: bool,
     mark: (str, int),
   }
 
@@ -444,10 +450,13 @@ module wayA {
     readOut: Set[(str, int)], skipped: bool, hasty: bool,
     wholeSent: Set[(int, int)], undone: bool,
     signed: Set[(int, int, int, int, int, int)], listFirst: bool, signedIdle: bool,
-    recut: int, baseLost: Set[(str, str)],
+    recut: int, baseLost: Set[(str, str)], openAt: bool,
   }
   type Tok = { gen: int, sees: Set[str] }
   type Priv = { closedAt: int, counted: bool }
+
+
+
 
 
 
@@ -475,7 +484,7 @@ module wayA {
     gaps: Set[(str, int, int)], cut: Set[int], lookFrom: int, cutLogs: Set[int], signLog: int,
     unread: Set[(int, int)], young: Set[(str, int)], pwt: int, lost: Set[str], unanswered: Set[str],
     told: Set[(str, int, int)], asked: Set[(str, RSMaker)], timeTold: Set[(str, int, int)], noted: Set[(str, int)],
-    atBucketLoss: Set[int], looked: Set[(str, int, int)],
+    atBucketLoss: Set[int], looked: Set[(str, int, int)], beganNew: bool, newAgain: Set[int],
     pageMiss: Set[str], lostUnread: Set[(int, int)], rowsHeld: str -> Set[Key], rowBackAt: int,
   }
 
@@ -640,11 +649,12 @@ module wayA {
           "recordRestore" -> 1)
 
       else if (p == "listRows")
-        Map("publish" -> 1, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "takeover" -> 1)
+        Map("publish" -> 1, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "placeLoss" -> 1, "takeover" -> 1)
       else if (p == "listStay") Map("publish" -> 1, "follow" -> 3, "move" -> 1)
       else if (p == "listLate") Map("publish" -> 1, "follow" -> 7, "adopt" -> 1)
       else if (p == "listHandover")
         Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "crash" -> 1, "logRestore" -> 1)
+      else if (p == "listHandoverCut") Map("publish" -> 2, "renewal" -> 1, "adopt" -> 1, "cut" -> 1)
 
 
 
@@ -686,9 +696,12 @@ module wayA {
     if (p <= log.first) 0
     else range(log.first, p).foldl(0, (acc, q) => if (q <= log.last and ent(q).kind == "list" and ent(q).sess == s) q else acc)
 
+
   def rowsAt(pos: int): str -> Row = SESSIONS.mapBy(s =>
     val n = listNum(s, pos + 1)
-    if (n > 0 and (bkt.plog != log.id or n > bkt.pseq)) { logId: log.id, seq: n, write: ent(n).write }
+    val row = bkt.lists.get(s)
+    val higher = row.logId != log.id or n > row.seq or FAULT == "row-goes-back"
+    if (n > 0 and higher and (bkt.plog != log.id or n > bkt.pseq)) { logId: log.id, seq: n, write: ent(n).write }
     else bkt.lists.get(s))
   def closed: bool = priv.closedAt >= 0
   def copiesOf(s: str): Set[Copy] = mbox.copies.filter(c => c.sess == s)
@@ -764,7 +777,7 @@ module wayA {
       sc: SESSIONS.mapBy(s => 1), lst: SESSIONS.mapBy(s => NOLIST), key: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0),
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1, rowNum: SESSIONS.mapBy(s => 0),
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
-      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
+      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0,
     }
     all {
       env' = {
@@ -777,7 +790,7 @@ module wayA {
         rev: 1, owner: if (unstarted) "" else "r1", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0,
         plog: plog0, pseq: 0, pw: pw0, sign: false, hi: NOREC, bid: 1, pat: pat0,
         logAt: -1, mid: if (RSKEPT.contains(p)) 1 else 0, lists: SESSIONS.mapBy(s => NOROW),
-        beganLog: plog0, beganSeq: 0,
+        began: (plog0, 0),
       },
       backup' = {
         taken: false, mbox: m0, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: plog0, pseq: 0, pw: pw0, hi: NOREC,
@@ -792,7 +805,7 @@ module wayA {
         due: Map(), topic: Map(), firstSeen: SESSIONS.map(s => (s, 1)).mapBy(k => []), repeats: Set(), leaks: Set(),
         lateStores: Set(), gaps: Set(), cut: Set(), lookFrom: -1, cutLogs: Set(), signLog: 0, unread: Set(), young: Set(),
         pwt: pw0, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
-        atBucketLoss: Set(), looked: Set(),
+        atBucketLoss: Set(), looked: Set(), beganNew: false, newAgain: Set(),
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => Set()), rowBackAt: -1,
         refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
       },
@@ -827,9 +840,14 @@ module wayA {
     else if (pos < log.first and FAULT != "log-at-of-ended-entry") (if (bkt.plog == log.id) bkt.logAt else -1)
     else env.stored.get(ent(pos).uid) / SUB
   def placeNames(id: int): int = if (RSKEPT.contains(env.profile)) id else 0
+
+
+  def beganUnknown: bool = bkt.began._1 <= 0
+  def beganAt(pos: int): (int, int) =
+    if (not(beganUnknown)) bkt.began else (log.id, if (FAULT == "began-reset-after-unknown") pos else 0)
   def renewed(d: int): Bucket =
     if (FAULT != "time-at-first-start" and d >= HOUR and bkt.pw >= 0 and ownerRuns)
-      { ...bkt, pw: env.now + d, pat: placeTime(env.now + d) }
+      { ...bkt, pw: env.now + d, pat: placeTime(env.now + d), began: beganAt(bkt.pseq) }
     else bkt
   action tick(d: int): bool = all {
     mbox.lead == mbox.last,
@@ -844,7 +862,10 @@ module wayA {
     },
     rsg' = rsg,
     log' = log, mbox' = mbox, bkt' = renewed(d), nodes' = nodes,
-    ghost' = if (d >= HOUR and ghost.pwt >= 0 and ownerRuns) { ...ghost, pwt: env.now + d } else ghost,
+    ghost' = {
+      ...ghost, pwt: if (d >= HOUR and ghost.pwt >= 0 and ownerRuns) env.now + d else ghost.pwt,
+      beganNew: ghost.beganNew or renewed(d).began != bkt.began,
+    },
     backup' = backup, ses' = ses, priv' = priv,
   }
 
@@ -928,7 +949,7 @@ module wayA {
       if (rsSession(p) == s) { ...rs.programs.get(p), up: false } else rs.programs.get(p))
     all {
       allowed(k), not(rsDuty), rs.copies.get(s).writing.why == "",
-      b > 0 or rs.copies.get(s).newest.seq == 0 or rsTaken(s) or FAULT == "list-beside-lost",
+      b > 0 or rs.copies.get(s).newest.seq == 0 or FAULT == "list-beside-lost",
       rsLogDrawn or FAULT == "list-write-before-log-ready",
       log' = { ...log, last: q, ents: log.ents.put(q, e) },
       ses' = ses.set(s, tok),
@@ -1136,7 +1157,7 @@ module wayA {
       bkt' = {
         rev: bkt.rev + 1, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => bkt.krev.get(s) + 1),
         m: 0, plog: 0, pseq: 0, pw: -1, sign: false, hi: NOREC, bid: bkt.bid + 1, pat: -1,
-        logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), beganLog: 0, beganSeq: 0,
+        logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), began: (0, 0),
       },
       env' = spend("bucketLoss"),
       log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, backup' = backup, ses' = ses, priv' = priv,
@@ -1146,7 +1167,7 @@ module wayA {
         other: { plog: 0, pseq: 0, logAt: -1 } },
       rsg' = { ...rsg, losses: rsg.losses.union(SESSIONS.map(s => (s, "fanout", bkt.bid + 1))) },
       ghost' = {
-        ...ghost, pwt: -1, lostUnread: ghost.unread,
+        ...ghost, pwt: -1, lostUnread: ghost.unread, beganNew: false,
         atBucketLoss: ghost.atBucketLoss.union(log.first.to(log.last).filter(q => ent(q).kind == "msg")
           .map(q => ent(q).uid)),
         unanswered: ghost.unanswered.union(listed), asked: askedAfter(listed),
@@ -1360,7 +1381,10 @@ module wayA {
 
 
 
-  def lostPlace: bool = FAULT != "no-place-last" and log.first.to(log.last).exists(q => ent(q).kind == "list")
+
+  def rowStands: bool = SESSIONS.exists(s => bkt.lists.get(s).write > 0 or bkt.keys.get(s) != ZERO)
+  def lostPlace: bool = FAULT != "no-place-last"
+    and (rowStands or log.first.to(log.last).exists(q => ent(q).kind == "list"))
   def startAt: int = if (bkt.plog != 0) placeStart else if (lostPlace) log.first - 1 else log.last
 
 
@@ -1412,7 +1436,7 @@ module wayA {
       pend: SESSIONS.mapBy(s => IDLE),
       dirty: SESSIONS.filter(s => ks.get(s).num != bkt.keys.get(s).num),
       rowNum: SESSIONS.mapBy(s => bkt.keys.get(s).num), mine: SESSIONS.mapBy(s => NOROW),
-      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
+      mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start,
       mseen: max2(bkt.m, if (FAULT == "no-tail-read") bkt.m else mbox.last),
       fpos: mbox.last,
       funtil: if (follow) env.now + FOLLOW else -1,
@@ -1495,7 +1519,8 @@ module wayA {
         pat: if (noPlace) placeTime(env.now) else bkt.pat,
         logAt: if (noPlace) placeLogAt(start) else bkt.logAt,
         mid: if (noPlace) placeNames(me.knownMbox) else bkt.mid, lists: if (noPlace) rowsAt(start) else bkt.lists,
-        beganLog: if (noPlace) log.id else bkt.beganLog, beganSeq: if (noPlace) start else bkt.beganSeq,
+        began: if (not(noPlace)) bkt.began
+          else (log.id, if (rowStands and FAULT != "began-from-new-place") 0 else start),
       },
       nodes' = nodes.set(r, owning(me, bkt.rev + 1, true)),
       ghost' = {
@@ -1506,6 +1531,9 @@ module wayA {
         signLog: if (sign) log.id else ghost.signLog,
         alerts: if (noPlace and lostPlace) ghost.alerts + 1 else ghost.alerts,
         pwt: if (noPlace) (if (lostPlace) -1 else env.now) else ghost.pwt,
+        beganNew: if (noPlace) rowStands else ghost.beganNew,
+        newAgain: if (noPlace) ghost.newAgain.union(rsg.rowsGone
+          .filter(x => bkt.lists.get(x._1).write == 0 and rsNewByCalls(x._1)).map(x => x._2)) else ghost.newAgain,
       },
       env' = if (bkt.owner == "") env else spend("takeover"),
       log' = log, mbox' = mbox, wire' = wire, keepRest,
@@ -1577,12 +1605,29 @@ module wayA {
 
 
 
+  def rsRowPlace: int =
+    if (bkt.plog != 0 or bkt.owner == "") placeStart else nodes.get(bkt.owner).placed
+
+
+
+  def rsNewAt(s: str, p: int): bool =
+    val e = ent(p)
+    e.topic == "" and (not(e.ended) or FAULT == "end-counts-as-new") and e.built == 0 and e.ro == 0 and e.fw == p
+      and (e.firstWrite == e.write or FAULT == "written-back-is-new")
+      and (natsLast(s) == 0 or FAULT == "new-despite-mailbox")
+
+  def rsNewByCalls(s: str): bool = natsLast(s) == 0 and log.first.to(log.last).exists(q =>
+    val e = ent(q)
+    e.kind == "list" and e.sess == s and e.topic == "" and not(e.ended) and e.built == 0 and e.ro == 0 and e.fw == q
+      and e.firstWrite == e.write)
+
 
 
 
   def rsPassedEntry(s: str, p: int, list: bool): int =
     val before = if (not(list)) 0 else if (FAULT == "began-predecessor-from-log") listNum(s, p) else ent(p).before
-    if (list and before <= placeStart) before else listNum(s, placeStart + 1)
+    if (list and before <= rsRowPlace) before else listNum(s, rsRowPlace + 1)
+
 
 
 
@@ -1591,10 +1636,14 @@ module wayA {
     val number = if (n == 0) 0
       else if (FAULT == "began-by-rests-on") ent(if (list) p else n).ro
       else if (FAULT == "began-by-first-seq") ent(if (list) p else n).fw else n
-    n > 0 and (FAULT == "every-missing-row-lost"
-      or (if (bkt.beganLog == 0) FAULT != "began-missing"
-        else if (bkt.beganLog < 0) FAULT != "began-unreadable"
-        else (bkt.beganLog != log.id and FAULT != "began-across-log-identities") or number >= bkt.beganSeq))
+    not(list and rsNewAt(s, p)) and (n > 0 or (list and ent(p).before == 0)) and (FAULT == "every-missing-row-lost"
+      or (if (bkt.began._1 == 0) FAULT != "began-missing"
+        else if (bkt.began._1 < 0) FAULT != "began-unreadable"
+        else (bkt.began._1 != log.id and FAULT != "began-across-log-identities") or number >= bkt.began._2))
+
+  def rsRowLostAt(s: str, p: int, list: bool): int =
+    val n = rsPassedEntry(s, p, list)
+    if (n > 0) n else p
 
   def rsHoldsRow(me: Rep, s: str): bool =
     me.mine.get(s).write > 0 and me.knownLog == log.id and me.knownMbox == mbox.id
@@ -1616,10 +1665,10 @@ module wayA {
         and (ent(p).built != row.write or FAULT == "chain-gap-at-each-list")
         and not(rsJustTold(s, "list_chain_broken", p))) "list_chain_broken" else ""
     }
-    else if (rsSinceBegan(s, p, list) and not(rsJustTold(s, "row_lost", rsPassedEntry(s, p, list)))
+    else if (rsSinceBegan(s, p, list) and not(rsJustTold(s, "row_lost", rsRowLostAt(s, p, list)))
       and (not(rsHoldsRow(me, s)) or FAULT == "running-owner-writes-gap")) "row_lost" else ""
 
-  def rsRowMissing(s: str): bool = rsDuty and bkt.lists.get(s).write == 0 and listNum(s, placeStart + 1) > 0
+  def rsRowMissing(s: str): bool = rsDuty and bkt.lists.get(s).write == 0 and listNum(s, rsRowPlace + 1) > 0
 
   def rsRowOpen(r: str, s: str): bool =
     nodes.get(r).role == "owner" and rsRowMissing(s) and not(rsHoldsRow(nodes.get(r), s))
@@ -1650,7 +1699,7 @@ module wayA {
     if (word == "list_chain_broken") rsg.vanished.filter(v => v._1 == s and v._2 == log.id and v._3 >= row.seq)
       .map(v => (s, "list", 1000 * v._3 + v._4))
     else rsg.rowsGone.filter(x => x._1 == s).map(x => (s, "row", x._2))
-      .union(if (row.write == 0 and bkt.beganLog != log.id) Set((s, "began", bkt.bid)) else Set())
+      .union(if (row.write == 0 and (bkt.began._1 != log.id or ghost.beganNew)) Set((s, "began", bkt.bid)) else Set())
 
 
   action rsFanoutEntry(r: str, s: str, word: str, n: int): bool =
@@ -1666,7 +1715,7 @@ module wayA {
     val word = rsRowWord(r, s)
     all {
       word != "",
-      rsFanoutEntry(r, s, word, if (word == "list_chain_broken") p else rsPassedEntry(s, p, rsListAt(s, p))),
+      rsFanoutEntry(r, s, word, if (word == "list_chain_broken") p else rsRowLostAt(s, p, rsListAt(s, p))),
     }
 
 
@@ -1690,11 +1739,11 @@ module wayA {
 
   action rsRowAnew(r: str, s: str): bool =
     val me = nodes.get(r)
-    val n = listNum(s, placeStart + 1)
+    val n = listNum(s, rsRowPlace + 1)
     val c = copyAt(natsLast(s))
     val k = me.key.get(s)
     all {
-      bkt.plog == log.id, n > 0, not(rsHoldsRow(me, s)), rsRowWord(r, s) == "",
+      bkt.plog == log.id or bkt.plog == 0, n > 0, not(rsHoldsRow(me, s)), rsRowWord(r, s) == "",
       rsRowWritten(r, s, { logId: log.id, seq: n, write: ent(n).write },
         if (c.at <= k.num) k else markKey(k, c.at, c.gapTo > 0, cLog(c), cSeq(c)), rsg),
     }
@@ -1726,6 +1775,16 @@ module wayA {
   def rsStoresRow(me: Rep, s: str, pos: int): bool = me.dirty.contains(s) or rowsAt(pos).get(s) != bkt.lists.get(s)
   def rsRowsStand(me: Rep, pos: int): bool = not(rsDuty) or SESSIONS.forall(s => not(rsStoresRow(me, s, pos))
     or (me.krev.get(s) == bkt.krev.get(s) and not(rsRowMissing(s))))
+
+
+  action rsPlaceGone: bool = all {
+    allowed("placeLoss"), bkt.plog != 0,
+    bkt' = {
+      ...bkt, m: 0, plog: 0, pseq: 0, pw: -1, hi: NOREC, pat: -1, logAt: -1, mid: 0, began: (0, 0),
+    },
+    env' = spend("placeLoss"), ghost' = { ...ghost, pwt: -1 },
+    log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, keepRest,
+  }
 
   action rsRowGone(s: str): bool = all {
     allowed("rowLoss"), bkt.lists.get(s).write > 0,
@@ -1917,10 +1976,10 @@ module wayA {
         bkt' = {
           ...bkt, keys: SESSIONS.mapBy(s => if (me.dirty.contains(s)) me.key.get(s) else bkt.keys.get(s)), m: me.mseen,
           hi: hiAfter(me.mseen), plog: log.id, pseq: pos, pw: placeWord(pos), pat: placeTime(env.now),
-          logAt: placeLogAt(pos), mid: placeNames(me.knownMbox), lists: rowsAt(pos),
+          logAt: placeLogAt(pos), mid: placeNames(me.knownMbox), lists: rowsAt(pos), began: beganAt(pos),
         },
         nodes' = nodes.set(r, {
-          ...me, dirty: Set(),
+          ...me, dirty: Set(), placed: pos,
           rowNum: SESSIONS.mapBy(s => if (me.dirty.contains(s)) me.key.get(s).num else me.rowNum.get(s)),
           mine: if (not(rsDuty)) me.mine
             else SESSIONS.mapBy(s => if (rsStoresRow(me, s, pos)) rowsAt(pos).get(s) else me.mine.get(s)),
@@ -1928,7 +1987,7 @@ module wayA {
             else SESSIONS.mapBy(s => if (rsStoresRow(me, s, pos)) me.key.get(s) else me.mineKey.get(s)),
         }),
         ghost' = {
-          ...ghost, pwt: if (pos == log.last) env.now else -1,
+          ...ghost, pwt: if (pos == log.last) env.now else -1, beganNew: ghost.beganNew or beganUnknown,
           rowsHeld: if (allowed("rowBack")) SESSIONS.mapBy(s =>
             if (me.dirty.contains(s)) ghost.rowsHeld.get(s).union(Set(me.key.get(s))) else ghost.rowsHeld.get(s))
             else ghost.rowsHeld,
@@ -2027,16 +2086,18 @@ module wayA {
       if (bkt.rev == me.rev or FAULT == "place-no-owner") all {
         bkt' = {
           ...bkt, plog: log.id, pseq: pos, pw: placeWord(pos), pat: placeTime(env.now), logAt: placeLogAt(pos),
-          mid: placeNames(me.knownMbox), lists: rowsAt(pos),
+          mid: placeNames(me.knownMbox), lists: rowsAt(pos), began: beganAt(pos),
         },
         nodes' = if (not(rsDuty)) nodes else nodes.set(r, {
-          ...me,
+          ...me, placed: pos,
           mine: SESSIONS.mapBy(s =>
             if (rowsAt(pos).get(s) != bkt.lists.get(s)) rowsAt(pos).get(s) else me.mine.get(s)),
           mineKey: SESSIONS.mapBy(s =>
             if (rowsAt(pos).get(s) != bkt.lists.get(s)) bkt.keys.get(s) else me.mineKey.get(s)),
         }),
-        ghost' = { ...ghost, pwt: if (pos == log.last) env.now else -1 },
+        ghost' = {
+          ...ghost, pwt: if (pos == log.last) env.now else -1, beganNew: ghost.beganNew or beganUnknown,
+        },
       }
       else all { refusedOnOwner(r, me), ghost' = ghost },
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
@@ -2365,7 +2426,7 @@ module wayA {
     record: rsRecordAt(0), cause: ("", 0), owns: 0, change: false, landed: NOLISTED, refused: false, dropped: false,
     noted: false, baseNoted: false, wholeNoted: false, gaps: Set(), status: "", list: NOLISTED,
     was: { owns: 0, change: false, dropped: false }, recordRev: 0, seenLog: 0, seenRecords: 0,
-    full: false, mark: ("", 0),
+    seenMbox: 0, full: false, mark: ("", 0),
   }
 
   pure def rsHostWith(l: int, x: RSListed): RSHost = {
@@ -2388,7 +2449,7 @@ module wayA {
   pure val RSNOPLACE: Bucket = {
     rev: 0, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0, plog: 0, pseq: 0, pw: -1,
     sign: false, hi: NOREC, bid: 0, pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
-    beganLog: 0, beganSeq: 0,
+    began: (0, 0),
   }
   pure def rsStart0(on: bool, ents: int -> Entry): ReadServiceState = {
     records: SESSIONS.mapBy(s => rsRecordAt(if (FAULT == "bid-after-list") 0 else 1)),
@@ -2421,7 +2482,7 @@ module wayA {
     stopped: Set(), lateStart: false, wrongNext: false,
     rowsGone: Set(), rowsKept: Set(), claimed: Set(), uncaused: false, readOut: Set(), skipped: false, hasty: false,
     wholeSent: Set(), undone: false, signed: Set(), listFirst: false, signedIdle: false,
-    recut: -1, baseLost: Set(),
+    recut: -1, baseLost: Set(), openAt: false,
   }
 
   pure def rsPlaceOf(c: Copy): RSPlace = { seq: c.at, logId: cLog(c), logSeq: cSeq(c) }
@@ -2590,8 +2651,10 @@ module wayA {
 
 
 
-  def rsNewerCounts(at: int, stood: Set[(int, int)]): bool = rsg.recut >= 0 and stood.exists(x =>
-    x._1 > rsg.recut and x._2 == at and stood.forall(y => y._1 <= x._1))
+
+  def rsNewerAt(at: int, stood: Set[(int, int)]): Set[int] = if (rsg.recut < 0) Set() else stood.filter(x =>
+    x._1 > rsg.recut and x._2 == at and stood.forall(y => y._1 <= x._1)).map(x => x._1)
+
 
 
 
@@ -2599,15 +2662,18 @@ module wayA {
 
 
   def rsDrawJudged(kind: str, id: int, before: int, at: int, stood: Set[(int, int)], times: Set[int],
-      taken: bool): RSJudge = {
-    ...rsg, kept: rsg.kept.filter(k => k._1 != kind or k._3 != id)
-      .union(rightStarts(stood, times).map(x => (kind, before, id, x))),
-    wrongAt: rsg.wrongAt or rsg.oldestLost.exists(x => x._1 == kind and x._2 == id and at > x._3
+      taken: bool): RSJudge =
+    val newer = if (kind == "log") rsNewerAt(at, stood) else Set()
+    val late = rsg.oldestLost.exists(x => x._1 == kind and x._2 == id and at > x._3
       and (stood != Set() or times != Set() or taken or env.now <= x._4 + MAXAGE)
-      and not(stood == Set() and times.exists(y => y > x._4))
-      and not(kind == "log" and rsNewerCounts(at, stood))),
-    recut: if (kind == "log") -1 else rsg.recut,
-  }
+      and not(stood == Set() and times.exists(y => y > x._4)))
+    {
+      ...rsg, kept: rsg.kept.filter(k => k._1 != kind or k._3 != id)
+        .union(rightStarts(stood, times).map(x => (kind, before, id, x))),
+      wrongAt: rsg.wrongAt or (late and newer == Set()),
+      openAt: rsg.openAt or (late and newer.exists(q => q < rs.logRecovery.through)),
+      recut: if (kind == "log") -1 else rsg.recut,
+    }
 
 
 
@@ -2726,15 +2792,25 @@ module wayA {
   def rsWithLog(c: RSListCopy): RSListCopy = {
     ...c, logId: log.id, whole: if (c.logId != log.id) rsWholeAnew(c.whole) else c.whole,
   }
-  pure def rsLanded(e: Entry, u: int, q: int): Entry = {
-    ...e, uid: u, fw: if (e.fw == 0) q else e.fw,
-    ofSeq: if (e.topic != "" and e.ofSeq == 0) q else e.ofSeq,
-  }
-  def rsBackEntry(s: str, c: RSListCopy): Entry =
+  pure def rsLanded(e: Entry, u: int, q: int): Entry =
+    val first = if (e.fw == 0) q else e.fw
+    { ...e, uid: u, fw: first, ofSeq: if (e.topic != "" and e.ofSeq == 0) first else e.ofSeq }
+
+
+  def rsNumberFree(c: RSListCopy): bool =
+    val e = c.newest.entry
+    if (c.logId == log.id) e.fw < log.first or e.fw > log.last or ent(e.fw).write == e.firstWrite
+    else c.logId == rs.logRecovery.before and e.fw <= rs.logRecovery.through
+
+
+  def rsBackEntry(c: RSListCopy): Entry =
     val e = c.newest.entry
     val same = c.logId == log.id
     {
-      ...e, uid: 0, fw: if (same and rsStands(s, { seq: e.fw, entry: { ...e, write: e.firstWrite } })) e.fw else 0,
+      ...e, uid: 0,
+      fw: if (e.topic == "") (if (FAULT == "list-back-keeps-first") e.fw else 0)
+        else if (FAULT == "handover-loses-first-number") 0
+        else if (rsNumberFree(c) or FAULT == "handover-keeps-taken-number") e.fw else 0,
       ro: 0, ofSeq: if (e.topic == "" or same) e.ofSeq else 0,
       topic: if (FAULT == "back-as-list") "" else e.topic,
       ended: FAULT != "back-as-list" and e.ended,
@@ -2769,10 +2845,10 @@ module wayA {
     val noted = rsNote(a, j.session, true, 0, at, open)
     {
       ...j, stage: "note", record: noted, recordRev: rs.records.get(j.session).rev,
-      cause: (why, id), seenLog: log.id, seenRecords: rs.recordsId,
+      cause: (why, id), seenLog: log.id, seenRecords: rs.recordsId, seenMbox: mbox.id,
     }
   def rsListMissing(j: RSListJob, c: RSListCopy): RSListJob =
-    val back = rsBackEntry(j.session, c)
+    val back = rsBackEntry(c)
     val w = {
       ...NOWRITING, why: "lost", logId: log.id, entry: back, after: rsLast(j.session).seq,
       above: if (c.logId == log.id) rsKnown(j.session, RSNOLIST) else 0,
@@ -2903,6 +2979,8 @@ module wayA {
   def rsListRefused(j: RSListJob, c: RSListCopy): RSListJob =
     val w = c.writing
     val last = rsLast(j.session)
+
+    val first = if (w.why == "lost") rsBackEntry(c).fw else w.entry.fw
     if (last.entry.write == w.entry.write and last.seq > max2(w.after, w.above))
       { ...j, landed: last, refused: false }
     else if (rsNewer(last, c.newest)) rsListAccept(j, c, last)
@@ -2913,9 +2991,10 @@ module wayA {
     }
     else if (w.why != "lost" and c.newest.seq > 0
       and (last.seq != c.newest.seq or last.entry.write != c.newest.entry.write)) rsListMissing(j, c)
-    else if (w.after != last.seq or w.entry.built != last.entry.write) rsListSave({ ...j, refused: false }, {
-      ...c, writing: { ...w, after: last.seq, entry: { ...w.entry, built: last.entry.write } },
-    })
+    else if (w.after != last.seq or w.entry.built != last.entry.write or w.entry.fw != first)
+      rsListSave({ ...j, refused: false }, {
+        ...c, writing: { ...w, after: last.seq, entry: { ...w.entry, built: last.entry.write, fw: first } },
+      })
     else { ...j, stage: "send", refused: false }
   def rsListNext(j: RSListJob, q: RSRequest, caller: bool): RSListJob =
     val s = j.session
@@ -3128,7 +3207,8 @@ module wayA {
     val found = {
       gapId: if (FAULT == "gap-id-from-meaning") 2 * ((last + 1) * 1000000 + at + 4 * MAXAGE) + rsSlot(s)
         else rs.nextGapId + rsSlot(s),
-      kind: "lost", session: s, mailboxId: mbox.id, lastLost: last, since: at * 5000, openStart: open, noted: env.now,
+      kind: "lost", session: s, mailboxId: if (FAULT == "restored-mailbox-id-kept") a.mailboxId else mbox.id,
+      lastLost: last, since: at * 5000, openStart: open, noted: env.now,
       order: rs.nextGapId + rsSlot(s),
     }
     val alike = a.gaps.filter(g => g.kind == "lost" and g.mailboxId == mbox.id)
@@ -3174,7 +3254,8 @@ module wayA {
       rsRecoveryGap(mailbox, s, a.logId, rs.logRecovery) else mailbox
     val noted = if (fb and FAULT != "bid-without-gap") rsNote(logged, s, false, 0, env.now - MAXAGE, true) else logged
     {
-      ...noted, recordsId: rs.recordsId, mailboxId: mbox.id, logId: log.id, fanoutId: if (fb) bkt.bid else a.fanoutId,
+      ...noted, recordsId: rs.recordsId, mailboxId: if (FAULT == "restored-mailbox-id-kept") a.mailboxId else mbox.id,
+      logId: log.id, fanoutId: if (fb) bkt.bid else a.fanoutId,
       place: if (cuts) rsCut(a.place, cap) else a.place,
       othersPlace: if (cuts) rsCut(a.othersPlace, cap) else a.othersPlace,
       notedLost: if (mb) rsRangeCut(a.notedLost, cap) else a.notedLost,
@@ -3371,13 +3452,13 @@ module wayA {
 
 
 
-  def rsGapsJudged(tells: int -> RSTold, s: str, before: RSRecord, after: RSRecord, confirmed: Set[RSGap]): RSJudge =
+  def rsGapsJudged(tells: int -> RSTold, s: str, before: RSRecord, after: RSRecord, confirmed: Set[RSGap],
+      own: int): RSJudge =
     val added = after.gaps.exclude(before.gaps)
     val gone = before.gaps.exclude(after.gaps).exclude(confirmed)
     val causes = gone.fold(Set(), (acc, g) => acc.union(tells.get(g.gapId).causes))
     val numbers = gone.fold(Set(), (acc, g) => acc.union(tells.get(g.gapId).numbers))
     val again = rsEndsAgain(s, before, after)
-    val own = if (FAULT == "judged-by-present-mailbox") mbox.id else after.mailboxId
     {
       ...rsg, tells: tells, toldAgain: rsg.toldAgain.union(again.map(n => (s, mbox.id, n))),
       reusedId: rsg.reusedId or added.exists(g => rsg.usedIds.contains(g.gapId)),
@@ -3587,7 +3668,7 @@ module wayA {
           ...call, todo: call.todo.exclude(Set(s)), stage: if (call.todo == Set(s)) "committed" else "read",
         }) },
         rsg' = {
-          ...rsGapsJudged(rsg.tells, s, before, written, confirmed), backward: rsg.backward or (ordinary and
+          ...rsGapsJudged(rsg.tells, s, before, written, confirmed, mbox.id), backward: rsg.backward or (ordinary and
             (written.place.seq < before.place.seq or written.othersPlace.seq < before.othersPlace.seq)),
           wrongContext: rsg.wrongContext
             or (moves and ordinary and q.context != rs.records.get(q.session).context),
@@ -4123,7 +4204,7 @@ module wayA {
     } else oldJob
     val ahead = {
       ...rsListNext(j, call.request, caller), copy: rs.copies.get(j.session),
-      seenLog: log.id, seenRecords: rs.recordsId,
+      seenLog: log.id, seenRecords: rs.recordsId, seenMbox: mbox.id,
       was: { owns: j.owns, change: j.change, dropped: j.dropped },
     }
     val s = j.session
@@ -4176,7 +4257,8 @@ module wayA {
             wholeNoted: j.wholeNoted or j.cause._1 == "whole", gaps: if (answers) j.gaps.union(news) else j.gaps,
           }),
         },
-        rsg' = rsGapsJudged(rsg.tells, s, a, written, Set()),
+        rsg' = rsGapsJudged(rsg.tells, s, a, written, Set(),
+          if (FAULT == "judged-by-present-mailbox") mbox.id else j.seenMbox),
         ghost' = { ...ghost, noted: ghost.noted.union(rsNoted(rsg.tells, s, a, written)) },
       } else all {
         rs' = { ...rs, lists: rs.lists.set((r, k), if (fits) { ...j, stage: "look" }
@@ -4507,7 +4589,7 @@ module wayA {
       },
       env' = spend("giveAgain"),
       rsg' = {
-        ...rsGapsJudged(tells, s, a, written, Set()),
+        ...rsGapsJudged(tells, s, a, written, Set(), mbox.id),
         wrongStart: rsg.wrongStart or not(rsStartsFit(s, a, written, false)),
       },
       ghost' = { ...ghost, noted: ghost.noted.union(rsNoted(tells, s, a, written)) },
@@ -4666,7 +4748,7 @@ module wayA {
           reading: { ...x, stage: "noted" },
         },
         rsg' = {
-          ...rsGapsJudged(tells, s, a, written, Set()),
+          ...rsGapsJudged(tells, s, a, written, Set(), mbox.id),
           wrongStart: rsg.wrongStart or not(rsStartsFitWith(s, a, written, false,
             beside.map(n => rsNumberStart(s, n, x.after)))),
         },
@@ -4773,7 +4855,7 @@ module wayA {
     if (kept == a) a else { ...kept, rev: a.rev + 1 }
   def rsListAgain(s: str): Entry =
     val last = rsLast(s)
-    val again = if (rsTaken(s)) rsLanded(rsBackEntry(s, rs.copies.get(s)), env.uid + 1, log.last + 1)
+    val again = if (rsTaken(s)) rsLanded(rsBackEntry(rs.copies.get(s)), env.uid + 1, log.last + 1)
       else {
         ...listEntry(env.uid + 1, s, ent(newestBefore(s, log.last + 1)).topics, ses.get(s).gen, ses.get(s).sees,
           log.last + 1, 0),
@@ -4818,7 +4900,8 @@ module wayA {
         pageMiss: if (reads and missed(noted, s, named._1, named._2)) ghost.pageMiss.union(Set(s))
           else ghost.pageMiss,
       },
-      rsg' = { ...rsGapsJudged(tells, s, a, rsWritten(s, looked), Set()), beatTells: rsg.beatTells.put((s, m), named),
+      rsg' = { ...rsGapsJudged(tells, s, a, rsWritten(s, looked), Set(), mbox.id),
+        beatTells: rsg.beatTells.put((s, m), named),
         wrongStart: rsg.wrongStart or not(rsStartsFit(s, a, looked, rsNoListStands(s))) },
       mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire,
       backup' = backup, ses' = ses, priv' = priv,
@@ -4893,7 +4976,7 @@ module wayA {
         timeTold: if (t >= 0) ghost.timeTold.union(Set((s, log.id, t))) else ghost.timeTold,
         pageMiss: if (missed(noted, s, hb, t)) ghost.pageMiss.union(Set(s)) else ghost.pageMiss,
       },
-      rsg' = { ...rsGapsJudged(tells, s, a, rsWritten(s, looked), Set()),
+      rsg' = { ...rsGapsJudged(tells, s, a, rsWritten(s, looked), Set(), mbox.id),
         wrongStart: rsg.wrongStart or not(rsStartsFit(s, a, looked, rsNoListStands(s))) },
       mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire,
       backup' = backup, ses' = ses, priv' = priv,
@@ -4919,7 +5002,7 @@ module wayA {
     nondet r = REPLICAS.oneOf() nondet s = SESSIONS.oneOf() any {
       rsRowGap(r, s), rsRowAnew(r, s), rsRowRefused(r, s), rsRowRead(r, s), rsRowAgain(r, s),
     },
-    nondet s = SESSIONS.oneOf() rsRowGone(s),
+    nondet s = SESSIONS.oneOf() rsRowGone(s), rsPlaceGone,
     all {
       rs.versions.length() > 0,
       nondet i = rs.versions.indices().oneOf() any { rsRecordCut(i), rsRecordsRestore(i) },
@@ -5074,8 +5157,9 @@ module wayA {
   val GapEntryCaused: bool = not(rsg.uncaused)
 
 
+
   val RSRowLossTold: bool = rsg.rowsGone.forall(x => bkt.lists.get(x._1).write == 0 or rsg.rowsKept.contains(x._2)
-    or copiesOf(x._1).exists(c => c.at > x._3 and c.reason == "row_lost"))
+    or ghost.newAgain.contains(x._2) or copiesOf(x._1).exists(c => c.at > x._3 and c.reason == "row_lost"))
 
 
 
@@ -5257,6 +5341,9 @@ module wayA {
   val RSRecoveryStart: bool = not(rsg.wrongAt)
 
 
+  val RSRecoveryStartAccepted: bool = RSRecoveryStart and not(rsg.openAt)
+
+
   val RSDrawFirst: bool = lossesDrawn or (bkt.pat <= rsg.placeAtLoss
     and (rs.logRecovery.ready or (bkt.plog != log.id and mbox.copies.forall(c => cLog(c) != log.id)))
     and (rs.mailboxRecovery.ready or mbox.last == rs.mailboxRecovery.through))
@@ -5302,10 +5389,13 @@ module wayA {
   val RSWholeUndoesNothing: bool = not(rsg.undone)
 
   val RSPresenceBeforeList: bool = not(rsg.listFirst)
+
+
+
   val RSPresenceOnlyToStore: bool = not(rsg.signedIdle)
 
-  val RSEndIsFirstWriting: bool =
-    log.first.to(log.last).forall(q => not(rsOwnEnd(ent(q))) or ent(q).firstWrite == ent(q).write)
+  val RSEndIsFirstWriting: bool = log.first.to(log.last).forall(q =>
+    not(rsOwnEnd(ent(q))) or (ent(q).firstWrite == ent(q).write and ent(q).fw == q))
 
 
   val RSLastWriteWhileOwed: bool = RSPROGRAMS.forall(p =>
@@ -5436,9 +5526,14 @@ module wayA {
   val newerCountsSeen: bool = rs.logRecovery.drawn and rsg.oldestLost.exists(x => x._1 == "log" and x._2 == log.id
     and rs.logRecovery.at > x._3 and logKept(rs.logRecovery.through).exists(y => y._2 == rs.logRecovery.at))
 
+  val openStartSeen: bool = rsg.openAt
+
+  val beganNewSeen: bool = ghost.beganNew
+  val newAgainSeen: bool = ghost.newAgain != Set()
+
   val noteAfterRestoreSeen: bool = rs.lists.keys().exists(k =>
     val j = rs.lists.get(k)
-    j.stage == "note" and j.record.mailboxId != mbox.id and rs.records.get(j.session).rev == j.recordRev
+    j.stage == "note" and j.seenMbox != mbox.id and rs.records.get(j.session).rev == j.recordRev
       and j.seenLog == log.id and j.seenRecords == rs.recordsId)
 
   val noCopyAfterRowBack: bool = ghost.rowBackAt < 0 or copiesOf("s1").forall(c => c.at <= ghost.rowBackAt)
@@ -12486,6 +12581,9 @@ module wayAReadService {
       .expect(AtLeastOnce and bkt.pseq == 3 and log.last == 5 and not(ghost.unanswered.contains("s1"))
         and ghost.told.contains(("s1", 1, 3)))
 
+
+  run rsNoListAfterLogBackCaseTest =
+    initProfile("repairLists").then(logRestore(1)).then(rsConfirmRecovery).then(follow("s2", Set("A")).fail())
   run rsListBesideLostFaultControl =
     rsStartedBehind.then(follow("s1", Set("A", "B"))).then(rsHeartbeat("r1", 1, "s1", false, true)).then(rsBeatArrives)
       .expect(not(AtLeastOnce))
@@ -12839,6 +12937,13 @@ module wayAReadService {
       .expect(RSRoomByRightPair and RSGapHasCause and RSGapStart and RSLossKept
         and rsGapsBy == Set((1, Set(("log", 2))), (2, Set(("mailbox", 2)))))
 
+  action rsMailAfterRestore: bool =
+    initProfile("readFull").then(takeBackup).then(rsRestoreMailbox).then(rsMail("r1", "s1a", 1))
+  run rsRecordNamesNewMailboxCaseTest =
+    rsMailAfterRestore.expect(RSRoomByRightPair and rs.records.get("s1").mailboxId == 2
+      and rs.records.get("s1").gaps.map(g => g.mailboxId) == Set(2))
+  run rsOldMailboxIdKeptFaultControl = rsMailAfterRestore.expect(not(RSRoomByRightPair))
+
 
   run rsRoomMadeBeforeRestoreCaseTest =
     rsFullRecord.then(rsRestoreMailbox).then(logRestore(2)).then(rsConfirmRecovery).then(rsNoteAfterRestore)
@@ -13153,9 +13258,13 @@ module wayAReadService {
     and rs.last.answer.gaps.map(g => (rsCauses(g), g.since, g.openStart)) == Set((Set(("log", 2)), 5000, false))
     and rsSaid("s2a") == Set(1)
   run rsNewEntryAtThroughCaseTest =
-    rsNewEntryAtThrough.then(rsS2Hears).expect(rs.logRecovery.through == 1 and rsNewEntryHeard)
+    rsNewEntryAtThrough.then(rsS2Hears)
+      .expect(rs.logRecovery.through == 1 and rsNewEntryHeard and RSRecoveryStartAccepted)
   run rsNewEntryBelowThroughCaseTest =
     rsNewEntryBelowThrough.then(rsS2Hears).expect(rs.logRecovery.through == 2 and rsNewEntryHeard)
+
+  run rsNewEntryBelowThroughCounterexample =
+    rsNewEntryBelowThrough.expect(RSRecoveryStart and not(RSRecoveryStartAccepted))
 
 
   action rsOneLossNewEntry: bool =
@@ -13463,7 +13572,7 @@ module wayAReadService {
 
   run rsListMissingAfterBucketLossCaseTest =
     rsStartAfterBucketLoss.then(rsCopy("s1")).then(rsPass("s2")).then(rsCopy("s2"))
-      .expect(GapEntryCaused and bkt.bid == 2 and bkt.beganSeq == 1
+      .expect(GapEntryCaused and bkt.bid == 2 and bkt.began == (1, 1)
         and copiesOf("s1").map(c => (c.reason, c.gapTo)) == Set(("list_missing", 3))
         and copiesOf("s2").map(c => (c.seq, c.gapTo)) == Set((3, 0)))
 
@@ -13617,6 +13726,17 @@ module wayAReadService {
     rsListBack.expect(rsListChecks and RSGapHasCause and RSGapStart and rs.last.answer.status == "unavailable"
       and rs.copies.get("s1").newest.seq == 4 and rsLastEntry("s1").topics == Set("A")
       and rs.records.get("s1").gaps.size() == 1)
+
+
+  action rsRenewalLost: bool =
+    rsListAtThree("listLoss").then(rsListOpen("r1", "s1", true)).then(rsListWork("r1", "s1"))
+      .then(rsListGiveUp("r1", "s1")).then(logCut(3)).then(publish("A"))
+      .then(rsListCall("r1", "s1a", 2, rsSignsOn("s1a")))
+  run rsRenewedListBackCaseTest =
+    rsRenewalLost.then(rsListCall("r1", "s1a", 3, rsSignsOn("s1a")))
+      .expect(rsListChecks and ent(5).fw == 5 and ent(5).firstWrite == ent(3).write
+        and rs.last.answer.status == "changed" and rsHostOf("s1a").base.seq == 5
+        and rsHostOf("s1a").base.write == ent(3).write)
 
 
 
@@ -13887,6 +14007,31 @@ module wayAReadService {
   run rsListBetweenPresenceCaseTest =
     rsListBetweenWrites.expect(rsListChecks and rs.last.answer.status == "changed"
       and rs.last.answer.list.entry.topics == Set("A") and log.last == 3 and rs.presence.get("s1") == 1)
+
+  action rsPresenceWritten(profile: str): bool =
+    initProfile(profile).then(rsListBegins("r1", "s1a", 1, rsSignsOn("s1a"))).then(rsListStep("r1", "s1a"))
+  run rsEndBesidePresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsListCall("r2", "s1b", 2, rsEndsItself("s1b")))
+      .then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
+      .expect(rsListChecks and rs.last.answer.status == "no_list" and log.last == 3 and rsLastEntry("s1").ended
+        and rs.presence.get("s1") == 1)
+
+  run rsNewLogBesidePresenceCaseTest =
+    rsPresenceWritten("listRestore").then(logRestore(2)).then(rsConfirmRecovery).then(r1Again).then(wk("r1"))
+      .then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
+      .expect(rsListChecks and rs.last.answer.status == "stored" and log.last == 3 and rsLastEntry("s1").write
+        == ent(3).write and rs.copies.get("s1").logId == 2 and rs.presence.get("s1") == 1)
+
+  run rsTakenUpBesidePresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsListStep("r1", "s1a")).then(rsCrash("r1")).then(tick(RSTAKEUP))
+      .then(rsListCall("r2", "s1b", 2, rsLeavesOut("s1b", "B")))
+      .expect(rsListChecks and rs.last.answer.status == "changed" and log.last == 3
+        and rsLastEntry("s1").topics == Set("A", "B") and rs.presence.get("s1") == 1)
+
+  run rsStopAfterPresenceCaseTest =
+    rsPresenceWritten("listChange").then(rsCrash("r1")).then(rsGiveUp("s1a", "list"))
+      .then(rsListCall("r2", "s1a", 2, rsSignsOn("s1a")))
+      .expect(rsListChecks and rs.last.answer.status == "stored" and log.last == 3 and rs.presence.get("s1") == 2)
   action rsPresenceUnheard: bool =
     initProfile("listChange").then(rsListBegins("r1", "s1a", 1, rsSignsOn("s1a")))
       .then(rsListPresence("r1", "s1a", false)).then(rsListWork("r1", "s1a")).then(rsListMake("r1", "s1a"))
@@ -13910,6 +14055,14 @@ module wayAReadService {
       .then(rsListOpen("r1", "s1", true)).then(rsListWork("r1", "s1"))
   run rsEndNotRenewedCaseTest =
     rsEndDueForRenewal.expect(rsListChecks and log.last == 3 and rsOwnEnd(ent(3)))
+
+  action rsEndGoesBack: bool =
+    initProfile("listLoss").then(rsListCall("r1", "s1a", 1, rsEndsItself("s1a"))).then(logCut(2)).then(publish("A"))
+      .then(rsPass("s1")).then(rsPass("s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsPass("s2"))
+      .then(rsCopy("s2")).then(wk("r1")).then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1"))
+  run rsEndGoesBackCaseTest =
+    rsEndGoesBack.expect(rsListChecks and log.last == 4 and rsOwnEnd(ent(4)) and ent(4).fw == 4)
+  run rsListKeepsFirstFaultControl = rsEndGoesBack.expect(not(RSEndIsFirstWriting) and ent(4).fw == 3)
   run rsOwnEndRenewedFaultControl = rsEndDueForRenewal.expect(not(RSEndIsFirstWriting) and log.last == 4)
 
 
@@ -14010,7 +14163,7 @@ module wayAReadService {
         and rs.last.answer.gaps.exists(g => g.lastLost == 1 and g.openStart))
 
   action rsBeganAt(l: int, n: int): bool = all {
-    bkt' = { ...bkt, beganLog: l, beganSeq: n },
+    bkt' = { ...bkt, began: (l, n) },
     env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
   }
   action rsRowStored(l: int, n: int): bool =
@@ -14030,7 +14183,7 @@ module wayAReadService {
   action rsRowAbsent(l: int, n: int): bool =
     rsListAtThree("listRows").then(rsThreePassed).then(wk("r1")).then(all {
       bkt' = {
-        ...bkt, beganLog: l, beganSeq: n, lists: bkt.lists.set("s1", NOROW), keys: bkt.keys.set("s1", ZERO),
+        ...bkt, began: (l, n), lists: bkt.lists.set("s1", NOROW), keys: bkt.keys.set("s1", ZERO),
       },
       env' = env, log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
     })
@@ -14083,7 +14236,7 @@ module wayAReadService {
         else if (q == 120) { ...ent(1), uid: q, fw: 90, ro: 90, before: 90, built: 90, write: 120, firstWrite: 90 }
         else msgEntry(q, if (q == 110) "B" else "C")) },
       bkt' = {
-        ...bkt, pseq: 120, m: 1, beganLog: l, beganSeq: n,
+        ...bkt, pseq: 120, m: 1, began: (l, n),
         keys: bkt.keys.set("s1", { num: 1, mlog: 1, mseq: 110 }),
         lists: bkt.lists.set("s1", { logId: 1, seq: 120, write: 120 }).set("s2", { logId: 1, seq: 91, write: 91 }),
       },
@@ -14125,6 +14278,101 @@ module wayAReadService {
   run rsBeganMissingFaultControl = rsNinetyRowGone(0, 0).then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold))
   run rsBeganUnreadableFaultControl = rsNinetyRowGone(-1, 0).then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold))
   run rsBeganFromLogFaultControl = rsNinetyNextList.then(rsNinetyListPassed).expect(not(RSRowLossTold))
+
+
+
+  action rsSecondPasses: bool = handle("r2", "s1", false).then(handle("r2", "s2", false))
+  action rsPlaceLost: bool = rsListAtThree("listRows").then(rsThreePassed).then(wk("r1")).then(rsPlaceGone)
+
+  action rsPlaceLostNewOwner: bool = rsPlaceLost.then(takeover("r2")).then(rsSecondPasses).then(wk("r2"))
+  run rsPlaceLostKeepsRowsCaseTest =
+    rsPlaceLostNewOwner.expect(rsListChecks and GapEntryCaused and bkt.pseq == 1 and bkt.began == (1, 0)
+      and bkt.lists.get("s1").seq == 3 and bkt.lists.get("s2").seq == 2 and mbox.last == 0)
+  run rsRowGoesBackFaultControl = rsPlaceLostNewOwner.expect(bkt.lists.get("s1").seq == 1)
+
+  run rsPlaceLostRunningOwnerCaseTest =
+    rsPlaceLost.then(wk("r1")).expect(rsListChecks and bkt.pseq == 3 and bkt.began == (1, 0) and ghost.beganNew)
+
+  action rsFirstRows: bool =
+    initProfile("listRows").then(rsPass("s1")).then(rsPass("s1")).then(rsPass("s2")).then(rsPass("s2")).then(wk("r1"))
+  action rsFirstRowsAndMail: bool =
+    rsFirstRows.then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+  run rsPlaceLostNoCopyTwiceCaseTest =
+    rsFirstRowsAndMail.then(rsPlaceGone).then(takeover("r2")).then(rsSecondPasses).then(rsSecondPasses)
+      .then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and AtLeastOnce and GapEntryCaused and bkt.pseq == 3 and mbox.last == 2)
+
+
+  action rsRowAndPlaceGone: bool = rsRowGone("s1").then(rsPlaceGone).then(takeover("r2"))
+  run rsRowAndPlaceLostCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsRowGap("r2", "s1")).then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and GapEntryCaused and rsRowEntries == Set(("row_lost", 1))
+        and bkt.lists.get("s1").seq == 1 and bkt.keys.get("s1").num == natsLast("s1") and natsLast("s1") == 3)
+
+  run rsRowAndPlaceLostNewCaseTest =
+    rsFirstRows.then(rsRowAndPlaceGone).then(rsSecondPasses).then(wk("r2"))
+      .expect(rsListChecks and GapEntryCaused and mbox.last == 0 and bkt.lists.get("s1").seq == 1
+        and ghost.newAgain == Set(1))
+  run rsNewDespiteMailboxFaultControl =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsSecondPasses).then(wk("r2")).expect(not(RSRowLossTold))
+
+
+  run rsNoneBeforeOtherLogCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsBeganAt(9, 7)).expect(rsRowWord("r2", "s1") == "row_lost")
+  run rsNoneBeforeLaterBeganCaseTest =
+    rsFirstRowsAndMail.then(rsRowAndPlaceGone).then(rsBeganAt(1, 1)).expect(rsRowWord("r2", "s1") == "")
+
+
+  action rsNinetyPlaceLost: bool =
+    rsLogNinety(1, 100).then(rsRowGone("s1")).then(rsPlaceGone).then(all {
+      log' = { ...log, first: 121, last: 121, ents: log.ents.put(121, {
+        ...ent(120), uid: 121, fw: 121, ro: 90, before: 90, built: 90, write: 121, firstWrite: 121 }) },
+      env' = env, bkt' = bkt, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
+    }).then(takeover("r2"))
+  run rsNinetyPlaceLostCaseTest =
+    rsNinetyPlaceLost.expect(bkt.pseq == 120 and bkt.began == (1, 0) and rsRowWord("r2", "s1") == "row_lost"
+      and rsRowLostAt("s1", 121, true) == 90)
+  run rsBeganFromNewPlaceFaultControl =
+    rsNinetyPlaceLost.then(rsNinetyListPassed).expect(not(RSRowLossTold) and bkt.began == (1, 120))
+
+
+
+  action rsBeganSetAnew: bool = publish("B").then(rsPass("s1")).then(rsCopy("s2")).then(wk("r1"))
+  action rsBeganResetThenRowLost: bool =
+    rsRowStored(0, 0).then(rsBeganSetAnew).then(rsRowGone("s1")).then(takeover("r2"))
+  run rsBeganResetToZeroCaseTest =
+    rsBeganResetThenRowLost.expect(bkt.began == (1, 0) and bkt.pseq == 4 and rsRowWord("r2", "s1") == "row_lost")
+  run rsBeganResetEachHourCaseTest =
+    rsRowStored(-1, 0).then(tick(HOUR)).expect(bkt.began == (1, 0) and ghost.beganNew and bkt.pseq == 3)
+
+  run rsBeganSetAnewIsCauseCaseTest =
+    rsRowAbsent(0, 0).then(rsBeganSetAnew).then(takeover("r2")).then(rsRowGap("r2", "s1")).then(rsRowAnew("r2", "s1"))
+      .expect(GapEntryCaused and bkt.began == (1, 0) and rsRowReasons == Set("row_lost"))
+  run rsBeganResetToPlaceFaultControl =
+    rsBeganResetThenRowLost.then(rsRowAnew("r2", "s1")).expect(not(RSRowLossTold) and bkt.began == (1, 4))
+
+
+
+
+  action rsBackInEmptyLog: bool =
+    logRestore(0).then(rsConfirmRecovery).then(r1Again).then(wk("r1")).then(rsListOpen("r1", "s1", false))
+      .then(rsListWork("r1", "s1"))
+
+  action rsRenewedBackInEmptyLog: bool = initProfile("listHandover").then(rsRenewed).then(rsBackInEmptyLog)
+  run rsRenewedBackNotNewCaseTest =
+    rsRenewedBackInEmptyLog.expect(rsListChecks and log.last == 1 and ent(1).before == 0 and ent(1).fw == 1
+      and ent(1).firstWrite != ent(1).write and rsRowWord("r1", "s1") == "row_lost")
+  run rsWrittenBackIsNewFaultControl = rsRenewedBackInEmptyLog.expect(log.last == 1 and rsRowWord("r1", "s1") == "")
+
+  run rsFirstListBackIsNewCaseTest =
+    initProfile("listHandover").then(rsBackInEmptyLog)
+      .expect(rsListChecks and log.last == 1 and ent(1).firstWrite == ent(1).write and rsRowWord("r1", "s1") == "")
+  action rsEndBackInEmptyLog: bool =
+    initProfile("listRestore").then(rsListCall("r1", "s1a", 1, rsEndsItself("s1a"))).then(rsBackInEmptyLog)
+  run rsEndBackNotNewCaseTest =
+    rsEndBackInEmptyLog.expect(rsListChecks and log.last == 1 and rsOwnEnd(ent(1))
+      and rsRowWord("r1", "s1") == "row_lost")
+  run rsEndCountsAsNewFaultControl = rsEndBackInEmptyLog.expect(rsOwnEnd(ent(1)) and rsRowWord("r1", "s1") == "")
 
 
 
@@ -14309,6 +14557,49 @@ module wayAReadService {
   run rsHandoverGoesBackCaseTest =
     rsHandoverLost.expect(rsListChecks and log.last == 3 and ent(3).topic == "s2" and rsLastEntry("s1").since == 0
       and rs.records.get("s1").logId == 2 and rs.records.get("s1").gaps.size() == 1)
+
+
+  action rsHandoverTwice(profile: str): bool =
+    initProfile(profile).then(rsAdoptS1).then(rsThreePassed).then(wk("r1")).then(rsRenewed)
+  action rsHandoverBack: bool = tick(4).then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1"))
+  action rsHandoverBackNewLog: bool =
+    rsHandoverTwice("listHandover").then(logRestore(3)).then(rsConfirmRecovery).then(r1Again).then(wk("r1"))
+      .then(rsHandoverBack)
+  run rsHandoverKeepsNumberNewLogCaseTest =
+    rsHandoverBackNewLog.expect(rsListChecks and log.id == 2 and log.last == 4 and ent(4).topic == "s2"
+      and ent(4).fw == 3 and ent(4).ofSeq == 3)
+
+  action rsHandoverBackSameLog: bool =
+    rsHandoverTwice("listHandoverCut").then(logCut(3)).then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2"))
+      .then(wk("r1")).then(rsHandoverBack)
+  run rsHandoverKeepsNumberSameLogCaseTest =
+    rsHandoverBackSameLog.expect(rsListChecks and log.last == 5 and ent(5).topic == "s2" and ent(5).fw == 3
+      and ent(5).ofSeq == 1)
+
+  action rsHandoverNumberTaken: bool =
+    initProfile("listHandoverCut").then(rsAdoptS1).then(logCut(2)).then(publish("A")).then(rsBothPassAndCopy)
+      .then(rsHandoverBack)
+  run rsHandoverNumberTakenCaseTest =
+    rsHandoverNumberTaken.expect(rsListChecks and log.last == 4 and ent(4).topic == "s2" and ent(4).fw == 4
+      and ent(4).ofSeq == 1)
+  run rsHandoverLosesNumberFaultControl = rsHandoverBackNewLog.expect(ent(4).topic == "s2" and ent(4).fw == 4)
+  run rsHandoverTakenNumberFaultControl =
+    rsHandoverNumberTaken.expect(ent(3).kind == "msg" and ent(4).topic == "s2" and ent(4).fw == 3)
+
+
+
+
+  action rsBothPassAndCopy: bool =
+    rsPass("s1").then(rsPass("s1")).then(rsCopy("s1")).then(rsPass("s2")).then(rsPass("s2")).then(rsCopy("s2"))
+      .then(wk("r1"))
+  action rsLostHandoverRead: bool =
+    initProfile("listHandoverCut").then(rsAdoptS1).then(logCut(2)).then(publish("A")).then(rsBothPassAndCopy)
+      .then(rsMail("r1", "s2a", 1)).then(rsReceipt("r1", "s2a", 2, rs.programs.get("s2a").places))
+      .then(rsFinish("s1", "s2")).then(publish("A")).then(rsCopy("s1")).then(rsCopy("s2")).then(wk("r1"))
+      .then(rsListOpen("r1", "s1", false)).then(rsListWork("r1", "s1")).then(rsMail("r1", "s2a", 3))
+  run rsLostHandoverReadCounterexample =
+    rsLostHandoverRead.expect(not(RSRestoredPredecessorRead) and log.last == 5 and ent(5).topic == "s2"
+      and copiesOf("s1").size() == 2 and rs.records.get("s2").unfinished == Set())
   run rsHandoverNotBackFaultControl = rsHandoverLost.expect(log.last == 2)
   run rsHandoverBackAsListFaultControl = rsHandoverLost.expect(log.last == 3 and ent(3).topic == "")
   run rsCopyBeforeGapFaultControl =
@@ -14361,7 +14652,7 @@ module wayAReadServiceSim {
 
 module wayAListSim {
   import wayA.*
-  action init = nondet p = RSLISTPROFILES.oneOf() initProfile(p)
+  action init = nondet p = RSLISTSEARCHED.oneOf() initProfile(p)
   action step = systemStep
   val checks: bool = wayAChecks and rsChecks
 }

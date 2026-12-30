@@ -39,6 +39,6 @@ module wayAListNear {
       nondet r = REPLICAS.oneOf() nondet s = SESSIONS.oneOf() rsListOpen(r, s, true),
     }
 
-  action init = nondet p = RSLISTPROFILES.oneOf() initProfile(p)
+  action init = nondet p = RSLISTSEARCHED.oneOf() initProfile(p)
   action step = any { workGoesOn, messageGoesOn, asksList, systemStep }
 }
