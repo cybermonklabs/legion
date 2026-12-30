@@ -17,7 +17,7 @@ import { type AnswerWaitCause, unstoredAnswerNotice, waitingAnswerNotice } from 
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 60_000;
-const WAIT_NOTICE_MS = 10 * 60_000;
+const WAIT_NOTICE_MS = 0;
 const ONE_REQUEST: DispatchClientOptions = {
   retryNoRoute: false,
   writeRetry: {
