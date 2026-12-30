@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,10 +31,10 @@ func mkReal() mkImpl {
 			return rolelease.HolderStateOf(context.Background(), h, p, m, time.Now())
 		},
 		claim: func(read rolelease.LeaseRead, req rolelease.ClaimRequest, p rolelease.Presence, m rolelease.MarkEvidence) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, p, m, time.Now(), false)
+			return rolelease.DecideClaim(context.Background(), read, req, p, m, noSuspendRecord(read), rolelease.ProjectPrivate, time.Now(), false)
 		},
 		reap: func(read rolelease.LeaseRead, p rolelease.Presence, m rolelease.MarkEvidence) (rolelease.ReapDecision, error) {
-			return rolelease.DecideReap(context.Background(), read, p, m, time.Now())
+			return rolelease.DecideReap(context.Background(), read, p, m, noSuspendRecord(read), time.Now())
 		},
 	}
 }
@@ -122,7 +123,7 @@ func mkClaimed(read rolelease.LeaseRead, before rolelease.Lease, d rolelease.Cla
 		return fmt.Errorf("the claim answers %s, want %s", d.Outcome, want)
 	}
 	if want != rolelease.ClaimGranted {
-		return s3Expect(d.Write == nil && d.Lease != nil && *d.Lease.Active.Holder == *before.Active.Holder && d.Lease.Active.Pair == before.Active.Pair, "the claim that answers %s writes %+v and names %+v", want, d.Write, d.Lease)
+		return s3Expect(d.Write == nil && d.Lease != nil && reflect.DeepEqual(d.Lease.Active.Holder, before.Active.Holder) && d.Lease.Active.Pair == before.Active.Pair, "the claim that answers %s writes %+v and names %+v", want, d.Write, d.Lease)
 	}
 	if d.Write == nil || d.Write.Ops[0].Revision != read.Entry.Revision {
 		return fmt.Errorf("the granted claim writes %+v", d.Write)

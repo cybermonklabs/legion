@@ -130,7 +130,7 @@ func s2Real() s2Impl {
 		deletes: rolelease.RetentionDeletes,
 		deliver: rolelease.DeliverCopy,
 		claim: func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), time.Now(), false)
+			return rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), noSuspendRecord(read), rolelease.ProjectUnread, time.Now(), false)
 		},
 		landed:    rolelease.ReceiptDecision.Landed,
 		matches:   rolelease.StoredAs,

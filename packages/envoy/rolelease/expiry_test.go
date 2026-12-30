@@ -1009,7 +1009,7 @@ func TestExpiryDeadlineComesFromStoredTime(t *testing.T) {
 					return err
 				}
 				synctest.Sleep(30 * time.Hour)
-				released, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, w.lease().Active.Pair), w.presence)
+				released, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, w.lease().Active.Pair), w.presence, noSuspendRecord(w.read()))
 				if err != nil {
 					return err
 				}
@@ -1686,7 +1686,7 @@ func TestRetryAfterReceiptAndHolderChangeKeepsAnswer(t *testing.T) {
 				if d, err := w.receipt(ctx, w.req(m), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
 					return fmt.Errorf("A's receipt answers %q %v", d.Outcome, err)
 				}
-				released, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, w.lease().Active.Pair), w.presence)
+				released, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, w.lease().Active.Pair), w.presence, noSuspendRecord(w.read()))
 				if err != nil {
 					return err
 				}
