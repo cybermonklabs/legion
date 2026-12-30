@@ -633,6 +633,8 @@ func (sight EventSight) hideCheckResults(event model.Event, _ json.RawMessage, f
 	})
 }
 
+var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": `0`}
+
 func (sight EventSight) hidePriorities(event model.Event, _ json.RawMessage, fields map[string]json.RawMessage) (bool, error) {
 	if sight.viewer.Open || !contracts.IsDispatchIssueEvent(event.Type) {
 		return false, nil

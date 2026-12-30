@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
@@ -299,7 +298,13 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 				limitMember(t, rig.Database, reader.person, apitest.BrokerTestProject)
 			}
 			testserver.SettleServed(t, rig.Served)
-			token := apitest.MintPersonalToken(t, rig.Handler, reader.person, "their agent", []string{}).Token
+			grant := map[string]any{"name": "their agent"}
+			if reader.access == "restricted" {
+				grant["projects"] = []string{apitest.BrokerTestProject}
+			}
+			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", grant, reader.person)
+			apitest.RequireTaken(t, "mint the token of "+reader.person+"'s agent", minted, http.StatusCreated)
+			token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 			for _, path := range []string{"/api/v1/events/log?limit=1000", "/api/v2/events?limit=1000"} {
 				browser := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, reader.person)
 				apitest.RequireTaken(t, path, browser, http.StatusOK)
@@ -324,7 +329,7 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 func TestEventRoutesRefuseAHiddenOwnerBeforeTheyReadTheLog(t *testing.T) {
 	t.Parallel()
 	sent := &testserver.RoundTrips{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Store: apitest.TracePublicSocketStore(t, storetest.Open(t), sent)})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: sent})
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
 	limitMember(t, rig.Database, "dave", apitest.BrokerTestProject)
 	issue := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
