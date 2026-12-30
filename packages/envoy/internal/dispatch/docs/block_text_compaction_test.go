@@ -69,6 +69,13 @@ func TestBlockTextCompactionLoopStartsPausedResumesAndRepeats(t *testing.T) {
 	if count := compactionMarks(t, database); count != 0 {
 		t.Fatalf("the paused loop shortened %d texts", count)
 	}
+	var leased bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
+		where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int::oid and objid = hashtext($2)::oid
+			and database = (select oid from pg_database where datname = current_database()))`,
+		duty.LeaseNamespace, BlockTextCompactionLease).Scan(&leased); err != nil || leased {
+		t.Fatalf("the paused loop holds its lease and a connection of the lease pool: %v, %v", leased, err)
+	}
 	for range 2 {
 		c.Set(armed[0])
 		armed = c.AwaitArmed(t, "the block-text loop to remain paused", 1)

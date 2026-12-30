@@ -19,6 +19,8 @@ const BlockTextCompactionLease = "block-text-compaction"
 // the first between two of its batches. The database holds the operator's pause, when each kind is
 // due and the place of an unfinished pass, so another process goes on where this one stops. The
 // lease records no served period, since a period would hold the next process off work that is due.
+// A paused pass gives its lease back until it looks again, retry later: a lease kept for as long as
+// the pause would take one connection of the lease pool from the callers that share it.
 // A list of changed documents that fails is asked for again retry after the pause that follows it, so
 // the pass over the whole table goes on in between, however long the failed list took.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
@@ -27,11 +29,13 @@ func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases
 
 func (s *Service) runBlockTextCompaction(ctx context.Context, c clock.Clock, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
 	retry = cmp.Or(retry, time.Minute)
+	saidPaused := false
 	for ctx.Err() == nil {
 		wait := retry
 		duty.ExclusiveFenced(ctx, s.logger, leases, BlockTextCompactionLease, time.Time{}, 0, func(ctx context.Context) {
-			run := blockTextCompactionRun{service: s, clock: c, pacing: pacing, retry: retry}
+			run := blockTextCompactionRun{service: s, clock: c, pacing: pacing, retry: retry, saidPaused: saidPaused}
 			wait = run.untilIdle(ctx)
+			saidPaused = run.saidPaused
 		})
 		if err := c.Sleep(ctx, wait); err != nil {
 			return
@@ -74,7 +78,7 @@ func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, 
 	case err != nil:
 		return r.failed(ctx, err), false
 	case state.Paused:
-		return r.paused(), false
+		return r.paused(), true
 	case wholeDue && (state.ChangedDue.IsZero() || !changedDue):
 		if r.whole == nil {
 			r.whole = &blockTextCompactionProgress{pass: "whole table", logged: now, cursor: refs.BlockTextCompactionCursor{Began: now}}
