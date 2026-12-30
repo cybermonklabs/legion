@@ -71,7 +71,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	person := record.CanonicalLogin(body.Person)
-	ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, record.HumanActor(person))
+	_, ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, record.HumanActor(person))
 	switch {
 	case errors.Is(err, store.ErrNoSignIn):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no sign-in of that person has that id")

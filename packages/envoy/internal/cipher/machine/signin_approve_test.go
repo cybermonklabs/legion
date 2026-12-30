@@ -218,7 +218,8 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 		{
 			name: "enroll.Service.RevokePersonSignIn",
 			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
-				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, record.HumanActor(in.Person))
+				_, ended, err := svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, record.HumanActor(in.Person))
+				return ended, err
 			},
 		},
 	} {

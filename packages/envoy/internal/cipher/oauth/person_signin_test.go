@@ -939,7 +939,7 @@ func (f *fixture) enrollments() *enroll.Service {
 func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 	t.Helper()
 	id := recordSignIn(t, f, person, thumbprint(t, box), signInMachine)
-	if _, err := f.enrollments().RevokePersonSignIn(context.Background(), id, person, person); err != nil {
+	if _, _, err := f.enrollments().RevokePersonSignIn(context.Background(), id, person, person); err != nil {
 		t.Fatalf("RevokePersonSignIn: %v", err)
 	}
 }
@@ -1194,7 +1194,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		trade := blockedPID(t, g.fixture, holder.Conn().PgConn().PID(), insert)
 		revoked := make(chan error, 1)
 		go func() {
-			_, err := g.enrollments().RevokePersonSignIn(ctx, signIn, person, person)
+			_, _, err := g.enrollments().RevokePersonSignIn(ctx, signIn, person, person)
 			revoked <- err
 		}()
 		waitForBlocked(t, g.pool, trade, "%person_signins%")

@@ -1656,17 +1656,17 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (thumbprint string, tokens int, err error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	_, tokens, err = s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	return ended, tx.Commit(ctx)
+	return "", tokens, tx.Commit(ctx)
 }
 
 func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {

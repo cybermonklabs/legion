@@ -2127,6 +2127,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runJudgeDispatchCheck(ctx, args[1:], stdout, stderr)
 	case policyAddressesCommand:
 		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
+	case endRestoredRightsCommand:
+		return endRestoredRights(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
