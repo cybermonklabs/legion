@@ -2720,7 +2720,7 @@ Each credit of a pull request to an issue, one row for each `issue.pull_request_
 
 ### events.pull_request_credits
 
-The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it.
+The issue each pull request is credited to: the issue its project's newest credit event names, each event read once, its live row before its history row and a deleted row before both (`source_rank`, `is_deleted`), and an event whose row is deleted counting for nothing. A pull request the newest event leaves with no issue of the project has no row. `issue_pull_requests` and `issue_events` read it. `legion_reader` does not read it. `events.issue_events_public` holds a copy of this definition for public projects: change both together.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2999,7 +2999,7 @@ One issue's timeline of work from its stored row (`events.issue_timeline_rows`):
 
 ### events.issue_events
 
-Every stored event of each issue, one row each (the event rows of INFRA-979 R5's timeline): Dispatch's events of the issue (`events.issue_facts`) and its Legion records, the daemon's state and worker events of the issue, and GitHub's deliveries of the pull requests credited to it (`events.pull_request_credits`, `events.pull_request_deliveries`), each at its earliest delivery. Order them by `at`, then `source` and `ref`.
+Every stored event of each issue, one row each (the event rows of INFRA-979 R5's timeline): Dispatch's events of the issue (`events.issue_facts`) and its Legion records, the daemon's state and worker events of the issue, and GitHub's deliveries of the pull requests credited to it (`events.pull_request_credits`, `events.pull_request_deliveries`), each at its earliest delivery. Order them by `at`, then `source` and `ref`. `events.issue_events_public` holds a copy of this definition for public projects: change both together. `TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone` compares the rows of the two.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
