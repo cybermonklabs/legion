@@ -341,6 +341,12 @@ var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
 var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
+var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
+
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = (*server).finishIssueListing
