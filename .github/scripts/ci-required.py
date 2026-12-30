@@ -178,12 +178,11 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazelle=False):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_tests=(), gazelle=False):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in models}
     patterns = [f'//{package}:*' for package in sorted(packages)]
-    if extra_test is not None:
-        patterns.append(extra_test)
+    patterns.extend(extra_tests)
     if not patterns and not gazelle:
         return set()
     pool = f'set({" ".join(patterns)})'
@@ -208,7 +207,7 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label == extra_test or (
+        extra = label in extra_tests or (
             gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
         )
         if (not label.startswith('//') or (package not in packages and not extra)
@@ -254,6 +253,9 @@ def check_demotions(missing, packages):
                  'and add larger coverage at another label.')
 
 
+WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum')
+
+
 def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
@@ -269,8 +271,8 @@ def select(base, head, mode='required'):
         changed = before | packages
         models = model_targets(changed, new_tree)
         previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
-    guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
-    labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
+    guards = WORKSPACE_GUARDS if workspace_changed(base, head) else ()
+    labels = query_labels(packages, mode, models=models, extra_tests=guards, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
