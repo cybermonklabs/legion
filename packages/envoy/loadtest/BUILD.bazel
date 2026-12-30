@@ -1222,7 +1222,6 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//encoding",
@@ -1230,11 +1229,9 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -2304,6 +2301,9 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
+# gazelle:exclude copy_empty_columns_test.go
+# gazelle:exclude copy_step_order_test.go
 
 go_test(
     name = "loadtest_copy_step_order_test",
