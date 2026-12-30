@@ -1,9 +1,10 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -21,7 +22,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/comments"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfCommentListAtACut + " " + core.AsOfThreadPageAtACut},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: []core.ShapedComment{}, Params: issueCommentsQuery{},
+		Status: http.StatusOK, Response: []displaymodel.ShapedComment{}, Params: issueCommentsQuery{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: core.CommentThreadPage{}}},
 	},
 	AbsentFields: asof.CommentFields("/*"),

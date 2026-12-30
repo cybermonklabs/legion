@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -155,7 +156,7 @@ func (request deliveryRankRequest) validate() error {
 	}
 	count := len(request.Returned) + len(request.Starting) + len(request.Holding)
 	if count > deliveryrank.MaxCandidates {
-		return core.CountExceededError(apicode.CapExceeded, "returned, starting and holding combined", count, deliveryrank.MaxCandidates)
+		return apiform.CountExceeded(apicode.CapExceeded, "returned, starting and holding combined", count, deliveryrank.MaxCandidates)
 	}
 	line := make(map[string]bool, len(request.Returned)+len(request.Starting))
 	held := make(map[string]bool, len(request.Holding))

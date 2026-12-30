@@ -111,6 +111,7 @@ type outbox struct {
 	podEnded              func(context.Context, []string)
 	prepareHandover       func(context.Context, intake.Handover) (intake.Handover, error)
 	now                   func() time.Time
+	refreshSelectedClaims func(context.Context, string, time.Time) error
 	clock                 supervise.Clock
 	sweepEvery            time.Duration
 	acts                  workspaceActs
@@ -944,6 +945,15 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.seedReparent(ctx, row, value)
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
+	case record.SelectedClaimRefresh:
+		if r.refreshSelectedClaims == nil {
+			return fmt.Errorf("selected claim publication is not configured")
+		}
+		now := r.now().UTC()
+		if now.Before(value.DueAt) {
+			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
+		}
+		return r.refreshSelectedClaims(ctx, row.Issue, now)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:
