@@ -136,6 +136,9 @@ What it has not read by then, the passes after the change read.
 The old ones take nothing new, answer what they have begun, and close.
 After a loss, the service opens new ones at once, and tries again every 2 seconds.
 A write that NATS does not take for 5 seconds ends the connection, so that the service can open a new one.
+Where the network cuts a connection and neither side hears of it, the service notices within about 3 seconds and opens a new one.
+The hub notices within 80 seconds (`ping_interval` and `ping_max` in its configuration), and until then it still gives the dead connection its share of the requests.
+Such a request gets no answer, so its caller waits its whole time and then asks again under the same id.
 A caller that gets no answer asks again under the same id: on a hub of several servers, one of them can drop a call that is on its way while a connection changes.
 It needs no listener to start, and the two can start in either order.
 
