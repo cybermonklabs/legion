@@ -555,16 +555,20 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q core.Queryer, co
 	if err := json.Unmarshal(actor, &event.Actor); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event actor: %w", err)
 	}
-	if err := json.Unmarshal(payload, &event.Payload); err != nil {
-		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
+	if json.Unmarshal(payload, &event.Payload) != nil {
+		event.Payload = model.UndecodedEventPayload(payload)
 	}
 	return event, nil
 }
 
 func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment model.Comment) (model.Event, error) {
 	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return created, err
+	missing := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missing {
+		return model.Event{}, err
+	}
+	if _, undecoded := created.Payload.(model.UndecodedEventPayload); !missing && !undecoded {
+		return created, nil
 	}
 	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
 	if err != nil {
@@ -597,6 +601,10 @@ func (s *server) commentFrameEvent(ctx context.Context, q core.Queryer, comment 
 		return model.Event{}, err
 	}
 	payload.AskSessions = sessions
+	if !missing {
+		created.Payload = payload
+		return created, nil
+	}
 	event := owner.Event("comment.created", comment.Author, payload)
 	event.CreatedAt = comment.CreatedAt
 	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
