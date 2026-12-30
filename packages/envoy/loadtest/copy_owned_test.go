@@ -27,6 +27,7 @@ type ownedColumn struct {
 	Nullable, HasDefault    bool
 	Generated               bool
 	Shape                   *copyJSONShape
+	Element                 string
 }
 
 type schemaFK struct {
@@ -103,7 +104,7 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		if _, ok := s.cols[table]; !ok {
 			s.tables = append(s.tables, table)
 		}
-		c.Shape = copyJSONShapes[table][c.Name]
+		c.Shape, c.Element = copyJSONShapes[table][c.Name], copyPlantElements[table+"."+c.Name]
 		s.cols[table] = append(s.cols[table], c)
 	}
 	rows.Close()
@@ -288,6 +289,12 @@ type plantedColumn struct {
 
 func copyPlantedKeyRE(keys []string) string {
 	return `(^|[^A-Za-z0-9])(` + strings.Join(keys, "|") + `)($|[^A-Za-z0-9])`
+}
+
+// copyPlantElements gives, for a JSON column whose check takes nothing but a list, the element that a
+// server writes in it, with the planted text in each of its strings.
+var copyPlantElements = map[string]string{
+	"asks.options": "jsonb_build_object('label', %[1]s, 'description', %[1]s)",
 }
 
 type copyPlantTie struct {
@@ -751,6 +758,8 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			p, derived := triggerPlantedColumn(table, c, keys, marker)
 			col := quoteIdent(c.Name)
 			switch {
+			case isVectorType(c.UDTName) || strings.EqualFold(c.UDTName, "bit"):
+				p.reason = fmt.Sprintf("a vector (%s) is made from the text and holds no word of it; TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition checks that the copy holds none near the source's", c.UDTName)
 			case !isTextBearingType(c.DataType, c.UDTName):
 				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
 			case c.Generated:
@@ -1153,6 +1162,12 @@ func markerCandidates(marker, col string) []string {
 type markerForm struct{ value, token string }
 
 func markerForms(marker, col string) []markerForm {
+	if col == "slack_channels" {
+		// A Slack channel id has at most 21 characters, and one channel belongs to one private project, so
+		// the form leaves room for the 8 that plantColumn adds for each row.
+		id := "C" + strings.ToUpper(marker[:min(len(marker), 12)])
+		return []markerForm{{id, id}}
+	}
 	var out []markerForm
 	for _, candidate := range markerCandidates(marker, col) {
 		out = append(out, markerForm{candidate, marker})
@@ -1216,6 +1231,9 @@ func addedValue(c ownedColumn, current string) string {
 	if c.Shape != nil {
 		return shapedValue(c, text)
 	}
+	if c.Element != "" {
+		return current + " || jsonb_build_array(" + fmt.Sprintf(c.Element, text) + ")"
+	}
 	udt := strings.ToLower(c.UDTName)
 	switch strings.TrimPrefix(udt, "_") {
 	case "json", "jsonb":
@@ -1238,6 +1256,9 @@ func typedValue(c ownedColumn, param string) string {
 	text := param + "::text"
 	if c.Shape != nil {
 		return shapedValue(c, text)
+	}
+	if c.Element != "" {
+		return "jsonb_build_array(" + fmt.Sprintf(c.Element, text) + ")"
 	}
 	udt := strings.ToLower(c.UDTName)
 	switch strings.TrimPrefix(udt, "_") {
