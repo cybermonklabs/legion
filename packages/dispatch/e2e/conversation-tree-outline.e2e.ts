@@ -696,3 +696,92 @@ test("tree-undelete-place: Ctrl+Z puts a deleted first row back at the top of it
     places.kept
   );
 });
+
+interface FieldNames {
+  /** The rows whose Status name the reader sees. */
+  readonly status: readonly string[];
+  /** The rows whose Fails when name breaks over more than one line. */
+  readonly broken: readonly string[];
+  /** The rows whose Fails when words do not start on the name's line, after it. */
+  readonly apart: readonly string[];
+}
+
+async function fieldNames(page: Page, rows: readonly string[]): Promise<FieldNames> {
+  return page.evaluate((ids) => {
+    const nameOf = (id: string, field: string) =>
+      document.querySelector(`[data-tree-row="${id}"] [data-tree-field="${field}"] > span`);
+    const boxes = (node: Node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].filter((rect) => rect.width > 0);
+    };
+    const status: string[] = [];
+    const broken: string[] = [];
+    const apart: string[] = [];
+    for (const id of ids) {
+      const name = nameOf(id, "Status");
+      if (name !== null && name.getBoundingClientRect().width > 0) status.push(id);
+      const fails = nameOf(id, "Fails when");
+      const words = fails?.nextElementSibling;
+      const text = fails?.lastChild;
+      if (words == null || text == null) continue;
+      const own = boxes(text);
+      if (new Set(own.map((rect) => Math.round(rect.top))).size > 1) broken.push(id);
+      const end = own.at(-1);
+      const [start] = boxes(words);
+      if (
+        end === undefined ||
+        start === undefined ||
+        Math.abs(start.top - end.top) > 2 ||
+        start.left < end.right
+      ) {
+        apart.push(id);
+      }
+    }
+    return { apart, broken, status };
+  }, rows);
+}
+
+// SLOW(>=2s): one issue with requirements and checks at five depths, a page load at each of three widths.
+test("tree-field-names: at one window width every row shows its Status name or none does, and Fails when stands on one line before its words", async ({
+  page,
+}) => {
+  const key = await newIssue("Field names at every depth");
+  let under = `dispatch://${key}`;
+  const rows: string[] = [];
+  for (let level = 1; level <= 5; level += 1) {
+    under = `dispatch://${key}/comment/${await comment(key, under, `Level ${level}.`)}`;
+    const rule = await propose(key, under, `The rule of level ${level} holds.`);
+    if (level % 2 === 1) await operate(key, { node: rule.address, op: "settle" }, "alice");
+    const check = await operate(
+      key,
+      {
+        fields: { negative_control: "Break the rule and the run fails at once." },
+        kind: "check",
+        op: "create",
+        serves: [rule.address],
+        text: `A run proves the rule of level ${level}.`,
+        under: rule.address,
+      },
+      "session"
+    );
+    rows.push(nodeRow(rule.address), nodeRow(check.address));
+  }
+  const last = rows.at(-1);
+  if (last === undefined) throw new Error("no rows");
+  for (const [width, every] of [
+    [390, false],
+    [800, false],
+    [1440, true],
+  ] as const) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(rowOf(page, last)).toBeVisible();
+    const names = await fieldNames(page, rows);
+    expect
+      .soft(names.status, `${width} px: the rows that show the Status name`)
+      .toEqual(every ? rows : []);
+    expect.soft(names.broken, `${width} px: Fails when breaks over two lines`).toEqual([]);
+    expect.soft(names.apart, `${width} px: Fails when's words stand apart from it`).toEqual([]);
+  }
+});
