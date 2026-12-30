@@ -10,19 +10,22 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"golang.org/x/sync/semaphore"
 )
 
 type roomInstance struct {
 	hold      roomHold
 	cursor    roomCursor
 	committed roomHeadWatermark
-	catchUp   sync.Mutex
+	catchUp   *semaphore.Weighted
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
 	refused   map[crdt.ClientID]uint64
 
 	refusedAppendClose atomic.Uint32
+
+	catchUpTurn *semaphore.Weighted
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
@@ -138,6 +141,9 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 		hold:      roomHold{loaded: load.head},
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
+		catchUp:   semaphore.NewWeighted(1),
+
+		catchUpTurn: semaphore.NewWeighted(1),
 	}
 	for _, reservation := range load.reservations {
 		if reservation.generation != load.generation {
