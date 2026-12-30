@@ -1,0 +1,14 @@
+# nats-listener-probe-on-the-main-connection: a listener probes a session from its main connection, whose reply addresses no session's grant answers, so each send reads its recipient as unanswering.
+# package: ./cmd/listener/
+# must fail: TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -813,7 +813,7 @@
+ 		connected := make(chan bool, 1)
+ 		if probed {
+ 			go func() {
+-				connected <- probeSessionConnection(ctx, d.clk(), d.consumers.consumers, recipientSession, logger)
++				connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, logger)
+ 			}()
+ 		} else {
+ 			connected <- hasEntry && !aliasTarget
