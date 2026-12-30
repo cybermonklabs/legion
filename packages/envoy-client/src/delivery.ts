@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
   ActorActSchema,
@@ -1099,6 +1100,7 @@ export function renderInbound(
   wholeBody?: WholeBody,
   { skipNothing = false }: RenderInboundOptions = {}
 ): RenderInboundResult {
+  if (process.env.RENDER_LOG) appendFileSync(process.env.RENDER_LOG, `${JSON.stringify([raw, sessionID, subject ?? null, wholeBody ?? null, { skipNothing }])}\n`);
   let value: unknown;
   try {
     value = parseFrameJSON(raw);
