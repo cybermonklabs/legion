@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -130,13 +129,11 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			clock.Advance(200 * time.Millisecond)
 		}
 	}
-	var ruleMu sync.Mutex
-	ruleReads := map[string]int{}
-	fake.readinessRuleTime = func(ref string) {
+	fake.rulesetsAnyBranch = true
+	var ruleReads atomic.Int32
+	fake.rulesetsRead = func() {
 		clock.Advance(500 * time.Millisecond)
-		ruleMu.Lock()
-		ruleReads[ref]++
-		ruleMu.Unlock()
+		ruleReads.Add(1)
 	}
 	start := clock.Now()
 	if err := r.Pass(ctx); err != nil || clock.Now().Sub(start) >= windowPassTimeout {
@@ -146,9 +143,9 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
 		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
 	}
-	ruleMu.Lock()
-	clear(ruleReads)
-	ruleMu.Unlock()
+	if n := ruleReads.Swap(0); n != 1 {
+		t.Errorf("the first pass listed the rulesets %d times, want once", n)
+	}
 	start = clock.Now()
 	err = r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
@@ -160,26 +157,16 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	if elapsed < 3*time.Minute {
 		t.Errorf("readiness census took %v; the simulated GitHub reads and their pacing should take at least three minutes", elapsed)
 	}
-	ruleMu.Lock()
-	totalReads, unnecessary := 0, 0
-	for ref, count := range ruleReads {
-		totalReads += count
-		if strings.HasPrefix(ref, "rejected-") {
-			unnecessary += count
-		}
-	}
-	ruleMu.Unlock()
-	if totalReads != 1 || unnecessary != 0 {
-		t.Errorf("sweep read rules %d times, %d on refs used only by rejected subjects; want one read of main",
-			totalReads, unnecessary)
+	if n := ruleReads.Load(); n != 0 {
+		t.Errorf("the sweep listed the rulesets %d times, want none: it reads the stored copy", n)
 	}
 	expanded := int(rollupReads.Load())
 	wantExpanded := candidates - (candidateRefs - 1) + (candidateRefs-1)/4
 	if expanded != wantExpanded {
 		t.Errorf("sweep expanded %d rollups, want %d candidates whose trunk is main", expanded, wantExpanded)
 	}
-	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk), %d expanded candidates and %d rules lookups took %v with pacing",
-		pulls, candidates, expanded, totalReads, elapsed)
+	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk) and %d expanded candidates took %v with pacing",
+		pulls, candidates, expanded, elapsed)
 	var count int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
 		where repo = $1 and github_readiness is not null`, repo).Scan(&count); err != nil || count != pulls {
@@ -225,13 +212,14 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 	moved["reviewDecision"], moved["mergeable"], moved["readinessHead"] = "APPROVED", "UNKNOWN", nil
 	moved["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 	fake.pulls = []map[string]any{exact, moved}
-	fake.readinessRuleTime = func(ref string) {
-		if ref != branch {
-			t.Errorf("the census read rules on %q, want %q", ref, branch)
-		}
-	}
+	fake.rulesetsAnyBranch = true
+	var ruleReads atomic.Int32
+	fake.rulesetsRead = func() { ruleReads.Add(1) }
 	if err := r.sweepGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if n := ruleReads.Load(); n != 1 {
+		t.Errorf("the census listed the rulesets %d times, want once at its start", n)
 	}
 	var ref, head, merge, movedHead, movedRules *string
 	if err := r.pool.QueryRow(ctx, `

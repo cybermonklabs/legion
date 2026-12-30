@@ -64,7 +64,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		{"merge-bot from both this App and another", cutOverBut(func(r *mergewindow.BranchRules) {
 			r.CheckApps[checknames.MergeBotCheck] = []int64{mergewindow.MergeBotApp, actionsApp}
 		})},
-		{"rules not read", mergewindow.BranchRules{}},
+		{"merge methods without squash", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeMethods = []string{"merge", "rebase"} })},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -132,4 +132,24 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		r.landSteps(t, g, 4)
 		lands(t, r, g)
 	})
+}
+
+// The bot starts no group while the rules of the default branch are not read: Dispatch's copy of
+// the rulesets is missing or cannot say what they require. Once the copy answers, the same group
+// starts. Fails where the bot builds a staging on rules it does not know.
+func TestMergeBotStartsNoGroupWithTheRulesUnread(t *testing.T) {
+	r := newStagingRig(t)
+	r.readiness.Snapshot.Rules = mergewindow.BranchRules{}
+	r.step(t)
+	if all := r.all(t); len(all) != 0 {
+		t.Fatalf("with the rules unread the bot started %d stagings: %+v", len(all), all)
+	}
+	if !strings.Contains(r.logs.String(), "rules of the default branch are not read") {
+		t.Fatalf("the bot did not say why it started no group: %s", r.logs.String())
+	}
+	r.readiness.Snapshot.Rules = cutOverRules()
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("with the rules read the bot started %d stagings, want one: logs=%s", len(all), r.logs.String())
+	}
 }

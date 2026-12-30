@@ -24,9 +24,11 @@ import (
 //   - each repository_ruleset event, which records the ruleset its body carries
 //     (recordReadinessPolicy), or the ruleset one read of it gives where the delivery left the body
 //     out (Intake.fillRulesetWitness);
-//   - the first reconcile pass of each process for each repository (WindowReconcile.branchRules),
-//     which reads the repository's rulesets once (githubapp.Client.BranchRulesets) and writes each
-//     one that differs from the copy (recordWindowRulesRead).
+//   - the first reconcile pass or readiness sweep of each process for each repository
+//     (WindowReconcile.readRulesOnce), which reads the repository's rulesets once
+//     (githubapp.Client.BranchRulesets) and writes each one that differs from the copy
+//     (recordWindowRulesRead). It reads again only while the copy cannot say what a branch
+//     requires, which recovers a ruleset an event named that no read has given.
 //
 // Row windowRulesReadID records that a read at a server start wrote the copy: a repository without
 // it has no copy, and its rules are not read. The rule columns of merge_window_repositories are
@@ -103,6 +105,21 @@ func (c windowRulesCopy) rules(branch string, isDefault bool) (windowRulesRead, 
 	}
 	return windowRulesRead{branch: branch, required: result.Required, checkApps: result.CheckApps, mergeQueue: result.MergeQueue,
 		reviews: mergewindow.ReviewRules(result.Reviews), mergeMethods: result.MergeMethods, policyAt: c.policyAt}, nil
+}
+
+// incomplete reports whether the copy cannot say what any branch requires: no read at a server
+// start recorded it, or it holds a ruleset that an event named alone and no read gave, whose
+// conditions and rules are unknown. One read of the rulesets gives those rulesets (readRulesOnce).
+func (c windowRulesCopy) incomplete() bool {
+	if !c.read {
+		return true
+	}
+	for _, p := range c.rulesets {
+		if p.Action != "deleted" && p.Enforcement == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // sameRuleset reports whether witnesses a and b record the same version of one ruleset: the same
@@ -221,29 +238,31 @@ func (r *WindowReconcile) readWindowRules(ctx context.Context, repo windowRepo) 
 // each pull request goes as for a repository_ruleset event.
 const windowRulesReadKind = "rules_read"
 
-// branchRules is what the copy says the rules of repo's default branch require. The first call of
-// a reconcile for a repository, and each until one succeeds, first reads the repository's rulesets
-// from GitHub (readWindowRules): one read at each server start.
-func (r *WindowReconcile) branchRules(ctx context.Context, repo windowRepo, branch string) (windowRulesRead, error) {
+// readRulesOnce reads repo's rulesets from GitHub into its copy (readWindowRules) the first time a
+// reconcile pass or readiness sweep of this process reaches repo. It reads again on a later call
+// while no read has yet succeeded, or while the copy cannot say what a branch requires (a ruleset an
+// event named alone that no read has given, or a read that failed): one read at a server start, and
+// a read that recovers a ruleset a start could not. A concurrent caller waits for the read.
+func (r *WindowReconcile) readRulesOnce(ctx context.Context, repo windowRepo) error {
 	r.rulesMu.Lock()
-	read := r.rulesRead[repo.full]
-	r.rulesMu.Unlock()
-	if !read {
-		if err := r.readWindowRules(ctx, repo); err != nil {
-			return windowRulesRead{}, fmt.Errorf("read the rulesets at a server start: %w", err)
+	defer r.rulesMu.Unlock()
+	if r.rulesRead[repo.full] {
+		stored, err := readWindowRulesCopy(ctx, r.pool, repo.full)
+		if err != nil {
+			return err
 		}
-		r.rulesMu.Lock()
-		if r.rulesRead == nil {
-			r.rulesRead = make(map[string]bool, len(r.repos))
+		if !stored.incomplete() {
+			return nil
 		}
-		r.rulesRead[repo.full] = true
-		r.rulesMu.Unlock()
 	}
-	stored, err := readWindowRulesCopy(ctx, r.pool, repo.full)
-	if err != nil {
-		return windowRulesRead{}, err
+	if err := r.readWindowRules(ctx, repo); err != nil {
+		return fmt.Errorf("read the rulesets at a server start: %w", err)
 	}
-	return stored.rules(branch, true)
+	if r.rulesRead == nil {
+		r.rulesRead = make(map[string]bool, len(r.repos))
+	}
+	r.rulesRead[repo.full] = true
+	return nil
 }
 
 // refreshWindowRepositoryRules writes repo's rule columns of merge_window_repositories from its

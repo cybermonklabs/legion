@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,18 +14,37 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// windowRuleReads counts the reads of rules the fake GitHub of r takes: the rules of a branch and a
-// ruleset.
+// windowRuleReads counts the reads of the rules the fake GitHub takes: each list of the rulesets
+// (one read at a server start) and each read of the rules of a branch (the read this change
+// removed).
 func windowRuleReads(fake *windowTestGitHub) *atomic.Int32 {
 	var reads atomic.Int32
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	fake.recordRequest = func(req *http.Request) {
-		if strings.Contains(req.URL.Path, "/rules/") || strings.Contains(req.URL.Path, "/rulesets") {
+		if strings.Contains(req.URL.Path, "/rules/branches/") || strings.HasSuffix(req.URL.Path, "/rulesets") {
 			reads.Add(1)
 		}
 	}
 	return &reads
+}
+
+var windowRulesetDeliveries atomic.Int64
+
+// windowRulesetEnvelope is a repository_ruleset delivery of body with a delivery id of its own, so
+// the intake takes each one.
+func windowRulesetEnvelope(t *testing.T, body map[string]any) *contracts.Envelope {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "repository_ruleset-" + strconv.FormatInt(windowRulesetDeliveries.Add(1), 10)
+	delivery, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: "repository_ruleset", Delivery: id, Body: body, BodyProjection: string(raw)})
+	if !ok {
+		t.Fatal("the configured App did not emit a GitHub repository_ruleset observation")
+	}
+	return &delivery
 }
 
 func windowRulesetEvent(t *testing.T, action string, id int64, enforcement string, rules ...map[string]any) *contracts.Envelope {
@@ -32,7 +52,7 @@ func windowRulesetEvent(t *testing.T, action string, id int64, enforcement strin
 	if rules == nil {
 		rules = []map[string]any{}
 	}
-	return readinessDelivery(t, "repository_ruleset", map[string]any{
+	return windowRulesetEnvelope(t, map[string]any{
 		"action": action, "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
 		"repository_ruleset": map[string]any{"id": id, "target": "branch", "enforcement": enforcement, "updated_at": "2026-09-03T12:03:00Z",
 			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
@@ -74,7 +94,7 @@ func TestWindowRulesAreReadOnceAtEachStart(t *testing.T) {
 		}
 	}
 	if n := reads.Load(); n != 1 {
-		t.Fatalf("one process read the rules %d times in three passes and sweeps, want once", n)
+		t.Fatalf("one process read the rules %d times in two passes and two sweeps, want once", n)
 	}
 	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
 	if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || !repository.Rules.Read {
@@ -149,38 +169,44 @@ func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 	}
 }
 
-// A repository whose copy no read recorded has its rules unread: the readiness of its pull
-// requests holds no rules and names why, and nothing reads GitHub's rules for them.
+// A repository whose rulesets no read at a server start recorded has its rules unread: the
+// readiness of its pull requests holds no rules and names why. A later sweep reads them again, and
+// the first read that succeeds is the only one.
 //
-// Fails where the readiness sweep reads the rules from GitHub itself.
+// Fails where a sweep without a copy takes rules from anywhere else.
 func TestWindowRulesWithNoCopyAreNotRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.refuseRulesets = true
 	reads := windowRuleReads(fake)
 	logs := &logtest.Buffer{}
 	r.logger = slog.New(slog.NewTextHandler(logs, nil))
 	_ = r.sweepGitHubReadiness(ctx)
-	if rules := readGitHubReadinessTest(t, r)["rules"]; rules != nil || reads.Load() != 0 {
-		t.Fatalf("with no copy the readiness holds rules %v after %d reads of GitHub's rules; want none and none", rules, reads.Load())
+	if rules := readGitHubReadinessTest(t, r)["rules"]; rules != nil || reads.Load() != 1 {
+		t.Fatalf("with the rulesets refused the readiness holds rules %v after %d lists; want none after one", rules, reads.Load())
 	}
 	if logged := logs.String(); !strings.Contains(logged, errWindowRulesNotRead.Error()) {
 		t.Fatalf("the unread rules name no reason: %s", logged)
 	}
+	fake.mu.Lock()
+	fake.refuseRulesets = false
+	fake.mu.Unlock()
 	primeReadiness(t, r)
-	if rules := readGitHubReadinessTest(t, r)["rules"]; rules == nil || reads.Load() != 1 {
-		t.Fatalf("after the start's read the readiness holds rules %v after %d reads; want rules after one", rules, reads.Load())
+	_ = r.sweepGitHubReadiness(ctx)
+	if rules := readGitHubReadinessTest(t, r)["rules"]; rules == nil || reads.Load() != 2 {
+		t.Fatalf("after the start's read the readiness holds rules %v after %d lists; want rules after two", rules, reads.Load())
 	}
 }
 
 // A ruleset event whose body GitHub's delivery left out names the ruleset alone: the intake reads
 // that ruleset once and records it. Where that read fails, the copy cannot say what the rules
-// require: the rules are unread, so the bot starts no group, until a later event or start reads
-// them.
+// require: the rules are unread, so the bot starts no group. The next pass reads the rulesets again,
+// as at a server start, and once the copy answers, the passes after it read nothing.
 //
-// Fails where an event without a ruleset leaves the earlier rules in effect, or reads more than the
-// one ruleset.
+// Fails where an event without a ruleset leaves the earlier rules in effect, reads more than the
+// one ruleset, or leaves the rules unread until a restart.
 func TestWindowRulesetEventWithoutItsBodyReadsTheRulesetOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -189,41 +215,71 @@ func TestWindowRulesetEventWithoutItsBodyReadsTheRulesetOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refuse atomic.Bool
+	var rulesetReads atomic.Int32
+	var revision atomic.Value
+	revision.Store("2026-09-03T12:04:00Z")
 	fake.app.handle("GET /repos/acme/widgets/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
+		rulesetReads.Add(1)
 		if refuse.Load() {
 			w.WriteHeader(http.StatusInternalServerError)
 			mustEncode(t, w, map[string]any{"message": "Server Error"})
 			return
 		}
-		mustEncode(t, w, map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:04:00Z",
+		mustEncode(t, w, map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": revision.Load(),
 			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
 			"rules":      []any{windowCheckRule("lint", 7)}})
 	})
 	reads := windowRuleReads(fake)
-	omitted := func() *contracts.Envelope {
-		full := windowRulesetEvent(t, "edited", 71, "active", windowCheckRule("lint", 7))
+	omitted := func(revision string) *contracts.Envelope {
+		full := windowRulesetEnvelope(t, map[string]any{
+			"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
+			"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": revision,
+				"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
+				"rules":      []any{windowCheckRule("lint", 7)}},
+		})
 		var body map[string]any
 		if err := json.Unmarshal([]byte(full.GithubBody), &body); err != nil {
 			t.Fatal(err)
 		}
-		e := contracts.GithubBodyMarker(*full, contracts.GithubEnvelopeInput{Event: "repository_ruleset", Delivery: "repository_ruleset", Body: body},
+		id := "omitted-" + strconv.FormatInt(windowRulesetDeliveries.Add(1), 10)
+		e := contracts.GithubBodyMarker(*full, contracts.GithubEnvelopeInput{Event: "repository_ruleset", Delivery: id, Body: body},
 			len(full.GithubBody), "body exceeds the hub limit")
 		return &e
 	}
 	in := windowRulesIntake(t, r)
-	if _, err := in.route(ctx, nil, omitted()); err != nil {
+	if _, err := in.route(ctx, nil, omitted("2026-09-03T12:03:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
-	if err != nil || repository == nil || !slices.Contains(repository.RequiredChecks, "lint") || reads.Load() != 1 {
-		t.Fatalf("after the event the repository's rules = %+v, %v after %d reads; want lint after one", repository, err, reads.Load())
+	if err != nil || repository == nil || !slices.Contains(repository.RequiredChecks, "lint") || rulesetReads.Load() != 1 || reads.Load() != 0 {
+		t.Fatalf("after the event the repository's rules = %+v, %v after %d reads of ruleset 71 and %d lists; want lint after one and none",
+			repository, err, rulesetReads.Load(), reads.Load())
 	}
 	refuse.Store(true)
-	if _, err := in.route(ctx, nil, omitted()); err != nil {
+	if _, err := in.route(ctx, nil, omitted("2026-09-03T12:05:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	repository, err = ReadWindowRepository(ctx, r.pool, "acme/widgets")
 	if err != nil || repository == nil || repository.Rules.Read {
 		t.Fatalf("after an event whose ruleset could not be read the rules = %+v, %v; want them unread", repository, err)
+	}
+	fake.mu.Lock()
+	fake.readinessBranchRules = []any{
+		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
+		map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
+		map[string]any{"ruleset_id": 71, "type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "lint", "integration_id": 7}}}},
+	}
+	fake.mu.Unlock()
+	refuse.Store(false)
+	revision.Store("2026-09-03T12:05:00Z")
+	for pass := range 2 {
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("pass %d after the refused read: %v", pass+1, err)
+		}
+		repository, err = ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || !repository.Rules.Read || !slices.Contains(repository.RequiredChecks, "lint") || reads.Load() != 1 {
+			t.Fatalf("after pass %d the repository's rules = %+v, %v after %d lists; want lint, read, after one list",
+				pass+1, repository, err, reads.Load())
+		}
 	}
 }

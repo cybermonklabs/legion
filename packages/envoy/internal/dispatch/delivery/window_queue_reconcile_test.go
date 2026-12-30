@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -247,15 +246,9 @@ func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *test
 	former := loseWindowLease(t, r, formerLease, entered, sync.OnceFunc(func() { close(release) }), r.Pass)
 
 	fake.mu.Lock()
-	fake.reply = func(w http.ResponseWriter, path, _ string) bool {
-		if path != "/repos/acme/widgets/rules/branches/main" {
-			return false
-		}
-		mustEncode(t, w, []any{
-			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "successor-check"}}}},
-			map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 2}},
-		})
-		return true
+	fake.readinessBranchRules = []any{
+		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "successor-check"}}}},
+		map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 2}},
 	}
 	fake.mu.Unlock()
 	lagging := caughtUpFeed()

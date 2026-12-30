@@ -257,8 +257,12 @@ func (g *bootReadsGitHub) repository(w http.ResponseWriter, r *http.Request) {
 		bootReadsWrite(w, http.StatusOK, bootReadsInstallationObject(installation, owner))
 	case r.Method == http.MethodGet && rest == "":
 		bootReadsWrite(w, http.StatusOK, bootReadsRepositoryObject(repo))
-	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/rules/branches/"):
-		bootReadsWrite(w, http.StatusOK, []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}})
+	case r.Method == http.MethodGet && rest == "/rulesets":
+		bootReadsWrite(w, http.StatusOK, []any{map[string]any{"id": 1, "target": "branch", "enforcement": "active", "updated_at": "2026-01-01T00:00:00Z"}})
+	case r.Method == http.MethodGet && rest == "/rulesets/1":
+		bootReadsWrite(w, http.StatusOK, map[string]any{"id": 1, "target": "branch", "enforcement": "active", "updated_at": "2026-01-01T00:00:00Z",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
+			"rules":      []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows") && strings.HasSuffix(rest, "/runs"):
 		bootReadsWrite(w, http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows"):

@@ -49,6 +49,7 @@ const (
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
+	windowOffRulesetsRead              = "GET " + windowOffRepoPath + "/rulesets"
 )
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
@@ -59,7 +60,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRun(t, true, false)
-		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
+		rules := windowOffRulesetsRead
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
@@ -160,7 +161,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		}
 		requests := g.requests(false)
 		seen := []string{
-			windowOffMetadataRead, windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
+			windowOffMetadataRead, windowOffQueueRead, windowOffRulesetsRead,
 			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffConflictAnswered,
 		}
 		missing := slices.DeleteFunc(seen, func(want string) bool { return slices.Contains(requests, want) })
@@ -564,11 +565,15 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
-	case "GET " + windowOffRepoPath + "/rules/branches/main":
-		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
+	case windowOffRulesetsRead:
+		answer = `[{"id":1,"target":"branch","enforcement":"active","updated_at":"2026-01-01T00:00:00Z"}]`
+	case windowOffRulesetsRead + "/1":
+		rules := `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
-			answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
+			rules = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
 		}
+		answer = `{"id":1,"target":"branch","enforcement":"active","updated_at":"2026-01-01T00:00:00Z",` +
+			`"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":` + rules + `}`
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"

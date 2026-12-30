@@ -21,7 +21,13 @@ Before a ruleset requires `merge-window`, read what a complete read costs in a `
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read, without its reads of changed files.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
-The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
+The window and the merge bot read the rules of a branch from Dispatch's one copy of the repository's rulesets (`merge_window_readiness_policy_fences`), never from classic branch protection.
+A `repository_ruleset` event writes its ruleset into the copy, and the window decides on the new rules at once, with no read of GitHub; where the delivery left the ruleset out, Dispatch reads that one ruleset.
+At each server start, the first reconcile pass or readiness sweep for a repository lists its rulesets once (`GET /repos/{owner}/{repo}/rulesets?includes_parents=true&targets=branch`, then each active one); nothing reads the rules again until the next start.
+Until that read succeeds, or while the copy cannot say what a ruleset requires (an event whose ruleset could not be read), the rules are not read: the pass fails at its `branch rules` stage, the readiness names the reason, and the merge bot lands and stages nothing.
+While the copy cannot say, each pass or sweep lists the rulesets again, which recovers the ruleset the event named; a branch pattern Dispatch cannot interpret leaves the rules unread, and no read recovers it.
+GitHub sends no `repository_ruleset` event to a repository for a ruleset of its organization or enterprise. After a change to such a ruleset, restart Dispatch, so that the read at its start takes the change.
+The listener's App must subscribe to `repository_ruleset` and have Administration read for the repository.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.

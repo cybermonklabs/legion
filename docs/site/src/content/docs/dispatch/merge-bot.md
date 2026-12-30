@@ -722,9 +722,9 @@ squash commit, and the merge journal keeps its outside-merge refusal.
 ### Before the cutover, and stagings another mode started
 
 Land mode posts no `merge-bot` check and merges nothing, in its landing or in its start sweep,
-while the rules GitHub applies to the default branch, as the merge window's last read of
-`/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
-hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
+while the rules GitHub applies to the default branch, as Dispatch's stored copy of the rulesets
+holds them (see the merge window's server page), do not require `merge-bot` from App 5341240
+alone, still hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
 A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
 does not meet this landing

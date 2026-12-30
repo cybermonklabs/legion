@@ -120,6 +120,10 @@ func requestEndpoint(route string) (template string, installation int64) {
 			return repo + "/installation", 0
 		case strings.HasPrefix(rest, "rules/branches/"):
 			return repo + "/rules/branches/{branch}", 0
+		case rest == "rulesets":
+			return repo + "/rulesets", 0
+		case strings.HasPrefix(rest, "rulesets/") && rest != "rulesets/" && !strings.Contains(strings.TrimPrefix(rest, "rulesets/"), "/"):
+			return repo + "/rulesets/{id}", 0
 		case strings.HasPrefix(rest, "pulls/"):
 			_, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "pulls/"), "/")
 			switch suffix {

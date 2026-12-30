@@ -418,7 +418,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "branch rules"
-	if _, err := r.branchRules(ctx, repo, queue.branch); err != nil {
+	if err := r.readRulesOnce(ctx, repo); err != nil {
+		return whole, err
+	}
+	if stored, err := readWindowRulesCopy(ctx, r.pool, full); err != nil {
+		return whole, err
+	} else if _, err := stored.rules(queue.branch, true); err != nil {
 		return whole, err
 	}
 	stage = "linked heads"

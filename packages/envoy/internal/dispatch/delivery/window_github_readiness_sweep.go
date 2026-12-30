@@ -113,6 +113,9 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
+	if err := r.readRulesOnce(ctx, repo); err != nil {
+		r.logger.Warn("dispatch: merge window readiness census reads no rules", "repo", repo.full, "error", err)
+	}
 	if _, err := r.pool.Exec(ctx, `delete from merge_window_readiness_check_runs
 		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
 		return err

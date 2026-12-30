@@ -298,10 +298,14 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return 201, b
 	case path == "/graphql":
 		return h.graphQL(body)
-	case path == runtimeRepoPath+"/rules/branches/main":
-		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
-			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "pr-title", "integration_id": 15368},
-			map[string]any{"context": "merge-bot", "integration_id": mergewindow.MergeBotApp}}}}})
+	case path == runtimeRepoPath+"/rulesets":
+		return encode([]any{map[string]any{"id": 1, "target": "branch", "enforcement": "active", "updated_at": "2026-01-01T00:00:00Z"}})
+	case path == runtimeRepoPath+"/rulesets/1":
+		return encode(map[string]any{"id": 1, "target": "branch", "enforcement": "active", "updated_at": "2026-01-01T00:00:00Z",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
+			"rules": []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
+				map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "pr-title", "integration_id": 15368},
+				map[string]any{"context": "merge-bot", "integration_id": mergewindow.MergeBotApp}}}}}})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/git/ref/heads/"):
 		branch := strings.TrimPrefix(path, runtimeRepoPath+"/git/ref/heads/")
 		sha, err := h.bareGit("rev-parse", "--verify", "--quiet", "refs/heads/"+branch)

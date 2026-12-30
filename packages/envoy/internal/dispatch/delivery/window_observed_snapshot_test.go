@@ -55,13 +55,11 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	const repo = "acme/widgets"
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{map[string]any{
-			"type": "pull_request", "parameters": map[string]any{
-				"required_approving_review_count": 1, "require_code_owner_review": true,
-			},
-		}})
-	})
+	fake.readinessBranchRules = []any{map[string]any{
+		"type": "pull_request", "parameters": map[string]any{
+			"required_approving_review_count": 1, "require_code_owner_review": true,
+		},
+	}}
 	var mu sync.Mutex
 	var queries, urls []string
 	fake.readinessQueryTime = func(_ string, query string) {
@@ -112,7 +110,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	graphql, rest := strings.Join(queries, "\n"), strings.Join(urls, "\n")
 	mu.Unlock()
 	if !strings.Contains(graphql, "reviewDecision") || !strings.Contains(graphql, "statusCheckRollup") ||
-		!strings.Contains(rest, "/rules/branches/main") {
+		!strings.HasSuffix(rest, "/rulesets") && !strings.Contains(rest, "/rulesets\n") {
 		t.Fatal("the probe did not observe GitHub's rules, review and check reads")
 	}
 	t.Run("no_review_records", func(t *testing.T) {

@@ -479,7 +479,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			select coalesce(v.observation->'rules'->>'ref' =
 				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref) and
 				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
-				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
+				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
 					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
 				)) as bootstrap

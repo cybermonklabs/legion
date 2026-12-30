@@ -47,7 +47,7 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 		prepare           func(*testing.T, *WindowReconcile, *windowTestGitHub) windowRetryProbe
 	}{
 		{name: "queue-and-default-branch", path: "/graphql", query: "mergeQueue"},
-		{name: "branch-rules", path: "/repos/acme/widgets/rules/branches/main"},
+		{name: "rulesets", path: "/repos/acme/widgets/rulesets"},
 		{name: "open-list", path: "/graphql", query: "pullRequests(states:OPEN"},
 		{name: "installation-lookup", path: "/repos/acme/widgets/installation"},
 		{name: "retained-batch", path: "/graphql", query: "p0:pullRequest(number:$n0)", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {

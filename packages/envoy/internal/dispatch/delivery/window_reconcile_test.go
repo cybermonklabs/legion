@@ -86,7 +86,7 @@ type windowTestGitHub struct {
 	requests             atomic.Int64
 	reply                func(http.ResponseWriter, string, string) bool
 	recordRequest        func(*http.Request)
-	rulesETag            string
+	refuseRulesets       bool
 	restRetry            bool
 	pulls                []map[string]any
 	direct               map[int]map[string]any
@@ -104,8 +104,9 @@ type windowTestGitHub struct {
 	readinessRepos       map[string]bool
 	readinessPages       map[string]map[string]any
 	readinessQueryTime   func(repo, query string)
-	readinessRuleTime    func(branch string)
+	rulesetsRead         func()
 	readinessBranchRules []any
+	rulesetsAnyBranch    bool
 	readinessReviewNode  map[string]any
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -144,6 +145,48 @@ func (g *windowTestGitHub) internal() string {
 		return "Something went wrong while executing your query."
 	}
 	return "Something went wrong while executing your query. Please include `" + g.requestID + "` when reporting this issue."
+}
+
+// windowRulesets are the rulesets the fake GitHub answers, in the form of GET
+// /repos/{owner}/{repo}/rulesets/{id}: readinessBranchRules grouped by each rule's ruleset_id (1
+// where it names none), or by default one ruleset that requires ci-ok and the code-scanning tool
+// CodeQL. They apply to the default branch, or to every branch with rulesetsAnyBranch. The caller
+// holds g.mu.
+func (g *windowTestGitHub) windowRulesets() []map[string]any {
+	rules := g.readinessBranchRules
+	if rules == nil {
+		rules = []any{
+			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
+			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
+		}
+	}
+	include := "~DEFAULT_BRANCH"
+	if g.rulesetsAnyBranch {
+		include = "~ALL"
+	}
+	byID := map[int64][]any{}
+	var ids []int64
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		id := int64(1)
+		if n, ok := rule["ruleset_id"].(int); ok && n > 0 {
+			id = int64(n)
+		}
+		if _, seen := byID[id]; !seen {
+			ids = append(ids, id)
+		}
+		byID[id] = append(byID[id], rule)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rulesets := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		rulesets = append(rulesets, map[string]any{"id": id, "target": "branch", "enforcement": "active",
+			"updated_at": "2026-09-03T12:00:00Z", "conditions": map[string]any{"ref_name": map[string]any{"include": []string{include}, "exclude": []string{}}},
+			"rules": byID[id]})
+	}
+	return rulesets
 }
 
 func (g *windowTestGitHub) refusal(path ...any) map[string]any {
@@ -449,42 +492,44 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		_, _ = w.Write([]byte(req.PathValue("sha")))
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rulesets", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
-		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
-		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		read, refused, rulesets := state.rulesetsRead, state.refuseRulesets, state.windowRulesets()
 		state.mu.Unlock()
-		if branch != "main" && ruleTime == nil {
-			http.NotFound(w, req)
-			return
+		if read != nil {
+			read()
 		}
-		if ruleTime != nil {
-			ruleTime(branch)
-		}
-		if limited {
+		switch {
+		case limited:
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "API rate limit exceeded for installation"})
 			return
+		case refused:
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error"})
+			return
 		}
-		if etag != "" {
-			w.Header().Set("ETag", etag)
-			if req.Header.Get("If-None-Match") == etag {
-				w.WriteHeader(http.StatusNotModified)
+		list := make([]any, 0, len(rulesets))
+		for _, s := range rulesets {
+			list = append(list, map[string]any{"id": s["id"], "target": s["target"], "enforcement": s["enforcement"],
+				"updated_at": s["updated_at"], "source_type": "Repository"})
+		}
+		mustEncode(t, w, list)
+	})
+	fake.handle("GET /repos/{owner}/{repo}/rulesets/{id}", func(w http.ResponseWriter, req *http.Request) {
+		state.mu.Lock()
+		rulesets := state.windowRulesets()
+		state.mu.Unlock()
+		for _, s := range rulesets {
+			if fmt.Sprint(s["id"]) == req.PathValue("id") {
+				mustEncode(t, w, s)
 				return
 			}
 		}
-		if rules != nil {
-			mustEncode(t, w, rules)
-			return
-		}
-		mustEncode(t, w, []any{
-			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
-			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
-		})
+		http.NotFound(w, req)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
@@ -1065,7 +1110,6 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	fake.spelling = "acme/widgets"
-	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
 	fake.pulls = append(fake.pulls, windowTestPull(11, "main"))
 	fake.rest[11] = map[string]any{
@@ -1077,7 +1121,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	const message = "dispatch: merge window reconcile pass"
-	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
+	const rulesets = "GET /repos/{owner}/{repo}/rulesets"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
 	want := [][]githubapp.RequestCount{
 		{
@@ -1085,12 +1129,12 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
 			{Endpoint: pull + "/commits", Repository: repo, Installation: "1", Answer: 200, Count: 1},
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 200, Count: 1},
+			{Endpoint: rulesets, Repository: repo, Installation: "1", Answer: 200, Count: 1},
+			{Endpoint: rulesets + "/{id}", Repository: repo, Installation: "1", Answer: 200, Count: 1},
 			{Endpoint: "POST /app/installations/{installation}/access_tokens", Repository: repo, Installation: "1", Answer: 201, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 		{
-			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
 			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 	}
@@ -1428,17 +1472,39 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			http.Error(w, "not captured", http.StatusInternalServerError)
 		}
 	})
-	const rulesETag = `"captured-rules"`
-	ruleResponses := make(chan int, 4)
-	fake.handle("GET /repos/cybermonklabs/legion/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("ETag", rulesETag)
-		if req.Header.Get("If-None-Match") == rulesETag {
-			ruleResponses <- http.StatusNotModified
-			w.WriteHeader(http.StatusNotModified)
+	var captured []map[string]any
+	if err := json.Unmarshal(rules, &captured); err != nil {
+		t.Fatalf("decode the captured rules: %v", err)
+	}
+	byRuleset := map[string][]any{}
+	var ids []string
+	for _, rule := range captured {
+		id := fmt.Sprintf("%.0f", rule["ruleset_id"])
+		if _, seen := byRuleset[id]; !seen {
+			ids = append(ids, id)
+		}
+		byRuleset[id] = append(byRuleset[id], map[string]any{"type": rule["type"], "parameters": rule["parameters"]})
+	}
+	ruleset := func(id string) map[string]any {
+		return map[string]any{"id": json.Number(id), "target": "branch", "enforcement": "active", "updated_at": "2026-11-29T00:00:00Z",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
+			"rules":      byRuleset[id]}
+	}
+	var ruleReads atomic.Int32
+	fake.handle("GET /repos/cybermonklabs/legion/rulesets", func(w http.ResponseWriter, _ *http.Request) {
+		ruleReads.Add(1)
+		list := make([]any, 0, len(ids))
+		for _, id := range ids {
+			list = append(list, ruleset(id))
+		}
+		mustEncode(t, w, list)
+	})
+	fake.handle("GET /repos/cybermonklabs/legion/rulesets/{id}", func(w http.ResponseWriter, req *http.Request) {
+		if _, ok := byRuleset[req.PathValue("id")]; !ok {
+			http.NotFound(w, req)
 			return
 		}
-		ruleResponses <- http.StatusOK
-		_, _ = w.Write(rules)
+		mustEncode(t, w, ruleset(req.PathValue("id")))
 	})
 	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 		values ('cybermonklabs/legion', $1, 'old', '{"head":"old","base_ref":"main","review":"APPROVED"}')`, merged); err != nil {
@@ -1491,24 +1557,22 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("revalidate unchanged branch rules: %v", err)
+		t.Fatalf("a second pass: %v", err)
 	}
-	if len(ruleResponses) != 2 {
-		t.Fatalf("branch rules got %d responses in two complete passes, want 2", len(ruleResponses))
-	}
-	if first, second := <-ruleResponses, <-ruleResponses; first != http.StatusOK || second != http.StatusNotModified {
-		t.Fatalf("unchanged rules used response codes %d, %d; want 200, 304", first, second)
+	if n := ruleReads.Load(); n != 1 {
+		t.Fatalf("two complete passes listed the rulesets %d times, want once: the second reads the stored copy", n)
 	}
 	reread, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
 	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
+		t.Fatalf("after the second pass, repository = %+v, %v; want the same required rules", reread.Repository, err)
 	}
-	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
+	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true,
+		MergeMethods: []string{"squash"}}
 	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
-		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
+		t.Fatalf("after the second pass, the snapshot's branch rules are %+v; want %+v", got, wantRules)
 	}
 	if reread.Repository.Reviews.Approvals != 1 || !reread.Repository.Reviews.CodeOwners {
-		t.Fatalf("not modified rules lost captured review parameters: %+v", reread.Repository.Reviews)
+		t.Fatalf("the copy lost the captured review parameters: %+v", reread.Repository.Reviews)
 	}
 }
 

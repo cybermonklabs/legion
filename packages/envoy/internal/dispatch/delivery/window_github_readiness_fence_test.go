@@ -81,45 +81,46 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	}
 }
 
-func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testing.T) {
+// A repository_ruleset event is in effect for the readiness at once: the next sweep reads the rules
+// it gave from the copy, and reads no rules from GitHub, which may still answer the earlier ones.
+func TestReadinessTakesARulesetEventWithNoRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
 	primeReadiness(t, r)
+	var reads atomic.Int32
+	fake.mu.Lock()
+	fake.rulesetsRead = func() { reads.Add(1) }
+	fake.mu.Unlock()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if _, err := in.route(ctx, nil, readinessPolicy(t, "ci-new")); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
-		t.Fatalf("a GET started after delivery accepted the previous rules: %v", err)
-	}
-	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
-	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-		t.Fatalf("a branch read reflecting the webhook did not restore the rules: %v", err)
+	_ = r.sweepGitHubReadiness(ctx)
+	rules, _ := readGitHubReadinessTest(t, r)["rules"].(map[string]any)
+	if required := fmt.Sprint(rules["required"]); required != "[ci-new]" || reads.Load() != 0 {
+		t.Fatalf("after the event the readiness requires %s after %d reads of the rulesets; want [ci-new] and none", required, reads.Load())
 	}
 }
 
-func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
+// A repository_ruleset event whose delivery left out the ruleset, and whose one read of it gives
+// an older revision, leaves the rules unread: the copy cannot say what the ruleset requires. The
+// next event that carries the ruleset puts the rules back, with no read.
+func TestReadinessOmittedRulesetAtAnOlderRevisionIsUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const revision = "2026-09-03T12:03:00Z"
 	const repo = "acme/widgets"
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-current")}
 	primeReadiness(t, r)
-	var current atomic.Bool
 	fake.app.handle("GET /repos/"+repo+"/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
-		at := "2026-09-03T12:02:00Z"
-		if current.Load() {
-			at = revision
-		}
 		mustEncode(t, w, map[string]any{
-			"id": 71, "target": "branch", "enforcement": "active", "updated_at": at,
+			"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:02:00Z",
 			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
-			"rules":      fake.readinessBranchRules,
+			"rules":      []any{readinessBranchRule("ci-current")},
 		})
 	})
 	full := readinessPolicy(t, "ci-current")
@@ -138,13 +139,18 @@ func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["rules"] != nil {
 		t.Fatalf("an older ruleset revision restored the rules: %v", err)
 	}
-	current.Store(true)
+	if _, err := in.route(ctx, nil, windowRulesetEnvelope(t, body)); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-		t.Fatalf("the delivered ruleset revision did not restore the rules: %v", err)
+		t.Fatalf("the event that carried the ruleset did not restore the rules: %v", err)
 	}
 }
 
-func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
+// A repository_ruleset event's ref_name condition decides whether its rules, with the Apps they pin,
+// apply to the default branch: the readiness takes them where it matches main, and none of the
+// ruleset where it does not.
+func TestReadinessAppliesTheEventsRefCondition(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name             string
@@ -161,13 +167,7 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-			active := readinessBranchRule("ci-ok")
-			if tc.applicable {
-				active["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)["integration_id"] = 12345
-			} else {
-				active["ruleset_id"] = 72
-			}
-			fake.readinessBranchRules = []any{active}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
 			primeReadiness(t, r)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDelivery(t, "repository_ruleset", map[string]any{
@@ -179,20 +179,19 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			err := r.sweepGitHubReadiness(ctx)
-			got := readGitHubReadinessTest(t, r)["rules"]
-			if !tc.applicable {
-				if err != nil || got == nil {
-					t.Fatalf("a rule that does not target main left its rules unread: %v", err)
-				}
-				return
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
 			}
-			if !errors.Is(err, errReadinessIncomplete) || got != nil {
-				t.Fatalf("an applicable rule's missing App pin went unnoticed: %v (rules %v)", err, got)
+			rules, _ := readGitHubReadinessTest(t, r)["rules"].(map[string]any)
+			want := "[]"
+			if tc.applicable {
+				want = "[ci-ok]"
 			}
-			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
-			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["rules"] == nil {
-				t.Fatalf("the witnessed App pin did not restore main's rules: %v", err)
+			if got := fmt.Sprint(rules["required"]); got != want {
+				t.Fatalf("the readiness requires %s, want %s", got, want)
+			}
+			if apps := fmt.Sprint(rules["checks"]); tc.applicable && !strings.Contains(apps, "ci-ok:[15368]") {
+				t.Fatalf("the readiness lost the App the event pins: %s", apps)
 			}
 		})
 	}

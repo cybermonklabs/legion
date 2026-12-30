@@ -740,7 +740,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 			return s, err
 		},
 	}
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, merge_queue) values ($1, 'main', $2, $3, now(), false)`, Repo, origin.SHA("main"), gh.requiredChecks)
 	h.ReadGitHubSweep()
 	return h
 }
@@ -756,14 +756,20 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 	return tag
 }
 
-// RequireChecks sets the repository's required checks, in the recorded read and in the fake
-// GitHub's rules answer, so a reconcile keeps them.
+// RequireChecks sets the repository's required checks in the fake GitHub's ruleset, and in
+// Dispatch's copy of the rulesets and the recorded read, as a repository_ruleset event does, so a
+// reconcile keeps them.
 func (h *Harness) RequireChecks(names ...string) {
 	h.t.Helper()
 	names = append([]string{}, names...)
 	h.GitHub.mu.Lock()
 	h.GitHub.requiredChecks = names
+	witness := h.GitHub.ruleset()
 	h.GitHub.mu.Unlock()
+	witness["action"] = "edited"
+	h.Exec(`insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+		values ($1, 1, clock_timestamp(), $2)
+		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness`, Repo, witness)
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
 	h.ReadGitHubSweep()
 }
@@ -1544,22 +1550,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
-	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]any, 0, len(g.requiredChecks))
-		for _, name := range g.requiredChecks {
-			if apps := g.requiredCheckApps[name]; len(apps) != 0 {
-				for _, app := range apps {
-					checks = append(checks, map[string]any{"context": name, "integration_id": app})
-				}
-			} else {
-				checks = append(checks, map[string]any{"context": name})
-			}
-		}
-		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
-		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
-			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
-			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
-		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rulesets"):
+		g.encode(w, http.StatusOK, []any{g.ruleset()})
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rulesets/1"):
+		g.encode(w, http.StatusOK, g.ruleset())
 	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
 		g.encode(w, http.StatusOK, map[string]any{
 			"ref":    "refs/heads/main",
@@ -1824,4 +1818,27 @@ func (g *GitHub) sorted() []Pull {
 		}
 	}
 	return pulls
+}
+
+// ruleset is the one ruleset the stand-in GitHub applies to main, as GET
+// /repos/{owner}/{repo}/rulesets/{id} answers it: the required checks with their Apps and one
+// approving review. The caller holds g's lock, as handle does.
+func (g *GitHub) ruleset() map[string]any {
+	checks := make([]map[string]any, 0, len(g.requiredChecks))
+	for _, name := range g.requiredChecks {
+		if apps := g.requiredCheckApps[name]; len(apps) != 0 {
+			for _, app := range apps {
+				checks = append(checks, map[string]any{"context": name, "integration_id": app})
+			}
+		} else {
+			checks = append(checks, map[string]any{"context": name})
+		}
+	}
+	rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
+	rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
+		"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
+		"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+	return map[string]any{"id": 1, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:00:00Z",
+		"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
+		"rules":      rules}
 }

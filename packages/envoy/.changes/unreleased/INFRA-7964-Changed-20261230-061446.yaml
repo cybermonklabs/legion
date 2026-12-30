@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The merge window and the merge bot read the rules of a branch from Dispatch's stored copy of the
+  repository's rulesets. A repository_ruleset event changes the copy at once, with no read of GitHub,
+  and each server start reads the rulesets once. The read of the default branch's rules on each
+  reconcile pass and readiness sweep is gone. The copy also gives the merge methods the rules allow,
+  and the bot lands only where they allow squash. GitHub sends no event to a repository for an
+  organization ruleset: restart Dispatch after changing one.
+time: 2026-12-30T06:14:46Z
+custom:
+  Issue: INFRA-7964
