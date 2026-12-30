@@ -441,6 +441,11 @@ func longConversation() []string {
 			lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":"k%d","status":"in_progress"}`, i),
 				fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":"k%d","status":"completed"}`, i))
 		}
+		if i%6 == 5 {
+			lines = append(lines, fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":"o%d","name":"Bash","rawInput":{"command":"wait"},"status":"pending"}`, i),
+				person(fmt.Sprint("w", i), "Wait."), said(fmt.Sprint("w", i), "I wait."), person(fmt.Sprint("x", i), "Stop."), turnEnded(turn, "cancelled"))
+			continue
+		}
 		lines = append(lines, said(fmt.Sprint("z", i), "Answer "), said(fmt.Sprint("z", i), fmt.Sprint(i)), turnEnded(turn, "end_turn"))
 	}
 	return lines

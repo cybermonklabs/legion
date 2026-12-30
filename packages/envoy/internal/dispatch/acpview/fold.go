@@ -47,6 +47,7 @@ type fold struct {
 	moved     bool
 	message   string
 	turnLine  int64
+	startless int64
 	turnID    string
 	started   bool
 	model     string
@@ -500,6 +501,9 @@ func (f *fold) endTurn(l line, stopped bool) {
 	f.turn(l.number, "")
 	if !stopped {
 		return
+	}
+	if f.turnLine == 0 {
+		f.startless = l.number
 	}
 	for _, c := range f.calls {
 		if c.ended == 0 && c.row != nil && c.first >= f.turnLine {
