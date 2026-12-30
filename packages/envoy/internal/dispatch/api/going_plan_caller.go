@@ -290,7 +290,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			storing.Lock()
 			ids := slices.Clone(stored)
 			storing.Unlock()
-			reason, err := a.s.autoReviewWritten(ctx, tx, row, ids)
+			reason, err := a.s.autoReviewWritten(ctx, tx, row, model.CanonicalLogin(caller.actor.ID), ids)
 			if err != nil {
 				return err
 			}

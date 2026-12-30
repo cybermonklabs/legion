@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -241,7 +242,10 @@ func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
 // autoReviewHolds answers why a row Auto-review would pass must wait for the person, or "": an
 // agent session holds the claim of its issue, or an event its write is modelled to store
 // (goingRowEvents) would reach an agent session, by the outbox's destinations or by a session that
-// listens on one of its owner subjects. The model foresees the events a write stores most often;
+// listens on one of its owner subjects. The reason is agent_session where the person login can
+// read an issue such an event is about, and always_waits, the reason of any row that waits
+// whatever the judgment says, where they can read none of them, so that it tells them nothing of
+// an issue they may not read. The model foresees the events a write stores most often;
 // autoReviewWritten checks the ones it did store before it commits.
 func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
 	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
@@ -278,8 +282,23 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	if err != nil {
 		return "", err
 	}
+	sight, err := autoReviewSight(ctx, q, login)
+	if err != nil {
+		return "", err
+	}
+	keys := make([]string, 0, len(events))
+	for _, event := range events {
+		if event.event.IssueKey != nil {
+			keys = append(keys, *event.event.IssueKey)
+		}
+	}
+	seen, err := autoReviewSeenIssues(ctx, q, sight, keys)
+	if err != nil {
+		return "", err
+	}
 	rule := s.deps.WouldDeliver
-	var owners []string
+	var owners, hiddenOwners []string
+	hiddenReach := false
 	for _, event := range events {
 		if rule == nil {
 			return reviewAgentSession, nil
@@ -288,13 +307,23 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 		if err != nil {
 			return "", err
 		}
-		if delivers {
+		hidden := event.event.IssueKey != nil && !seen[*event.event.IssueKey]
+		switch {
+		case delivers && !hidden:
 			return reviewAgentSession, nil
+		case delivers:
+			hiddenReach = true
+		case hidden:
+			hiddenOwners = append(hiddenOwners, subjects...)
+		default:
+			owners = append(owners, subjects...)
 		}
-		owners = append(owners, subjects...)
 	}
 	if s.autoReviewHeard(ctx, owners) {
 		return reviewAgentSession, nil
+	}
+	if hiddenReach || s.autoReviewHeard(ctx, hiddenOwners) {
+		return reviewAlwaysWaits, nil
 	}
 	return "", nil
 }
@@ -304,8 +333,9 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 // its issue (not asked of a claim row, whose own write sets the claim), or an event the write
 // stored, stored with an id in stored, would reach an agent session, by the outbox's destinations
 // or by a session that listens on one of its owner subjects. These are the events the outbox will
-// send, whatever goingRowEvents foresaw.
-func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row goingplan.Row, stored []int64) (string, error) {
+// send, whatever goingRowEvents foresaw. As in autoReviewHolds, the reason is always_waits where
+// the person login can read the item of none of the events that would reach a session.
+func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row goingplan.Row, login string, stored []int64) (string, error) {
 	if row.Class != goingtools.Claim {
 		if held, err := autoReviewSessionClaims(ctx, tx, row.Issue); err != nil || held {
 			return reviewAgentSession, err
@@ -315,14 +345,92 @@ func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	if rule == nil {
 		return reviewAgentSession, nil
 	}
-	delivers, owners, err := rule(ctx, tx, stored)
+	sight, err := autoReviewSight(ctx, tx, login)
 	if err != nil {
 		return "", err
 	}
-	if delivers || s.autoReviewHeard(ctx, owners) {
-		return reviewAgentSession, nil
+	seen, hidden, err := autoReviewSplitStored(ctx, tx, sight, stored)
+	if err != nil {
+		return "", err
+	}
+	for _, part := range []struct {
+		ids    []int64
+		reason string
+	}{{seen, reviewAgentSession}, {hidden, reviewAlwaysWaits}} {
+		if len(part.ids) == 0 {
+			continue
+		}
+		delivers, owners, err := rule(ctx, tx, part.ids)
+		if err != nil {
+			return "", err
+		}
+		if delivers || s.autoReviewHeard(ctx, owners) {
+			return part.reason, nil
+		}
 	}
 	return "", nil
+}
+
+// autoReviewSight is what the person login may read, as at a browser with no credential that
+// narrows it, for the reason a row of their run gives them.
+func autoReviewSight(ctx context.Context, q store.Queryer, login string) ([]byte, error) {
+	viewer, err := access.RecordedViewer(ctx, q, model.Actor{Kind: "user", ID: login})
+	if err != nil {
+		return nil, err
+	}
+	return access.VisibilityArgument(viewer), nil
+}
+
+// autoReviewSeenIssues is the keys among keys of the issues a person with sight may read.
+func autoReviewSeenIssues(ctx context.Context, q store.Queryer, sight []byte, keys []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(keys))
+	if len(keys) == 0 {
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, `select candidate.key from unnest($1::text[]) as candidate(key) where `+
+		access.IssueProjectClause("candidate.key", "$2"), keys, sight)
+	if err != nil {
+		return nil, err
+	}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range readable {
+		seen[key] = true
+	}
+	return seen, nil
+}
+
+// autoReviewSplitStored splits the ids of stored events into those whose item a person with sight
+// may read, with the events that name no item, and those whose item they may not read. An id that
+// names no stored event is in neither.
+func autoReviewSplitStored(ctx context.Context, q store.Queryer, sight []byte, ids []int64) (seen, hidden []int64, err error) {
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	rows, err := q.Query(ctx, `select e.id, coalesce(case
+			when e.issue_key is not null or e.artifact_id is not null then `+access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2")+`
+			when e.project_key is not null then `+access.ProjectClause("e.project_key", "$2")+`
+			else true end, false)
+		from events e where e.id = any($1) order by e.id`, ids, sight)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var readable bool
+		if err := rows.Scan(&id, &readable); err != nil {
+			return nil, nil, err
+		}
+		if readable {
+			seen = append(seen, id)
+		} else {
+			hidden = append(hidden, id)
+		}
+	}
+	return seen, hidden, rows.Err()
 }
 
 func autoReviewSessionClaims(ctx context.Context, q store.Queryer, issue string) (bool, error) {

@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -469,6 +471,83 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 			plan := w.readPlan(t, r.path)
 			if review := reviewOf(t, plan.Rows[0]); plan.State != "waiting" || review.Outcome != goingplan.ReviewWaits || review.Reason != reviewAgentSession {
 				t.Fatalf("plan %s, review %+v; want it waiting for agent_session", plan.State, review)
+			}
+		})
+	}
+}
+
+// TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead: a change of an issue's priority also tells
+// each child that inherits it, so the row waits where an agent session would be told of a child.
+// Where the person can read that child, the row waits with the reason agent_session; where the
+// child is in a project they cannot read, it waits with always_waits, the reason of any row that
+// waits whatever the judgment says, which names no issue and no session. The same holds when the
+// row is checked again inside its write, for a child added after the plan.
+func TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		private bool
+		late    bool
+		want    string
+	}{
+		{"a child the person can read", false, false, reviewAgentSession},
+		{"a child the person cannot read", true, false, reviewAlwaysWaits},
+		{"a child the person can read, added after the plan", false, true, reviewAgentSession},
+		{"a child the person cannot read, added after the plan", true, true, reviewAlwaysWaits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := newAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.saveMode(t, w.alice, goingrun.ModeAutoReview)
+			parent := createTestIssue(t, w.alice, commandWitnessProject, "Parent work")
+			addChild := func() {
+				var child string
+				if tc.private {
+					child = createTestIssue(t, w.bob, "SECRET", "Private child")
+					tx, err := w.db.Pool.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = tx.Rollback(t.Context()) }()
+					bob := model.Actor{Kind: "user", ID: commandWitnessBob}
+					if _, _, err := access.SetOwner(t.Context(), tx, w.server.deps.Events, "SECRET", commandWitnessBob, bob); err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "SECRET", model.ProjectPrivate, bob); err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.Commit(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Visible child"}, "alice")
+					requireCommandStatus(t, "create the visible child", created, http.StatusCreated)
+					child = decodeBody[struct{ Key string }](t, created).Key
+				}
+				seedExec(t, w.db, "the child inherits the parent's priority and is routed to a role",
+					`update issues set parent_key = $1, priority = null, route = 'role:child-role' where key = $2`, parent, child)
+				read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+child, nil, "")
+				if readable := read.Code == http.StatusOK; readable == tc.private {
+					t.Fatalf("the person reads the child with status %d, want it readable %t", read.Code, !tc.private)
+				}
+			}
+			if !tc.late {
+				addChild()
+			}
+			r := w.proposeReviewed(t, "set "+parent+" to P1", agentwire.PlanChange{Tool: "dispatch_issue_update",
+				Arguments: commandJSON(t, map[string]any{"issue": parent, "priority": 1})})
+			if tc.late {
+				if got := r.released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				addChild()
+				requireAgentCode(t, r.write(t, 0), agentwire.CodeRowWaits)
+			} else if got := r.released(); len(got) != 0 {
+				t.Fatalf("the plan answer releases %v, want none", got)
+			}
+			plan := w.readPlan(t, r.path)
+			if review := reviewOf(t, plan.Rows[0]); review.Outcome != goingplan.ReviewWaits || review.Reason != tc.want {
+				t.Fatalf("the row's review is %+v, want it waiting for %s", review, tc.want)
 			}
 		})
 	}
