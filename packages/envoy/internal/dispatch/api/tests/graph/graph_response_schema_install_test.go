@@ -177,7 +177,7 @@ func TestADecisionsReadRepeatsItsWholePreparationAfterAnInstall(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			requireGraphResponseUnderOneSchema(t, graphResponseCase{
 				path:  func(issue, _ string) string { return strings.Replace(row.path, "%s", issue, 1) },
-				match: "a.block_artifact_id = $2::uuid",
+				match: "a.session_id, a.slug, a.kind, a.is_primary,",
 				tree:  row.tree,
 			})
 		})

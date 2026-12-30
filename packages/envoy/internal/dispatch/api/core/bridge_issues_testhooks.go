@@ -205,7 +205,7 @@ type IssueWriteCallFieldsForTest struct {
 	Writer      IssueWriter
 }
 
-func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.appended }
+func IssueWriteResultAppendedForTest(v *IssueWriteResult) []*model.Event { return v.Appended }
 
 func IssueWriteResultIssueForTest(v *IssueWriteResult) model.Issue { return v.Issue }
 
@@ -305,7 +305,7 @@ var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
 type ParentStatusConflictForTest = ParentStatusConflict
 
-var ParkPlansStopForTest = parkPlansStop
+var ParkPlansStopForTest = ParkPlansStop
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 
@@ -403,8 +403,6 @@ type ServiceSubjectListFieldsForTest struct {
 type ServiceSubjectListsForTest = serviceSubjectLists
 
 var SettingsScopeForTest = SettingsScope
-
-type StatusChangeEntryForTest = StatusChangeEntry
 
 type StatusChangeMoveForTest = StatusChangeMove
 

@@ -67,7 +67,7 @@ func openAPIDocument(version core.ApiVersion) (*openAPIEmitter, *openapi31.Spec,
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
-func renderV2OpenAPIDocument(routes []core.ApiRoute) ([]byte, error) {
+func renderV2OpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes)
 	if err != nil {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
@@ -75,6 +75,7 @@ func renderV2OpenAPIDocument(routes []core.ApiRoute) ([]byte, error) {
 	if len(emitter.failures) > 0 {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}
+	spec.WithMapOfAnythingItem("x-dispatch-invocations", invocationsDeclared)
 	return encodeOpenAPISpec(core.ApiV2, spec)
 }
 
@@ -83,7 +84,14 @@ func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openA
 	if version == core.ApiV2 {
 		codes = apicode.All()
 	}
-	return emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
+	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if version == core.ApiV2 {
+		spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
+	}
+	return emitter, spec, nil
 }
 
 func openAPIInfo(version core.ApiVersion) openapi31.Info {
