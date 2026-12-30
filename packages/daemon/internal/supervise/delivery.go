@@ -75,7 +75,7 @@ func (m *Machine) sendFence(d Delivery) int64 {
 	if !outbox || err != nil || row <= 0 {
 		return 0
 	}
-	return max(row, m.claim.LastStartRow)
+	return row
 }
 
 func (m *Machine) putSend(ctx context.Context) (stopped bool, err error) {
