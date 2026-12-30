@@ -54,12 +54,17 @@ $$;
 create or replace function public.pull_request_item_current_claims(p_repo text, p_number integer)
 returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, observed boolean)
 language plpgsql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+	v_stored boolean := false;
 begin
-	return query select i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread, true
-		from public.pull_request_items i
-		where i.repo = p_repo and i.number = p_number and not i.item_claims_unread
-			and not exists (select from public.pull_request_item_claim_marks m where m.repo = i.repo and m.number = i.number);
-	if not found then
+	if not exists (select from public.pull_request_item_renames) or not public.pull_request_item_renamed(p_repo, p_number) then
+		return query select i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread, true
+			from public.pull_request_items i
+			where i.repo = p_repo and i.number = p_number and not i.item_claims_unread
+				and not exists (select from public.pull_request_item_claim_marks m where m.repo = i.repo and m.number = i.number);
+		v_stored := found;
+	end if;
+	if not v_stored then
 		return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread,
 			` + pullRequestItemObserved("p_repo", "p_number", "public.pull_request_heads", "public.delivery_pull_requests") + `
 		from public.pull_request_item_claims(p_repo, p_number) c;
@@ -74,17 +79,37 @@ with viewer as materialized (
 	select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
 	from (select public.dispatch_viewer_projects() as projects offset 0) seen
-), listed as materialized (
-	select p.repo as listed_repo, regexp_replace(lower(p.repo), '\.git$', '') as repo, p.number
-	from unnest(p_repos, p_numbers) p(repo, number)
+), asked as materialized (
+	select p.place, p.repo as listed_repo, regexp_replace(lower(p.repo), '\.git$', '') as repo, p.number
+	from unnest(p_repos, p_numbers) with ordinality p(repo, number, place)
+), spelled as materialized (
+	select a.repo, named.name, named.present
+	from (select distinct repo from asked) a cross join lateral public.pull_request_repository_names(a.repo) named
 ), claims as materialized (
-	select l.listed_repo, l.repo, l.number, held.*
-	from listed l cross join lateral public.pull_request_item_current_claims(l.repo, l.number) held
-), ` + pullRequestItemNamedSQL("c.observed", "select v.projects from viewer v") + `
-select c.listed_repo, c.number, d.admitted, d.target_project_keys
-from claims c cross join viewer v cross join lateral (
+	select a.place, a.listed_repo, s.name as repo, s.present, a.number, held.*
+	from asked a join spelled s on s.repo = a.repo
+	cross join lateral public.pull_request_item_current_claims(s.name, a.number) held
+), ` + pullRequestItemNamedSQL("c.observed", "select v.projects from viewer v") + `, judged as materialized (
+	select c.place, c.listed_repo, c.number, c.observed, c.observed and not c.words_unread as words_read, d.hidden,
+		d.unobserved_kind and exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `) as linked,
+		d.unobserved_kind and c.present and coalesce((select n.unseen from named n where n.repo = c.repo), true) as named_unseen,
+		d.target_project_keys
+	from claims c cross join viewer v cross join lateral (
 ` + pullRequestItemDecisionQuery("c.observed", "v.projects", "v.every_project", "v.open", "v.bound") + `
-) d
+	) d
+), folded as (
+	-- A name that hides the pull request hides it under each other name. A row counts the links of every name, so a link of a
+	-- name without a row counts for itself only where no name has one.
+	select j.place, j.listed_repo, j.number,
+		not bool_or(j.hidden) and (bool_or(j.words_read)
+			or not bool_or(j.named_unseen) and (bool_or(j.observed) or not bool_or(j.linked))) as admitted
+	from judged j group by j.place, j.listed_repo, j.number
+)
+select f.listed_repo, f.number, f.admitted,
+	case when f.admitted then array(
+		select distinct key collate "C" from judged j cross join lateral unnest(j.target_project_keys) key where j.place = f.place order by 1)
+	else '{}'::text[] end
+from folded f
 $$;
 
 create or replace function public.pull_request_item_admission(p_repo text, p_number integer)

@@ -593,9 +593,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
+  Which issues claim a pull request is counted under every name that they give its repository, so a pull request gets one answer under each.
 
 - Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, whose plan binds it to a task, that links an address which it cites, or that its own words name, whichever issue attribution chose.
   None of these asks for the repository of the issue's project, GitHub's id of it, or whether the pull request comes from a fork, as attribution does (`attributionHeld`): a claim can only hide a pull request, so a condition that drops one shows it to somebody who must not see it.
+  So the words of a fork's pull request to a repository without the App name its issues here, and attribution goes on without its title and body.
   Nothing answers from these rows yet.
   The first settled write of a pull request makes its item, and one stored before these tables gets its item from its next write.
   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
@@ -604,6 +606,7 @@ The three share one module, which pins their dependency versions, and one image;
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
   Until all words were read once, neither a push nor the deletion of a row takes back a key that the row stored.
+  A read of every word takes the place of the keys that deleted rows left (`own_issue_keys`), so they stay gone when the head that was read is deleted too.
   Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
@@ -611,6 +614,14 @@ The three share one module, which pins their dependency versions, and one image;
   The save of an issue, a link or a project waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
+
+- A repository can have several names, and a link, a task and a citation claim a pull request under each of them (`pull_request_repository_names`).
+  A transaction that first stores a pull request or a cited address holds a shared lock on the repository's name that it read, and a lock on the address in its lowest spelling (`github_item_address_forms`), until it commits.
+  A write that makes, changes or removes a link takes the same locks, so of the link and the citation the later one counts what the earlier one stored.
+  A new name leaves a row in `pull_request_item_renames`, and the worker marks the repository's pull requests and those that cite it.
+  First it tries the lock of every name, in a transaction of its own, so no save is left that read the names before.
+  Where a save holds one, the worker tries again after its pause and logs how long the oldest rename has waited.
+  Until a rename is worked off, each pull request that it can change is counted at each read, so a wait costs time and changes no answer.
 
 - Head writes, stored-attribution passes, observed-word stores, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, pull-request or issue-owner locks.
   A transaction holding the graph lock exclusively already excludes checked admission.
