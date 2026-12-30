@@ -285,7 +285,7 @@ func refuseTestSettings(env settingValues, problems *settingProblems) {
 	}
 	for _, name := range testSettingNames {
 		if env.get(name) != "" {
-			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
+			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it: %s", name, env.get(name)))
 			if problems.stop() {
 				return
 			}

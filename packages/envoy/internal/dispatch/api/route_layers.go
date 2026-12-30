@@ -70,9 +70,6 @@ func (s *server) judgeCallerScopes(ctx context.Context, q core.Queryer, caller c
 	}
 	flag := s.DocumentDeleteFlag()
 	if refusal != nil {
-		if err := s.findNamedTargets(ctx, q, caller.Viewer, step); err != nil {
-			return layerJudgement{}, err
-		}
 		id, _ := canonicalUUIDSpelling(step.Path.PathValue("id"))
 		viewer := refs.Viewer{Human: caller.Human, Session: caller.Session, Origins: s.Deps.Origins, Projects: caller.Viewer}
 		_, allowed, err := s.markedDeleteAdmits(ctx, q, flag, id, caller.Actor, viewer)
