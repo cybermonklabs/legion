@@ -44,6 +44,19 @@ test("a bound reads as a pause at the run's level with what it did so far, and o
   expect(endWords("stopped_bound", "", "standard", "")?.text).toBe(
     "Stopped at a limit of Standard"
   );
+  expect(
+    endWords(
+      "stopped_bound",
+      "MODEL_CALL_TIME: the model did not answer in time; Continue starts a new run with a new budget",
+      "fast",
+      "read 2 items"
+    )
+  ).toEqual({
+    action: "continue",
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped: the model did not answer in time · read 2 items so far",
+  });
 });
 
 test("a Stop says what the run did before it, offers Continue, and never repeats the reason's code", () => {

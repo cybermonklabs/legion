@@ -36,6 +36,9 @@ const STEP_STOP =
 const LOST_STOP =
   "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within 3m0s; Continue starts a follow-up";
 
+const TIME_STOP =
+  "MODEL_CALL_TIME: the model did not answer in time; Continue starts a new run with a new budget";
+
 function started(bar: Bar): readonly object[] {
   return bar.sent
     .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
@@ -123,6 +126,26 @@ test("a run no server took up after its server stopped says so and offers Contin
     await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
     await flush();
     expect(started(bar)).toHaveLength(2);
+    expect(started(bar)[1]).toEqual(
+      expect.objectContaining({ continues: "run-1", level: "standard" })
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run whose model did not answer in time says so as a stop of its own and offers Continue", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "stopped", stop_reason: TIME_STOP });
+    await give(bar, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    expect(end.textContent).toContain("Stopped: the model did not answer in time");
+    expect(end.textContent).not.toContain("kept what it did");
+    await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
+    await flush();
     expect(started(bar)[1]).toEqual(
       expect.objectContaining({ continues: "run-1", level: "standard" })
     );

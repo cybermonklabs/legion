@@ -44,6 +44,7 @@ const BOUND_WORDS: Readonly<Record<string, string>> = {
 
 const STOP_WORDS: Readonly<Record<string, string>> = {
   AGENT_LOST: "Stopped: the server working on it stopped, and no other server took it up",
+  MODEL_CALL_TIME: "Stopped: the model did not answer in time",
 };
 
 export function cutsReply(reason: string): boolean {
