@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -623,7 +624,7 @@ func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
-// A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
+// A failure is answered 503 only where the request's own transaction bound (core.WithTransactionBound)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
 // read before the bound's deadline or after it, lock_not_available for lock_timeout, and
@@ -741,16 +742,56 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 	}
 }
 
-// A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
-// boundedTransaction context has, sets no limits: there is no bound left to set, and the time left
-// until no deadline would give every statement a limit of 1 ms. It returns before it sends a
-// statement, so the transaction is never read.
-func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestTheBoundOfAWriteCountsItsTransactionAndNotItsWait(t *testing.T) {
 	t.Parallel()
-	bounded, cancel := api.BoundedTransactionForTest(context.Background())
+	ctx := testwait.Context(t)
+	server := &core.Server{Deps: core.Deps{Store: storetest.Open(t)}}
+	lock := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("BOUND-1"))
+	}
+	first, err := server.BeginInTurn(ctx, lock)
+	if err != nil {
+		t.Fatalf("open the write that the other one waits for: %v", err)
+	}
+	defer func() { _ = first.Rollback(context.Background()) }()
+	marked, bound := core.WithTransactionBound(ctx)
+	var limits []string
+	type opened struct {
+		tx  pgx.Tx
+		err error
+	}
+	answered := make(chan opened, 1)
+	go func() {
+		tx, err := server.BeginInTurn(marked, func(ctx context.Context, tx pgx.Tx) error {
+			var limit string
+			if err := tx.QueryRow(ctx, `show transaction_timeout`).Scan(&limit); err != nil {
+				return err
+			}
+			limits = append(limits, limit)
+			return lock(ctx, tx)
+		})
+		answered <- opened{tx, err}
+	}()
+	testwait.Eventually(t, "the bounded write to wait with no connection", func() bool {
+		return server.Deps.Store.Pool.WritersInMemoryForTest() == 1
+	})
+	released := time.Now()
+	if err := first.Rollback(ctx); err != nil {
+		t.Fatalf("end the write that the other one waits for: %v", err)
+	}
+	second := testwait.Receive(t, "the bounded write to get its turn", answered)
+	if second.err != nil {
+		t.Fatalf("open the bounded write: %v", second.err)
+	}
+	defer func() { _ = second.tx.Rollback(context.Background()) }()
+	within, cancel := bound.Within(ctx)
 	defer cancel()
-	if err := core.LimitToTransactionBoundForTest(context.WithoutCancel(bounded), nil); err != nil {
-		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
+	if ends, _ := within.Deadline(); ends.Before(released.Add(core.ServerTransactionBoundForTest)) {
+		t.Errorf("the bounded write's transaction ends %s after the wait, want the whole bound of %s", ends.Sub(released), core.ServerTransactionBoundForTest)
+	}
+	if want := core.ServerTransactionBoundForTest.String(); len(limits) < 2 || slices.ContainsFunc(limits, func(limit string) bool { return limit != want }) {
+		t.Errorf("the transactions of the bounded write have the transaction_timeout %v, want %s in each of the two or more", limits, want)
 	}
 }
 
