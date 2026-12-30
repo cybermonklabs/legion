@@ -534,3 +534,22 @@ func TestPublicSnippetStillReadsDuringRevocationCutoffOutage(t *testing.T) {
 	restore()
 	acknowledged()
 }
+
+// TestMeasurePrivateSnippetDuringLiveRevocationCutoffOutage measures, for the replay floor's
+// per-path table, the GitHub requests of a cached private snippet whose proof expired while a
+// revocation of its user cannot read its cutoff (red-team finding 4).
+func TestMeasurePrivateSnippetDuringLiveRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	staleSnippetProof(t, rig, "alice")
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	total, graphQL, user := rig.github.totalRequests.Load(), rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	t.Logf("measure: private snippet with an expired proof during a revocation cutoff outage made %d GitHub requests in total, %d GraphQL (%d with Alice's token); snippet served %t",
+		rig.github.totalRequests.Load()-total, rig.github.Count()-graphQL, snippetUserGraphQL(rig, "alice")-user, answer.Snippet != nil)
+	restore()
+	acknowledged()
+}

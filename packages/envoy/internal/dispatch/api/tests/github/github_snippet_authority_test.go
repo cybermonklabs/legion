@@ -51,6 +51,7 @@ type snippetAuthorityGitHub struct {
 	arrived             chan struct{}
 	release             chan struct{}
 	installationLookups atomic.Int64
+	totalRequests       atomic.Int64
 	installationMints   atomic.Int64
 }
 
@@ -152,7 +153,10 @@ type snippetAuthorityRig struct {
 func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRig {
 	t.Helper()
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
-	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
+	base := githubtest.Server(t, githubtest.Spec{
+		Record: func(*http.Request) { fake.totalRequests.Add(1) },
+		Handle: fake.Serve(t),
+	})
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
@@ -453,7 +457,9 @@ func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOuta
 	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
 	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
 	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	allBefore := rig.github.totalRequests.Load()
 	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	t.Logf("measure: %s made %d GitHub requests in total", t.Name(), rig.github.totalRequests.Load()-allBefore)
 	requireLines(t, answer, snippetCommit, 10, 12)
 	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
 	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
@@ -503,7 +509,9 @@ func TestColdPublicSnippetAddsNoReadsDuringAnOrdinaryRevocationWriteFailure(t *t
 
 	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
 	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	allBefore := rig.github.totalRequests.Load()
 	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	t.Logf("measure: %s made %d GitHub requests in total", t.Name(), rig.github.totalRequests.Load()-allBefore)
 	requireLines(t, answer, snippetCommit, 10, 12)
 	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
 	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
