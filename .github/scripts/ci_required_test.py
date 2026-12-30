@@ -158,12 +158,13 @@ case "$*" in
         cat results
         case "$*" in
             *'//bazel/go:check_go_'*)
-                guard=${*#*'//bazel/go:'}
-                guard=${guard%%[ )]*}
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard"
+                    for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
+                        case "$*" in *"//bazel/go:$guard"*) printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}' "$guard" ;; esac
+                    done
+                    echo
                 fi
                 ;;
         esac
@@ -1124,13 +1125,13 @@ class NativeVetTest(RequiredFixture):
 
 
 class WorkspaceInputsTest(RequiredFixture):
-    def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
+    def test_workspace_inputs_select_only_the_small_guards_outside_changed_packages(self):
         # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile', 'go.work')
         self.write('go.work')
         self.base = self.commit()
-        guard = '//bazel/go:check_go_work_sum'
+        guards = ['//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum']
         rows = 'source file //:BUILD.bazel\n'
         comparison = self.comparison(rows)
         self.env['WORKSPACE_GUARD_SIZE'] = 'small'
@@ -1148,12 +1149,12 @@ class WorkspaceInputsTest(RequiredFixture):
                     for mode, size in (('required', '^small$'), ('larger', '^(medium|large|enormous)$')):
                         selected = related and mode == 'required'
                         result = self.select(head, rows, mode=(mode,))
-                        expected = [guard] if selected else []
+                        expected = [*guards] if selected else []
                         if path == 'packages/daemon/docker/worker.Dockerfile' and mode == 'required':
                             expected += ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
                         self.assertEqual(expected, result.stdout.splitlines())
                         query = (self.root / 'query').read_text()
-                        self.assertEqual(related, guard in query)
+                        self.assertEqual([related] * len(guards), [guard in query for guard in guards])
                         self.assertIn(f'attr(size, "{size}"', query)
                         self.assertNotIn('//bazel/go:*', query)
                         self.assertNotIn('//...', query)
@@ -1688,7 +1689,6 @@ sh_test rule //pkg/new:moved
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
-        # The selection step runs the tested checkout's ci-larger-parts.py, as the merge of a pull request holds it.
         self.write('.github/scripts/ci-larger-parts.py', SCRIPT.with_name('ci-larger-parts.py').read_text())
         self.write('zeta/change')
         head = self.commit()
