@@ -110,7 +110,7 @@ import { ToolPart } from "./tool-parts";
 import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
 import { ToolRunParts } from "./tool-runs";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { type LineHold, useLiveFollow } from "./use-live-follow";
+import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -937,6 +937,7 @@ export function AgentTranscript({
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
       {}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        <ScrollBeforeRows pages={historyPages ?? 0} replays={replayCount} see={follow.seeScroll} />
         {}
         {notice === undefined || threadEmpty ? null : (
           <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
