@@ -1,0 +1,15 @@
+# nats-hold-restore-held-without-its-log: the restore route stores a held row for a stop that the log does not know, so a stop goes on whose begin nothing in the database shows.
+# package: ./internal/cipher/api/
+# must fail: TestAHeldRestoreFollowsTheLogAndNotTheDoneRecord/neither_the_log_nor_a_done_record_knows_the_stop
+# must fail: TestAHeldRestoreFollowsTheLogAndNotTheDoneRecord/a_done_record_alone_knows_the_stop
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -173,7 +173,7 @@
+ 		return nil
+ 	}
+ 	if next.Phase == string(natsgrant.OperatorPhaseHeld) {
+-		if (latest.Phase == string(natsgrant.OperatorPhasePrepare) || latest.Phase == string(natsgrant.OperatorPhaseHeld)) && latest.HoldID == next.HoldID {
++		if latest.Gen < next.Gen {
+ 			return nil
+ 		}
+ 		return refuse(fmt.Sprintf("the log's latest entry is %s with hold id %q, and a held row is restored only after a prepare or held entry of its own hold", latest.Phase, latest.HoldID))
