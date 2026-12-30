@@ -112,7 +112,7 @@ func TestAForwardedAppHoldLastsItsWaitOnDispatchsClock(t *testing.T) {
 		wait  time.Duration
 		held  bool
 	}{
-		{"a listener clock an hour ahead", time.Now().Add(-time.Hour), 10 * time.Minute, true},
+		{"a listener clock an hour behind", time.Now().Add(-time.Hour), 10 * time.Minute, true},
 		{"a limit that ended on the listener's clock", time.Now().Add(10 * time.Minute), -time.Second, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
