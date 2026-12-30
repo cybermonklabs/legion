@@ -1,11 +1,19 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -43,11 +51,11 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	unruled, err := copyCatalogRuleFailures(ctx, database.Pool, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(unruled, []string{"copy_unruled_widgets"}) {
+	if !slices.Equal(unruled, []string{`table "copy_unruled_widgets" has no copy rule`}) {
 		t.Errorf("the tables no rule names are %v, want only copy_unruled_widgets (the partition %s takes meaning_vectors' rule)", unruled, partition)
 	}
 
@@ -57,12 +65,144 @@ func TestTheCopyRefusesATableNoRuleNames(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "copy_unruled_widgets") || strings.Contains(err.Error(), partition) {
 		t.Fatalf("the copy of a database holding a table no rule names answered %v, want a refusal naming copy_unruled_widgets and not %s", err, partition)
 	}
-	var steps int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from public.loadtest_copy_progress where step <> $1`, copyStepCensus).Scan(&steps); err != nil {
+	if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+		t.Errorf("the refused copy wrote %d progress rows or changed the source's issue count", steps)
+	}
+}
+
+func TestTheCopyRefusesUnclassifiedLiveColumnsBeforeWriting(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	writeSmallCopySource(t, database, "COL", 1)
+	if _, err := database.Pool.Exec(ctx, `alter table issues
+		add column unclassified_private_words text,
+		add column unclassified_private_uuid uuid,
+		add column unclassified_private_key integer`); err != nil {
 		t.Fatal(err)
 	}
-	if steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
-		t.Errorf("the refused copy recorded %d steps past its census and left %d issues, want none and the source's 1", steps, countTable(t, ctx, database.Pool, "issues"))
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	})
+	for _, column := range []string{"unclassified_private_words", "unclassified_private_uuid", "unclassified_private_key"} {
+		if err == nil || !strings.Contains(err.Error(), `"issues"`) || !strings.Contains(err.Error(), `"`+column+`"`) {
+			t.Errorf("live column %s was not refused by table and name: %v", column, err)
+		}
+	}
+	if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 || countTable(t, ctx, database.Pool, "issues") != 1 {
+		t.Errorf("the schema refusal wrote %d progress rows or changed the source's issue count", steps)
+	}
+}
+
+func TestTheCopyClassifiesColumnsAfterMigrations(t *testing.T) {
+	t.Parallel()
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("migration_drops_column=%t", dropped), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeSmallCopySource(t, database, "MIGC", 1)
+			if _, err := database.Pool.Exec(ctx, `alter table merge_bot_stagings add column first_failure jsonb`); err != nil {
+				t.Fatal(err)
+			}
+			if dropped {
+				if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261224115352`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := copyOptions{CopyID: "migration-catalog", Multiple: 2, PrivateProjects: []string{}, RecoveryPoint: time.Now().UTC(), StopAfterSteps: 1}
+			_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+			if dropped {
+				if !errors.Is(err, errCopyStopped) {
+					t.Fatalf("a column dropped by migration prevented the copy: %v", err)
+				}
+				var present bool
+				if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+					where attrelid = 'merge_bot_stagings'::regclass and attname = 'first_failure' and not attisdropped)`).Scan(&present); err != nil || present {
+					t.Errorf("migration left first_failure present=%t: %v", present, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), `"merge_bot_stagings"`) || !strings.Contains(err.Error(), `"first_failure"`) {
+				t.Fatalf("a column that stays was not refused: %v", err)
+			}
+			if steps := countTable(t, ctx, database.Pool, "loadtest_copy_progress"); steps != 0 {
+				t.Errorf("schema refusal wrote %d progress rows", steps)
+			}
+			var title string
+			if err := database.Pool.QueryRow(ctx, `select title from issues where key = 'MIGC-1'`).Scan(&title); err != nil || title != copySmallTitles[0] {
+				t.Errorf("schema refusal changed the source row: title=%q, %v", title, err)
+			}
+		})
+	}
+}
+
+func TestAResumedCopyClassifiesItsColumnsAgain(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	writeSmallCopySource(t, database, "RSM", 1)
+	opts := copyOptions{CopyID: "resumed-catalog", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), StopAfterSteps: 1}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the first run ended with %v, want errCopyStopped", err)
+	}
+	progress := func() string {
+		t.Helper()
+		var rows string
+		if err := database.Pool.QueryRow(ctx, `select jsonb_agg(to_jsonb(p) order by step, table_name, replica)::text from loadtest_copy_progress p`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	before := progress()
+	if _, err := database.Pool.Exec(ctx, `alter table issues add column arrived_between_runs text`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), `"issues"`) || !strings.Contains(err.Error(), `"arrived_between_runs"`) {
+		t.Errorf("the resumed copy answered %v, want a refusal naming issues and arrived_between_runs", err)
+	}
+	if after := progress(); after != before {
+		t.Errorf("the refused resume changed the copy's progress from %s to %s", before, after)
+	}
+}
+
+// TestTheCopyTakesTheSchemaOfDispatch5821 restores the database that the migrations of Dispatch
+// 58.2.1 (084016198) make, which holds tables and columns that this tree's own migrations may lack.
+func TestTheCopyTakesTheSchemaOfDispatch5821(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.OpenFrom(t, "the schema of Dispatch 58.2.1", func(databaseURL string) error {
+		file, err := os.Open(filepath.Join("testdata", "fillcompat", "0840161", "database.sql.gz"))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		reader, err := gzip.NewReader(file)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		statements, err := io.ReadAll(reader)
+		if err != nil {
+			return err
+		}
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		defer conn.Close(ctx)
+		_, err = conn.Exec(ctx, string(statements), pgx.QueryExecModeSimpleProtocol)
+		return err
+	})
+	var arrived bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = 'architecture_sources'::regclass and attname = 'failed_tree_kind' and not attisdropped)`).Scan(&arrived); err != nil || !arrived {
+		t.Fatalf("the restored database has architecture_sources.failed_tree_kind=%t (%v), so it is not the schema of 58.2.1", arrived, err)
+	}
+	writeSmallCopySource(t, database, "REL", 1)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "release-catalog", Multiple: 2, PrivateProjects: []string{}, RecoveryPoint: time.Now().UTC(), StopAfterSteps: 1,
+	}); !errors.Is(err, errCopyStopped) {
+		t.Errorf("the copy of a database at Dispatch 58.2.1's schema ended with %v, want errCopyStopped after its first step", err)
 	}
 }
 

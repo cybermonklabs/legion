@@ -192,10 +192,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"architecture_sources": {
 		Table:         copyRuleGlobal,
-		MetaTextCols:  []string{"created_by"},
+		MetaTextCols:  []string{"created_by", "failed_tree_kind", "failed_tree_build"},
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
-		TextCols:      []string{"branch", "last_commit", "last_error", "last_tree_sha"},
+		TextCols:      []string{"branch", "last_commit", "last_error", "last_tree_sha", "failed_tree_sha"},
 		RepoCols:      []string{"repo"},
 		PKCols:        []string{"project_key", "id"},
 		Why:           "per-project architecture source configuration",
@@ -519,6 +519,12 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "process rows: live process duty passes",
 	},
+	"duty_lease_generations": {
+		Table: copyRuleOmit,
+		Why: "leases: the generation of each lease or hold that fences its holder's writes (migration 20261225072844); a holder advances its " +
+			"lease's row, which it makes where there is none, before its first write, and only the generation it took then is compared with the row " +
+			"(duty.AdvanceGeneration, duty.BeginFenced), so no process of the copy reads one that production's holders left",
+	},
 	"embedder_active": {
 		Table: copyRuleOmit,
 		Why:   "process row: the embedder identity the running server sets",
@@ -733,6 +739,17 @@ var copyRules = map[string]copyTableRule{
 			"row by foreign key, on delete cascade; emptied with search_items, which the copy empties, and " +
 			"written again by search_items_bm25_terms_insert as the copy's search-items step writes each " +
 			"item's row; a read of an item with no counts scores it from its text",
+	},
+	"search_word_counts": {
+		Table: copyRuleOmit,
+		Why: "how many of a project's rows of search_items hold each word (migration 20261219040000), which statement triggers on search_items " +
+			"keep; a private project's words are private text. The copy empties search_items with a truncate, which fires none of them, and its " +
+			"search-items step counts the words of the rows it writes (copy_search_items.go)",
+	},
+	"search_word_projects": {
+		Table: copyRuleOmit,
+		Why: "per project, its rows of search_items that hold a word and where the server's walk of an uncounted project stands (migration " +
+			"20261219040000), the word it was last found wrong at among them; written with search_word_counts, with no project left to walk",
 	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
@@ -1802,6 +1819,7 @@ var copyRules = map[string]copyTableRule{
 		)`,
 		KeptJSONFields: map[string]copyKeptField{
 			"kind": {Why: "a resolution's kind (model.AskResolutionDeclined and the others) or an actor's (model.Actor)"},
+			"user": {Why: "the login of the person who gave the answer (model.AskAnswer), which the id rule maps as it maps an actor's id (rewriteAnswerers)"},
 		},
 	},
 	"ask_blocks": {
@@ -1960,6 +1978,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"events": {
 		Table:         copyRuleReplicate,
+		OwnTimes:      true,
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key", "project_key", "owed_keys"},
@@ -1997,6 +2016,8 @@ var copyRules = map[string]copyTableRule{
 			"verdict":    {Why: "a check result's verdict, pass or fail (api's result input check), or an attestation's, pass, fail or read"},
 			"surface":    {Why: "a check's surface (pmdoc.CheckSurface)"},
 			"mime":       {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true},
+
+			"answer.user": {Why: "the login of the person who gave the answer (model.AskAnswer), which the id rule maps as it maps an actor's id (rewriteAnswerers)"},
 		},
 	},
 	"project_access_changes": {
@@ -2445,6 +2466,20 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "production's merge and deploy envelopes whose timeline facts the delivery intake could not store, each with its subject and its payload as production's bus carried it, which the delivery reconcile replays (delivery/owed_deliveries.go); the copy replays no message of production's, and a payload is production's data, a pull request's text among it",
 	},
+	"event_recipients": {
+		Table: copyRuleOmit,
+		Why: "the static recipients of an event whose write recorded them (migration 20261223090100); no server code calls their writers " +
+			"(store.CatchUpRecipients, store.DeleteUnlistedRecipients) or reads them, so the outbox finds every event's recipients through its lookups, " +
+			"as it does for an event with no mark in event_recipients_written",
+	},
+	"event_recipients_written": {
+		Table: copyRuleOmit,
+		Why:   "the mark of each event whose recipients event_recipients holds, omitted with them",
+	},
+	"event_recipients_catch_up": {
+		Table: copyRuleOmit,
+		Why:   "the cursor of the pass that writes event_recipients for the events published before them, which its first run makes; omitted with them",
+	},
 	"event_write_ids": {
 		Table: copyRuleOmit,
 		Why:   "request keys: the write id of each committed write; the copy's writes make their own",
@@ -2452,7 +2487,11 @@ var copyRules = map[string]copyTableRule{
 	"artifact_retirements": {
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
-		PKCols:   []string{"artifact_id"},
+		NoEventIDCols: map[string]string{
+			"updates_through":  "the highest version of the document room's own update log (doc_updates.version, doc_checkpoints.ceiling) at the retirement, 0 for none",
+			"versions_through": "the number of the document's newest version (artifact_versions.number) at the retirement, 0 for none",
+		},
+		PKCols: []string{"artifact_id"},
 		Why: "when each document was retired, and the newest version and room update it held then; the graph's sweep owes a retired document again whose " +
 			"versions or updates run past these, and the copy writes a room of its own for a replica, so the copy names both again after the multiply (settleDocuments)",
 	},
@@ -2461,6 +2500,13 @@ var copyRules = map[string]copyTableRule{
 		Why: "each document's kept count of its versions (migration 20261203071000), which artifact_versions' triggers (20261203071001) keep and the " +
 			"multiply pauses; emptied after the multiply and counted again in one statement (settleDocuments), where the server's boot fill " +
 			"(store.FillVersionCounts) would read each document by itself before it listens",
+	},
+	"person_answers": {
+		Table: copyRuleOmit,
+		Why: "one row for each answer and each reply of a person (migration 20261229063000), which nine triggers on events, comments, asks and artifacts keep and " +
+			"the multiply pauses; emptied after the multiply and written again from the copy's own events and comments (settlePersonAnswers), so each replica's rows " +
+			"name its own ask, event, reply, issue, document and project, and the server's pass over the table finds none to write; token_name is the name a person " +
+			"gave a personal token, no part of the credential, and reads as the copied event or comment holds it, which the time shift masks",
 	},
 	"ask_rewrites": {
 		Table: copyRuleOmit,
